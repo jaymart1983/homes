@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Backend Python deps — weekly PRs to bump (incl. security updates)
+  - package-ecosystem: "pip"
+    directory: "/scout/backend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  # Scraper Python deps
+  - package-ecosystem: "pip"
+    directory: "/scout/scraper"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  # Keep GitHub Actions versions current (also clears the "Node 20 deprecated" notice over time)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

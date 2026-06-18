@@ -1,9 +1,11 @@
 name: CI
 
 # Runs on every push and pull request. Fresh Ubuntu VM each time — no access to
-# the live server or scraped data. Tier 1 = static gates only (fast, no services):
-# "does the code parse and is the config valid?". See README for the optional
-# Tier 2 boot-smoke (spins up Postgres + backend) and security scanning add-ons.
+# the live server or scraped data.
+#   static-checks  : does the code parse + is the config valid?      (blocking)
+#   secret-scan    : gitleaks — no credentials committed?            (blocking)
+#   python-security: bandit (SAST) + pip-audit (dep CVEs)            (report-only for now)
+# See README for the optional Tier 2 boot-smoke (Postgres + backend).
 on:
   push:
   pull_request:
@@ -13,25 +15,49 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      # ── Python: every backend + scraper module must compile ──
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"        # matches scout/backend/Dockerfile
       - name: Python syntax (compileall)
         run: python -m compileall -q scout/backend scout/scraper
-
-      # ── Web UI: app.js must parse ──
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
       - name: Web JS syntax (node --check)
         run: node --check scout/backend/app/web/app.js
-
-      # ── version.json must be valid JSON ──
       - name: version.json is valid JSON
         run: python -c "import json; json.load(open('scout/backend/app/web/version.json'))"
-
-      # ── docker-compose must be syntactically valid (docker is preinstalled) ──
       - name: docker-compose config is valid
         run: docker compose -f scout/docker-compose.yml config -q
+
+  # Fails the build if a credential/secret is ever committed (safety net behind .gitignore).
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0               # full history so gitleaks scans every commit
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Security findings are REPORT-ONLY for now (continue-on-error) so pre-existing
+  # advisories don't block every push — triage, then flip to blocking later.
+  python-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install scanners
+        run: pip install --quiet bandit pip-audit
+      - name: Bandit — static security analysis (medium+ severity)
+        continue-on-error: true
+        run: bandit -r scout/backend scout/scraper -ll
+      - name: pip-audit — backend dependency CVEs
+        continue-on-error: true
+        run: pip-audit -r scout/backend/requirements.txt
+      - name: pip-audit — scraper dependency CVEs
+        continue-on-error: true
+        run: pip-audit -r scout/scraper/requirements.txt
