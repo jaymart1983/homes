@@ -5,7 +5,7 @@ shapely==2.1.2
 pydantic==2.13.4
 pydantic-settings==2.7.0
 httpx==0.28.1
-websockets==14.1
+websockets==16.0
 pytest==9.1.0
 cryptography
 pyotp
