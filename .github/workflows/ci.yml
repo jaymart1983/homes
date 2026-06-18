@@ -15,12 +15,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"        # matches scout/backend/Dockerfile
       - name: Python syntax (compileall)
         run: python -m compileall -q scout/backend scout/scraper
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "20"
       - name: Web JS syntax (node --check)
@@ -41,23 +41,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Security findings are REPORT-ONLY for now (continue-on-error) so pre-existing
-  # advisories don't block every push — triage, then flip to blocking later.
+  # BLOCKING: findings were triaged + resolved (SHA1 usedforsecurity=False, /tmp + the
+  # parameterized-SQL f-strings annotated with reviewed `# nosec`, pytest CVE bumped), so a
+  # NEW finding now fails the build. bandit -ll = medium+ severity.
   python-security:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install scanners
         run: pip install --quiet bandit pip-audit
       - name: Bandit — static security analysis (medium+ severity)
-        continue-on-error: true
         run: bandit -r scout/backend scout/scraper -ll
       - name: pip-audit — backend dependency CVEs
-        continue-on-error: true
         run: pip-audit -r scout/backend/requirements.txt
       - name: pip-audit — scraper dependency CVEs
-        continue-on-error: true
         run: pip-audit -r scout/scraper/requirements.txt

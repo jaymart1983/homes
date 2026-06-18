@@ -31,7 +31,7 @@ class Browser:
         self._pw = await async_playwright().start()
         # Persistent context = real profile on disk (cookies survive restarts).
         self._ctx = await self._pw.chromium.launch_persistent_context(
-            user_data_dir="/tmp/scout-profile",
+            user_data_dir="/tmp/scout-profile",  # nosec B108 - deliberate ephemeral profile in the container
             headless=False,                      # headful so noVNC mirrors it
             channel="chromium",
             viewport={"width": 1366, "height": 860},

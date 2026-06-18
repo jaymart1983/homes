@@ -72,7 +72,7 @@ async def listings_search(
                details->>'listing_url' AS url, {dist_sel}
         FROM listings WHERE {' AND '.join(where)}
         ORDER BY {order} LIMIT {int(limit)}
-    """
+    """  # nosec B608 - values are parameterized ($N args); f-string only builds clause/column structure
     async with pool().acquire() as conn:
         rows = await conn.fetch(sql, *args)
     return [
@@ -118,7 +118,7 @@ async def listings_near(
         WHERE {' AND '.join(where)}
         ORDER BY geom <-> ST_MakePoint($1,$2)::geography
         LIMIT {int(limit)}
-    """
+    """  # nosec B608 - values are parameterized ($N args); f-string only builds clause/column structure
     async with pool().acquire() as conn:
         rows = await conn.fetch(sql, *args)
     return [

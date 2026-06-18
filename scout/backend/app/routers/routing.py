@@ -51,7 +51,7 @@ async def _corridor_candidates(req: MostHousesRequest) -> list[Candidate]:
         FROM listings
         WHERE {' AND '.join(where)}
         LIMIT 2000
-    """
+    """  # nosec B608 - values are parameterized ($N args); f-string only builds clause/column structure
     async with pool().acquire() as conn:
         rows = await conn.fetch(sql, *args)
 

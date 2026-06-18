@@ -84,7 +84,8 @@ def extract_events(html: str, area: str) -> list[dict]:
             if not title:
                 continue
             venue, addr = _addr(e.get("location"))
-            key = hashlib.sha1(f"{title}|{start}|{venue}".encode()).hexdigest()[:16]
+            key = hashlib.sha1(f"{title}|{start}|{venue}".encode(),
+                               usedforsecurity=False).hexdigest()[:16]   # dedup id, not security
             if key in seen:
                 continue
             seen.add(key)
