@@ -1,0 +1,117 @@
+name: scout
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: ${SCOUT_PG_USER:-scout}
+      POSTGRES_PASSWORD: ${SCOUT_PG_PASSWORD:-scout}
+      POSTGRES_DB: ${SCOUT_PG_DB:-scout}
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SCOUT_PG_USER:-scout}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    environment:
+      SCOUT_PG_HOST: postgres
+      SCOUT_PG_USER: ${SCOUT_PG_USER:-scout}
+      SCOUT_PG_PASSWORD: ${SCOUT_PG_PASSWORD:-scout}
+      SCOUT_PG_DB: ${SCOUT_PG_DB:-scout}
+      SCOUT_NTFY_BASE_URL: http://ntfy:80
+      # Real-estate ingestion (RapidAPI). One key; comma-list of providers to
+      # rotate across (sum of free tiers). See services/realestate.REGISTRY.
+      SCOUT_RAPIDAPI_KEY: ${SCOUT_RAPIDAPI_KEY:-}
+      SCOUT_REALESTATE_PROVIDERS: ${SCOUT_REALESTATE_PROVIDERS:-zillow56,realtime_zillow,zillow_working}
+      # "custom" provider — wire any RapidAPI real-estate search endpoint via .env
+      SCOUT_REALESTATE_CUSTOM_HOST: ${SCOUT_REALESTATE_CUSTOM_HOST:-}
+      SCOUT_REALESTATE_CUSTOM_PATH: ${SCOUT_REALESTATE_CUSTOM_PATH:-/search}
+      SCOUT_REALESTATE_CUSTOM_LOCATION_PARAM: ${SCOUT_REALESTATE_CUSTOM_LOCATION_PARAM:-location}
+      SCOUT_REALESTATE_CUSTOM_STATUS_PARAM: ${SCOUT_REALESTATE_CUSTOM_STATUS_PARAM:-status}
+      SCOUT_REALESTATE_CUSTOM_STATUS_VALUE: ${SCOUT_REALESTATE_CUSTOM_STATUS_VALUE:-forSale}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      # Localhost-only now — public access is via Caddy (HTTPS :8443). Kept on
+      # loopback for on-server admin/curl; not reachable over the tailnet.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      # Serve the web UI live from disk so UI changes need no image rebuild
+      # (the APK is a WebView shell pointing here — server-driven updates).
+      - ./backend/app/web:/app/app/web
+    restart: unless-stopped
+
+  scraper:
+    build: ./scraper
+    environment:
+      SCRAPER_BACKEND_URL: http://backend:8000
+      SCOUT_NTFY_BASE_URL: http://ntfy:80
+      SCRAPER_NTFY_TOPIC: ${SCRAPER_NTFY_TOPIC:-scout-captcha}
+      SCRAPER_NOVNC_URL: ${SCRAPER_NOVNC_URL:-https://captcha.iamjason.net:8443/vnc.html?autoconnect=1&resize=scale}
+    ports:
+      - "127.0.0.1:9100:9100"   # control API — loopback only (Caddy/backend reach it internally)
+      # noVNC (6080) is now proxied by Caddy at https://captcha.iamjason.net:8443
+    shm_size: "1gb"     # Chromium needs shared memory
+    restart: unless-stopped
+
+  caddy:
+    build: ./caddy
+    environment:
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
+    ports:
+      - "8443:8443"     # HTTPS entrypoint (scout/captcha .iamjason.net) over Tailscale
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  n8n:
+    image: n8nio/n8n:latest
+    environment:
+      N8N_HOST: 0.0.0.0
+      N8N_PORT: "5678"
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_USER: ${SCOUT_PG_USER:-scout}
+      DB_POSTGRESDB_PASSWORD: ${SCOUT_PG_PASSWORD:-scout}
+      DB_POSTGRESDB_DATABASE: ${SCOUT_PG_DB:-scout}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8ndata:/home/node/.n8n
+    restart: unless-stopped
+
+  ntfy:
+    image: binwiederhier/ntfy:latest
+    command: serve
+    environment:
+      NTFY_BASE_URL: http://ntfy
+    ports:
+      - "8080:80"       # subscribe from the Android ntfy app over Tailscale
+    volumes:
+      - ntfydata:/var/cache/ntfy
+    restart: unless-stopped
+
+# The scraper service (Patchright browser + captcha relay) and events-ingest are
+# added in later phases; see the build brief. They join this same network and
+# write to `postgres`.
+
+volumes:
+  pgdata:
+  n8ndata:
+  ntfydata:
+  caddydata:
+  caddyconfig:

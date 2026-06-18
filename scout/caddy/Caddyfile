@@ -1,0 +1,21 @@
+{
+	# Let's Encrypt via Cloudflare DNS-01 (works for tailnet-only hosts; auto-renews).
+	email admin@iamjason.net
+}
+
+# Scout web UI + API + push WebSocket (wss). reverse_proxy upgrades WS automatically.
+scout.iamjason.net:8443 {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+	encode gzip
+	reverse_proxy backend:8000
+}
+
+# CAPTCHA-solving surface (noVNC) on its own host so the live browser mirrors cleanly.
+captcha.iamjason.net:8443 {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+	reverse_proxy scraper:6080
+}

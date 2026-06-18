@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Declares Android Auto capabilities. "notification" lets the app surface
+     car notifications (the advance prompt); "template" is for a CarAppService
+     POI surface if you add one later. -->
+<automotiveApp>
+    <uses name="notification" />
+    <!-- <uses name="template" />  enable when you add the optional POI CarAppService -->
+</automotiveApp>

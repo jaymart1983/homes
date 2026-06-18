@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- needed so the relay keeps detecting arrival while Maps is foreground -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- native in-app push: persistent network connection to the activity hub -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- OPTIONAL: near-hands-free advance (background activity start). Phone-screen
+         overlay only; does NOT render on the Android Auto head unit. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
+        android:theme="@style/Theme.Scout">
+
+        <!-- WebView (top) + persistent native bottom bar (status/Settings/Reload)
+             so the user can always reach Settings even when the page fails. -->
+        <activity
+            android:name="com.scout.app.MainActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Tells Android Auto this app participates (required for AA features). -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
+        <service
+            android:name="com.scout.nav.LegRelayService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
+        <!-- Native in-app push: holds the WebSocket to the activity hub and
+             raises notifications (replaces the third-party ntfy app). -->
+        <service
+            android:name="com.scout.nav.PushService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Restart push after reboot (nice-to-have). -->
+        <receiver
+            android:name="com.scout.nav.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+</manifest>

@@ -1,0 +1,7 @@
+{
+  "apk": "1.5",
+  "apk_file": "scout-1.5.apk",
+  "ui": "2026.06.18.25",
+  "base_url": "https://scout.iamjason.net:8443",
+  "notes": "Design-QA: campground-search empty state reworded from terse “No results.” to the app’s helpful “No <thing> …” voice. (Spacing rhythm audited: row gaps consistent bar a 3px Explore nit, noted.)"
+}

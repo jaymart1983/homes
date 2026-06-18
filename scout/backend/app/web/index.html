@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <meta name="theme-color" content="#0b1220" />
+  <title>Scout</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="/ui/style.css" />
+</head>
+<body>
+  <script>/* apply the saved theme immediately, before paint, so it always sticks */
+    try { if ((localStorage.getItem("scout.theme") || localStorage.getItem("scout:theme")) === "light") document.body.classList.add("light"); } catch (e) {}</script>
+  <header>
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect width="24" height="24" rx="7" fill="url(#scoutg)"/>
+        <path d="M12 5.5c-2.5 0-4.4 2-4.4 4.4 0 3.2 4.4 8.1 4.4 8.1s4.4-4.9 4.4-8.1c0-2.4-2-4.4-4.4-4.4z" fill="#fff"/>
+        <circle cx="12" cy="9.9" r="1.7" fill="url(#scoutg)"/>
+        <defs><linearGradient id="scoutg" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#3b82f6"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+      </svg>
+      <span>Scout</span>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <button id="theme-btn" class="ghost" title="Toggle light/dark" style="padding:4px 9px">🌓</button>
+      <div id="health" class="pill">…</div>
+    </div>
+  </header>
+
+  <nav id="tabs">
+    <button data-tab="dashboard" class="active">Dashboard</button>
+    <button data-tab="map">Map</button>
+    <button data-tab="route">Route</button>
+    <button data-tab="listings">Listings</button>
+    <button data-tab="camp">Campgrounds</button>
+    <button data-tab="events">Events</button>
+    <button data-tab="invest" data-feature="invest">Invest</button>
+    <button data-tab="neighborhoods" data-feature="neighborhoods">Neighborhoods</button>
+    <button data-tab="explore" data-feature="explore">Explore</button>
+    <button data-tab="locations">Locations</button>
+    <button data-tab="queue">Queue</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+
+  <div id="captcha-banner" class="banner" style="display:none">
+    ⚠️ <b>CAPTCHA pending</b> — <span id="captcha-msg"></span>
+    <a id="captcha-open" class="btn" target="_blank">Solve it</a>
+  </div>
+
+  <main>
+    <!-- DASHBOARD -->
+    <section id="dashboard" class="tab active">
+      <div class="bento">
+        <div class="b-stats"><div class="cards" id="stat-cards"></div></div>
+
+        <div class="b-tile b-weather"><div id="dash-weather" class="wx-strip"></div></div>
+
+        <div class="ai-card b-ai">
+          <div class="ai-head">
+            <h3 style="margin:0"><span data-ic="bulb" data-icsz="18"></span> Scout AI</h3>
+            <div style="display:flex;gap:8px;align-items:center">
+              <select id="ai-radius"><option value="120">≤ 2 hrs</option><option value="250" selected>≤ 4 hrs</option><option value="350">≤ 5 hrs</option></select>
+              <button id="ai-go" class="ghost">Get suggestions</button>
+            </div>
+          </div>
+          <div id="ai-body" class="hint">Listing hotspots to scout + family weekend trips (camp + event + good weather), picked from your live data. Tap “Get suggestions”.</div>
+        </div>
+
+        <div class="b-tile b-trend">
+          <div class="trend-head">
+            <h3 style="margin:0">Trend</h3>
+            <div class="toolbar" style="margin:0">
+              <select id="trend-metric">
+                <option value="new">New listings / day</option>
+                <option value="active">Active listings</option>
+                <option value="avg_dom">Avg days on market</option>
+                <option value="removed">Removed / day</option>
+              </select>
+              <select id="trend-days">
+                <option value="30">30 days</option><option value="60" selected>60 days</option>
+                <option value="90">90 days</option><option value="180">180 days</option>
+                <option value="365">1 year</option>
+              </select>
+            </div>
+          </div>
+          <div id="trend-chart"></div>
+        </div>
+
+        <div class="b-tile b-area"><h3>Listings by area</h3><div id="dash-chart" class="chart"></div></div>
+        <div class="b-tile b-events"><h3>Upcoming events</h3><div id="dash-events" class="list"></div></div>
+        <div class="b-tile b-suggest"><h3><span data-ic="tent" data-icsz="18"></span> Camp near an event</h3><div id="dash-suggest" class="list"></div></div>
+
+        <div class="b-tile b-newest"><h3>Newest listings</h3><div id="dash-listings" class="grid-cards"></div></div>
+      </div>
+    </section>
+
+    <!-- MAP -->
+    <section id="map" class="tab">
+      <div class="toolbar">
+        <div class="ac-wrap"><input id="map-loc" placeholder="City, State or address…" autocomplete="off"><div class="ac-menu"></div></div>
+        <button id="map-here" class="ghost"><span data-ic="pin" data-icsz="14"></span> My location</button>
+        <input id="map-q" placeholder="search text…">
+      </div>
+      <div class="toolbar">
+        <label><input type="checkbox" id="lyr-re" checked> <span data-ic="home" data-icsz="14"></span> Real estate</label>
+        <label><input type="checkbox" id="lyr-camp"> <span data-ic="tent" data-icsz="14"></span> Campgrounds</label>
+        <label><input type="checkbox" id="lyr-events"> <span data-ic="ticket" data-icsz="14"></span> Events</label>
+        <label title="Price heatmap over listings in view"><input type="checkbox" id="lyr-heat"> <span data-ic="flame" data-icsz="14"></span> Price heatmap</label>
+        <span class="hint" style="margin-left:auto">Shows everything in view — pan or zoom to load more.</span>
+      </div>
+      <div id="map-filters"></div>
+      <div class="map-split">
+        <div id="leaflet-map"></div>
+        <div class="map-side">
+          <div class="hint" id="map-count"></div>
+          <div id="map-list" class="map-cards"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ROUTE -->
+    <section id="route" class="tab">
+      <div class="route-od">
+        <label>Origin<div class="ac-wrap"><input id="r-origin" placeholder="start address" autocomplete="off"><div class="ac-menu"></div></div></label>
+        <label>Destination<div class="ac-wrap"><input id="r-dest" placeholder="end address" autocomplete="off"><div class="ac-menu"></div></div></label>
+      </div>
+      <div class="form-grid">
+        <label>Max stops <input id="r-max" type="number" value="8" min="1" max="40"></label>
+        <label>Time budget (min) <input id="r-time" type="number" placeholder="optional" min="0"></label>
+        <label>Min beds <input id="r-beds" type="number" value="3" min="0"></label>
+        <label>Max price <input id="r-price" type="number" placeholder="any"></label>
+        <label><input type="checkbox" id="r-oh"> Open house only</label>
+        <label>Corridor (mi) <input id="r-corridor" type="number" value="1.5" step="0.5"></label>
+        <label>Wander <input id="r-rand" type="range" min="0" max="1" step="0.1" value="0"></label>
+      </div>
+      <button id="r-go">Plan route</button>
+      <div id="r-summary" class="summary"></div>
+      <div id="route-map"></div>
+      <div class="hint">Yellow = selected stops (tap to remove). Grey = nearby listings (tap to add). Route follows roads.</div>
+      <div id="r-stops" class="list"></div>
+    </section>
+
+    <!-- LISTINGS -->
+    <section id="listings" class="tab">
+      <div class="filters">
+        <input id="l-q" placeholder="search address / city">
+        <label>Beds≥<input id="l-beds" type="number" min="0" style="width:3.5em"></label>
+        <label>Baths≥<input id="l-baths" type="number" min="0" step="0.5" style="width:3.5em"></label>
+        <label>Sqft<input id="l-sqmin" type="number" placeholder="min" style="width:5em"></label>
+        <label>–<input id="l-sqmax" type="number" placeholder="max" style="width:5em"></label>
+        <label>$<input id="l-pmin" type="number" placeholder="min" style="width:6em"></label>
+        <label>–<input id="l-pmax" type="number" placeholder="max" style="width:6em"></label>
+        <label>Within<input id="l-radius" type="number" placeholder="mi" style="width:4em"> mi</label>
+        <label>Listed after<input id="l-listed" type="date"></label>
+        <button id="l-go">Search</button>
+      </div>
+      <div id="l-count" class="hint"></div>
+      <div id="l-list" class="cards-grid"></div>
+    </section>
+
+    <!-- CAMPGROUNDS -->
+    <section id="camp" class="tab">
+      <div class="filters">
+        <input id="c-q" placeholder="search name">
+        <input id="c-state" placeholder="state" style="width:5em">
+        <label>Type
+          <select id="c-type"><option value="">any</option><option>Federal</option>
+          <option>State</option><option>Local</option><option>Private</option><option>Other</option></select></label>
+        <label><input type="checkbox" id="c-reservable"> Reservable</label>
+        <label><input type="checkbox" id="c-avail"> Available only</label>
+        <label>From<input id="c-start" type="date"></label>
+        <label>To<input id="c-end" type="date"></label>
+        <button id="c-go">Search</button>
+      </div>
+      <div class="toolbar">
+        <input id="c-add" placeholder="Track a recreation.gov campground (search name)">
+        <button id="c-search" class="ghost">Find & track</button>
+        <button id="c-poll" class="ghost">Poll watches now</button>
+      </div>
+      <div id="c-results" class="list"></div>
+      <div id="c-count" class="hint"></div>
+      <div id="c-list" class="cards-grid"></div>
+    </section>
+
+    <!-- EVENTS -->
+    <section id="events" class="tab">
+      <div class="filters">
+        <input id="e-q" placeholder="search title / venue">
+        <input id="e-city" placeholder="city" style="width:7em">
+        <input id="e-state" placeholder="state" style="width:5em">
+        <label>Type
+          <select id="e-type"><option value="">any</option><option>Music</option>
+          <option>Arts/Crafts</option><option>Sporting</option><option>Food/Drink</option>
+          <option>Family</option><option>Festival/Market</option></select></label>
+        <label><input type="checkbox" id="e-family"> Family-friendly</label>
+        <button id="e-go">Search</button>
+      </div>
+      <div class="toolbar">
+        <div class="ac-wrap"><input id="ev-loc" placeholder="Add a city to pull events…" autocomplete="off"><div class="ac-menu"></div></div>
+        <label>Keep<select id="ev-months"><option value="0">forever</option><option value="1">1mo</option><option value="3">3mo</option><option value="6">6mo</option></select></label>
+        <button id="ev-watch" class="ghost">Pull events</button>
+      </div>
+      <div id="ev-result" class="hint"></div>
+      <div id="e-count" class="hint"></div>
+      <div id="e-list" class="cards-grid"></div>
+    </section>
+
+    <!-- LOCATIONS -->
+    <section id="locations" class="tab">
+      <div class="filters">
+        <div class="ac-wrap"><input id="loc-add" placeholder="Add a city / area…" autocomplete="off"><div class="ac-menu"></div></div>
+        <label>Within<input id="loc-radius" type="number" value="25" min="1" style="width:4em"> mi</label>
+        <label><input type="checkbox" id="loc-s-listings" checked> Listings</label>
+        <label><input type="checkbox" id="loc-s-campgrounds" checked> Campgrounds</label>
+        <label><input type="checkbox" id="loc-s-events" checked> Events</label>
+        <button id="loc-go">Add location</button>
+      </div>
+      <div class="hint" id="loc-hint">Locations drive what the queue keeps fresh. Toggle a source chip or remove any time — the scrape jobs update automatically.</div>
+      <div id="loc-list" class="cards-grid"></div>
+    </section>
+
+    <!-- INVEST -->
+    <section id="invest" class="tab">
+      <div class="filters">
+        <input id="inv-area" placeholder="filter area (e.g. Meridian)" style="width:12em">
+        <button id="inv-go">Rank deals</button>
+        <span class="hint">Listings ranked by a Flip/Value score — low $/sqft, price cuts, days on market, list-vs-assessed.</span>
+      </div>
+      <div id="invest-list" class="cards-grid"></div>
+    </section>
+
+    <!-- NEIGHBORHOODS -->
+    <section id="neighborhoods" class="tab">
+      <div class="hint" style="margin-bottom:10px">Treasure-Valley areas scored on walkability, family/active demographics, amenity vibrancy + new-build activity.</div>
+      <div id="neigh-list" class="list"></div>
+    </section>
+
+    <!-- EXPLORE -->
+    <section id="explore" class="tab">
+      <div class="filters">
+        <label>Within<select id="exp-radius"><option value="120">2 hrs</option><option value="250" selected>4 hrs</option><option value="350">5 hrs</option></select></label>
+        <button id="exp-go">Find adventures</button>
+        <span class="hint">Family trips: available campgrounds + off-road + unique places + events + weather.</span>
+      </div>
+      <div id="explore-list" class="list"></div>
+    </section>
+
+    <!-- QUEUE -->
+    <section id="queue" class="tab">
+      <div class="toolbar">
+        <select id="s-site"><option value="redfin">Redfin scrape</option></select>
+        <input id="s-loc" placeholder="City, ST to scrape" value="Boise, ID">
+        <button id="s-go">Queue a pull</button>
+        <button id="q-refresh" class="ghost">Refresh</button>
+        <label style="margin-left:auto"><input type="checkbox" id="q-showdone"> Show completed</label>
+      </div>
+      <div id="s-result" class="hint"></div>
+      <div class="cards" id="q-summary"></div>
+      <div id="q-list" class="list"></div>
+      <div id="q-detail" class="summary" style="display:none"></div>
+      <h3>Live browser (CAPTCHA surface)</h3>
+      <div id="novnc-wrap" style="display:none">
+        <iframe id="novnc" style="width:100%;height:60vh;border:1px solid var(--line);border-radius:10px"></iframe>
+      </div>
+      <div id="novnc-hint" class="hint">Appears only while a challenge is pending.</div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="settings" class="tab">
+      <h3>Home location</h3>
+      <p class="hint">Used as the default map center (50 mi radius) on the web; the phone app uses your GPS.</p>
+      <div class="toolbar">
+        <div class="ac-wrap"><input id="home-loc" placeholder="Home city / address…" autocomplete="off"><div class="ac-menu"></div></div>
+        <button id="home-save">Save home</button>
+      </div>
+      <div id="home-current" class="hint"></div>
+      <h3>Notifications</h3>
+      <button id="test-push">Send test push</button>
+      <div class="hint">Fires a notification through the backend → your phone (and the list below).</div>
+      <div id="set-notifs" class="list"></div>
+      <h3>Features</h3>
+      <div class="hint">Toggle optional decision-engine pages. Off = the tab is hidden.</div>
+      <div id="features-list" class="list"></div>
+      <h3>Integrations &amp; API keys</h3>
+      <div class="hint">Optional — Scout works without them, but adding a key lights up more (e.g. Anthropic for AI suggestions). Keys are encrypted; never shown back.</div>
+      <div id="secrets-list" class="list"></div>
+      <h3>Appearance</h3>
+      <label class="hint">Theme
+        <select id="theme-sel"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+      <h3>About</h3>
+      <div id="about" class="hint"></div>
+    </section>
+  </main>
+
+  <div id="modal" class="modal" style="display:none">
+    <div class="modal-card">
+      <button id="modal-close" class="modal-close" aria-label="Close">✕</button>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="version-badge" title="UI / app version">…</div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

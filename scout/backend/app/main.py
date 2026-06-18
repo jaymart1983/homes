@@ -1,0 +1,94 @@
+"""
+Scout backend — FastAPI entrypoint.
+
+Boots even without Postgres (degraded mode) so it can be inspected standalone.
+Data endpoints return 503 until PostGIS is reachable.
+"""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import db, scheduler
+from .config import settings
+from .routers import (activity, ai, auth, campgrounds, events, jobs, listings, locations,
+                      meta, realestate, routing, scrape, secrets)
+
+_WEB_DIR = Path(__file__).parent / "web"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await db.connect()
+    worker_task = None
+    if settings.scheduler_enabled:
+        worker_task = asyncio.create_task(scheduler.worker())
+    yield
+    if worker_task:
+        worker_task.cancel()
+    await db.disconnect()
+
+
+app = FastAPI(title="Scout Backend", version="0.1.0", lifespan=lifespan)
+
+# The phone/web clients connect over Tailscale; lock this down to your tailnet in prod.
+app.add_middleware(
+    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
+)
+
+app.include_router(listings.router)
+app.include_router(routing.router)
+app.include_router(activity.router)
+app.include_router(campgrounds.router)
+app.include_router(jobs.router)
+app.include_router(realestate.router)
+app.include_router(events.router)
+app.include_router(scrape.router)
+app.include_router(locations.router)
+app.include_router(secrets.router)
+app.include_router(ai.router)
+app.include_router(auth.router)
+app.include_router(meta.router)
+
+
+# Auth gate — enforced ONLY when SCOUT_AUTH_REQUIRED is on (default off → fully open,
+# current behavior). When on, everything except auth/ui/health needs a valid session.
+@app.middleware("http")
+async def _auth_gate(request, call_next):
+    import os as _os
+    if _os.environ.get("SCOUT_AUTH_REQUIRED", "false").lower() in ("1", "true", "yes"):
+        path = request.url.path
+        if request.method != "OPTIONS" and not (
+            path.startswith("/auth") or path.startswith("/ui") or path.startswith("/static")
+            or path in ("/health", "/")
+        ):
+            from .services import auth as _A
+            if not _A.read_token(_A.token_from_request(request)):
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"detail": "authentication required"}, status_code=401)
+    return await call_next(request)
+
+
+@app.get("/health")
+async def health() -> dict:
+    return {
+        "status": "ok" if db.is_up() else "degraded",
+        "database": "up" if db.is_up() else "down",
+        "ntfy_advance_topic": settings.ntfy_topic_advance,
+    }
+
+
+@app.get("/")
+async def root() -> RedirectResponse:
+    return RedirectResponse(url="/ui/")
+
+
+# Web UI (served over Tailscale). Mounted last so API routes take precedence.
+# html=True serves index.html for /ui/ and the APK download lives at /ui/scout.apk.
+app.mount("/ui", StaticFiles(directory=str(_WEB_DIR), html=True), name="ui")
