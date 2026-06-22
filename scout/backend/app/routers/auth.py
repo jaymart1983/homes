@@ -45,7 +45,8 @@ async def me(request: Request):
     if not email:
         raise HTTPException(401, "not authenticated")
     u = await A.get_user(email)
-    return {"email": email, "totp_enabled": bool(u and u["totp_enabled"]), "auth_required": A.auth_required()}
+    return {"email": email, "totp_enabled": bool(u and u["totp_enabled"]),
+            "is_admin": bool(u and u["is_admin"]), "auth_required": A.auth_required()}
 
 
 @router.post("/totp/enroll")
@@ -56,8 +57,19 @@ async def totp_enroll(request: Request):
     secret = pyotp.random_base32()
     async with pool().acquire() as conn:
         await conn.execute("UPDATE users SET totp_secret=$2, totp_enabled=false WHERE email=$1", email, secret)
-    uri = pyotp.TOTP(secret).provisioning_uri(name=email, issuer_name="Scout")
-    return {"otpauth": uri, "secret": secret}
+    uri = pyotp.TOTP(secret).provisioning_uri(name=email, issuer_name="Scout Guide")
+    return {"otpauth": uri, "secret": secret, "qr_svg": _qr_svg(uri)}
+
+
+def _qr_svg(data: str) -> str:
+    """Render a QR code as inline SVG (no PIL/network needed) for the authenticator scan."""
+    import qrcode
+    import qrcode.image.svg
+    img = qrcode.make(data, image_factory=qrcode.image.svg.SvgPathImage, box_size=10, border=2)
+    import io
+    buf = io.BytesIO()
+    img.save(buf)
+    return buf.getvalue().decode()
 
 
 class TotpBody(BaseModel):
@@ -80,4 +92,60 @@ async def totp_verify(body: TotpBody, request: Request):
 @router.post("/logout")
 async def logout(response: Response):
     response.delete_cookie("scout_session")
+    return {"ok": True}
+
+
+# ---------- admin: user management ----------
+async def _require_admin(request: Request) -> str:
+    email = await _current(request)
+    if not email or not await A.is_admin(email):
+        raise HTTPException(403, "admin only")
+    return email
+
+
+class NewUser(BaseModel):
+    email: str
+    password: str
+    is_admin: bool = False
+
+
+class PwReset(BaseModel):
+    password: str
+
+
+@router.get("/users")
+async def users_list(request: Request):
+    await _require_admin(request)
+    return {"users": await A.list_users()}
+
+
+@router.post("/users")
+async def users_create(body: NewUser, request: Request):
+    await _require_admin(request)
+    try:
+        await A.create_user(body.email, body.password, body.is_admin)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.delete("/users/{email}")
+async def users_delete(email: str, request: Request):
+    me = await _require_admin(request)
+    if email.strip().lower() == me:
+        raise HTTPException(400, "you cannot delete your own account")
+    try:
+        await A.delete_user(email)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.post("/users/{email}/password")
+async def users_password(email: str, body: PwReset, request: Request):
+    await _require_admin(request)
+    try:
+        await A.set_password(email, body.password)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return {"ok": True}

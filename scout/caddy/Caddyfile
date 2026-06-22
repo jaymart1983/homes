@@ -1,10 +1,11 @@
 {
 	# Let's Encrypt via Cloudflare DNS-01 (works for tailnet-only hosts; auto-renews).
-	email admin@iamjason.net
+	email admin@scoutguide.net
 }
 
-# Scout web UI + API + push WebSocket (wss). reverse_proxy upgrades WS automatically.
-scout.iamjason.net:8443 {
+# ── Scout Guide — primary hosts (scoutguide.net) ──────────────────────────────
+# Web UI + API + push WebSocket (wss). reverse_proxy upgrades WS automatically.
+app.scoutguide.net:8443 {
 	tls {
 		dns cloudflare {env.CF_API_TOKEN}
 	}
@@ -13,6 +14,24 @@ scout.iamjason.net:8443 {
 }
 
 # CAPTCHA-solving surface (noVNC) on its own host so the live browser mirrors cleanly.
+captcha.scoutguide.net:8443 {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+	reverse_proxy scraper:6080
+}
+
+# ── Legacy iamjason.net hosts — transitional bridge ───────────────────────────
+# Keeps the old WebView APK working until it's rebuilt for app.scoutguide.net.
+# Safe to delete once the new APK ships.
+scout.iamjason.net:8443 {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+	encode gzip
+	reverse_proxy backend:8000
+}
+
 captcha.iamjason.net:8443 {
 	tls {
 		dns cloudflare {env.CF_API_TOKEN}

@@ -289,54 +289,80 @@ confirm → log the pass here. Rotate tabs. One verified fix per pass. Always le
   smoke PASS, auth FLAG OFF.
 
 ## Regression watch (custodial, ~30-min cadence)
-- Watch @ ~08:05 — CLEAN. health ok/db up; smoke PASS (listings 5407 / camp 3583 / events 211,
-  all ≥ floors); backend logs 0 errors/tracebacks last 35m; scrape_queue healthy (43 queued /
-  1518 done / 1 needs_approval, NO error/blocked rows → no Redfin block-backoff stuck); Idaho
-  campgrounds_captcha still parked needs_approval (untouched). Visual spot-check dashboard(dark)
-  + invest(light) at UI .25 — bento + badges/placeholders render correct, no regression, no JS
-  errors. No changes made.
-- Watch @ ~08:38 — CLEAN. health ok/db up; smoke PASS (5407/3583/211 ≥ floors, steady); 0 backend
-  errors last 35m; scrape_queue 43 queued / 1550 done / 1 needs_approval (Idaho parked, untouched),
-  no error/blocked rows. Visual spot-check neighborhoods(dark)+events(light) UI .25 — render
-  correct (ranked rows, event cards + placeholders + render-cap), no regression, no JS errors.
-  No changes made.
-- Watch @ ~09:10 — CLEAN. health ok/db up; smoke PASS (5407/3583/211 ≥ floors, steady); 0 backend
-  errors last 35m; scrape_queue 43 queued / 1582 done / 1 needs_approval (Idaho parked), no error/
-  blocked rows. Visual spot-check explore(dark)+locations(light) UI .25 — render correct; confirmed
-  the Pause(accent)/Remove(danger-red) distinction holds in LIGHT theme too. No regression, no JS
-  errors. No changes made.
-- Watch @ ~09:42 — CLEAN. health ok/db up; smoke PASS (5407/3583/211 ≥ floors, steady); 0 backend
-  errors last 35m; scrape_queue 42 queued / 1617 done / 1 running / 1 needs_approval (Idaho parked),
-  no error/blocked rows. secrets_set=0 (user hasn't added API keys yet). Visual spot-check
-  map(light)+listings(dark) UI .25 — clusters + results column + cards render correct, no
-  regression, no JS errors. No changes made. → 4 consecutive clean watches; WIDENING cadence to
-  ~hourly (3600s) to conserve cycles (app done + self-stable).
-- Watch @ ~10:44 (hourly) — CLEAN. health ok/db up; smoke PASS (5407/3583/211 ≥ floors, steady);
-  0 backend errors last 65m; scrape_queue 43 queued / 1684 done / 1 needs_approval (Idaho parked),
-  no error/blocked. secrets=0 (no keys yet), Idaho captcha still needs_approval (user hasn't acted).
-  Visual spot-check route(dark)+settings(light) UI .25 — render correct (route form+map, settings
-  panels/integrations), no regression, no JS errors. No changes made.
-- Watch @ ~11:46 (hourly) — CLEAN. health ok/db up; smoke PASS (5407/3583/211 ≥ floors, steady);
-  0 backend errors last 65m; scrape_queue 43 queued / 1748 done / 1 needs_approval (Idaho parked),
-  no error/blocked. secrets=0, Idaho captcha still needs_approval (no user action). Visual
-  spot-check queue(dark)+camp(light) UI .25 — render correct (queue active list; campground cards
-  + light-mode placeholder + render-cap Show-more), no regression, no JS errors. No changes made.
-  → 6 consecutive clean watches; build fully stable.
-- Watch @ ~12:48 (hourly) — CLEAN. health ok/db up; smoke PASS (5407/3583/211 ≥ floors, steady);
-  0 backend errors last 65m; scrape_queue 43 queued / 1815 done / 1 needs_approval (Idaho parked),
-  no error/blocked. secrets=0, no user action. Visual spot-check dashboard(light)+invest(dark)
-  UI .25 — bento grid + all tiles + invest cards render correct, no regression, no JS errors.
-  No changes made. → 7 consecutive clean watches.
-- Watch @ ~13:50 (hourly) — CLEAN. health ok/db up; smoke PASS (5407/3583/211 ≥ floors, steady);
-  0 backend errors last 65m; scrape_queue 43 queued / 1883 done / 1 needs_approval (Idaho parked),
-  no error/blocked. secrets=0, no user action. Visual spot-check neighborhoods(light)+events(dark)
-  UI .25 — ranked rows w/ dark-text badges (WCAG fix holds in light) + event cards render correct,
-  no regression, no JS errors. No changes made. → 8 consecutive clean watches.
-- Watch @ ~14:52 (hourly) — CLEAN. health ok/db up; smoke PASS (5407/3583/211 ≥ floors, steady);
-  0 backend errors last 65m; scrape_queue 43 queued / 1949 done / 1 needs_approval (Idaho parked),
-  no error/blocked. secrets=0, no user action. Visual spot-check explore(dark)+locations(light)
-  UI .25 — all 5 explore sections (weather/camps/offroad/places/events) + location cards render
-  correct, no regression, no JS errors. No changes made. → 9 consecutive clean watches.
+- Watches ~08:05–~21:13 (15×) all CLEAN, no changes — health ok/db up, smoke PASS (counts ≥ floors;
+  steady ~5407/3583/211 then GREW to ~5576/3583/261 via recurring scrapes — growth healthy), 0
+  backend errors, scrape_queue healthy (40-43 queued, growing done count, no error/blocked), Idaho
+  campgrounds_captcha parked, secrets=0/no user action; rotating tab spot-checks (all 12 tabs) render
+  correct dark+light, no JS errors. [cadence widened to hourly after the 4th clean watch; server /tmp
+  non-persistent → re-push smoke.sh/rw.py when cleared; OSM vibrancy cache is in-process → cold after
+  a backend restart, transient loader is harmless.]
+  (Aside: this session also created the private GitHub repo jaymart1983/scout + blocking CI
+  [gitleaks/bandit/pip-audit] + Dependabot and hardened the scanner findings — all in-repo only;
+  the live app at UI .25 is untouched. See memory [[github-repo]].)
+- Watch @ ~22:16 (hourly) — CLEAN. health ok/db up; smoke PASS (5407/3583/211 ≥ floors, steady);
+  0 backend errors last 65m; scrape_queue 43 queued / 2421 done / 1 needs_approval (Idaho parked),
+  no error/blocked. secrets=0, no user action. Visual spot-check map(light)+listings(dark) UI .25
+  — clusters/toolbar/results + listing cards render correct, no regression, no JS errors. No
+  changes made. → 16 consecutive clean watches.
+- Watch @ ~23:18 (hourly) — CLEAN. health ok/db up; smoke PASS — counts GREW (listings 5407→5576
+  +169, events 211→261 +50, camp 3583 steady): recurring daily scrapes ingesting fresh records,
+  HEALTHY not a regression (Settings notifications show today's "New listings" alerts per city).
+  0 backend errors last 65m; scrape_queue 43 queued / 2494 done / 1 needs_approval (Idaho parked),
+  no error/blocked. secrets=0, no user action. Visual spot-check route(dark)+settings(light) UI .25
+  — render correct, no regression, no JS errors. No changes made. → 17 consecutive clean watches.
+- Watch @ ~00:21 (hourly) — CLEAN. health ok/db up; smoke PASS (5576/3583/261 ≥ floors, holding at
+  the new higher levels); 0 backend errors last 65m; scrape_queue 43 queued / 2560 done / 1
+  needs_approval (Idaho parked), no error/blocked. secrets=0, no user action. Visual spot-check
+  queue(dark)+camp(light) UI .25 — active-jobs list + campground cards render correct, no regression,
+  no JS errors. No changes made. → 18 consecutive clean watches.
+- Watch @ ~01:24 (hourly) — CLEAN. health ok/db up; smoke PASS (5576/3583/261 ≥ floors, steady);
+  0 backend errors last 65m; scrape_queue 43 queued / 2624 done / 1 needs_approval (Idaho parked),
+  no error/blocked. secrets=0, no user action. Visual spot-check dashboard(light)+invest(dark) UI .25
+  — bento grid (stat band reflects grown data) + invest cards render correct, no regression, no JS
+  errors. No changes made. → 19 consecutive clean watches.
+- Watch @ ~02:27 (hourly) — CLEAN. health ok/db up; smoke PASS (5576/3583/261 ≥ floors, steady);
+  0 backend errors last 65m; scrape_queue 42 queued / 2691 done / 1 needs_approval (Idaho parked),
+  no error/blocked. secrets=0, no user action. Visual spot-check neighborhoods(dark, warmed)+events
+  (light) UI .25 — ranked rows w/ badges + event cards render correct, no regression, no JS errors.
+  No changes made. → 20 consecutive clean watches.
+- Watch @ ~03:29 (hourly) — CLEAN. health ok/db up; smoke PASS (5576/3583/261 ≥ floors, steady);
+  0 backend errors last 65m; scrape_queue 43 queued / 2757 done / 1 needs_approval (Idaho parked),
+  no error/blocked. secrets=0, no user action. Visual spot-check explore(dark, warmed)+locations
+  (light) UI .25 — all 5 explore sections + location cards (Pause/Remove colours hold) render
+  correct, no regression, no JS errors. No changes made. → 21 consecutive clean watches.
+- Watch @ ~04:31 (hourly) — CLEAN. health ok/db up; smoke PASS (5576/3583/261 ≥ floors, steady);
+  0 backend errors last 65m; scrape_queue 42 queued / 2814 done / 1 needs_approval (Idaho parked),
+  no error/blocked. secrets=0, no user action. Visual spot-check map(dark)+listings(light) UI .25
+  — clusters/toolbar + listing cards render correct, no regression, no JS errors. No changes made.
+  → 22 consecutive clean watches.
+- Watch @ ~05:33 (hourly) — CLEAN. health ok/db up; smoke PASS (5576/3583/261 ≥ floors, steady);
+  0 backend errors last 65m; scrape_queue 42 queued / 2870 done / 1 needs_approval (Idaho parked),
+  no error/blocked. secrets=0, no user action. Visual spot-check route(dark)+settings(light) UI .25
+  — route form+map + settings panels render correct, no regression, no JS errors. No changes made.
+  → 23 consecutive clean watches.
+- Watch @ ~06:35 (hourly) — CLEAN. health ok/db up; smoke PASS (5576/3583/261 ≥ floors, steady);
+  0 backend errors last 65m; scrape_queue 41 queued / 2926 done / 1 needs_approval (Idaho parked),
+  no error/blocked. secrets=0, no user action. Visual spot-check queue(dark)+camp(light) UI .25 —
+  active-jobs list (shows scrapes ingesting: Boise +64 new, Eagle +14 new) + campground cards
+  render correct, no regression, no JS errors. No changes made. → 24 consecutive clean watches.
+- Watch @ ~07:37 (hourly) — CLEAN. health ok/db up; smoke PASS (5576/3583/261 ≥ floors, steady);
+  0 backend errors last 65m; scrape_queue 41 queued / 2979 done / 1 needs_approval (Idaho parked),
+  no error/blocked. secrets=0, no user action. Visual spot-check dashboard(dark)+invest(light) UI .25
+  — full bento grid + invest cards render correct, no regression, no JS errors. No changes made.
+  → 25 consecutive clean watches.
+- Watch @ ~08:39 (hourly) — CLEAN. health ok/db up; smoke PASS (5576/3583/261 ≥ floors, steady);
+  0 backend errors last 65m; scrape_queue 42 queued / 3032 done / 1 needs_approval (Idaho parked),
+  no error/blocked. secrets=0, no user action. Visual spot-check neighborhoods(light, warmed)+events
+  (dark) UI .25 — ranked rows + event cards render correct, no regression, no JS errors. No changes
+  made. → 26 consecutive clean watches.
+
+*** REGRESSION-WATCH LOOP STOPPED at user request (2026-06-19, after 26 consecutive CLEAN watches).
+App healthy + verified-good at UI 2026.06.18.25 (health ok, smoke PASS, scheduler healthy, data
+growing ~5576/3583/261). Pending hourly wakeup cancelled; no further auto-runs. To resume a manual
+check anytime: `source /tmp/scout_env.sh` then `ssh_run 'bash /tmp/smoke.sh'` (re-push smoke.sh from
+scout/tools/ if /tmp was cleared). Optional follow-ups still open: approve+solve parked Idaho CAPTCHA;
+add API keys (Anthropic/Census/WalkScore); enable auth (login page + SCOUT_AUTH_REQUIRED=true);
+recover 008_secrets/009_users migrations + Tier-2 boot-smoke CI. ***
   Then: CONTINUOUS DESIGN-QA loop (screenshot every tab desktop+mobile dark+light → critique
   sizing/contrast(WCAG)/dated/alignment → fix → re-shoot → log here), indefinitely.
       Then Phase A iter-2 polish (bento dashboard, emoji→SVG markers, pricing heatmap,

@@ -4,7 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
   <meta name="theme-color" content="#0b1220" />
-  <title>Scout</title>
+  <title>Scout Guide</title>
+  <link rel="icon" type="image/svg+xml" href="/ui/favicon.svg" />
+  <link rel="apple-touch-icon" href="/ui/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
@@ -23,7 +25,7 @@
         <defs><linearGradient id="scoutg" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
           <stop stop-color="#3b82f6"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
       </svg>
-      <span>Scout</span>
+      <span>Scout Guide</span>
     </div>
     <div style="display:flex;gap:8px;align-items:center">
       <button id="theme-btn" class="ghost" title="Toggle light/dark" style="padding:4px 9px">🌓</button>
@@ -44,6 +46,7 @@
     <button data-tab="locations">Locations</button>
     <button data-tab="queue">Queue</button>
     <button data-tab="settings">Settings</button>
+    <button data-tab="mail">Mail <span id="mail-badge" class="nav-badge" hidden></span></button>
   </nav>
 
   <div id="captcha-banner" class="banner" style="display:none">
@@ -209,6 +212,20 @@
       <div id="e-list" class="cards-grid"></div>
     </section>
 
+    <!-- MAIL -->
+    <section id="mail" class="tab">
+      <div class="toolbar">
+        <button id="mail-compose">✎ Compose</button>
+        <span id="mail-addr" class="hint"></span>
+        <span id="mail-status" class="hint" style="margin-left:auto"></span>
+      </div>
+      <div class="mail-grid">
+        <aside id="mail-folders" class="mail-folders"></aside>
+        <div id="mail-list" class="mail-cards"></div>
+        <div id="mail-view" class="mail-view"><div class="mail-empty"><div class="mail-empty-ic">✉️</div><div>Select a message to read</div></div></div>
+      </div>
+    </section>
+
     <!-- LOCATIONS -->
     <section id="locations" class="tab">
       <div class="filters">
@@ -271,28 +288,62 @@
 
     <!-- SETTINGS -->
     <section id="settings" class="tab">
-      <h3>Home location</h3>
-      <p class="hint">Used as the default map center (50 mi radius) on the web; the phone app uses your GPS.</p>
-      <div class="toolbar">
-        <div class="ac-wrap"><input id="home-loc" placeholder="Home city / address…" autocomplete="off"><div class="ac-menu"></div></div>
-        <button id="home-save">Save home</button>
+      <div class="subtabs" id="set-subtabs">
+        <button data-sub="integrations" class="active">Integrations</button>
+        <button data-sub="preferences">Preferences</button>
+        <button data-sub="notifications">Notifications</button>
+        <button data-sub="admin" id="admin-subtab-btn" hidden>Admin</button>
       </div>
-      <div id="home-current" class="hint"></div>
-      <h3>Notifications</h3>
-      <button id="test-push">Send test push</button>
-      <div class="hint">Fires a notification through the backend → your phone (and the list below).</div>
-      <div id="set-notifs" class="list"></div>
-      <h3>Features</h3>
-      <div class="hint">Toggle optional decision-engine pages. Off = the tab is hidden.</div>
-      <div id="features-list" class="list"></div>
-      <h3>Integrations &amp; API keys</h3>
-      <div class="hint">Optional — Scout works without them, but adding a key lights up more (e.g. Anthropic for AI suggestions). Keys are encrypted; never shown back.</div>
-      <div id="secrets-list" class="list"></div>
-      <h3>Appearance</h3>
-      <label class="hint">Theme
-        <select id="theme-sel"><option value="dark">Dark</option><option value="light">Light</option></select></label>
-      <h3>About</h3>
-      <div id="about" class="hint"></div>
+
+      <!-- INTEGRATIONS -->
+      <div class="subpanel" data-sub="integrations">
+        <h3>Integrations &amp; API keys</h3>
+        <div class="hint">Optional — Scout works without them, but adding a key lights up more (e.g. Anthropic for AI suggestions). Each row links to where to request the key. Keys are encrypted; never shown back.</div>
+        <div id="secrets-list" class="list"></div>
+      </div>
+
+      <!-- PREFERENCES -->
+      <div class="subpanel" data-sub="preferences" hidden>
+        <h3>Home location</h3>
+        <p class="hint">Used as the default map center (50 mi radius) on the web; the phone app uses your GPS.</p>
+        <div class="toolbar">
+          <div class="ac-wrap"><input id="home-loc" placeholder="Home city / address…" autocomplete="off"><div class="ac-menu"></div></div>
+          <button id="home-save">Save home</button>
+        </div>
+        <div id="home-current" class="hint"></div>
+        <h3>Features</h3>
+        <div class="hint">Toggle optional decision-engine pages. Off = the tab is hidden.</div>
+        <div id="features-list" class="list"></div>
+        <h3>Appearance</h3>
+        <label class="hint">Theme
+          <select id="theme-sel"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+        <h3>Account</h3>
+        <div id="account-box" class="hint">Auth is currently open (no login required).</div>
+        <h3>About</h3>
+        <div id="about" class="hint"></div>
+      </div>
+
+      <!-- NOTIFICATIONS -->
+      <div class="subpanel" data-sub="notifications" hidden>
+        <h3>Notifications</h3>
+        <button id="test-push">Send test push</button>
+        <div class="hint">Fires a notification through the backend → your phone (and the list below).</div>
+        <div id="set-notifs" class="list"></div>
+      </div>
+
+      <!-- ADMIN (admins only) -->
+      <div class="subpanel" data-sub="admin" hidden>
+        <h3>Users</h3>
+        <div class="hint">People who can sign in. Admins can add or remove users and reset passwords.</div>
+        <div id="admin-users" class="list"></div>
+        <h3>Add a user</h3>
+        <div class="mail-form" style="max-width:440px">
+          <input id="au-email" type="email" placeholder="email" autocomplete="off">
+          <input id="au-pw" type="password" placeholder="temporary password (≥ 8 chars)" autocomplete="new-password">
+          <label class="hint"><input type="checkbox" id="au-admin"> Make this user an admin</label>
+          <div class="toolbar"><button id="au-add">Add user</button><span id="au-status" class="hint"></span></div>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -301,6 +352,28 @@
       <button id="modal-close" class="modal-close" aria-label="Close">✕</button>
       <div id="modal-body"></div>
     </div>
+  </div>
+
+  <!-- LOGIN (shown when the server requires auth and the session is missing/expired) -->
+  <div id="login-overlay" class="login-overlay" style="display:none">
+    <form id="login-card" class="login-card" autocomplete="on">
+      <div class="brand" style="justify-content:center;margin-bottom:6px">
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect width="24" height="24" rx="7" fill="url(#lg)"/>
+          <path d="M12 5.5c-2.5 0-4.4 2-4.4 4.4 0 3.2 4.4 8.1 4.4 8.1s4.4-4.9 4.4-8.1c0-2.4-2-4.4-4.4-4.4z" fill="#fff"/>
+          <circle cx="12" cy="9.9" r="1.7" fill="url(#lg)"/>
+          <defs><linearGradient id="lg" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#3b82f6"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+        </svg>
+        <span style="font-size:19px;font-weight:800">Scout Guide</span>
+      </div>
+      <div class="hint" style="text-align:center;margin-bottom:12px">Sign in to continue</div>
+      <input id="login-email" type="email" placeholder="email" autocomplete="username" required>
+      <input id="login-pw" type="password" placeholder="password" autocomplete="current-password" required>
+      <input id="login-totp" type="text" inputmode="numeric" placeholder="2FA code (if enabled)" autocomplete="one-time-code">
+      <button id="login-go" type="submit">Sign in</button>
+      <div id="login-err" class="login-err"></div>
+    </form>
   </div>
 
   <div id="version-badge" title="UI / app version">…</div>

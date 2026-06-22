@@ -11,3 +11,6 @@ cryptography
 pyotp
 pyjwt
 pwdlib[argon2]
+qrcode
+dkimpy
+dnspython
