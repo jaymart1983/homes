@@ -197,3 +197,54 @@ async def scrape(body: ScrapeBody) -> dict:
     ingested = await _ingest(listings, body.location) if listings else {"new": 0, "received": 0}
     return {"site": body.site, "location": body.location,
             "scraped": len(listings), **ingested}
+
+
+# ---------------- generic stealth fetch + extract (registry/n8n scrapers) ----------------
+class FetchExtractBody(BaseModel):
+    url: str
+    wait_ms: int = 0
+    row_selector: str | None = None       # one row per matching element (else a single row)
+    fields: list[dict] = []               # [{key, selector, kind: css|attr|og, attr?}]
+    limit: int = 200
+
+
+async def _extract(scope, f, page):
+    sel = f.get("selector")
+    kind = f.get("kind", "css")
+    try:
+        if kind == "og":
+            el = await page.query_selector(f'meta[property="{sel}"]')
+            return (await el.get_attribute("content")) if el else None
+        target = (await scope.query_selector(sel)) if sel else scope
+        if not target:
+            return None
+        if kind == "attr":
+            return await target.get_attribute(f.get("attr", "href"))
+        txt = await target.inner_text()
+        return txt.strip() if txt else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@app.post("/fetch_extract")
+async def fetch_extract(body: FetchExtractBody) -> dict:
+    """Load a URL in the stealth browser and extract fields via CSS/attr/og rules. With
+    row_selector, returns one row per matching element. The shared muscle for registry +
+    n8n scrapers (protected sites the plain HTTP node can't reach)."""
+    import asyncio
+    async with browser.lock:
+        page = await browser.page()
+        try:
+            await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"fetch failed: {exc}")
+        if body.wait_ms:
+            await asyncio.sleep(min(body.wait_ms, 15000) / 1000)
+        rows = []
+        if body.row_selector:
+            for el in (await page.query_selector_all(body.row_selector))[: body.limit]:
+                rows.append({f["key"]: await _extract(el, f, page) for f in body.fields if f.get("key")})
+        else:
+            rows.append({f["key"]: await _extract(page, f, page) for f in body.fields if f.get("key")})
+        await browser.human_pause()
+    return {"url": body.url, "count": len(rows), "rows": rows}

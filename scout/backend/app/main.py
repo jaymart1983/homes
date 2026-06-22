@@ -18,8 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from . import db, scheduler
 from .config import settings
 from .routers import (activity, ai, auth, campgrounds, collections, events, jobs, listings,
-                      locations, mail, meta, n8n, pages, realestate, routing, scrape, secrets,
-                      tokens)
+                      locations, mail, meta, n8n, pages, realestate, routing, scrape, scrapers,
+                      secrets, tokens)
 
 _WEB_DIR = Path(__file__).parent / "web"
 
@@ -62,6 +62,7 @@ app.include_router(tokens.router)
 app.include_router(collections.router)
 app.include_router(pages.router)
 app.include_router(n8n.router)
+app.include_router(scrapers.router)
 app.include_router(meta.router)
 
 

@@ -187,6 +187,41 @@ async def delete_record(collection: str, record_id: int) -> dict:
     return {"ok": True}
 
 
+# ---------------- scraper authoring (registry) ----------------
+@mcp.tool()
+async def list_scrapers() -> list[dict]:
+    """List declarative scrapers (spec + last run status)."""
+    from .services import scrapers as S
+    return await S.list_scrapers()
+
+
+@mcp.tool()
+async def create_scraper(name: str, url: str, fields: list, label: str = "",
+                         row_selector: str | None = None, wait_ms: int = 0,
+                         target_collection: str | None = None,
+                         schedule_seconds: int | None = None, enabled: bool = True) -> dict:
+    """Define/update a scraper. fields=[{key, selector, kind:css|attr|og, attr?}]; row_selector
+    gives one row per matching element; results are written into target_collection (auto-created)."""
+    from .services import scrapers as S
+    return await S.upsert_scraper(name, label, url, row_selector, fields, wait_ms,
+                                  target_collection, schedule_seconds, enabled)
+
+
+@mcp.tool()
+async def run_scraper(name: str) -> dict:
+    """Run a registry scraper now (stealth fetch + extract → target collection)."""
+    from .services import scrapers as S
+    return await S.run_scraper(name)
+
+
+@mcp.tool()
+async def delete_scraper(name: str) -> dict:
+    """Delete a scraper."""
+    from .services import scrapers as S
+    await S.delete_scraper(name)
+    return {"ok": True}
+
+
 # ---------------- n8n workflow management ----------------
 @mcp.tool()
 async def list_workflows() -> list[dict]:
