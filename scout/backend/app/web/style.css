@@ -487,3 +487,11 @@ a { color: var(--accent); }
   border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--accent-soft); }
 .ai-take-h { font-weight: 700; font-size: 13px; margin-bottom: 6px; }
 .ai-take-body { font-size: 13.5px; line-height: 1.55; }
+
+/* Dynamic registry pages */
+.pg-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.pg-table th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11.5px;
+  text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.pg-table td { padding: 9px 10px; border-bottom: 1px solid var(--line); }
+.pg-table tr:hover td { background: var(--panel2); }
+.pg-frame { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: 12px; background: #fff; margin-top: 6px; }

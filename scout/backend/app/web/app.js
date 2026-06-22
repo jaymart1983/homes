@@ -336,7 +336,7 @@ const state = { home: null, mapCenter: null };
 
 // ---------- tabs ----------
 const maps = {};
-$$("#tabs button").forEach(b => b.onclick = () => {
+function activateTab(b) {
   $$("#tabs button").forEach(x => x.classList.toggle("active", x === b));
   $$(".tab").forEach(t => t.classList.toggle("active", t.id === b.dataset.tab));
   const t = b.dataset.tab;
@@ -354,7 +354,9 @@ $$("#tabs button").forEach(b => b.onclick = () => {
   if (t === "mail") loadMail();
   if (t === "settings") { loadHome(); loadNotifs(); loadSecrets(); loadFeatures(); loadAbout(); loadAccount(); loadAdmin(); }
   if (t === "dashboard") loadDashboard();
-});
+  if (t && t.startsWith("page-")) renderPage(t.slice(5));   // dynamic registry pages
+}
+$$("#tabs button").forEach(b => b.onclick = () => activateTab(b));
 
 // ---------- address autocomplete ----------
 function attachAutocomplete(input, onPick) {
@@ -1782,8 +1784,103 @@ $("#mail-folders")?.addEventListener("click", async (e) => {
 });
 $("#mail-compose")?.addEventListener("click", () => composeMail());
 
+// ================= DYNAMIC PAGES (registry) =================
+let _pagesCache = {};
+async function loadPages() {
+  let pages = [];
+  try { pages = (await api("/pages")).pages || []; } catch { return; }
+  _pagesCache = {};
+  $$('#tabs button[data-dynamic]').forEach(e => e.remove());
+  $$('section[data-dynamic]').forEach(e => e.remove());
+  const nav = $("#tabs");
+  let host = $("#dynamic-pages-host");
+  if (!host) { host = document.createElement("div"); host.id = "dynamic-pages-host"; document.querySelector("main").appendChild(host); }
+  pages.forEach(p => {
+    _pagesCache[p.slug] = p;
+    const btn = document.createElement("button");
+    btn.dataset.tab = "page-" + p.slug; btn.dataset.dynamic = "1";
+    btn.innerHTML = (p.icon ? esc(p.icon) + " " : "") + esc(p.title);
+    btn.onclick = () => activateTab(btn);
+    nav.appendChild(btn);
+    const sec = document.createElement("section");
+    sec.id = "page-" + p.slug; sec.className = "tab"; sec.dataset.dynamic = "1";
+    host.appendChild(sec);
+  });
+}
+async function renderPage(slug) {
+  const p = _pagesCache[slug], sec = $("#page-" + slug); if (!p || !sec) return;
+  sec.innerHTML = `<div class="hint">Loading…</div>`;
+  if (p.type === "collection") return renderCollectionPage(p, sec);
+  if (p.type === "webhook") return renderWebhookPage(p, sec);
+  sec.innerHTML = empty("Unknown page type.");
+}
+function fmtCell(v) { return v == null ? "" : (typeof v === "object" ? JSON.stringify(v) : String(v)); }
+async function renderCollectionPage(p, sec) {
+  const coll = (p.spec || {}).collection;
+  if (!coll) { sec.innerHTML = empty("Page has no collection configured."); return; }
+  let cdef = {}; try { cdef = await api("/collections/" + encodeURIComponent(coll)); } catch {}
+  const fields = cdef.fields || [];
+  const cols = (p.spec.columns && p.spec.columns.length) ? p.spec.columns : fields.map(f => f.key);
+  let recs = [];
+  try { recs = (await api("/collections/" + encodeURIComponent(coll) + "/records?limit=500")).records || []; }
+  catch (e) { sec.innerHTML = empty(e.message); return; }
+  sec.innerHTML = `<div class="toolbar"><h3 style="margin:0">${esc(p.title)}</h3>
+      <span class="hint">${recs.length} record(s)</span>
+      <button id="pg-add-${esc(p.slug)}" style="margin-left:auto">＋ Add</button></div>` +
+    (recs.length ? `<div style="overflow:auto"><table class="pg-table"><thead><tr>${
+        cols.map(c => `<th>${esc(c)}</th>`).join("")}<th></th></tr></thead><tbody>${
+        recs.map(r => `<tr>${cols.map(c => `<td>${esc(fmtCell(r.data[c]))}</td>`).join("")}<td><button class="ghost link-danger pg-del" data-id="${r.id}">✕</button></td></tr>`).join("")
+      }</tbody></table></div>` : empty("No records yet — click ＋ Add."));
+  $("#pg-add-" + p.slug).onclick = () => pageAddRecord(p, fields);
+  sec.querySelectorAll(".pg-del").forEach(b => b.onclick = async () => {
+    if (!confirm("Delete this record?")) return;
+    try { await api("/collections/" + encodeURIComponent(coll) + "/records/" + b.dataset.id, { method: "DELETE" }); renderPage(p.slug); } catch (e) { alert(e.message); }
+  });
+}
+function pageAddRecord(p, fields) {
+  const f = fields.length ? fields : [{ key: "value", type: "string" }];
+  $("#modal-body").innerHTML = `<h3 style="margin-top:0">Add to ${esc(p.title)}</h3><div class="mail-form">${
+    f.map(fl => fl.type === "geo"
+      ? `<label class="hint">${esc(fl.label || fl.key)} (lat,lng)<input data-k="${esc(fl.key)}" data-geo="1" placeholder="43.61,-116.20"></label>`
+      : fl.type === "bool"
+      ? `<label class="hint"><input type="checkbox" data-k="${esc(fl.key)}"> ${esc(fl.label || fl.key)}</label>`
+      : fl.type === "select"
+      ? `<label class="hint">${esc(fl.label || fl.key)}<select data-k="${esc(fl.key)}">${(fl.options || []).map(o => `<option>${esc(o)}</option>`).join("")}</select></label>`
+      : `<label class="hint">${esc(fl.label || fl.key)}<input data-k="${esc(fl.key)}" type="${fl.type === "number" ? "number" : "text"}"></label>`
+    ).join("")}<div class="toolbar"><button id="pg-save">Save</button><span id="pg-status" class="hint"></span></div></div>`;
+  $("#modal").style.display = "flex";
+  $("#pg-save").onclick = async () => {
+    const data = {};
+    $$("#modal-body [data-k]").forEach(el => {
+      const k = el.dataset.k;
+      if (el.type === "checkbox") data[k] = el.checked;
+      else if (el.dataset.geo) { const [la, ln] = el.value.split(",").map(Number); if (!isNaN(la) && !isNaN(ln)) data[k] = { lat: la, lng: ln }; }
+      else if (el.value !== "") data[k] = el.type === "number" ? Number(el.value) : el.value;
+    });
+    try { await api("/collections/" + encodeURIComponent(p.spec.collection) + "/records", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ data }) });
+      $("#modal").style.display = "none"; renderPage(p.slug);
+    } catch (e) { $("#pg-status").textContent = e.message.replace(/^.*-> \d+ /, ""); }
+  };
+}
+async function renderWebhookPage(p, sec) {
+  let d; try { d = await api("/pages/" + encodeURIComponent(p.slug) + "/data"); } catch (e) { sec.innerHTML = empty(e.message); return; }
+  const head = `<div class="toolbar"><h3 style="margin:0">${esc(p.title)}</h3></div>`;
+  if (d.mode === "embed_html") {
+    sec.innerHTML = head + `<iframe class="pg-frame" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>`;
+    sec.querySelector(".pg-frame").srcdoc = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>body{font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;color:#111;background:#fff;margin:12px}</style>${d.content || ""}`;
+  } else {
+    const rows = Array.isArray(d.json) ? d.json : (d.json && d.json.data) || [];
+    const cols = rows.length ? Object.keys(rows[0]) : [];
+    sec.innerHTML = head + (rows.length ? `<div style="overflow:auto"><table class="pg-table"><thead><tr>${
+        cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${
+        rows.map(r => `<tr>${cols.map(c => `<td>${esc(fmtCell(r[c]))}</td>`).join("")}</tr>`).join("")
+      }</tbody></table></div>` : empty("No data returned by the webhook."));
+  }
+}
+
 hydrateIcons();
 applyFeatures();
+loadPages();
 loadHealth(); loadVersion(); loadHome().then(loadDashboard);
 attachAutocomplete($("#home-loc"), x => state._homePick = x);
 setInterval(loadHealth, 20000);

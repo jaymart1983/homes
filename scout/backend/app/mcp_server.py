@@ -187,6 +187,32 @@ async def delete_record(collection: str, record_id: int) -> dict:
     return {"ok": True}
 
 
+# ---------------- pages (registry → SPA tabs) ----------------
+@mcp.tool()
+async def list_pages() -> list[dict]:
+    """List registry pages (each becomes a tab in the web UI)."""
+    from .services import pages as P
+    return await P.list_pages(include_disabled=True)
+
+
+@mcp.tool()
+async def create_page(slug: str, title: str, type: str = "collection", spec: dict | None = None,
+                      icon: str = "", enabled: bool = True, sort: int = 100) -> dict:
+    """Create/update a UI page. type='collection' (spec={collection, view:'table'|'cards',
+    columns?}) renders a collection; type='webhook' (spec={url, method?, mode:'json'|'embed_html'})
+    renders data/HTML from an n8n webhook. Appears as a new tab with the site CSS, no redeploy."""
+    from .services import pages as P
+    return await P.upsert_page(slug, title, icon, type, spec or {}, enabled, sort)
+
+
+@mcp.tool()
+async def delete_page(slug: str) -> dict:
+    """Remove a UI page."""
+    from .services import pages as P
+    await P.delete_page(slug)
+    return {"ok": True}
+
+
 # ---------------- web-file editing (admin power tool; live, no rebuild) ----------------
 def _safe_web(name: str) -> pathlib.Path | None:
     p = (_WEB / name).resolve()
