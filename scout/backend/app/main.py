@@ -25,14 +25,16 @@ _WEB_DIR = Path(__file__).parent / "web"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await db.connect()
-    worker_task = None
-    if settings.scheduler_enabled:
-        worker_task = asyncio.create_task(scheduler.worker())
-    yield
-    if worker_task:
-        worker_task.cancel()
-    await db.disconnect()
+    from . import mcp_server
+    async with mcp_server.mcp.session_manager.run():   # MCP Streamable-HTTP session manager
+        await db.connect()
+        worker_task = None
+        if settings.scheduler_enabled:
+            worker_task = asyncio.create_task(scheduler.worker())
+        yield
+        if worker_task:
+            worker_task.cancel()
+        await db.disconnect()
 
 
 app = FastAPI(title="Scout Backend", version="0.1.0", lifespan=lifespan)
@@ -105,6 +107,10 @@ async def health() -> dict:
 async def root() -> RedirectResponse:
     return RedirectResponse(url="/ui/")
 
+
+# MCP server (Streamable HTTP) — Claude Desktop connects here with an mcp-scoped token.
+from . import mcp_server  # noqa: E402
+app.mount("/mcp", mcp_server.mcp_asgi)
 
 # Web UI (served over Tailscale). Mounted last so API routes take precedence.
 # html=True serves index.html for /ui/ and the APK download lives at /ui/scout.apk.

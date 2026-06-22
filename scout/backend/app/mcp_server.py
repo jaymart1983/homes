@@ -1,0 +1,216 @@
+"""Scout MCP server — lets Claude Desktop (and other MCP clients) operate the app.
+
+Mounted in FastAPI at /mcp (Streamable HTTP). Every request must present a Bearer API
+token with the 'mcp' scope (enforced by _BearerAuth). Tools reuse existing services/db
+in-process. Collection/page/scraper/n8n tools are registered by their own phases.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+
+from mcp.server.fastmcp import FastMCP
+
+from . import db
+from .services import auth as _auth
+
+mcp = FastMCP("scout", stateless_http=True, streamable_http_path="/")
+
+_WEB = pathlib.Path(__file__).parent / "web"
+
+
+# ---------------- data reads ----------------
+@mcp.tool()
+async def dashboard_summary() -> dict:
+    """High-level counts: listings, campgrounds, events, active scrape-queue jobs."""
+    if not db.is_up():
+        return {"error": "database unavailable"}
+    async with db.pool().acquire() as c:
+        return {
+            "listings": await c.fetchval("SELECT count(*) FROM listings"),
+            "campgrounds": await c.fetchval("SELECT count(*) FROM campgrounds"),
+            "events": await c.fetchval("SELECT count(*) FROM events"),
+            "scrape_queue_active": await c.fetchval(
+                "SELECT count(*) FROM scrape_queue WHERE status IN ('queued','running')"),
+        }
+
+
+@mcp.tool()
+async def db_query(sql: str, limit: int = 100) -> list[dict]:
+    """Run a READ-ONLY SELECT query and return rows (only a single SELECT is allowed)."""
+    s = (sql or "").strip().rstrip(";")
+    low = s.lower()
+    if not low.startswith("select") or ";" in s:
+        return [{"error": "only a single SELECT statement is allowed"}]
+    if " limit " not in low:
+        s += f" LIMIT {int(limit)}"
+    async with db.pool().acquire() as c:
+        rows = await c.fetch(s)
+    return [dict(r) for r in rows][: int(limit)]
+
+
+@mcp.tool()
+async def search_listings(q: str = "", limit: int = 20) -> list[dict]:
+    """Search listings by free text on address; returns key fields."""
+    async with db.pool().acquire() as c:
+        rows = await c.fetch(
+            "SELECT id,address,price,beds,baths,sqft,status FROM listings "
+            "WHERE ($1='' OR address ILIKE '%'||$1||'%') "
+            "ORDER BY last_seen DESC NULLS LAST LIMIT $2", q, int(limit))
+    return [dict(r) for r in rows]
+
+
+# ---------------- scrape control ----------------
+@mcp.tool()
+async def enqueue_scrape(kind: str, location: str = "", params: dict | None = None,
+                         priority: int = 100) -> dict:
+    """Queue a scrape job (kind e.g. 'realestate','events','campgrounds_osm')."""
+    from . import scheduler
+    async with db.pool().acquire() as c:
+        await scheduler.enqueue(c, kind, location=location or None, params=params or {},
+                                priority=int(priority))
+    return {"queued": True, "kind": kind, "location": location}
+
+
+@mcp.tool()
+async def scrape_queue_status(limit: int = 20) -> list[dict]:
+    """Recent scrape-queue entries with status/errors."""
+    async with db.pool().acquire() as c:
+        rows = await c.fetch(
+            "SELECT id,kind,location,status,priority,attempts,last_error "
+            "FROM scrape_queue ORDER BY updated_at DESC LIMIT $1", int(limit))
+    return [dict(r) for r in rows]
+
+
+# ---------------- settings / secrets / notify ----------------
+@mcp.tool()
+async def get_setting(key: str) -> dict:
+    """Read an app setting (JSONB KV)."""
+    async with db.pool().acquire() as c:
+        v = await c.fetchval("SELECT value FROM app_settings WHERE key=$1", key)
+    return {"key": key, "value": json.loads(v) if isinstance(v, str) else v}
+
+
+@mcp.tool()
+async def set_setting(key: str, value: dict) -> dict:
+    """Write an app setting (JSONB KV)."""
+    async with db.pool().acquire() as c:
+        await c.execute(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES($1,$2,now()) "
+            "ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()",
+            key, json.dumps(value))
+    return {"ok": True}
+
+
+@mcp.tool()
+async def list_secrets() -> list[str]:
+    """List which integration secrets are set (names only; never values)."""
+    from .services import secrets as S
+    return await S.list_names()
+
+
+@mcp.tool()
+async def set_secret(name: str, value: str, part: str = "key") -> dict:
+    """Store an encrypted integration secret (part 'key' or 'secret')."""
+    from .services import secrets as S
+    await S.set_secret(name, value, part)
+    return {"ok": True}
+
+
+@mcp.tool()
+async def send_notification(title: str, message: str) -> dict:
+    """Send a push notification to the Scout alerts topic."""
+    from .config import settings
+    from .services import ntfy
+    ok = await ntfy.push(settings.ntfy_topic_alerts, title, message)
+    return {"sent": bool(ok)}
+
+
+# ---------------- web-file editing (admin power tool; live, no rebuild) ----------------
+def _safe_web(name: str) -> pathlib.Path | None:
+    p = (_WEB / name).resolve()
+    return p if str(p).startswith(str(_WEB.resolve()) + os.sep) else None
+
+
+@mcp.tool()
+async def list_web_files() -> list[str]:
+    """List the editable live SPA files."""
+    return sorted(p.name for p in _WEB.iterdir() if p.is_file())
+
+
+@mcp.tool()
+async def read_web_file(name: str) -> str:
+    """Read a live SPA file (index.html, app.js, style.css, version.json, ...)."""
+    p = _safe_web(name)
+    if not p:
+        return "error: path escapes web dir"
+    if not p.is_file():
+        return "error: not found"
+    return p.read_text()
+
+
+@mcp.tool()
+async def write_web_file(name: str, content: str) -> dict:
+    """Overwrite a live SPA file (instant, no rebuild). Auto-backs-up the prior version to
+    web/.bak/ and validates JS/JSON before writing."""
+    p = _safe_web(name)
+    if not p:
+        return {"error": "path escapes web dir"}
+    if name.endswith(".js"):
+        tf = tempfile.NamedTemporaryFile("w", suffix=".js", delete=False)
+        tf.write(content)
+        tf.close()
+        try:
+            r = subprocess.run(["node", "--check", tf.name], capture_output=True, text=True, timeout=20)
+            if r.returncode != 0:
+                return {"error": "JS syntax error", "detail": r.stderr[:400]}
+        except FileNotFoundError:
+            pass  # node not present in container — rely on backup + caller
+        finally:
+            os.unlink(tf.name)
+    if name.endswith(".json"):
+        try:
+            json.loads(content)
+        except Exception as e:  # noqa: BLE001
+            return {"error": "invalid JSON", "detail": str(e)[:200]}
+    if p.is_file():
+        bak = _WEB / ".bak"
+        bak.mkdir(exist_ok=True)
+        ts = datetime.datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+        (bak / f"{name}.{ts}").write_text(p.read_text())
+    p.write_text(content)
+    return {"ok": True, "bytes": len(content)}
+
+
+# ---------------- ASGI app + bearer auth ----------------
+mcp_app = mcp.streamable_http_app()  # creates the session manager (run it in the lifespan)
+
+
+class _BearerAuth:
+    """ASGI wrapper requiring a Bearer API token with the 'mcp' scope."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        hdrs = dict(scope.get("headers") or [])
+        auth = hdrs.get(b"authorization", b"").decode()
+        secret = auth[7:] if auth[:7].lower() == "bearer " else None
+        principal = await _auth.verify_api_token(secret)
+        if not principal or "mcp" not in (principal.get("scopes") or []):
+            body = b'{"error":"unauthorized: an mcp-scoped API token is required"}'
+            await send({"type": "http.response.start", "status": 401,
+                        "headers": [(b"content-type", b"application/json"),
+                                    (b"content-length", str(len(body)).encode())]})
+            await send({"type": "http.response.body", "body": body})
+            return
+        await self.app(scope, receive, send)
+
+
+mcp_asgi = _BearerAuth(mcp_app)
