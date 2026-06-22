@@ -130,6 +130,63 @@ async def send_notification(title: str, message: str) -> dict:
     return {"sent": bool(ok)}
 
 
+# ---------------- dynamic collections ----------------
+@mcp.tool()
+async def list_collections() -> list[dict]:
+    """List dynamic collections (runtime-defined data types) with field schema + record counts."""
+    from .services import collections as C
+    return await C.list_collections()
+
+
+@mcp.tool()
+async def create_collection(name: str, label: str = "", fields: list | None = None) -> dict:
+    """Define a new collection. fields = [{key,type,required?,label?,options?}], type in
+    string/number/bool/date/text/select/geo/ref. A 'geo' field enables map/near queries."""
+    from .services import collections as C
+    return await C.create_collection(name, label, fields or [])
+
+
+@mcp.tool()
+async def delete_collection(name: str) -> dict:
+    """Delete a collection and all its records."""
+    from .services import collections as C
+    await C.delete_collection(name)
+    return {"ok": True}
+
+
+@mcp.tool()
+async def create_record(collection: str, data: dict) -> dict:
+    """Add a record to a collection (data validated against the collection's fields)."""
+    from .services import collections as C
+    return await C.create_record(collection, data)
+
+
+@mcp.tool()
+async def query_records(collection: str, filter: dict | None = None, near: list | None = None,
+                        limit: int = 50) -> list[dict]:
+    """List records in a collection. filter = exact JSONB match (e.g. {"status":"new"});
+    near = [lat, lng, radius_meters] for a spatial search."""
+    from .services import collections as C
+    near_t = tuple(near) if near and len(near) == 3 else None
+    return await C.query_records(collection, filter, near_t, limit)
+
+
+@mcp.tool()
+async def update_record(collection: str, record_id: int, data: dict) -> dict:
+    """Replace a record's data."""
+    from .services import collections as C
+    r = await C.update_record(collection, record_id, data)
+    return r or {"error": "record not found"}
+
+
+@mcp.tool()
+async def delete_record(collection: str, record_id: int) -> dict:
+    """Delete a record."""
+    from .services import collections as C
+    await C.delete_record(collection, record_id)
+    return {"ok": True}
+
+
 # ---------------- web-file editing (admin power tool; live, no rebuild) ----------------
 def _safe_web(name: str) -> pathlib.Path | None:
     p = (_WEB / name).resolve()
