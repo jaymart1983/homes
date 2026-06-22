@@ -62,6 +62,56 @@ def token_from_request(request) -> str | None:
     return auth[7:] if auth.lower().startswith("bearer ") else None
 
 
+# ---------- API tokens (machine access: MCP / n8n) ----------
+import datetime as _dt  # noqa: E402
+import hashlib  # noqa: E402
+import secrets as _rng  # noqa: E402
+
+
+def _hash_token(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+async def mint_api_token(name: str, scopes: list[str], created_by: str | None = None,
+                         expires_at=None) -> tuple[int, str]:
+    """Create a token; returns (id, plaintext_secret). The secret is shown ONCE."""
+    prefix = _rng.token_hex(4)  # 8 hex chars, stored for identification
+    secret = f"scout_{prefix}_{_rng.token_urlsafe(30)}"
+    async with db.pool().acquire() as conn:
+        row = await conn.fetchrow(
+            "INSERT INTO api_tokens (name, token_hash, prefix, scopes, created_by, expires_at) "
+            "VALUES ($1,$2,$3,$4,$5,$6) RETURNING id",
+            name, _hash_token(secret), prefix, list(scopes or []), created_by, expires_at)
+    return row["id"], secret
+
+
+async def verify_api_token(secret: str | None) -> dict | None:
+    """Return {name, scopes} if the presented secret is a valid, unexpired API token."""
+    if not secret or not secret.startswith("scout_") or not db.is_up():
+        return None
+    async with db.pool().acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM api_tokens WHERE token_hash=$1", _hash_token(secret))
+        if not row:
+            return None
+        if row["expires_at"] and row["expires_at"] < _dt.datetime.now(_dt.timezone.utc):
+            return None
+        await conn.execute("UPDATE api_tokens SET last_used_at=now() WHERE id=$1", row["id"])
+    return {"token": True, "name": row["name"], "scopes": list(row["scopes"] or [])}
+
+
+async def list_api_tokens() -> list[dict]:
+    async with db.pool().acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT id, name, prefix, scopes, created_by, created_at, last_used_at, expires_at "
+            "FROM api_tokens ORDER BY created_at DESC")
+    return [dict(r) for r in rows]
+
+
+async def revoke_api_token(tid: int) -> None:
+    async with db.pool().acquire() as conn:
+        await conn.execute("DELETE FROM api_tokens WHERE id=$1", int(tid))
+
+
 async def get_user(email: str):
     if not db.is_up():
         return None

@@ -1478,7 +1478,34 @@ async function loadAdmin() {
         <button class="ghost adm-pw" data-email="${esc(u.email)}">Reset pw</button>
         ${u.email === me.email ? "" : `<button class="ghost link-danger adm-del" data-email="${esc(u.email)}">Remove</button>`}
       </div></div>`).join("") || empty("No users.");
+  loadTokens();
 }
+async function loadTokens() {
+  const w = $("#admin-tokens"); if (!w) return;
+  let d; try { d = await api("/tokens"); } catch (e) { w.innerHTML = empty(e.message); return; }
+  const ts = d.tokens || [];
+  w.innerHTML = ts.length ? ts.map(t => `<div class="adm-row">
+      <div><b>${esc(t.name)}</b> <span class="hint">${esc((t.scopes || []).join(", "))}</span><br>
+        <span class="hint">prefix ${esc(t.prefix)} · ${t.last_used_at ? "used " + new Date(t.last_used_at).toLocaleDateString() : "never used"}</span></div>
+      <div class="toolbar" style="margin:0"><button class="ghost link-danger at-del" data-id="${t.id}">Revoke</button></div>
+    </div>`).join("") : empty("No API tokens yet.");
+}
+$("#at-add")?.addEventListener("click", async () => {
+  const name = $("#at-name").value.trim(); const s = $("#at-status"); s.textContent = "";
+  if (!name) { s.textContent = "Name required."; return; }
+  const scopes = ["mcp", "read", "write", "admin", "n8n"].filter(x => $("#at-" + x)?.checked);
+  try {
+    const r = await api("/tokens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, scopes }) });
+    $("#at-name").value = ""; s.textContent = "Created ✓";
+    window.prompt("Copy your token now — it is NOT shown again:", r.token);
+    loadTokens();
+  } catch (e) { s.textContent = e.message.replace(/^.*-> \d+ /, ""); }
+});
+$("#admin-tokens")?.addEventListener("click", async (e) => {
+  const b = e.target.closest(".at-del"); if (!b) return;
+  if (!confirm("Revoke this token? Apps using it will stop working.")) return;
+  try { await api("/tokens/" + b.dataset.id, { method: "DELETE" }); loadTokens(); } catch (er) { alert(er.message); }
+});
 $("#au-add")?.addEventListener("click", async () => {
   const email = $("#au-email").value.trim(), pw = $("#au-pw").value, admin = $("#au-admin").checked;
   const s = $("#au-status"); s.textContent = "";

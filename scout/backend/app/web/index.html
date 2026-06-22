@@ -343,6 +343,21 @@
           <label class="hint"><input type="checkbox" id="au-admin"> Make this user an admin</label>
           <div class="toolbar"><button id="au-add">Add user</button><span id="au-status" class="hint"></span></div>
         </div>
+
+        <h3>API tokens</h3>
+        <div class="hint">Machine access for Claude Desktop / n8n. The secret is shown once at creation — copy it then.</div>
+        <div id="admin-tokens" class="list"></div>
+        <div class="mail-form" style="max-width:440px">
+          <input id="at-name" placeholder="token name (e.g. claude-desktop)">
+          <div class="toolbar" style="gap:12px">
+            <label class="hint"><input type="checkbox" id="at-mcp" checked> mcp</label>
+            <label class="hint"><input type="checkbox" id="at-read" checked> read</label>
+            <label class="hint"><input type="checkbox" id="at-write" checked> write</label>
+            <label class="hint"><input type="checkbox" id="at-admin"> admin</label>
+            <label class="hint"><input type="checkbox" id="at-n8n"> n8n</label>
+          </div>
+          <div class="toolbar"><button id="at-add">Generate token</button><span id="at-status" class="hint"></span></div>
+        </div>
       </div>
     </section>
   </main>
