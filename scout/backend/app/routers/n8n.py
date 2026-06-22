@@ -1,0 +1,61 @@
+"""n8n management endpoints for the in-app Automations tab (admin). Thin proxy over
+services/n8n.py; the editor itself is embedded via an iframe to the n8n public URL."""
+from __future__ import annotations
+
+import os
+
+from fastapi import APIRouter, HTTPException, Request
+
+from ..services import n8n as N
+
+router = APIRouter(prefix="/n8n", tags=["n8n"])
+
+
+def _check(request: Request, scope: str = "admin") -> None:
+    if os.environ.get("SCOUT_AUTH_REQUIRED", "false").lower() not in ("1", "true", "yes"):
+        return
+    scopes = getattr(request.state, "scopes", []) or []
+    if "user" in scopes or "admin" in scopes or scope in scopes:
+        return
+    raise HTTPException(403, f"requires '{scope}' scope")
+
+
+@router.get("/status")
+async def status(request: Request):
+    _check(request, "read")
+    from ..services import secrets as S
+    return {"configured": await N.is_configured(),
+            "url": (await _public_url())}
+
+
+async def _public_url() -> str:
+    """The browser-facing n8n URL for the embedded editor (app_setting 'n8n_url')."""
+    from .. import db
+    if not db.is_up():
+        return ""
+    import json
+    async with db.pool().acquire() as c:
+        v = await c.fetchval("SELECT value FROM app_settings WHERE key='n8n_url'")
+    v = json.loads(v) if isinstance(v, str) else v
+    return (v or {}).get("url", "") if isinstance(v, dict) else (v or "")
+
+
+@router.get("/workflows")
+async def workflows(request: Request):
+    _check(request, "read")
+    if not await N.is_configured():
+        return {"configured": False, "workflows": []}
+    try:
+        return {"configured": True, "workflows": await N.list_workflows()}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"n8n API error: {e}")
+
+
+@router.post("/workflows/{wid}/activate")
+async def activate(wid: str, request: Request, active: bool = True):
+    _check(request, "write")
+    try:
+        await N.set_active(wid, active)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"n8n API error: {e}")
+    return {"ok": True}

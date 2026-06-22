@@ -47,6 +47,7 @@
     <button data-tab="queue">Queue</button>
     <button data-tab="settings">Settings</button>
     <button data-tab="mail">Mail <span id="mail-badge" class="nav-badge" hidden></span></button>
+    <button data-tab="automations" id="auto-tab" hidden>⚡ Automations</button>
   </nav>
 
   <div id="captcha-banner" class="banner" style="display:none">
@@ -359,6 +360,18 @@
           <div class="toolbar"><button id="at-add">Generate token</button><span id="at-status" class="hint"></span></div>
         </div>
       </div>
+    </section>
+    <!-- AUTOMATIONS (n8n, admin-only) -->
+    <section id="automations" class="tab">
+      <div class="toolbar">
+        <h3 style="margin:0">⚡ Automations</h3>
+        <span class="hint">Build flows: trigger → fetch → transform → store → notify.</span>
+        <a id="n8n-open" class="btn ghost" target="_blank" style="margin-left:auto" hidden>Open n8n editor ↗</a>
+      </div>
+      <div id="n8n-status" class="hint"></div>
+      <div id="n8n-frame-wrap"></div>
+      <h3>Workflows</h3>
+      <div id="n8n-workflows" class="list"></div>
     </section>
   </main>
 

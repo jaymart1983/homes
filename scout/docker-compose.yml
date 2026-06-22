@@ -103,6 +103,11 @@ services:
     environment:
       N8N_HOST: 0.0.0.0
       N8N_PORT: "5678"
+      # Behind Caddy TLS / internal HTTP — the auth cookie must not be Secure-only,
+      # else session + API-key auth over http://n8n:5678 fails.
+      N8N_SECURE_COOKIE: "false"
+      N8N_EDITOR_BASE_URL: ${N8N_EDITOR_BASE_URL:-https://n8n.scoutguide.net:8443/}
+      WEBHOOK_URL: ${N8N_WEBHOOK_URL:-https://n8n.scoutguide.net:8443/}
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: postgres
       DB_POSTGRESDB_USER: ${SCOUT_PG_USER:-scout}

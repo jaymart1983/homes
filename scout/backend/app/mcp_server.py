@@ -187,6 +187,56 @@ async def delete_record(collection: str, record_id: int) -> dict:
     return {"ok": True}
 
 
+# ---------------- n8n workflow management ----------------
+@mcp.tool()
+async def list_workflows() -> list[dict]:
+    """List n8n workflows (id, name, active)."""
+    from .services import n8n as N
+    return await N.list_workflows()
+
+
+@mcp.tool()
+async def get_workflow(workflow_id: str) -> dict:
+    """Get one n8n workflow's full definition (nodes + connections)."""
+    from .services import n8n as N
+    return await N.get_workflow(workflow_id)
+
+
+@mcp.tool()
+async def create_workflow(workflow: dict) -> dict:
+    """Create an n8n workflow from a full definition {name, nodes, connections, settings}."""
+    from .services import n8n as N
+    return await N.create_workflow(workflow)
+
+
+@mcp.tool()
+async def update_workflow(workflow_id: str, workflow: dict) -> dict:
+    """Replace an n8n workflow's definition."""
+    from .services import n8n as N
+    return await N.update_workflow(workflow_id, workflow)
+
+
+@mcp.tool()
+async def activate_workflow(workflow_id: str, active: bool = True) -> dict:
+    """Activate (or deactivate) an n8n workflow so its triggers run."""
+    from .services import n8n as N
+    return await N.set_active(workflow_id, active)
+
+
+@mcp.tool()
+async def delete_workflow(workflow_id: str) -> dict:
+    """Delete an n8n workflow."""
+    from .services import n8n as N
+    return await N.delete_workflow(workflow_id)
+
+
+@mcp.tool()
+async def trigger_n8n_webhook(path: str, payload: dict | None = None) -> dict:
+    """Fire an n8n webhook by its path (e.g. 'scout-listings'), passing an optional JSON payload."""
+    from .services import n8n as N
+    return await N.trigger_webhook(path, payload)
+
+
 # ---------------- pages (registry → SPA tabs) ----------------
 @mcp.tool()
 async def list_pages() -> list[dict]:

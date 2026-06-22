@@ -352,6 +352,7 @@ function activateTab(b) {
   if (t === "explore") loadExplore();
   if (t === "queue") { loadQueue(); pollCaptcha(); }
   if (t === "mail") loadMail();
+  if (t === "automations") loadAutomations();
   if (t === "settings") { loadHome(); loadNotifs(); loadSecrets(); loadFeatures(); loadAbout(); loadAccount(); loadAdmin(); }
   if (t === "dashboard") loadDashboard();
   if (t && t.startsWith("page-")) renderPage(t.slice(5));   // dynamic registry pages
@@ -1878,9 +1879,34 @@ async function renderWebhookPage(p, sec) {
   }
 }
 
+// ================= AUTOMATIONS (n8n) =================
+async function initAutoTab() {
+  try { const me = await api("/auth/me"); if (me && me.is_admin) $("#auto-tab").hidden = false; } catch {}
+}
+async function loadAutomations() {
+  let st = {}; try { st = await api("/n8n/status"); } catch (e) { $("#n8n-status").textContent = e.message; return; }
+  const open = $("#n8n-open"), wrap = $("#n8n-frame-wrap"), status = $("#n8n-status");
+  if (st.url) { open.href = st.url; open.hidden = false; wrap.innerHTML = `<iframe class="n8n-frame" src="${esc(st.url)}"></iframe>`; }
+  else { open.hidden = true; wrap.innerHTML = ""; }
+  status.innerHTML = !st.configured
+    ? "n8n API key not set — add it in <b>Settings → Integrations → n8n</b>."
+    : (st.url ? "" : "Set the n8n public URL (app setting <code>n8n_url</code>) to embed the editor here.");
+  const w = $("#n8n-workflows");
+  let d; try { d = await api("/n8n/workflows"); } catch (e) { w.innerHTML = empty(e.message); return; }
+  const wf = d.workflows || [];
+  w.innerHTML = wf.length ? wf.map(x => `<div class="row"><div><b>${esc(x.name)}</b> <span class="hint">${x.active ? "🟢 active" : "⚪ inactive"}</span></div>
+      <button class="ghost n8n-tog" data-id="${esc(x.id)}" data-active="${x.active ? 1 : 0}">${x.active ? "Deactivate" : "Activate"}</button></div>`).join("")
+    : empty("No workflows yet — build them in the n8n editor or via Claude (MCP).");
+  w.querySelectorAll(".n8n-tog").forEach(b => b.onclick = async () => {
+    try { await api("/n8n/workflows/" + encodeURIComponent(b.dataset.id) + "/activate?active=" + (b.dataset.active === "1" ? "false" : "true"), { method: "POST" }); loadAutomations(); }
+    catch (e) { alert(e.message.replace(/^.*-> \d+ /, "")); }
+  });
+}
+
 hydrateIcons();
 applyFeatures();
 loadPages();
+initAutoTab();
 loadHealth(); loadVersion(); loadHome().then(loadDashboard);
 attachAutocomplete($("#home-loc"), x => state._homePick = x);
 setInterval(loadHealth, 20000);

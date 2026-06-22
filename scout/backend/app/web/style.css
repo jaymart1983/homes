@@ -495,3 +495,5 @@ a { color: var(--accent); }
 .pg-table td { padding: 9px 10px; border-bottom: 1px solid var(--line); }
 .pg-table tr:hover td { background: var(--panel2); }
 .pg-frame { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: 12px; background: #fff; margin-top: 6px; }
+
+.n8n-frame { width: 100%; height: 76vh; border: 1px solid var(--line); border-radius: 12px; background: #fff; margin: 8px 0; }

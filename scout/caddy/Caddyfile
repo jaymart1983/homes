@@ -21,6 +21,28 @@ captcha.scoutguide.net:8443 {
 	reverse_proxy scraper:6080
 }
 
+# MCP server (Claude Desktop remote connector → backend /mcp).
+mcp.scoutguide.net:8443 {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+	encode gzip
+	reverse_proxy backend:8000
+}
+
+# n8n editor — embedded in the app's Automations tab. Strip n8n's frame-blocking
+# headers and allow framing only from app.scoutguide.net.
+n8n.scoutguide.net:8443 {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+	header {
+		-X-Frame-Options
+		Content-Security-Policy "frame-ancestors https://app.scoutguide.net"
+	}
+	reverse_proxy n8n:5678
+}
+
 # ── Legacy iamjason.net hosts — transitional bridge ───────────────────────────
 # Keeps the old WebView APK working until it's rebuilt for app.scoutguide.net.
 # Safe to delete once the new APK ships.
