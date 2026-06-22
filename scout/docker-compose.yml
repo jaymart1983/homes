@@ -37,6 +37,9 @@ services:
       SCOUT_REALESTATE_CUSTOM_STATUS_VALUE: ${SCOUT_REALESTATE_CUSTOM_STATUS_VALUE:-forSale}
       # Auth gate (login enforced on every non-/auth,/ui,/health request when true).
       SCOUT_AUTH_REQUIRED: ${SCOUT_AUTH_REQUIRED:-false}
+      # Scheduling owner: "python" (in-process) | "n8n" (n8n cron enqueues). Queue drain
+      # stays in-process either way; flip to python as an instant fallback.
+      SCOUT_ORCHESTRATOR: ${SCOUT_ORCHESTRATOR:-python}
       # Fernet key for the encrypted secret store. MUST be set & stable, else a rebuild
       # regenerates the ephemeral /app/secret.key and orphans every stored API key.
       SCOUT_SECRET_KEY: ${SCOUT_SECRET_KEY:-}

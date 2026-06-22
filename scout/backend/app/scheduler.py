@@ -499,10 +499,13 @@ async def worker() -> None:
             async with db.pool().acquire() as conn:
                 await conn.execute("UPDATE scrape_queue SET status='queued' WHERE status='running'")
                 await _ensure_detail_backfill(conn)   # drain the existing facts backlog
-                try:
-                    await sync_locations(conn)        # reconcile recurring jobs from locations
-                except Exception as exc:  # noqa: BLE001
-                    print(f"[scheduler] sync_locations at startup failed: {exc}")
+                if settings.orchestrator == "python":
+                    try:
+                        await sync_locations(conn)    # reconcile recurring jobs from locations
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"[scheduler] sync_locations at startup failed: {exc}")
+                else:
+                    print("[scheduler] orchestrator=n8n — Python recurring-job sync disabled")
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] startup reset failed: {exc}")
     running: dict = {}     # lane -> asyncio.Task currently executing
