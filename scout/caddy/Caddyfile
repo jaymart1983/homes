@@ -31,7 +31,8 @@ mcp.scoutguide.net:8443 {
 }
 
 # n8n editor — embedded in the app's Automations tab. Strip n8n's frame-blocking
-# headers and allow framing only from app.scoutguide.net.
+# headers and allow framing only from app.scoutguide.net. The /scout-sso path is handled
+# by the backend (verifies the Scout admin session → logs into n8n → redirects in).
 n8n.scoutguide.net:8443 {
 	tls {
 		dns cloudflare {env.CF_API_TOKEN}
@@ -40,7 +41,14 @@ n8n.scoutguide.net:8443 {
 		-X-Frame-Options
 		Content-Security-Policy "frame-ancestors https://app.scoutguide.net"
 	}
-	reverse_proxy n8n:5678
+	@sso path /scout-sso
+	handle @sso {
+		rewrite * /n8n/sso
+		reverse_proxy backend:8000
+	}
+	handle {
+		reverse_proxy n8n:5678
+	}
 }
 
 # ── Legacy iamjason.net hosts — transitional bridge ───────────────────────────

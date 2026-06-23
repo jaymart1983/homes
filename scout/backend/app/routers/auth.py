@@ -25,7 +25,7 @@ async def _current(request: Request) -> str | None:
 
 
 @router.post("/login")
-async def login(body: LoginBody, response: Response):
+async def login(body: LoginBody, request: Request, response: Response):
     if not is_up():
         raise HTTPException(503, "database unavailable")
     u = await A.get_user(body.email)
@@ -35,7 +35,12 @@ async def login(body: LoginBody, response: Response):
         if not body.totp or not pyotp.TOTP(u["totp_secret"]).verify(body.totp, valid_window=1):
             raise HTTPException(401, "TOTP code required or invalid")
     token = A.make_token(u["email"])
-    response.set_cookie("scout_session", token, httponly=True, max_age=86400 * 30, samesite="lax")
+    # On scoutguide.net, scope the cookie to the parent domain so the session is shared with
+    # the n8n subdomain (enables n8n SSO). On the tailnet/IP it stays host-only.
+    host = request.headers.get("host", "").split(":")[0]
+    sg = host.endswith("scoutguide.net")
+    response.set_cookie("scout_session", token, httponly=True, max_age=86400 * 30, samesite="lax",
+                        domain=".scoutguide.net" if sg else None, secure=sg)
     return {"ok": True, "token": token, "email": u["email"], "totp_enabled": u["totp_enabled"]}
 
 

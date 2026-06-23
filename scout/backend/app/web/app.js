@@ -1896,8 +1896,9 @@ async function initAutoTab() {
 async function loadAutomations() {
   let st = {}; try { st = await api("/n8n/status"); } catch (e) { $("#n8n-status").textContent = e.message; return; }
   const open = $("#n8n-open"), wrap = $("#n8n-frame-wrap"), status = $("#n8n-status");
-  open.hidden = !st.url;
-  if (st.url) open.href = st.url;
+  const openUrl = st.sso_url || st.url;   // SSO link logs you straight in when configured
+  open.hidden = !openUrl;
+  if (openUrl) open.href = openUrl;
   // Embed the editor inline only when enabled (n8n must allow framing — prod via Caddy).
   wrap.innerHTML = (st.url && st.embed) ? `<iframe class="n8n-frame" src="${esc(st.url)}"></iframe>` : "";
   status.innerHTML = !st.configured
