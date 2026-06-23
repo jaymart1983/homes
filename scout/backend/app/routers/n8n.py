@@ -23,21 +23,25 @@ def _check(request: Request, scope: str = "admin") -> None:
 @router.get("/status")
 async def status(request: Request):
     _check(request, "read")
-    from ..services import secrets as S
     return {"configured": await N.is_configured(),
-            "url": (await _public_url())}
+            "url": await _setting("n8n_url", ""),
+            "embed": bool(await _setting("n8n_embed", False))}
 
 
-async def _public_url() -> str:
-    """The browser-facing n8n URL for the embedded editor (app_setting 'n8n_url')."""
+async def _setting(key: str, default):
+    """Read an app_settings value (handles bare or {url:...} JSONB shapes)."""
     from .. import db
     if not db.is_up():
-        return ""
+        return default
     import json
     async with db.pool().acquire() as c:
-        v = await c.fetchval("SELECT value FROM app_settings WHERE key='n8n_url'")
+        v = await c.fetchval("SELECT value FROM app_settings WHERE key=$1", key)
+    if v is None:
+        return default
     v = json.loads(v) if isinstance(v, str) else v
-    return (v or {}).get("url", "") if isinstance(v, dict) else (v or "")
+    if key == "n8n_url" and isinstance(v, dict):
+        return v.get("url", "")
+    return v
 
 
 @router.get("/workflows")

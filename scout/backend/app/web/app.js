@@ -336,11 +336,13 @@ const state = { home: null, mapCenter: null };
 
 // ---------- tabs ----------
 const maps = {};
+let queueTimer = null;
 function activateTab(b) {
   $$("#tabs button").forEach(x => x.classList.toggle("active", x === b));
   $$(".tab").forEach(t => t.classList.toggle("active", t.id === b.dataset.tab));
   const t = b.dataset.tab;
   if (t !== "mail" && mailState.timer) { clearInterval(mailState.timer); mailState.timer = null; }
+  if (t !== "queue" && queueTimer) { clearInterval(queueTimer); queueTimer = null; }
   if (t === "map") initMap();
   if (t === "route") initRouteMap();
   if (t === "listings") loadListings();
@@ -350,7 +352,7 @@ function activateTab(b) {
   if (t === "invest") loadInvest();
   if (t === "neighborhoods") loadNeighborhoods();
   if (t === "explore") loadExplore();
-  if (t === "queue") { loadQueue(); pollCaptcha(); }
+  if (t === "queue") { loadQueue(); pollCaptcha(); if (queueTimer) clearInterval(queueTimer); queueTimer = setInterval(loadQueue, 4000); }
   if (t === "mail") loadMail();
   if (t === "automations") loadAutomations();
   if (t === "settings") { loadHome(); loadNotifs(); loadSecrets(); loadFeatures(); loadAbout(); loadAccount(); loadAdmin(); }
@@ -1423,14 +1425,24 @@ function showLogin() { const o = $("#login-overlay"); if (o) o.style.display = "
 function hideLogin() { const o = $("#login-overlay"); if (o) o.style.display = "none"; }
 $("#login-card")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const email = $("#login-email").value.trim(), password = $("#login-pw").value, totp = $("#login-totp").value.trim();
+  const email = $("#login-email").value.trim(), password = $("#login-pw").value;
+  const totpEl = $("#login-totp");
+  const totp = totpEl.hidden ? null : (totpEl.value.trim() || null);
   const err = $("#login-err"); err.textContent = "";
   const btn = $("#login-go"); btn.disabled = true;
   try {
     const r = await fetch("/auth/login", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email, password, totp: totp || null }) });
-    if (!r.ok) { err.textContent = r.status === 401 ? "Invalid credentials or 2FA code." : ("Login failed (" + r.status + ")."); btn.disabled = false; return; }
-    hideLogin(); location.reload();
+      body: JSON.stringify({ email, password, totp }) });
+    if (r.ok) { hideLogin(); location.reload(); return; }
+    const body = (await r.text()).toLowerCase();
+    if (r.status === 401 && body.includes("totp")) {
+      // password was accepted — reveal the 2FA step
+      if (totpEl.hidden) { totpEl.hidden = false; totpEl.focus(); btn.textContent = "Verify"; }
+      else { err.textContent = "Invalid 2FA code — try again."; totpEl.focus(); }
+    } else {
+      err.textContent = r.status === 401 ? "Invalid email or password." : ("Login failed (" + r.status + ").");
+    }
+    btn.disabled = false;
   } catch (e2) { err.textContent = "Network error — try again."; btn.disabled = false; }
 });
 
@@ -1566,9 +1578,7 @@ async function loadMail() {
   const s = $("#mail-status");
   s.innerHTML = st.via && st.via !== "none" ? `sending via <b>${esc(st.via)}</b>`
     : "Receiving is live. Add a sender (Resend key or DKIM) to send.";
-  await renderFolders();
-  await loadMailList();
-  loadMailBadge();
+  await Promise.all([renderFolders(), loadMailList(), loadMailBadge()]);   // parallel, not sequential
   if (mailState.timer) clearInterval(mailState.timer);
   mailState.timer = setInterval(mailRefresh, 7000);   // auto-refresh every few seconds
 }
@@ -1886,11 +1896,14 @@ async function initAutoTab() {
 async function loadAutomations() {
   let st = {}; try { st = await api("/n8n/status"); } catch (e) { $("#n8n-status").textContent = e.message; return; }
   const open = $("#n8n-open"), wrap = $("#n8n-frame-wrap"), status = $("#n8n-status");
-  if (st.url) { open.href = st.url; open.hidden = false; wrap.innerHTML = `<iframe class="n8n-frame" src="${esc(st.url)}"></iframe>`; }
-  else { open.hidden = true; wrap.innerHTML = ""; }
+  open.hidden = !st.url;
+  if (st.url) open.href = st.url;
+  // Embed the editor inline only when enabled (n8n must allow framing — prod via Caddy).
+  wrap.innerHTML = (st.url && st.embed) ? `<iframe class="n8n-frame" src="${esc(st.url)}"></iframe>` : "";
   status.innerHTML = !st.configured
     ? "n8n API key not set — add it in <b>Settings → Integrations → n8n</b>."
-    : (st.url ? "" : "Set the n8n public URL (app setting <code>n8n_url</code>) to embed the editor here.");
+    : (!st.url ? "Set the n8n URL (app setting <code>n8n_url</code>) to enable the editor link."
+      : (st.embed ? "" : "Use <b>Open n8n editor ↗</b> to build flows (inline embed is enabled in production)."));
   const w = $("#n8n-workflows");
   let d; try { d = await api("/n8n/workflows"); } catch (e) { w.innerHTML = empty(e.message); return; }
   const wf = d.workflows || [];
