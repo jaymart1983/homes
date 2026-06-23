@@ -750,12 +750,22 @@ function showJob(id) {
   const j = (window._queue || []).find(x => String(x.id) === String(id)); if (!j) return;
   const d = $("#q-detail"); d.style.display = "block";
   const recur = j.recur_seconds ? `every ${j.recur_seconds / 3600} h` : "one-time";
-  d.innerHTML = `<b>${esc(KIND_LABEL[j.kind] || j.kind)}</b>${j.location ? " — " + esc(j.location) : ""} <span class="tag ${j.status}">${esc(j.status)}</span>
+  const result = _pj(j.result);
+  const hasResult = result && typeof result === "object" && Object.keys(result).length;
+  const summary = j.result ? fmtResult(j.kind, j.result) : "";
+  d.innerHTML = `
+    <div class="q-dhead"><b>${esc(KIND_LABEL[j.kind] || j.kind)}</b>${j.location ? " — " + esc(j.location) : ""}
+      <span class="tag ${j.status}">${esc(j.status)}</span>
+      <span class="q-close" onclick="document.getElementById('q-detail').style.display='none'" title="close">✕</span></div>
     <div class="kv">
-      ${kv("Last result", j.result ? esc(fmtResult(j.kind, j.result)) : "—")}
-      ${kv("Schedule", recur)}${kv("Attempts", j.attempts)}
-      ${kv("Next run", fmtWhen(j.not_before))}</div>
-    ${j.last_error ? `<div class="sub" style="color:var(--bad)">Error: ${esc(j.last_error)}</div>` : ""}`;
+      ${kv("Job ID", j.id)}${kv("Summary", summary ? esc(summary) : "—")}
+      ${kv("Schedule", recur)}${kv("Attempts", j.attempts ?? 0)}${kv("Priority", j.priority)}
+      ${kv("Next run", fmtWhen(j.not_before))}${kv("Last updated", fmtWhen(j.updated_at))}
+      ${j.expires_at ? kv("Expires", fmtWhen(j.expires_at)) : ""}</div>
+    ${j.last_error ? `<div class="q-log-label bad">Error log</div><pre class="q-log err">${esc(j.last_error)}</pre>` : ""}
+    <div class="q-log-label">Result log${hasResult ? "" : " — none recorded yet"}</div>
+    ${hasResult ? `<pre class="q-log">${esc(JSON.stringify(result, null, 2))}</pre>` : ""}`;
+  d.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 // ---------- theme ----------
 function applyTheme(t) {

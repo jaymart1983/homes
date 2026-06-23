@@ -202,6 +202,15 @@ a { color: var(--accent); }
 .tag.running { color: var(--warn); border-color: var(--warn); }
 .tag.error { color: var(--bad); border-color: var(--bad); }
 .qrow { cursor: pointer; }
+.q-dhead { display: flex; align-items: center; gap: 8px; }
+.q-dhead .q-close { margin-left: auto; cursor: pointer; color: var(--muted); font-size: 13px; padding: 2px 6px; border-radius: 6px; }
+.q-dhead .q-close:hover { background: var(--line); color: var(--text); }
+.q-log-label { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 12px 0 4px; }
+.q-log-label.bad { color: var(--bad); }
+.q-log { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 320px; overflow: auto; }
+.q-log.err { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); }
 #leaflet-map, #route-map { height: 55vh; min-height: 320px; }
 #map-filters { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
 .mf { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
