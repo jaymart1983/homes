@@ -218,7 +218,8 @@ async function openModal(type, id) {
             <div class="m-addr">${esc(d.address || d.id)}</div>
             ${stat ? `<div class="stat-strip">${stat}</div>` : ""}
             <div class="modal-actions">${nav}${src}${extListingLinks(d.address)}
-              <button class="ghost" onclick="Scout.listingTake('${esc(d.id)}')" title="AI investor take">✨ AI take</button></div>
+              <button class="ghost" onclick="Scout.listingTake('${esc(d.id)}')" title="AI investor take">✨ AI take</button>
+              <button class="ghost" onclick="Scout.linkToResearch('${esc(d.id)}')" title="Track this listing in Research">🔬 Research</button></div>
             <div id="ai-take-box"></div>
             ${facts}
             ${d._area ? `<h3>Area</h3><div class="kv">${d._area}</div>` : ""}
@@ -1439,7 +1440,46 @@ async function researchDelete(id) {
   $("#research-detail").style.display = "none"; loadResearch();
 }
 
-window.Scout = { trackCg, addStop, removeStop, openModal, showOnMap, locToggle, locEnable, locRemove, saveSecret, clearSecret, approveJob, toggleFeature, listingTake, researchLink, researchRun, researchDelete };
+function toast(msg) {
+  let t = $("#scout-toast");
+  if (!t) { t = document.createElement("div"); t.id = "scout-toast"; document.body.appendChild(t); }
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2200);
+}
+// Link a listing (from its detail modal) to a research item — pick existing or create new.
+async function linkToResearch(listingId) {
+  let det = {}; try { det = await api("/listings/detail?id=" + encodeURIComponent(listingId)); } catch {}
+  const address = det.address || listingId;
+  let data; try { data = await api("/research"); } catch (e) { alert(e.message); return; }
+  const items = data.items || [];
+  const box = document.createElement("div");
+  box.className = "lrp";
+  box.innerHTML = `<div class="lrp-inner">
+    <div class="q-dhead"><b>Link to research</b><span class="q-close" title="close">✕</span></div>
+    <div class="sub" style="margin-bottom:10px">${esc(address)}</div>
+    <div class="list">${items.map(it =>
+      `<button class="row lrp-item" data-id="${it.id}"><div class="row-main"><div><b>${esc(it.title)}</b></div>
+        <div class="sub">${esc(it.area || "")}</div></div>
+        <div class="right">${it.listing_id === listingId ? "✓ linked" : "link →"}</div></button>`).join("")
+      || `<div class="hint">No research items yet.</div>`}</div>
+    <button class="ghost lrp-new" style="margin-top:10px;width:100%">＋ New research from this listing</button></div>`;
+  document.body.appendChild(box);
+  const close = () => box.remove();
+  box.querySelector(".q-close").onclick = close;
+  box.addEventListener("click", e => { if (e.target === box) close(); });
+  box.querySelectorAll(".lrp-item").forEach(b => b.onclick = async () => {
+    try { await api("/research/" + b.dataset.id + "/link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ listing_id: listingId }) }); close(); toast("Linked to research ✓"); }
+    catch (err) { alert(err.message); }
+  });
+  box.querySelector(".lrp-new").onclick = async () => {
+    try {
+      await api("/research", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: address, address, listing_id: listingId }) });
+      close(); toast("Created research ✓");
+    } catch (err) { alert(err.message); }
+  };
+}
+
+window.Scout = { trackCg, addStop, removeStop, openModal, showOnMap, locToggle, locEnable, locRemove, saveSecret, clearSecret, approveJob, toggleFeature, listingTake, researchLink, researchRun, researchDelete, linkToResearch };
 applyTheme(localStorage.getItem("scout.theme") || localStorage.getItem("scout:theme") || "dark");
 if (location.hash) setTimeout(routeHash, 300);
 

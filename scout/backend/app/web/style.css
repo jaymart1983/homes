@@ -206,6 +206,15 @@ a { color: var(--accent); }
 .news-row { text-decoration: none; color: inherit; }
 .news-row:hover { background: var(--line); }
 .news-row b { color: var(--text); font-weight: 600; }
+.lrp { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 3000; display: flex; align-items: center; justify-content: center; }
+.lrp .lrp-inner { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 16px;
+  width: min(440px, 92vw); max-height: 80vh; overflow: auto; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
+.lrp .lrp-item { width: 100%; text-align: left; cursor: pointer; background: none; border: 1px solid var(--line); }
+.lrp .lrp-item:hover { background: var(--line); }
+#scout-toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(12px);
+  background: var(--accent); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; font-weight: 600;
+  z-index: 4000; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+#scout-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 .q-dhead { display: flex; align-items: center; gap: 8px; }
 .q-dhead .q-close { margin-left: auto; cursor: pointer; color: var(--muted); font-size: 13px; padding: 2px 6px; border-radius: 6px; }
 .q-dhead .q-close:hover { background: var(--line); color: var(--text); }
