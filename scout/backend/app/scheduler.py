@@ -22,7 +22,9 @@ import httpx
 
 from . import db
 from .config import settings
+from .services import news as news_svc
 from .services import overpass, recreation
+from .services import research as research_svc
 
 TICK = 45  # seconds between jobs (gentle pacing)
 _BLOCK_BACKOFF = 1800  # 30 min if a source rate-limits us
@@ -158,6 +160,23 @@ def _bbox_for(lat: float, lng: float, radius_mi: float) -> list:
 _LISTINGS_RECUR = 86400
 _EVENTS_RECUR = 86400
 _CAMP_RECUR = 604800
+_NEWS_RECUR = 86400        # daily news scan across all locations
+_RESEARCH_RECUR = 10800    # research watch every 3h (cheap: DB diff + news match)
+
+
+async def ensure_singletons(conn) -> dict:
+    """Ensure the always-on recurring jobs exist exactly once (news scan, research
+    watch). Unlike sync_locations these are app-wide, not per-location, and run via
+    the in-process drain regardless of the orchestrator flag."""
+    spec = {"news_scan": _NEWS_RECUR, "research_watch": _RESEARCH_RECUR}
+    added = 0
+    for kind, recur in spec.items():
+        exists = await conn.fetchval(
+            "SELECT 1 FROM scrape_queue WHERE kind=$1 AND status IN ('queued','running') LIMIT 1", kind)
+        if not exists:
+            await enqueue(conn, kind, priority=120, recur_seconds=recur, not_before_s=60)
+            added += 1
+    return {"singletons_added": added}
 
 
 async def sync_locations(conn) -> dict:
@@ -390,6 +409,24 @@ async def _h_campgrounds_captcha(conn, job) -> dict:
     return {"fetched": len(cgs), "new": new, "note": res.get("note") or res.get("error")}
 
 
+async def _h_news_scan(conn, job) -> dict:
+    """Pull Google News RSS for every enabled location into news_items, then run the
+    research watch so news matching a tracked item fires its notification."""
+    out = await news_svc.run_scan(conn)
+    if out.get("new"):
+        try:
+            out["research"] = await research_svc.run_watch(conn)
+        except Exception as exc:  # noqa: BLE001
+            out["research_error"] = str(exc)[:200]
+    return out
+
+
+async def _h_research_watch(conn, job) -> dict:
+    """Diff linked listings (price/status/delisted), find new nearby listings, and
+    match fresh news — emitting research_events + notifications."""
+    return await research_svc.run_watch(conn)
+
+
 HANDLERS = {
     "realestate": _h_realestate,
     "photo_enrich": _h_photo_enrich,
@@ -400,6 +437,8 @@ HANDLERS = {
     "geocode_campgrounds": _h_geocode_campgrounds,
     "campgrounds_captcha": _h_campgrounds_captcha,
     "events": _h_events,
+    "news_scan": _h_news_scan,
+    "research_watch": _h_research_watch,
 }
 
 
@@ -421,6 +460,7 @@ LANE = {
     "campground_poll": "camp", "geocode_campgrounds": "camp",
     "campgrounds_captcha": "captcha",   # own lane; human-approval-gated (see _claim_due)
     "events": "events",
+    "news_scan": "news", "research_watch": "research",   # HTTP/DB only — own light lanes
 }
 def _lane(kind: str) -> str:
     return LANE.get(kind, kind)
@@ -499,6 +539,10 @@ async def worker() -> None:
             async with db.pool().acquire() as conn:
                 await conn.execute("UPDATE scrape_queue SET status='queued' WHERE status='running'")
                 await _ensure_detail_backfill(conn)   # drain the existing facts backlog
+                try:
+                    await ensure_singletons(conn)     # news scan + research watch (orchestrator-agnostic)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[scheduler] ensure_singletons failed: {exc}")
                 if settings.orchestrator == "python":
                     try:
                         await sync_locations(conn)    # reconcile recurring jobs from locations

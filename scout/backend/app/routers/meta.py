@@ -279,7 +279,8 @@ async def area_context(lat: float, lng: float, address: str | None = None):
 
 
 # ───────────────────────── feature flags ─────────────────────────
-_FEATURE_DEFAULTS = {"invest": True, "neighborhoods": True, "explore": True}
+_FEATURE_DEFAULTS = {"invest": True, "neighborhoods": True, "explore": True,
+                     "research": True, "news": True}
 
 
 @router.get("/features")

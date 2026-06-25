@@ -40,6 +40,8 @@
     <button data-tab="listings">Listings</button>
     <button data-tab="camp">Campgrounds</button>
     <button data-tab="events">Events</button>
+    <button data-tab="news" data-feature="news">News</button>
+    <button data-tab="research" data-feature="research">Research</button>
     <button data-tab="invest" data-feature="invest">Invest</button>
     <button data-tab="neighborhoods" data-feature="neighborhoods">Neighborhoods</button>
     <button data-tab="explore" data-feature="explore">Explore</button>
@@ -239,6 +241,27 @@
       </div>
       <div class="hint" id="loc-hint">Locations drive what the queue keeps fresh. Toggle a source chip or remove any time — the scrape jobs update automatically.</div>
       <div id="loc-list" class="cards-grid"></div>
+    </section>
+
+    <!-- NEWS -->
+    <section id="news" class="tab">
+      <div class="filters">
+        <label>Area <select id="news-area"><option value="">All areas</option></select></label>
+        <button id="news-scan" class="ghost">Scan now</button>
+        <span class="hint">Real-estate news for your <b>Locations</b> areas — scanned daily from Google News.</span>
+      </div>
+      <div id="news-list" class="list"></div>
+    </section>
+
+    <!-- RESEARCH -->
+    <section id="research" class="tab">
+      <div class="filters">
+        <button id="research-add">＋ New research</button>
+        <span class="hint">Link your feasibility notes to an address/listing &amp; area — get alerted on price, status, new nearby listings, delisting, and matching news.</span>
+      </div>
+      <div id="research-form" class="card" style="display:none;margin-bottom:12px"></div>
+      <div id="research-list" class="list"></div>
+      <div id="research-detail" class="summary" style="display:none"></div>
     </section>
 
     <!-- INVEST -->

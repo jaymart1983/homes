@@ -349,6 +349,8 @@ function activateTab(b) {
   if (t === "camp") { loadCampgrounds(); }
   if (t === "events") loadEvents();
   if (t === "locations") loadLocations();
+  if (t === "news") loadNews();
+  if (t === "research") loadResearch();
   if (t === "invest") loadInvest();
   if (t === "neighborhoods") loadNeighborhoods();
   if (t === "explore") loadExplore();
@@ -702,7 +704,8 @@ $("#ev-watch").onclick = async () => {
 const KIND_LABEL = { realestate: "🏠 Real estate", photo_enrich: "📷 Photos",
   detail_enrich: "🏠 Listing details", campgrounds_osm: "🏕️ Campgrounds (OSM)",
   campgrounds_rec: "🏕️ Campgrounds (rec.gov)", campground_poll: "🏕️ Availability poll",
-  geocode_campgrounds: "📍 Geocode camps", events: "🎫 Events" };
+  geocode_campgrounds: "📍 Geocode camps", events: "🎫 Events",
+  news_scan: "📰 News scan", research_watch: "🔬 Research watch" };
 const _pj = (v) => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return null; } };
 function fmtResult(kind, r) {
   r = _pj(r);
@@ -712,6 +715,8 @@ function fmtResult(kind, r) {
   if (kind === "photo_enrich") return `${n(r.enriched)} photos · ${r.remaining_pending ?? "?"} left`;
   if (kind === "detail_enrich") return `${n(r.enriched)} enriched · ${r.remaining ?? "?"} left`;
   if (kind === "events") return `${n(r.new)} new · ${n(r.fetched)} found`;
+  if (kind === "news_scan") return `${n(r.new)} new · ${n(r.areas)} area(s)`;
+  if (kind === "research_watch") return `${n(r.events)} change(s) · ${n(r.items)} item(s)`;
   if (kind === "campgrounds_osm" || kind === "campgrounds_rec") return `${n(r.new)} new · ${n(r.fetched)} found`;
   if (kind === "campground_poll") return `${n(r.newly_available)} new opening(s) · ${n(r.watches)} watch(es)`;
   if (kind === "geocode_campgrounds") return `${n(r.geocoded)} geocoded · ${r.remaining ?? "?"} left`;
@@ -1288,7 +1293,153 @@ async function approveJob(id) {
   if (!confirm("Approve this CAPTCHA scrape? It will start and you'll solve the challenge in the live browser below.")) return;
   try { await api("/scrape/approve/" + id, { method: "POST" }); loadQueue(); pollCaptcha(); } catch (e) { alert(e.message); }
 }
-window.Scout = { trackCg, addStop, removeStop, openModal, showOnMap, locToggle, locEnable, locRemove, saveSecret, clearSecret, approveJob, toggleFeature, listingTake };
+// ---------- News ----------
+async function loadNews() {
+  const scan = $("#news-scan"); if (scan) scan.onclick = newsScan;
+  const sel = $("#news-area");
+  let data;
+  try { data = await api("/news" + (sel && sel.value ? "?area=" + encodeURIComponent(sel.value) : "")); }
+  catch (e) { $("#news-list").innerHTML = empty(e.message); return; }
+  if (sel) {
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">All areas</option>` + (data.areas || []).map(a => `<option ${a === cur ? "selected" : ""}>${esc(a)}</option>`).join("");
+    sel.onchange = loadNews;
+  }
+  const items = data.items || [];
+  $("#news-list").innerHTML = items.length ? items.map(n => `
+    <a class="row news-row" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer"><div class="row-main">
+      <div><b>${esc(n.title)}</b></div>
+      <div class="sub">${esc(n.source || "")}${n.area ? " · " + esc(n.area) : ""}${n.published ? " · " + fmtWhen(n.published) : ""}</div>
+    </div><div class="right">↗</div></a>`).join("")
+    : empty("No news yet — add areas in Locations, then “Scan now”.");
+}
+async function newsScan() {
+  const btn = $("#news-scan"); if (btn) { btn.disabled = true; btn.textContent = "Scanning…"; }
+  try { const r = await api("/news/scan", { method: "POST" }); if (btn) btn.textContent = `+${r.new} new`; }
+  catch (e) { alert(e.message); }
+  finally { setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = "Scan now"; } }, 1500); loadNews(); }
+}
+
+// ---------- Research (feasibility tracker) ----------
+const RES_NOTIFY = [["price", "Price change"], ["status", "Status change"], ["new_in_area", "New nearby listings"], ["delisted", "Delisted"], ["news", "Matching news"]];
+const RES_ICON = { price: "💲", status: "🔁", new_listing: "🆕", delisted: "❌", news: "📰" };
+
+async function loadResearch() {
+  const add = $("#research-add"); if (add) add.onclick = () => toggleResearchForm();
+  $("#research-detail").style.display = "none";
+  let data; try { data = await api("/research"); } catch (e) { $("#research-list").innerHTML = empty(e.message); return; }
+  const items = data.items || [];
+  $("#research-list").innerHTML = items.length ? items.map(researchCard).join("")
+    : empty("No research yet — click “New research” to track a property.");
+  $$("#research-list .research-card").forEach(el => el.onclick = () => openResearch(el.dataset.id));
+}
+function researchCard(it) {
+  const link = it.listing_id
+    ? `<span class="tag">${esc(it.listing_status || "linked")}${it.listing_price ? " · " + fmtMoney(it.listing_price) : ""}</span>`
+    : `<span class="hint">no listing linked</span>`;
+  const badge = it.unseen ? `<span class="nav-badge">${it.unseen}</span>` : "";
+  return `<div class="row research-card" data-id="${it.id}"><div class="row-main">
+    <div><b>${esc(it.title)}</b> ${badge}</div>
+    <div class="sub">${esc(it.area || "")}${it.address ? " · " + esc(it.address) : ""}</div></div>
+    <div class="right">${link}</div></div>`;
+}
+async function openResearch(id) {
+  let it; try { it = await api("/research/" + id); } catch (e) { alert(e.message); return; }
+  api("/research/" + id + "/seen", { method: "POST" }).catch(() => {});
+  const d = $("#research-detail"); d.style.display = "block";
+  const ev = (it.events || []).map(e =>
+    `<div class="sub"><span>${RES_ICON[e.kind] || "•"}</span> ${esc(e.summary)} <span class="hint">${fmtWhen(e.created_at)}</span></div>`).join("")
+    || `<div class="hint">No changes detected yet.</div>`;
+  const lst = it.listing
+    ? `<b>${esc(it.listing.address || it.listing.id)}</b> — ${esc(it.listing.status || "")} ${it.listing.price ? fmtMoney(it.listing.price) : ""}
+        <button class="ghost" onclick="Scout.researchLink(${it.id}, null)">Unlink</button>`
+    : `<div class="ac-wrap"><input id="res-link-q" placeholder="search an address to link a listing…" autocomplete="off"><div class="ac-menu"></div></div>`;
+  d.innerHTML = `<div class="q-dhead"><b>${esc(it.title)}</b> <span class="hint">${esc(it.area || "")}</span>
+      <span class="q-close" onclick="document.getElementById('research-detail').style.display='none'" title="close">✕</span></div>
+    <div class="kv">${kv("Address", esc(it.address || "—"))}${kv("Watch radius", (it.radius_mi || 10) + " mi")}${kv("Keywords", esc((it.keywords || []).join(", ") || "—"))}</div>
+    <div class="q-log-label">Linked listing</div><div class="sub">${lst}</div>
+    <div class="q-log-label">Feasibility notes</div><pre class="q-log">${esc(it.notes || "(none)")}</pre>
+    <div class="q-log-label">Activity</div>${ev}
+    <div style="margin-top:10px;display:flex;gap:8px">
+      <button class="ghost" onclick="Scout.researchRun(${it.id})">Run watch now</button>
+      <button class="ghost" onclick="Scout.researchDelete(${it.id})">Delete</button></div>`;
+  const q = $("#res-link-q"); if (q) attachListingLink(q, it.id);
+  d.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+function attachListingLink(input, itemId) {
+  const menu = input.parentElement.querySelector(".ac-menu");
+  let timer = null, items = [];
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 3) { menu.style.display = "none"; return; }
+    timer = setTimeout(async () => {
+      try {
+        items = (await api("/research/search?q=" + encodeURIComponent(q))).results || [];
+        menu.innerHTML = items.map((x, i) =>
+          `<div data-i="${i}">${esc(x.address || x.id)} <span class="hint">${x.price ? fmtMoney(x.price) : ""} ${esc(x.status || "")}</span></div>`).join("");
+        menu.style.display = items.length ? "block" : "none";
+      } catch { menu.style.display = "none"; }
+    }, 280);
+  });
+  menu.addEventListener("click", (e) => {
+    const d = e.target.closest("[data-i]"); if (!d) return;
+    menu.style.display = "none"; researchLink(itemId, items[+d.dataset.i].id);
+  });
+}
+function toggleResearchForm(show) {
+  const f = $("#research-form");
+  const vis = show ?? (f.style.display === "none");
+  f.style.display = vis ? "block" : "none";
+  if (!vis) return;
+  f.innerHTML = `
+    <div class="form-grid">
+      <label>Title<input id="rf-title" placeholder="Donnelly lot — feasibility"></label>
+      <label>Area<input id="rf-area" placeholder="Donnelly, ID (near Tamarack)"></label>
+      <label>Address<input id="rf-address" placeholder="optional street address"></label>
+      <label>Watch radius (mi)<input id="rf-radius" type="number" value="10" min="1"></label>
+      <label>News keywords<input id="rf-keywords" placeholder="Tamarack, Valley County"></label>
+    </div>
+    <label class="hint" style="display:block;margin-bottom:4px">Feasibility notes</label>
+    <textarea id="rf-notes" rows="5" style="width:100%" placeholder="paste your feasibility report…"></textarea>
+    <div class="filters" style="margin-top:8px">${RES_NOTIFY.map(([k, l]) => `<label><input type="checkbox" class="rf-nf" value="${k}" checked> ${l}</label>`).join("")}</div>
+    <div style="margin-top:8px;display:flex;gap:8px"><button id="rf-save">Save research</button><button id="rf-cancel" class="ghost">Cancel</button></div>`;
+  $("#rf-cancel").onclick = () => toggleResearchForm(false);
+  $("#rf-save").onclick = saveResearch;
+}
+async function saveResearch() {
+  const notify = {}; $$(".rf-nf").forEach(c => notify[c.value] = c.checked);
+  const body = {
+    title: $("#rf-title").value.trim(),
+    area: $("#rf-area").value.trim() || null,
+    address: $("#rf-address").value.trim() || null,
+    radius_mi: +($("#rf-radius").value || 10),
+    keywords: $("#rf-keywords").value.split(",").map(s => s.trim()).filter(Boolean),
+    notes: $("#rf-notes").value.trim() || null,
+    notify,
+  };
+  if (!body.title) { alert("Title is required"); return; }
+  try { await api("/research", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); }
+  catch (e) { alert(e.message); return; }
+  toggleResearchForm(false); loadResearch();
+}
+async function researchLink(id, listingId) {
+  try { await api("/research/" + id + "/link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ listing_id: listingId }) }); }
+  catch (e) { alert(e.message); return; }
+  openResearch(id); loadResearch();
+}
+async function researchRun(id) {
+  try { const r = await api("/research/" + id + "/run", { method: "POST" }); alert(`Watch ran — ${r.events} change(s) found.`); }
+  catch (e) { alert(e.message); return; }
+  openResearch(id); loadResearch();
+}
+async function researchDelete(id) {
+  if (!confirm("Delete this research item?")) return;
+  try { await api("/research/" + id, { method: "DELETE" }); } catch (e) { alert(e.message); return; }
+  $("#research-detail").style.display = "none"; loadResearch();
+}
+
+window.Scout = { trackCg, addStop, removeStop, openModal, showOnMap, locToggle, locEnable, locRemove, saveSecret, clearSecret, approveJob, toggleFeature, listingTake, researchLink, researchRun, researchDelete };
 applyTheme(localStorage.getItem("scout.theme") || localStorage.getItem("scout:theme") || "dark");
 if (location.hash) setTimeout(routeHash, 300);
 

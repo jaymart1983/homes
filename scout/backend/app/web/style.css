@@ -202,6 +202,10 @@ a { color: var(--accent); }
 .tag.running { color: var(--warn); border-color: var(--warn); }
 .tag.error { color: var(--bad); border-color: var(--bad); }
 .qrow { cursor: pointer; }
+.research-card { cursor: pointer; }
+.news-row { text-decoration: none; color: inherit; }
+.news-row:hover { background: var(--line); }
+.news-row b { color: var(--text); font-weight: 600; }
 .q-dhead { display: flex; align-items: center; gap: 8px; }
 .q-dhead .q-close { margin-left: auto; cursor: pointer; color: var(--muted); font-size: 13px; padding: 2px 6px; border-radius: 6px; }
 .q-dhead .q-close:hover { background: var(--line); color: var(--text); }
