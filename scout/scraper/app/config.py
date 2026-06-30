@@ -3,6 +3,13 @@ import os
 
 class Cfg:
     backend_url = os.getenv("SCRAPER_BACKEND_URL", "http://backend:8000")
+    # Service token for authenticated backend callbacks (ingest/notify) when the
+    # backend has SCOUT_AUTH_REQUIRED on. Minted as an API token with 'write' scope.
+    backend_token = os.getenv("SCRAPER_BACKEND_TOKEN", "")
+
+    def auth_headers(self) -> dict:
+        return {"Authorization": f"Bearer {self.backend_token}"} if self.backend_token else {}
+
     ntfy_base_url = os.getenv("SCOUT_NTFY_BASE_URL", "http://ntfy:80")
     ntfy_topic = os.getenv("SCRAPER_NTFY_TOPIC", "scout-captcha")
     # Public noVNC URL the phone/web opens to solve a challenge (over Tailscale).

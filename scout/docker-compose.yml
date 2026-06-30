@@ -69,6 +69,7 @@ services:
     build: ./scraper
     environment:
       SCRAPER_BACKEND_URL: http://backend:8000
+      SCRAPER_BACKEND_TOKEN: ${SCRAPER_BACKEND_TOKEN:-}
       SCOUT_NTFY_BASE_URL: http://ntfy:80
       SCRAPER_NTFY_TOPIC: ${SCRAPER_NTFY_TOPIC:-scout-captcha}
       SCRAPER_NOVNC_URL: ${SCRAPER_NOVNC_URL:-https://captcha.scoutguide.net:8443/vnc.html?autoconnect=1&resize=scale}

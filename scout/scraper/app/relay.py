@@ -41,7 +41,8 @@ class Relay:
             async with httpx.AsyncClient(timeout=5.0) as c:
                 await c.post(f"{cfg.backend_url}/notify", json={
                     "category": "captcha", "title": title, "message": message,
-                    "data": {"novnc_url": cfg.novnc_public_url, "site": self.site}})
+                    "data": {"novnc_url": cfg.novnc_public_url, "site": self.site}},
+                    headers=cfg.auth_headers())
         except Exception as exc:  # noqa: BLE001
             print(f"[relay] backend notify failed (non-fatal): {exc}")
         # Secondary (optional): ntfy, if you ever subscribe.

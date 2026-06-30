@@ -96,7 +96,8 @@ async def debug_redfin_fetch(url: str) -> dict:
 async def _ingest(listings: list[dict], location: str) -> dict:
     async with httpx.AsyncClient(timeout=30.0) as c:
         r = await c.post(f"{cfg.backend_url}/realestate/ingest",
-                         json={"listings": listings, "location": location})
+                         json={"listings": listings, "location": location},
+                         headers=cfg.auth_headers())
         r.raise_for_status()
         return r.json()
 
