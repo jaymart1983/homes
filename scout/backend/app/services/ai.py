@@ -15,6 +15,26 @@ _MODEL = "claude-sonnet-4-6"
 _API = "https://api.anthropic.com/v1/messages"
 
 
+async def complete(prompt: str, system: str = "", max_tokens: int = 700,
+                   model: str | None = None) -> dict:
+    """Generic single-shot completion. Returns {'text': ...} or {'error': ...}."""
+    key = await secrets.get_secret("anthropic")
+    if not key:
+        return {"error": "no_key"}
+    payload = {"model": model or _MODEL, "max_tokens": max_tokens,
+               "messages": [{"role": "user", "content": prompt[:16000]}]}
+    if system:
+        payload["system"] = system
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as c:
+            r = await c.post(_API, json=payload, headers={
+                "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+            r.raise_for_status()
+            return {"text": r.json()["content"][0]["text"].strip()}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": "ai_failed", "detail": str(exc)[:200]}
+
+
 async def _gather_context() -> dict:
     ctx: dict = {}
     if not db.is_up():

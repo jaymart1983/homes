@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     scraper_base_url: str = "http://scraper:9100"
     # Server-side scrape scheduler (drains scrape_queue autonomously).
     scheduler_enabled: bool = True
+    # Who OWNS scheduling cadence: "python" (in-process reconciliation of recurring jobs
+    # from the locations table) or "n8n" (n8n cron flows enqueue jobs). The queue DRAIN
+    # stays in-process in both modes; flip to "python" anytime as an instant fallback.
+    orchestrator: str = "python"
 
     @property
     def pg_dsn(self) -> str:

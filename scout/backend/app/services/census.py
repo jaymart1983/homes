@@ -45,7 +45,16 @@ async def demographics(lat: float, lng: float) -> dict | None:
     async with httpx.AsyncClient(timeout=15.0, headers=_UA, follow_redirects=True) as c:
         r = await c.get("https://api.census.gov/data/2022/acs/acs5", params=params)
         r.raise_for_status()
-        rows = r.json()
+        # Census returns 200 + an HTML "Missing Key"/error page for a bad/undecryptable key
+        # instead of JSON — degrade cleanly rather than throwing a json-parse error.
+        try:
+            rows = r.json()
+        except ValueError:
+            bad = "Missing Key" in r.text or "valid" in r.text.lower()
+            return {"error": "census_key_invalid" if bad else "census_unavailable",
+                    "tract": f"{st}{co}{tr}"}
+    if not isinstance(rows, list) or len(rows) < 2:
+        return {"error": "census_no_data", "tract": f"{st}{co}{tr}"}
     d = dict(zip(rows[0], rows[1]))
 
     def num(k):

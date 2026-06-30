@@ -35,6 +35,23 @@ services:
       SCOUT_REALESTATE_CUSTOM_LOCATION_PARAM: ${SCOUT_REALESTATE_CUSTOM_LOCATION_PARAM:-location}
       SCOUT_REALESTATE_CUSTOM_STATUS_PARAM: ${SCOUT_REALESTATE_CUSTOM_STATUS_PARAM:-status}
       SCOUT_REALESTATE_CUSTOM_STATUS_VALUE: ${SCOUT_REALESTATE_CUSTOM_STATUS_VALUE:-forSale}
+      # Auth gate (login enforced on every non-/auth,/ui,/health request when true).
+      SCOUT_AUTH_REQUIRED: ${SCOUT_AUTH_REQUIRED:-false}
+      # Scheduling owner: "python" (in-process) | "n8n" (n8n cron enqueues). Queue drain
+      # stays in-process either way; flip to python as an instant fallback.
+      SCOUT_ORCHESTRATOR: ${SCOUT_ORCHESTRATOR:-python}
+      # Fernet key for the encrypted secret store. MUST be set & stable, else a rebuild
+      # regenerates the ephemeral /app/secret.key and orphans every stored API key.
+      SCOUT_SECRET_KEY: ${SCOUT_SECRET_KEY:-}
+      # In-app mail: read the Cloudflare Email-Routing D1 store + send via Resend.
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
+      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
+      CF_D1_DATABASE_ID: ${CF_D1_DATABASE_ID:-}
+      MAIL_FROM: ${MAIL_FROM:-jason@scoutguide.net}
+      # Self-hosted DKIM-signed sending (direct-to-MX over STARTTLS).
+      DKIM_PRIVATE_KEY_B64: ${DKIM_PRIVATE_KEY_B64:-}
+      DKIM_SELECTOR: ${DKIM_SELECTOR:-scout}
+      DKIM_DOMAIN: ${DKIM_DOMAIN:-scoutguide.net}
     depends_on:
       postgres:
         condition: service_healthy
@@ -52,12 +69,13 @@ services:
     build: ./scraper
     environment:
       SCRAPER_BACKEND_URL: http://backend:8000
+      SCRAPER_BACKEND_TOKEN: ${SCRAPER_BACKEND_TOKEN:-}
       SCOUT_NTFY_BASE_URL: http://ntfy:80
       SCRAPER_NTFY_TOPIC: ${SCRAPER_NTFY_TOPIC:-scout-captcha}
-      SCRAPER_NOVNC_URL: ${SCRAPER_NOVNC_URL:-https://captcha.iamjason.net:8443/vnc.html?autoconnect=1&resize=scale}
+      SCRAPER_NOVNC_URL: ${SCRAPER_NOVNC_URL:-https://captcha.scoutguide.net:8443/vnc.html?autoconnect=1&resize=scale}
     ports:
       - "127.0.0.1:9100:9100"   # control API — loopback only (Caddy/backend reach it internally)
-      # noVNC (6080) is now proxied by Caddy at https://captcha.iamjason.net:8443
+      # noVNC (6080) is now proxied by Caddy at https://captcha.scoutguide.net:8443
     shm_size: "1gb"     # Chromium needs shared memory
     restart: unless-stopped
 
@@ -66,11 +84,20 @@ services:
     environment:
       CF_API_TOKEN: ${CF_API_TOKEN:-}
     ports:
-      - "8443:8443"     # HTTPS entrypoint (scout/captcha .iamjason.net) over Tailscale
+      - "8443:8443"     # HTTPS entrypoint (app/captcha .scoutguide.net; legacy .iamjason.net bridge) over Tailscale
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddydata:/data
       - caddyconfig:/config
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
     depends_on:
       - backend
     restart: unless-stopped
@@ -80,6 +107,11 @@ services:
     environment:
       N8N_HOST: 0.0.0.0
       N8N_PORT: "5678"
+      # Behind Caddy TLS / internal HTTP — the auth cookie must not be Secure-only,
+      # else session + API-key auth over http://n8n:5678 fails.
+      N8N_SECURE_COOKIE: "false"
+      N8N_EDITOR_BASE_URL: ${N8N_EDITOR_BASE_URL:-https://n8n.scoutguide.net:8443/}
+      WEBHOOK_URL: ${N8N_WEBHOOK_URL:-https://n8n.scoutguide.net:8443/}
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: postgres
       DB_POSTGRESDB_USER: ${SCOUT_PG_USER:-scout}

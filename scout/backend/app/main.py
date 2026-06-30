@@ -17,22 +17,25 @@ from fastapi.staticfiles import StaticFiles
 
 from . import db, scheduler
 from .config import settings
-from .routers import (activity, ai, auth, campgrounds, events, jobs, listings, locations,
-                      meta, realestate, routing, scrape, secrets)
+from .routers import (activity, ai, auth, campgrounds, collections, events, jobs, listings,
+                      locations, mail, meta, n8n, news, pages, realestate, research, routing,
+                      scrape, scrapers, secrets, tokens)
 
 _WEB_DIR = Path(__file__).parent / "web"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await db.connect()
-    worker_task = None
-    if settings.scheduler_enabled:
-        worker_task = asyncio.create_task(scheduler.worker())
-    yield
-    if worker_task:
-        worker_task.cancel()
-    await db.disconnect()
+    from . import mcp_server
+    async with mcp_server.mcp.session_manager.run():   # MCP Streamable-HTTP session manager
+        await db.connect()
+        worker_task = None
+        if settings.scheduler_enabled:
+            worker_task = asyncio.create_task(scheduler.worker())
+        yield
+        if worker_task:
+            worker_task.cancel()
+        await db.disconnect()
 
 
 app = FastAPI(title="Scout Backend", version="0.1.0", lifespan=lifespan)
@@ -54,6 +57,14 @@ app.include_router(locations.router)
 app.include_router(secrets.router)
 app.include_router(ai.router)
 app.include_router(auth.router)
+app.include_router(mail.router)
+app.include_router(tokens.router)
+app.include_router(collections.router)
+app.include_router(pages.router)
+app.include_router(n8n.router)
+app.include_router(scrapers.router)
+app.include_router(research.router)
+app.include_router(news.router)
 app.include_router(meta.router)
 
 
@@ -62,14 +73,29 @@ app.include_router(meta.router)
 @app.middleware("http")
 async def _auth_gate(request, call_next):
     import os as _os
+    from .services import auth as _A
+    # Resolve the caller (user session JWT first, then API token) on every request so
+    # routers can enforce scopes — independent of whether the gate is on.
+    request.state.principal = None
+    request.state.scopes = []
+    tok = _A.token_from_request(request)
+    if tok:
+        sess = _A.read_token(tok)
+        if sess:
+            request.state.principal = sess.get("sub")
+            request.state.scopes = ["user"]
+        else:
+            apt = await _A.verify_api_token(tok)
+            if apt:
+                request.state.principal = apt["name"]
+                request.state.scopes = apt["scopes"]
     if _os.environ.get("SCOUT_AUTH_REQUIRED", "false").lower() in ("1", "true", "yes"):
         path = request.url.path
         if request.method != "OPTIONS" and not (
             path.startswith("/auth") or path.startswith("/ui") or path.startswith("/static")
-            or path in ("/health", "/")
+            or path.startswith("/mcp") or path in ("/health", "/")  # /mcp authenticates internally
         ):
-            from .services import auth as _A
-            if not _A.read_token(_A.token_from_request(request)):
+            if request.state.principal is None:
                 from fastapi.responses import JSONResponse
                 return JSONResponse({"detail": "authentication required"}, status_code=401)
     return await call_next(request)
@@ -88,6 +114,10 @@ async def health() -> dict:
 async def root() -> RedirectResponse:
     return RedirectResponse(url="/ui/")
 
+
+# MCP server (Streamable HTTP) — Claude Desktop connects here with an mcp-scoped token.
+from . import mcp_server  # noqa: E402
+app.mount("/mcp", mcp_server.mcp_asgi)
 
 # Web UI (served over Tailscale). Mounted last so API routes take precedence.
 # html=True serves index.html for /ui/ and the APK download lives at /ui/scout.apk.

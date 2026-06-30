@@ -58,8 +58,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val PREFS = "scout_prefs"
         private const val KEY_BASE_URL = "base_url"
-        // v1.2: default moved to the working HTTPS endpoint. Still overridable in Settings.
-        const val DEFAULT_BASE_URL = "https://scout.iamjason.net:8443"
+        // v1.6: default moved to scoutguide.net. Still overridable in Settings.
+        const val DEFAULT_BASE_URL = "https://app.scoutguide.net:8443"
         private const val REQ_PERMISSIONS = 100
 
         private const val DOT_GREEN = 0xFF2E7D32.toInt()

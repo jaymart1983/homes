@@ -8,6 +8,8 @@ const milesFromM = (m) => (m == null ? "" : (m / 1609.34).toFixed(1) + " mi");
 
 async function api(path, opts) {
   const r = await fetch(path, opts);
+  // Server requires auth and our session is missing/expired → surface the login overlay.
+  if (r.status === 401 && !String(path).startsWith("/auth")) { showLogin(); throw new Error("auth required"); }
   if (!r.ok) throw new Error(path + " -> " + r.status + " " + (await r.text()).slice(0, 200));
   const ct = r.headers.get("content-type") || "";
   return ct.includes("json") ? r.json() : r.text();
@@ -215,7 +217,10 @@ async function openModal(type, id) {
             <div class="m-price">${fmtMoney(d.price)} ${inactive}</div>
             <div class="m-addr">${esc(d.address || d.id)}</div>
             ${stat ? `<div class="stat-strip">${stat}</div>` : ""}
-            <div class="modal-actions">${nav}${src}${extListingLinks(d.address)}</div>
+            <div class="modal-actions">${nav}${src}${extListingLinks(d.address)}
+              <button class="ghost" onclick="Scout.listingTake('${esc(d.id)}')" title="AI investor take">✨ AI take</button>
+              <button class="ghost" onclick="Scout.linkToResearch('${esc(d.id)}')" title="Track this listing in Research">🔬 Research</button></div>
+            <div id="ai-take-box"></div>
             ${facts}
             ${d._area ? `<h3>Area</h3><div class="kv">${d._area}</div>` : ""}
             ${d.snapshots && d.snapshots.length > 1 ? `<h3>Price history</h3><div class="list">${
@@ -332,23 +337,32 @@ const state = { home: null, mapCenter: null };
 
 // ---------- tabs ----------
 const maps = {};
-$$("#tabs button").forEach(b => b.onclick = () => {
+let queueTimer = null;
+function activateTab(b) {
   $$("#tabs button").forEach(x => x.classList.toggle("active", x === b));
   $$(".tab").forEach(t => t.classList.toggle("active", t.id === b.dataset.tab));
   const t = b.dataset.tab;
+  if (t !== "mail" && mailState.timer) { clearInterval(mailState.timer); mailState.timer = null; }
+  if (t !== "queue" && queueTimer) { clearInterval(queueTimer); queueTimer = null; }
   if (t === "map") initMap();
   if (t === "route") initRouteMap();
   if (t === "listings") loadListings();
   if (t === "camp") { loadCampgrounds(); }
   if (t === "events") loadEvents();
   if (t === "locations") loadLocations();
+  if (t === "news") loadNews();
+  if (t === "research") loadResearch();
   if (t === "invest") loadInvest();
   if (t === "neighborhoods") loadNeighborhoods();
   if (t === "explore") loadExplore();
-  if (t === "queue") { loadQueue(); pollCaptcha(); }
-  if (t === "settings") { loadHome(); loadNotifs(); loadSecrets(); loadFeatures(); loadAbout(); }
+  if (t === "queue") { loadQueue(); pollCaptcha(); if (queueTimer) clearInterval(queueTimer); queueTimer = setInterval(loadQueue, 4000); }
+  if (t === "mail") loadMail();
+  if (t === "automations") loadAutomations();
+  if (t === "settings") { loadHome(); loadNotifs(); loadSecrets(); loadFeatures(); loadAbout(); loadAccount(); loadAdmin(); }
   if (t === "dashboard") loadDashboard();
-});
+  if (t && t.startsWith("page-")) renderPage(t.slice(5));   // dynamic registry pages
+}
+$$("#tabs button").forEach(b => b.onclick = () => activateTab(b));
 
 // ---------- address autocomplete ----------
 function attachAutocomplete(input, onPick) {
@@ -430,26 +444,42 @@ function loadAbout() {
     `<br>UI build: ${esc(v.ui || "?")}`;
 }
 // ---------- integrations / API keys (write-only) ----------
+function _secField(s, part, label, ph) {
+  const isSet = part === "key" ? s.key_set : s.secret_set;
+  const id = `sec-${esc(s.name)}-${part}`;
+  return `<div class="sec-field">
+    <label>${label} ${isSet ? '<span class="tag done">set</span>' : '<span class="tag">—</span>'}</label>
+    <input type="password" id="${id}" placeholder="${ph}">
+    <button class="ghost" onclick="Scout.saveSecret('${esc(s.name)}','${part}')">Save</button>
+    ${isSet ? `<button class="ghost link-danger" onclick="Scout.clearSecret('${esc(s.name)}','${part}')">Clear</button>` : ""}
+  </div>`;
+}
 async function loadSecrets() {
   let d; try { d = await api("/secrets"); } catch (e) { $("#secrets-list").innerHTML = empty(e.message); return; }
-  $("#secrets-list").innerHTML = d.map(s => `<div class="row"><div class="row-main">
-      <div><b>${esc(s.label || s.name)}</b> ${s.set ? '<span class="tag done">set</span>' : '<span class="tag">not set</span>'}</div>
-      ${s.note ? `<div class="sub">${esc(s.note)}</div>` : ""}</div>
-    <div class="right" style="display:flex;gap:6px;align-items:center">
-      <input type="password" id="sec-${esc(s.name)}" placeholder="paste key…" style="width:11em">
-      <button class="ghost" onclick="Scout.saveSecret('${esc(s.name)}')">Save</button>
-      ${s.set ? `<button class="ghost" onclick="Scout.clearSecret('${esc(s.name)}')">Clear</button>` : ""}
-    </div></div>`).join("");
+  $("#secrets-list").innerHTML = d.map(s => `<div class="sec-card">
+    <div class="sec-head"><b>${esc(s.label || s.name)}</b>
+      ${s.set ? '<span class="tag done">configured</span>' : '<span class="tag">not set</span>'}</div>
+    ${s.note ? `<div class="sub">${esc(s.note)}</div>` : ""}
+    ${s.url ? `<div class="sub"><a href="${esc(s.url)}" target="_blank" rel="noopener">${icon("pin")} Get an API key ↗</a></div>` : ""}
+    ${_secField(s, "key", "API key / ID", "paste key or client ID…")}
+    ${_secField(s, "secret", "Secret / token", "optional — paste secret/token…")}
+  </div>`).join("");
 }
-async function saveSecret(name) {
-  const v = ($("#sec-" + name)?.value || "").trim();
-  if (!v) return alert("Paste a key first");
-  try { await api("/secrets/" + encodeURIComponent(name), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: v }) });
+// Settings sub-tabs: Integrations / Preferences / Notifications
+$("#set-subtabs")?.addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-sub]"); if (!b) return;
+  $$("#set-subtabs button").forEach(x => x.classList.toggle("active", x === b));
+  document.querySelectorAll("#settings .subpanel").forEach(p => { p.hidden = (p.dataset.sub !== b.dataset.sub); });
+});
+async function saveSecret(name, part = "key") {
+  const v = ($(`#sec-${name}-${part}`)?.value || "").trim();
+  if (!v) return alert("Paste a value first");
+  try { await api("/secrets/" + encodeURIComponent(name), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: v, part }) });
     loadSecrets(); } catch (e) { alert(e.message); }
 }
-async function clearSecret(name) {
-  if (!confirm("Clear this key?")) return;
-  try { await api("/secrets/" + encodeURIComponent(name), { method: "DELETE" }); loadSecrets(); } catch (e) { alert(e.message); }
+async function clearSecret(name, part = "key") {
+  if (!confirm(`Clear this ${part === "secret" ? "secret/token" : "key"}?`)) return;
+  try { await api(`/secrets/${encodeURIComponent(name)}?part=${part}`, { method: "DELETE" }); loadSecrets(); } catch (e) { alert(e.message); }
 }
 
 // ---------- dashboard ----------
@@ -675,7 +705,8 @@ $("#ev-watch").onclick = async () => {
 const KIND_LABEL = { realestate: "🏠 Real estate", photo_enrich: "📷 Photos",
   detail_enrich: "🏠 Listing details", campgrounds_osm: "🏕️ Campgrounds (OSM)",
   campgrounds_rec: "🏕️ Campgrounds (rec.gov)", campground_poll: "🏕️ Availability poll",
-  geocode_campgrounds: "📍 Geocode camps", events: "🎫 Events" };
+  geocode_campgrounds: "📍 Geocode camps", events: "🎫 Events",
+  news_scan: "📰 News scan", research_watch: "🔬 Research watch" };
 const _pj = (v) => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return null; } };
 function fmtResult(kind, r) {
   r = _pj(r);
@@ -685,6 +716,8 @@ function fmtResult(kind, r) {
   if (kind === "photo_enrich") return `${n(r.enriched)} photos · ${r.remaining_pending ?? "?"} left`;
   if (kind === "detail_enrich") return `${n(r.enriched)} enriched · ${r.remaining ?? "?"} left`;
   if (kind === "events") return `${n(r.new)} new · ${n(r.fetched)} found`;
+  if (kind === "news_scan") return `${n(r.new)} new · ${n(r.areas)} area(s)`;
+  if (kind === "research_watch") return `${n(r.events)} change(s) · ${n(r.items)} item(s)`;
   if (kind === "campgrounds_osm" || kind === "campgrounds_rec") return `${n(r.new)} new · ${n(r.fetched)} found`;
   if (kind === "campground_poll") return `${n(r.newly_available)} new opening(s) · ${n(r.watches)} watch(es)`;
   if (kind === "geocode_campgrounds") return `${n(r.geocoded)} geocoded · ${r.remaining ?? "?"} left`;
@@ -723,12 +756,22 @@ function showJob(id) {
   const j = (window._queue || []).find(x => String(x.id) === String(id)); if (!j) return;
   const d = $("#q-detail"); d.style.display = "block";
   const recur = j.recur_seconds ? `every ${j.recur_seconds / 3600} h` : "one-time";
-  d.innerHTML = `<b>${esc(KIND_LABEL[j.kind] || j.kind)}</b>${j.location ? " — " + esc(j.location) : ""} <span class="tag ${j.status}">${esc(j.status)}</span>
+  const result = _pj(j.result);
+  const hasResult = result && typeof result === "object" && Object.keys(result).length;
+  const summary = j.result ? fmtResult(j.kind, j.result) : "";
+  d.innerHTML = `
+    <div class="q-dhead"><b>${esc(KIND_LABEL[j.kind] || j.kind)}</b>${j.location ? " — " + esc(j.location) : ""}
+      <span class="tag ${j.status}">${esc(j.status)}</span>
+      <span class="q-close" onclick="document.getElementById('q-detail').style.display='none'" title="close">✕</span></div>
     <div class="kv">
-      ${kv("Last result", j.result ? esc(fmtResult(j.kind, j.result)) : "—")}
-      ${kv("Schedule", recur)}${kv("Attempts", j.attempts)}
-      ${kv("Next run", fmtWhen(j.not_before))}</div>
-    ${j.last_error ? `<div class="sub" style="color:var(--bad)">Error: ${esc(j.last_error)}</div>` : ""}`;
+      ${kv("Job ID", j.id)}${kv("Summary", summary ? esc(summary) : "—")}
+      ${kv("Schedule", recur)}${kv("Attempts", j.attempts ?? 0)}${kv("Priority", j.priority)}
+      ${kv("Next run", fmtWhen(j.not_before))}${kv("Last updated", fmtWhen(j.updated_at))}
+      ${j.expires_at ? kv("Expires", fmtWhen(j.expires_at)) : ""}</div>
+    ${j.last_error ? `<div class="q-log-label bad">Error log</div><pre class="q-log err">${esc(j.last_error)}</pre>` : ""}
+    <div class="q-log-label">Result log${hasResult ? "" : " — none recorded yet"}</div>
+    ${hasResult ? `<pre class="q-log">${esc(JSON.stringify(result, null, 2))}</pre>` : ""}`;
+  d.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 // ---------- theme ----------
 function applyTheme(t) {
@@ -1251,7 +1294,192 @@ async function approveJob(id) {
   if (!confirm("Approve this CAPTCHA scrape? It will start and you'll solve the challenge in the live browser below.")) return;
   try { await api("/scrape/approve/" + id, { method: "POST" }); loadQueue(); pollCaptcha(); } catch (e) { alert(e.message); }
 }
-window.Scout = { trackCg, addStop, removeStop, openModal, showOnMap, locToggle, locEnable, locRemove, saveSecret, clearSecret, approveJob, toggleFeature };
+// ---------- News ----------
+async function loadNews() {
+  const scan = $("#news-scan"); if (scan) scan.onclick = newsScan;
+  const sel = $("#news-area");
+  let data;
+  try { data = await api("/news" + (sel && sel.value ? "?area=" + encodeURIComponent(sel.value) : "")); }
+  catch (e) { $("#news-list").innerHTML = empty(e.message); return; }
+  if (sel) {
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">All areas</option>` + (data.areas || []).map(a => `<option ${a === cur ? "selected" : ""}>${esc(a)}</option>`).join("");
+    sel.onchange = loadNews;
+  }
+  const items = data.items || [];
+  $("#news-list").innerHTML = items.length ? items.map(n => `
+    <a class="row news-row" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer"><div class="row-main">
+      <div><b>${esc(n.title)}</b></div>
+      <div class="sub">${esc(n.source || "")}${n.area ? " · " + esc(n.area) : ""}${n.published ? " · " + fmtWhen(n.published) : ""}</div>
+    </div><div class="right">↗</div></a>`).join("")
+    : empty("No news yet — add areas in Locations, then “Scan now”.");
+}
+async function newsScan() {
+  const btn = $("#news-scan"); if (btn) { btn.disabled = true; btn.textContent = "Scanning…"; }
+  try { const r = await api("/news/scan", { method: "POST" }); if (btn) btn.textContent = `+${r.new} new`; }
+  catch (e) { alert(e.message); }
+  finally { setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = "Scan now"; } }, 1500); loadNews(); }
+}
+
+// ---------- Research (feasibility tracker) ----------
+const RES_NOTIFY = [["price", "Price change"], ["status", "Status change"], ["new_in_area", "New nearby listings"], ["delisted", "Delisted"], ["news", "Matching news"]];
+const RES_ICON = { price: "💲", status: "🔁", new_listing: "🆕", delisted: "❌", news: "📰" };
+
+async function loadResearch() {
+  const add = $("#research-add"); if (add) add.onclick = () => toggleResearchForm();
+  $("#research-detail").style.display = "none";
+  let data; try { data = await api("/research"); } catch (e) { $("#research-list").innerHTML = empty(e.message); return; }
+  const items = data.items || [];
+  $("#research-list").innerHTML = items.length ? items.map(researchCard).join("")
+    : empty("No research yet — click “New research” to track a property.");
+  $$("#research-list .research-card").forEach(el => el.onclick = () => openResearch(el.dataset.id));
+}
+function researchCard(it) {
+  const link = it.listing_id
+    ? `<span class="tag">${esc(it.listing_status || "linked")}${it.listing_price ? " · " + fmtMoney(it.listing_price) : ""}</span>`
+    : `<span class="hint">no listing linked</span>`;
+  const badge = it.unseen ? `<span class="nav-badge">${it.unseen}</span>` : "";
+  return `<div class="row research-card" data-id="${it.id}"><div class="row-main">
+    <div><b>${esc(it.title)}</b> ${badge}</div>
+    <div class="sub">${esc(it.area || "")}${it.address ? " · " + esc(it.address) : ""}</div></div>
+    <div class="right">${link}</div></div>`;
+}
+async function openResearch(id) {
+  let it; try { it = await api("/research/" + id); } catch (e) { alert(e.message); return; }
+  api("/research/" + id + "/seen", { method: "POST" }).catch(() => {});
+  const d = $("#research-detail"); d.style.display = "block";
+  const ev = (it.events || []).map(e =>
+    `<div class="sub"><span>${RES_ICON[e.kind] || "•"}</span> ${esc(e.summary)} <span class="hint">${fmtWhen(e.created_at)}</span></div>`).join("")
+    || `<div class="hint">No changes detected yet.</div>`;
+  const lst = it.listing
+    ? `<b>${esc(it.listing.address || it.listing.id)}</b> — ${esc(it.listing.status || "")} ${it.listing.price ? fmtMoney(it.listing.price) : ""}
+        <button class="ghost" onclick="Scout.researchLink(${it.id}, null)">Unlink</button>`
+    : `<div class="ac-wrap"><input id="res-link-q" placeholder="search an address to link a listing…" autocomplete="off"><div class="ac-menu"></div></div>`;
+  d.innerHTML = `<div class="q-dhead"><b>${esc(it.title)}</b> <span class="hint">${esc(it.area || "")}</span>
+      <span class="q-close" onclick="document.getElementById('research-detail').style.display='none'" title="close">✕</span></div>
+    <div class="kv">${kv("Address", esc(it.address || "—"))}${kv("Watch radius", (it.radius_mi || 10) + " mi")}${kv("Keywords", esc((it.keywords || []).join(", ") || "—"))}</div>
+    <div class="q-log-label">Linked listing</div><div class="sub">${lst}</div>
+    <div class="q-log-label">Feasibility notes</div><pre class="q-log">${esc(it.notes || "(none)")}</pre>
+    <div class="q-log-label">Activity</div>${ev}
+    <div style="margin-top:10px;display:flex;gap:8px">
+      <button class="ghost" onclick="Scout.researchRun(${it.id})">Run watch now</button>
+      <button class="ghost" onclick="Scout.researchDelete(${it.id})">Delete</button></div>`;
+  const q = $("#res-link-q"); if (q) attachListingLink(q, it.id);
+  d.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+function attachListingLink(input, itemId) {
+  const menu = input.parentElement.querySelector(".ac-menu");
+  let timer = null, items = [];
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 3) { menu.style.display = "none"; return; }
+    timer = setTimeout(async () => {
+      try {
+        items = (await api("/research/search?q=" + encodeURIComponent(q))).results || [];
+        menu.innerHTML = items.map((x, i) =>
+          `<div data-i="${i}">${esc(x.address || x.id)} <span class="hint">${x.price ? fmtMoney(x.price) : ""} ${esc(x.status || "")}</span></div>`).join("");
+        menu.style.display = items.length ? "block" : "none";
+      } catch { menu.style.display = "none"; }
+    }, 280);
+  });
+  menu.addEventListener("click", (e) => {
+    const d = e.target.closest("[data-i]"); if (!d) return;
+    menu.style.display = "none"; researchLink(itemId, items[+d.dataset.i].id);
+  });
+}
+function toggleResearchForm(show) {
+  const f = $("#research-form");
+  const vis = show ?? (f.style.display === "none");
+  f.style.display = vis ? "block" : "none";
+  if (!vis) return;
+  f.innerHTML = `
+    <div class="form-grid">
+      <label>Title<input id="rf-title" placeholder="Donnelly lot — feasibility"></label>
+      <label>Area<input id="rf-area" placeholder="Donnelly, ID (near Tamarack)"></label>
+      <label>Address<input id="rf-address" placeholder="optional street address"></label>
+      <label>Watch radius (mi)<input id="rf-radius" type="number" value="10" min="1"></label>
+      <label>News keywords<input id="rf-keywords" placeholder="Tamarack, Valley County"></label>
+    </div>
+    <label class="hint" style="display:block;margin-bottom:4px">Feasibility notes</label>
+    <textarea id="rf-notes" rows="5" style="width:100%" placeholder="paste your feasibility report…"></textarea>
+    <div class="filters" style="margin-top:8px">${RES_NOTIFY.map(([k, l]) => `<label><input type="checkbox" class="rf-nf" value="${k}" checked> ${l}</label>`).join("")}</div>
+    <div style="margin-top:8px;display:flex;gap:8px"><button id="rf-save">Save research</button><button id="rf-cancel" class="ghost">Cancel</button></div>`;
+  $("#rf-cancel").onclick = () => toggleResearchForm(false);
+  $("#rf-save").onclick = saveResearch;
+}
+async function saveResearch() {
+  const notify = {}; $$(".rf-nf").forEach(c => notify[c.value] = c.checked);
+  const body = {
+    title: $("#rf-title").value.trim(),
+    area: $("#rf-area").value.trim() || null,
+    address: $("#rf-address").value.trim() || null,
+    radius_mi: +($("#rf-radius").value || 10),
+    keywords: $("#rf-keywords").value.split(",").map(s => s.trim()).filter(Boolean),
+    notes: $("#rf-notes").value.trim() || null,
+    notify,
+  };
+  if (!body.title) { alert("Title is required"); return; }
+  try { await api("/research", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); }
+  catch (e) { alert(e.message); return; }
+  toggleResearchForm(false); loadResearch();
+}
+async function researchLink(id, listingId) {
+  try { await api("/research/" + id + "/link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ listing_id: listingId }) }); }
+  catch (e) { alert(e.message); return; }
+  openResearch(id); loadResearch();
+}
+async function researchRun(id) {
+  try { const r = await api("/research/" + id + "/run", { method: "POST" }); alert(`Watch ran — ${r.events} change(s) found.`); }
+  catch (e) { alert(e.message); return; }
+  openResearch(id); loadResearch();
+}
+async function researchDelete(id) {
+  if (!confirm("Delete this research item?")) return;
+  try { await api("/research/" + id, { method: "DELETE" }); } catch (e) { alert(e.message); return; }
+  $("#research-detail").style.display = "none"; loadResearch();
+}
+
+function toast(msg) {
+  let t = $("#scout-toast");
+  if (!t) { t = document.createElement("div"); t.id = "scout-toast"; document.body.appendChild(t); }
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2200);
+}
+// Link a listing (from its detail modal) to a research item — pick existing or create new.
+async function linkToResearch(listingId) {
+  let det = {}; try { det = await api("/listings/detail?id=" + encodeURIComponent(listingId)); } catch {}
+  const address = det.address || listingId;
+  let data; try { data = await api("/research"); } catch (e) { alert(e.message); return; }
+  const items = data.items || [];
+  const box = document.createElement("div");
+  box.className = "lrp";
+  box.innerHTML = `<div class="lrp-inner">
+    <div class="q-dhead"><b>Link to research</b><span class="q-close" title="close">✕</span></div>
+    <div class="sub" style="margin-bottom:10px">${esc(address)}</div>
+    <div class="list">${items.map(it =>
+      `<button class="row lrp-item" data-id="${it.id}"><div class="row-main"><div><b>${esc(it.title)}</b></div>
+        <div class="sub">${esc(it.area || "")}</div></div>
+        <div class="right">${it.listing_id === listingId ? "✓ linked" : "link →"}</div></button>`).join("")
+      || `<div class="hint">No research items yet.</div>`}</div>
+    <button class="ghost lrp-new" style="margin-top:10px;width:100%">＋ New research from this listing</button></div>`;
+  document.body.appendChild(box);
+  const close = () => box.remove();
+  box.querySelector(".q-close").onclick = close;
+  box.addEventListener("click", e => { if (e.target === box) close(); });
+  box.querySelectorAll(".lrp-item").forEach(b => b.onclick = async () => {
+    try { await api("/research/" + b.dataset.id + "/link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ listing_id: listingId }) }); close(); toast("Linked to research ✓"); }
+    catch (err) { alert(err.message); }
+  });
+  box.querySelector(".lrp-new").onclick = async () => {
+    try {
+      await api("/research", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: address, address, listing_id: listingId }) });
+      close(); toast("Created research ✓");
+    } catch (err) { alert(err.message); }
+  };
+}
+
+window.Scout = { trackCg, addStop, removeStop, openModal, showOnMap, locToggle, locEnable, locRemove, saveSecret, clearSecret, approveJob, toggleFeature, listingTake, researchLink, researchRun, researchDelete, linkToResearch };
 applyTheme(localStorage.getItem("scout.theme") || localStorage.getItem("scout:theme") || "dark");
 if (location.hash) setTimeout(routeHash, 300);
 
@@ -1393,8 +1621,508 @@ async function _loadExplore() {
 if ($("#exp-go")) {
   $("#exp-go").onclick = () => { $("#explore-list").dataset.done = ""; _loadExplore(); };
 }
+// ================= AUTH / LOGIN =================
+function showLogin() { const o = $("#login-overlay"); if (o) o.style.display = "flex"; }
+function hideLogin() { const o = $("#login-overlay"); if (o) o.style.display = "none"; }
+$("#login-card")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const email = $("#login-email").value.trim(), password = $("#login-pw").value;
+  const totpEl = $("#login-totp");
+  const totp = totpEl.hidden ? null : (totpEl.value.trim() || null);
+  const err = $("#login-err"); err.textContent = "";
+  const btn = $("#login-go"); btn.disabled = true;
+  try {
+    const r = await fetch("/auth/login", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, password, totp }) });
+    if (r.ok) { hideLogin(); location.reload(); return; }
+    const body = (await r.text()).toLowerCase();
+    if (r.status === 401 && body.includes("totp")) {
+      // password was accepted — reveal the 2FA step
+      if (totpEl.hidden) { totpEl.hidden = false; totpEl.focus(); btn.textContent = "Verify"; }
+      else { err.textContent = "Invalid 2FA code — try again."; totpEl.focus(); }
+    } else {
+      err.textContent = r.status === 401 ? "Invalid email or password." : ("Login failed (" + r.status + ").");
+    }
+    btn.disabled = false;
+  } catch (e2) { err.textContent = "Network error — try again."; btn.disabled = false; }
+});
+
+async function loadAccount() {
+  const box = $("#account-box"); if (!box) return;
+  let me = null;
+  try { me = await api("/auth/me"); } catch { me = null; }
+  if (!me || !me.email) {
+    box.innerHTML = "Auth is currently <b>open</b> (no login required). It is enforced server-side via <code>SCOUT_AUTH_REQUIRED=true</code>.";
+    return;
+  }
+  box.innerHTML = `Signed in as <b>${esc(me.email)}</b>${me.totp_enabled ? " · 🔐 2FA on" : ""}
+    <div class="toolbar" style="margin-top:8px">
+      ${me.totp_enabled ? "" : '<button id="acct-totp" class="ghost">Enable 2FA (TOTP)</button>'}
+      <button id="acct-logout" class="ghost">Sign out</button>
+    </div><div id="acct-totp-box"></div>`;
+  $("#acct-logout").onclick = async () => { try { await fetch("/auth/logout", { method: "POST" }); } catch {} location.reload(); };
+  const tb = $("#acct-totp");
+  if (tb) tb.onclick = async () => {
+    try {
+      const en = await api("/auth/totp/enroll", { method: "POST" });
+      $("#acct-totp-box").innerHTML = `<div class="hint" style="margin-top:8px">Scan this with your authenticator app (Google Authenticator, Authy, 1Password…), then enter a current code to confirm:</div>
+        <div class="totp-qr">${en.qr_svg || ""}</div>
+        <div class="hint">Can't scan? Enter this key manually: <code style="word-break:break-all">${esc(en.secret || "")}</code></div>
+        <div class="toolbar"><input id="acct-totp-code" placeholder="6-digit code" inputmode="numeric"><button id="acct-totp-verify" class="ghost">Confirm</button></div>`;
+      $("#acct-totp-verify").onclick = async () => {
+        try { await api("/auth/totp/verify", { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code: $("#acct-totp-code").value.trim() }) });
+          alert("2FA enabled."); loadAccount(); } catch (er) { alert(er.message); }
+      };
+    } catch (er) { alert(er.message); }
+  };
+}
+
+// ================= ADMIN (user management) =================
+async function loadAdmin() {
+  let me = null;
+  try { me = await api("/auth/me"); } catch { me = null; }
+  const btn = $("#admin-subtab-btn");
+  const isAdmin = !!(me && me.is_admin);
+  if (btn) btn.hidden = !isAdmin;
+  if (!isAdmin) return;
+  const wrap = $("#admin-users");
+  let d; try { d = await api("/auth/users"); } catch (e) { wrap.innerHTML = empty(e.message); return; }
+  wrap.innerHTML = (d.users || []).map(u => `<div class="adm-row">
+      <div><b>${esc(u.email)}</b>${u.is_admin ? ' <span class="nav-badge" style="background:var(--accent)">admin</span>' : ""}${u.totp_enabled ? " · 🔐 2FA" : ""}</div>
+      <div class="toolbar" style="margin:0">
+        <button class="ghost adm-pw" data-email="${esc(u.email)}">Reset pw</button>
+        ${u.email === me.email ? "" : `<button class="ghost link-danger adm-del" data-email="${esc(u.email)}">Remove</button>`}
+      </div></div>`).join("") || empty("No users.");
+  loadTokens();
+}
+async function loadTokens() {
+  const w = $("#admin-tokens"); if (!w) return;
+  let d; try { d = await api("/tokens"); } catch (e) { w.innerHTML = empty(e.message); return; }
+  const ts = d.tokens || [];
+  w.innerHTML = ts.length ? ts.map(t => `<div class="adm-row">
+      <div><b>${esc(t.name)}</b> <span class="hint">${esc((t.scopes || []).join(", "))}</span><br>
+        <span class="hint">prefix ${esc(t.prefix)} · ${t.last_used_at ? "used " + new Date(t.last_used_at).toLocaleDateString() : "never used"}</span></div>
+      <div class="toolbar" style="margin:0"><button class="ghost link-danger at-del" data-id="${t.id}">Revoke</button></div>
+    </div>`).join("") : empty("No API tokens yet.");
+}
+$("#at-add")?.addEventListener("click", async () => {
+  const name = $("#at-name").value.trim(); const s = $("#at-status"); s.textContent = "";
+  if (!name) { s.textContent = "Name required."; return; }
+  const scopes = ["mcp", "read", "write", "admin", "n8n"].filter(x => $("#at-" + x)?.checked);
+  try {
+    const r = await api("/tokens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, scopes }) });
+    $("#at-name").value = ""; s.textContent = "Created ✓";
+    window.prompt("Copy your token now — it is NOT shown again:", r.token);
+    loadTokens();
+  } catch (e) { s.textContent = e.message.replace(/^.*-> \d+ /, ""); }
+});
+$("#admin-tokens")?.addEventListener("click", async (e) => {
+  const b = e.target.closest(".at-del"); if (!b) return;
+  if (!confirm("Revoke this token? Apps using it will stop working.")) return;
+  try { await api("/tokens/" + b.dataset.id, { method: "DELETE" }); loadTokens(); } catch (er) { alert(er.message); }
+});
+$("#au-add")?.addEventListener("click", async () => {
+  const email = $("#au-email").value.trim(), pw = $("#au-pw").value, admin = $("#au-admin").checked;
+  const s = $("#au-status"); s.textContent = "";
+  if (!email || pw.length < 8) { s.textContent = "Email + ≥8-char password required."; return; }
+  try {
+    await api("/auth/users", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, password: pw, is_admin: admin }) });
+    $("#au-email").value = ""; $("#au-pw").value = ""; $("#au-admin").checked = false;
+    s.textContent = "Added ✓"; loadAdmin();
+  } catch (e) { s.textContent = e.message.replace(/^.*-> \d+ /, ""); }
+});
+$("#admin-users")?.addEventListener("click", async (e) => {
+  const del = e.target.closest(".adm-del"), pw = e.target.closest(".adm-pw");
+  if (del) {
+    if (!confirm("Remove " + del.dataset.email + "?")) return;
+    try { await api("/auth/users/" + encodeURIComponent(del.dataset.email), { method: "DELETE" }); loadAdmin(); }
+    catch (er) { alert(er.message.replace(/^.*-> \d+ /, "")); }
+  }
+  if (pw) {
+    const np = prompt("New password for " + pw.dataset.email + " (≥ 8 chars):");
+    if (!np) return;
+    try { await api("/auth/users/" + encodeURIComponent(pw.dataset.email) + "/password",
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: np }) });
+      alert("Password updated."); }
+    catch (er) { alert(er.message.replace(/^.*-> \d+ /, "")); }
+  }
+});
+
+// ================= MAIL =================
+const mailState = { folder: "inbox", id: null, timer: null, folders: null };
+const FOLDER_META = { inbox: "📥 Inbox", junk: "🚫 Junk", sent: "📤 Sent", trash: "🗑 Trash" };
+function fmtMailDate(ms) { try { return new Date(Number(ms)).toLocaleString(); } catch { return ""; } }
+function mailHue(s) { let h = 0; for (let i = 0; i < (s || "").length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h % 360; }
+function avatarHtml(name, seed, big) {
+  const parts = (name || "?").trim().split(/[\s@._-]+/).filter(Boolean);
+  const initials = ((parts[0] || "?")[0] + (parts.length > 1 ? parts[1][0] : "")).toUpperCase();
+  // harmonized palette: fixed saturation/lightness, hue-only variation (research spec)
+  const hue = mailHue(seed || name || "");
+  return `<div class="mail-av${big ? " big" : ""}" style="background:hsl(${hue} 48% 46%)">${esc(initials)}</div>`;
+}
+function relTime(ms) {
+  const d = new Date(Number(ms)), now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  if (now - d < 6 * 864e5) return d.toLocaleDateString([], { weekday: "short" });
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  return d.toLocaleDateString([], { month: "short", day: "numeric", year: "2-digit" });
+}
+
+async function loadMail() {
+  let st = {};
+  try { st = await api("/mail/status"); } catch { return; }   // 401 → login overlay
+  $("#mail-addr").textContent = st.address ? ("📬 " + st.address) : "";
+  const s = $("#mail-status");
+  s.innerHTML = st.via && st.via !== "none" ? `sending via <b>${esc(st.via)}</b>`
+    : "Receiving is live. Add a sender (Resend key or DKIM) to send.";
+  await Promise.all([renderFolders(), loadMailList(), loadMailBadge()]);   // parallel, not sequential
+  if (mailState.timer) clearInterval(mailState.timer);
+  mailState.timer = setInterval(mailRefresh, 7000);   // auto-refresh every few seconds
+}
+async function mailRefresh() {
+  if (!$("#mail").classList.contains("active")) { clearInterval(mailState.timer); mailState.timer = null; return; }
+  await renderFolders(); await loadMailList(true); loadMailBadge();
+}
+
+async function renderFolders() {
+  let f; try { f = await api("/mail/folders"); } catch { return; }
+  mailState.folders = f;
+  const counts = f.counts || {};
+  const item = (name, label) => {
+    const c = counts[name] || { total: 0, unread: 0 };
+    const badge = c.unread ? ` <span class="fld-unread">${c.unread}</span>` : "";
+    const tot = c.total ? `<span class="fld-total">${c.total}</span>` : "";
+    return `<button class="fld${name === mailState.folder ? " sel" : ""}" data-folder="${esc(name)}">
+      <span>${label}${badge}</span>${tot}</button>`;
+  };
+  let html = item("inbox", FOLDER_META.inbox);
+  (f.custom || []).forEach(n => {
+    html += `<div class="fld-row">${item(n, "📁 " + esc(n))}<button class="fld-del" data-delfolder="${esc(n)}" title="Delete folder">✕</button></div>`;
+  });
+  html += `<button class="fld-add" id="fld-add">+ New folder</button>`;
+  html += item("junk", FOLDER_META.junk) + item("sent", FOLDER_META.sent) + item("trash", FOLDER_META.trash);
+  if (mailState.folder === "trash" && (counts.trash || {}).total) html += `<button class="fld-empty" id="fld-empty">Empty Trash</button>`;
+  $("#mail-folders").innerHTML = html;
+}
+
+async function loadMailList(preserve) {
+  const wrap = $("#mail-list");
+  const scroll = preserve ? wrap.scrollTop : 0;
+  if (!preserve) wrap.innerHTML = `<div class="hint">Loading…</div>`;
+  let d; try { d = await api("/mail/messages?folder=" + encodeURIComponent(mailState.folder)); }
+  catch (e) { if (!preserve) wrap.innerHTML = empty(e.message); return; }
+  const msgs = d.messages || [];
+  if (!msgs.length) { wrap.innerHTML = empty("Nothing in " + (FOLDER_META[mailState.folder] || mailState.folder) + "."); return; }
+  const sent = mailState.folder === "sent";
+  wrap.innerHTML = msgs.map(m => {
+    const seed = sent ? (m.recipient || "") : (m.sender || "");
+    const who = (sent ? (m.from_name || m.recipient) : (m.from_name || m.sender)) || "(unknown)";
+    const unseen = !m.seen && !sent;
+    return `<div class="mail-row${unseen ? " unseen" : ""}${Number(m.id) === Number(mailState.id) ? " sel" : ""}" data-mid="${m.id}">
+      ${avatarHtml(who, seed)}
+      <div class="mail-rmain">
+        <div class="mail-rtop"><span class="mail-from">${sent ? "To " : ""}${esc(who)}</span><span class="mail-time">${relTime(m.received_at)}</span></div>
+        <div class="mail-subj">${esc(m.subject || "(no subject)")}</div>
+        <div class="mail-snip">${esc(m.snippet || "")}</div>
+      </div></div>`;
+  }).join("");
+  if (preserve) wrap.scrollTop = scroll;
+}
+
+async function listingTake(id) {
+  const box = $("#ai-take-box"); if (!box) return;
+  box.innerHTML = `<div class="ai-take"><div class="ai-take-h">✨ Scout AI</div><div class="ai-take-body hint">Analyzing this listing…</div></div>`;
+  let r; try { r = await api("/ai/listing/take", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: String(id) }) }); }
+  catch (e) { box.innerHTML = `<div class="ai-take"><div class="ai-take-body hint">${esc(e.message.replace(/^.*-> \d+ /, ""))}</div></div>`; return; }
+  const t = r.error === "no_key" ? "Add an Anthropic key in Settings → Integrations to enable AI."
+    : r.error ? "Couldn’t analyze this listing." : (r.text || "");
+  box.innerHTML = `<div class="ai-take"><div class="ai-take-h">✨ Investor take</div>
+    <div class="ai-take-body">${r.error ? esc(t) : esc(t).replace(/\n/g, "<br>")}</div></div>`;
+}
+async function mailAISummary(id) {
+  let box = $("#mail-ai");
+  if (!box) { box = document.createElement("div"); box.id = "mail-ai"; box.className = "mail-ai";
+    $(".mail-vhead").insertAdjacentElement("afterend", box); }
+  box.innerHTML = `<div class="mail-ai-h">✨ Scout AI</div><div class="mail-ai-body hint">Reading the message…</div>`;
+  let r; try { r = await api("/ai/mail/summarize", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(id) }) }); }
+  catch (e) { box.innerHTML = `<div class="mail-ai-h">✨ Scout AI</div><div class="mail-ai-body hint">${esc(e.message.replace(/^.*-> \d+ /, ""))}</div>`; return; }
+  const msg = r.error === "no_key" ? "Add an Anthropic key in Settings → Integrations to enable AI."
+    : r.error ? "Couldn’t summarize this message." : (r.text || "");
+  box.innerHTML = `<div class="mail-ai-h">✨ Summary <button class="mail-ai-x" onclick="this.closest('#mail-ai').remove()">✕</button></div>
+    <div class="mail-ai-body">${r.error ? esc(msg) : esc(msg).replace(/\n/g, "<br>")}</div>`;
+}
+function renderHtmlFrame(html, loadRemote) {
+  const csp = loadRemote
+    ? "default-src 'none'; img-src * data: https: http:; style-src 'unsafe-inline'; font-src data: https:; media-src *"
+    : "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
+  const doc = `<!doctype html><html><head><meta charset="utf-8"><base target="_blank">
+    <meta http-equiv="Content-Security-Policy" content="${csp}">
+    <style>body{font:14px/1.55 -apple-system,Segoe UI,Roboto,sans-serif;color:#111;background:#fff;margin:12px}
+    img{max-width:100%;height:auto}a{color:#1a56db}</style></head><body>${html}</body></html>`;
+  const ifr = $("#mail-view .mail-iframe"); if (ifr) ifr.srcdoc = doc;
+}
+
+async function openMail(id) {
+  mailState.id = id;
+  $$("#mail-list .mail-row").forEach(r => r.classList.toggle("sel", Number(r.dataset.mid) === Number(id)));
+  const v = $("#mail-view"); v.innerHTML = `<div class="hint">Loading…</div>`;
+  let m; try { m = await api("/mail/messages/" + id); } catch (e) { v.innerHTML = empty(e.message); return; }
+  const hasHtml = !!(m.html && m.html.trim());
+  const remoteRefs = hasHtml && /<img|background(-image)?\s*[:=]|url\(/i.test(m.html);
+  v.dataset.mid = id; v.dataset.folder = m.folder || "inbox"; v._html = m.html || "";
+  v.dataset.sender = m.sender || ""; v.dataset.subject = m.subject || "";
+  v.innerHTML = `
+    <div class="mail-vhead">
+      <div class="mail-vtop">
+        <div class="mail-vsubj">${esc(m.subject || "(no subject)")}</div>
+        <div class="mail-vactions">
+          <button class="ghost" data-act="summarize" title="Summarize with AI">✨ Summarize</button>
+          <button class="ghost" data-act="reply">Reply</button>
+          <button class="ghost mail-kebab" data-act="menu" title="More">⋯</button>
+          <div class="mail-menu" hidden>
+            <button data-act="aireply">✨ Draft AI reply</button>
+            <button data-act="headers">View headers</button>
+            <button data-act="move">Move to…</button>
+            ${m.folder === "junk" ? '<button data-act="notjunk">Not junk</button>' : '<button data-act="junk">Mark as junk</button>'}
+            <button data-act="delete" class="link-danger">${m.folder === "trash" ? "Delete forever" : "Delete"}</button>
+          </div>
+        </div>
+      </div>
+      <div class="mail-vfrom">
+        ${avatarHtml(m.from_name || m.sender, m.sender, true)}
+        <div class="mail-vfrom-t">
+          <div class="mail-vname">${esc(m.from_name || m.sender || "")}</div>
+          <div class="mail-vmeta">${esc(m.sender || "")} → ${esc(m.recipient || "")} · ${fmtMailDate(m.received_at)}</div>
+        </div>
+      </div>
+    </div>
+    ${hasHtml
+      ? `${remoteRefs ? '<div class="mail-imgbar">🛡 Remote images blocked for privacy. <a href="#" data-act="loadimg">Load images</a></div>' : ""}
+         <iframe class="mail-iframe" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>`
+      : `<pre class="mail-body">${esc(m.body || "(no readable text body)")}</pre>`}`;
+  if (hasHtml) renderHtmlFrame(m.html, false);
+}
+
+// reading-pane actions (delegated)
+$("#mail-view")?.addEventListener("click", async (e) => {
+  const a = e.target.closest("[data-act]"); if (!a) return;
+  const act = a.dataset.act, v = $("#mail-view"), id = v.dataset.mid;
+  if (act === "loadimg") { e.preventDefault(); renderHtmlFrame(v._html, true); const bar = $(".mail-imgbar"); if (bar) bar.remove(); return; }
+  if (act === "menu") { const mn = $(".mail-menu"); if (mn) mn.hidden = !mn.hidden; return; }
+  const reSubj = () => { const s = v.dataset.subject || ""; return s.startsWith("Re:") ? s : "Re: " + s; };
+  if (act === "reply") { composeMail({ to: v.dataset.sender || "", subject: reSubj() }); return; }
+  if (act === "summarize") { mailAISummary(id); return; }
+  if (act === "aireply") {
+    const mn = $(".mail-menu"); if (mn) mn.hidden = true;
+    a.textContent = "Drafting…";
+    let r; try { r = await api("/ai/mail/reply", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(id) }) }); }
+    catch (e) { alert(e.message.replace(/^.*-> \d+ /, "")); return; }
+    if (r.error === "no_key") { alert("Add an Anthropic key in Settings → Integrations to use AI."); return; }
+    composeMail({ to: v.dataset.sender || "", subject: reSubj(), body: (r.text || "") });
+    return;
+  }
+  if (act === "headers") {
+    let h = ""; try { h = (await api("/mail/messages/" + id + "/headers")).headers; } catch {}
+    $("#modal-body").innerHTML = `<h3 style="margin-top:0">Headers</h3><pre class="mail-headers">${esc(h || "(none)")}</pre>`;
+    $("#modal").style.display = "flex"; return;
+  }
+  if (act === "move") {
+    const f = mailState.folders || { custom: [] };
+    const opts = ["inbox", ...(f.custom || []), "junk", "sent", "trash"].filter(x => x !== v.dataset.folder);
+    const mn = $(".mail-menu");
+    mn.innerHTML = opts.map(o => `<button data-act="moveto" data-folder="${esc(o)}">→ ${esc(FOLDER_META[o] || o)}</button>`).join("");
+    return;
+  }
+  if (act === "moveto") { await api("/mail/messages/" + id + "/move", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ folder: a.dataset.folder }) }); afterMailChange(); return; }
+  if (act === "junk") { await api("/mail/messages/" + id + "/move", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ folder: "junk" }) }); afterMailChange(); return; }
+  if (act === "notjunk") { await api("/mail/messages/" + id + "/move", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ folder: "inbox" }) }); afterMailChange(); return; }
+  if (act === "delete") {
+    const hard = v.dataset.folder === "trash";
+    if (hard && !confirm("Permanently delete this message?")) return;
+    await api("/mail/messages/" + id + (hard ? "?hard=true" : ""), { method: "DELETE" }); afterMailChange(); return;
+  }
+});
+function afterMailChange() {
+  mailState.id = null;
+  $("#mail-view").innerHTML = `<div class="mail-empty"><div class="mail-empty-ic">✉️</div><div>Select a message to read</div></div>`;
+  renderFolders(); loadMailList(); loadMailBadge();
+}
+
+function composeMail(pre = {}) {
+  $("#modal-body").innerHTML = `<h3 style="margin-top:0">New message</h3>
+    <div class="mail-form">
+      <input id="cm-to" placeholder="to@example.com" value="${esc(pre.to || "")}">
+      <input id="cm-subj" placeholder="Subject" value="${esc(pre.subject || "")}">
+      <textarea id="cm-body" rows="10" placeholder="Write your message…">${esc(pre.body || "")}</textarea>
+      <div class="toolbar"><button id="cm-send">Send</button><span id="cm-status" class="hint"></span></div>
+    </div>`;
+  $("#modal").style.display = "flex";
+  $("#cm-send").onclick = async () => {
+    const to = $("#cm-to").value.trim(); const status = $("#cm-status");
+    if (!to) { status.textContent = "Recipient required."; return; }
+    $("#cm-send").disabled = true; status.textContent = "Sending…";
+    try {
+      await api("/mail/send", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ to, subject: $("#cm-subj").value, body: $("#cm-body").value }) });
+      status.textContent = "Sent ✓";
+      setTimeout(() => { $("#modal").style.display = "none"; renderFolders(); loadMailList(); }, 700);
+    } catch (e) { status.textContent = e.message.replace(/^.*-> \d+ /, ""); $("#cm-send").disabled = false; }
+  };
+}
+async function loadMailBadge() {
+  try { const d = await api("/mail/unread"); const b = $("#mail-badge");
+    if (d.count > 0) { b.textContent = d.count; b.hidden = false; } else { b.hidden = true; } } catch {}
+}
+$("#mail-list")?.addEventListener("click", (e) => { const r = e.target.closest(".mail-row"); if (r) openMail(Number(r.dataset.mid)); });
+$("#mail-folders")?.addEventListener("click", async (e) => {
+  const f = e.target.closest(".fld"), del = e.target.closest(".fld-del");
+  if (e.target.id === "fld-add") {
+    const name = prompt("New folder name:"); if (!name) return;
+    try { await api("/mail/folders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) }); renderFolders(); }
+    catch (er) { alert(er.message.replace(/^.*-> \d+ /, "")); }
+    return;
+  }
+  if (e.target.id === "fld-empty") { if (!confirm("Permanently delete everything in Trash?")) return;
+    await api("/mail/trash/empty", { method: "POST" }); afterMailChange(); return; }
+  if (del) { if (!confirm("Delete folder “" + del.dataset.delfolder + "”? Its mail moves to Inbox.")) return;
+    await api("/mail/folders/" + encodeURIComponent(del.dataset.delfolder), { method: "DELETE" }); renderFolders(); return; }
+  if (f) { mailState.folder = f.dataset.folder; mailState.id = null;
+    $("#mail-view").innerHTML = `<div class="mail-empty"><div class="mail-empty-ic">✉️</div><div>Select a message to read</div></div>`;
+    renderFolders(); loadMailList(); }
+});
+$("#mail-compose")?.addEventListener("click", () => composeMail());
+
+// ================= DYNAMIC PAGES (registry) =================
+let _pagesCache = {};
+async function loadPages() {
+  let pages = [];
+  try { pages = (await api("/pages")).pages || []; } catch { return; }
+  _pagesCache = {};
+  $$('#tabs button[data-dynamic]').forEach(e => e.remove());
+  $$('section[data-dynamic]').forEach(e => e.remove());
+  const nav = $("#tabs");
+  let host = $("#dynamic-pages-host");
+  if (!host) { host = document.createElement("div"); host.id = "dynamic-pages-host"; document.querySelector("main").appendChild(host); }
+  pages.forEach(p => {
+    _pagesCache[p.slug] = p;
+    const btn = document.createElement("button");
+    btn.dataset.tab = "page-" + p.slug; btn.dataset.dynamic = "1";
+    btn.innerHTML = (p.icon ? esc(p.icon) + " " : "") + esc(p.title);
+    btn.onclick = () => activateTab(btn);
+    nav.appendChild(btn);
+    const sec = document.createElement("section");
+    sec.id = "page-" + p.slug; sec.className = "tab"; sec.dataset.dynamic = "1";
+    host.appendChild(sec);
+  });
+}
+async function renderPage(slug) {
+  const p = _pagesCache[slug], sec = $("#page-" + slug); if (!p || !sec) return;
+  sec.innerHTML = `<div class="hint">Loading…</div>`;
+  if (p.type === "collection") return renderCollectionPage(p, sec);
+  if (p.type === "webhook") return renderWebhookPage(p, sec);
+  sec.innerHTML = empty("Unknown page type.");
+}
+function fmtCell(v) { return v == null ? "" : (typeof v === "object" ? JSON.stringify(v) : String(v)); }
+async function renderCollectionPage(p, sec) {
+  const coll = (p.spec || {}).collection;
+  if (!coll) { sec.innerHTML = empty("Page has no collection configured."); return; }
+  let cdef = {}; try { cdef = await api("/collections/" + encodeURIComponent(coll)); } catch {}
+  const fields = cdef.fields || [];
+  const cols = (p.spec.columns && p.spec.columns.length) ? p.spec.columns : fields.map(f => f.key);
+  let recs = [];
+  try { recs = (await api("/collections/" + encodeURIComponent(coll) + "/records?limit=500")).records || []; }
+  catch (e) { sec.innerHTML = empty(e.message); return; }
+  sec.innerHTML = `<div class="toolbar"><h3 style="margin:0">${esc(p.title)}</h3>
+      <span class="hint">${recs.length} record(s)</span>
+      <button id="pg-add-${esc(p.slug)}" style="margin-left:auto">＋ Add</button></div>` +
+    (recs.length ? `<div style="overflow:auto"><table class="pg-table"><thead><tr>${
+        cols.map(c => `<th>${esc(c)}</th>`).join("")}<th></th></tr></thead><tbody>${
+        recs.map(r => `<tr>${cols.map(c => `<td>${esc(fmtCell(r.data[c]))}</td>`).join("")}<td><button class="ghost link-danger pg-del" data-id="${r.id}">✕</button></td></tr>`).join("")
+      }</tbody></table></div>` : empty("No records yet — click ＋ Add."));
+  $("#pg-add-" + p.slug).onclick = () => pageAddRecord(p, fields);
+  sec.querySelectorAll(".pg-del").forEach(b => b.onclick = async () => {
+    if (!confirm("Delete this record?")) return;
+    try { await api("/collections/" + encodeURIComponent(coll) + "/records/" + b.dataset.id, { method: "DELETE" }); renderPage(p.slug); } catch (e) { alert(e.message); }
+  });
+}
+function pageAddRecord(p, fields) {
+  const f = fields.length ? fields : [{ key: "value", type: "string" }];
+  $("#modal-body").innerHTML = `<h3 style="margin-top:0">Add to ${esc(p.title)}</h3><div class="mail-form">${
+    f.map(fl => fl.type === "geo"
+      ? `<label class="hint">${esc(fl.label || fl.key)} (lat,lng)<input data-k="${esc(fl.key)}" data-geo="1" placeholder="43.61,-116.20"></label>`
+      : fl.type === "bool"
+      ? `<label class="hint"><input type="checkbox" data-k="${esc(fl.key)}"> ${esc(fl.label || fl.key)}</label>`
+      : fl.type === "select"
+      ? `<label class="hint">${esc(fl.label || fl.key)}<select data-k="${esc(fl.key)}">${(fl.options || []).map(o => `<option>${esc(o)}</option>`).join("")}</select></label>`
+      : `<label class="hint">${esc(fl.label || fl.key)}<input data-k="${esc(fl.key)}" type="${fl.type === "number" ? "number" : "text"}"></label>`
+    ).join("")}<div class="toolbar"><button id="pg-save">Save</button><span id="pg-status" class="hint"></span></div></div>`;
+  $("#modal").style.display = "flex";
+  $("#pg-save").onclick = async () => {
+    const data = {};
+    $$("#modal-body [data-k]").forEach(el => {
+      const k = el.dataset.k;
+      if (el.type === "checkbox") data[k] = el.checked;
+      else if (el.dataset.geo) { const [la, ln] = el.value.split(",").map(Number); if (!isNaN(la) && !isNaN(ln)) data[k] = { lat: la, lng: ln }; }
+      else if (el.value !== "") data[k] = el.type === "number" ? Number(el.value) : el.value;
+    });
+    try { await api("/collections/" + encodeURIComponent(p.spec.collection) + "/records", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ data }) });
+      $("#modal").style.display = "none"; renderPage(p.slug);
+    } catch (e) { $("#pg-status").textContent = e.message.replace(/^.*-> \d+ /, ""); }
+  };
+}
+async function renderWebhookPage(p, sec) {
+  let d; try { d = await api("/pages/" + encodeURIComponent(p.slug) + "/data"); } catch (e) { sec.innerHTML = empty(e.message); return; }
+  const head = `<div class="toolbar"><h3 style="margin:0">${esc(p.title)}</h3></div>`;
+  if (d.mode === "embed_html") {
+    sec.innerHTML = head + `<iframe class="pg-frame" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>`;
+    sec.querySelector(".pg-frame").srcdoc = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>body{font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;color:#111;background:#fff;margin:12px}</style>${d.content || ""}`;
+  } else {
+    const rows = Array.isArray(d.json) ? d.json : (d.json && d.json.data) || [];
+    const cols = rows.length ? Object.keys(rows[0]) : [];
+    sec.innerHTML = head + (rows.length ? `<div style="overflow:auto"><table class="pg-table"><thead><tr>${
+        cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${
+        rows.map(r => `<tr>${cols.map(c => `<td>${esc(fmtCell(r[c]))}</td>`).join("")}</tr>`).join("")
+      }</tbody></table></div>` : empty("No data returned by the webhook."));
+  }
+}
+
+// ================= AUTOMATIONS (n8n) =================
+async function initAutoTab() {
+  try { const me = await api("/auth/me"); if (me && me.is_admin) $("#auto-tab").hidden = false; } catch {}
+}
+async function loadAutomations() {
+  let st = {}; try { st = await api("/n8n/status"); } catch (e) { $("#n8n-status").textContent = e.message; return; }
+  const open = $("#n8n-open"), wrap = $("#n8n-frame-wrap"), status = $("#n8n-status");
+  const openUrl = st.sso_url || st.url;   // SSO link logs you straight in when configured
+  open.hidden = !openUrl;
+  if (openUrl) open.href = openUrl;
+  // Embed the editor inline only when enabled (n8n must allow framing — prod via Caddy).
+  wrap.innerHTML = (st.url && st.embed) ? `<iframe class="n8n-frame" src="${esc(st.url)}"></iframe>` : "";
+  status.innerHTML = !st.configured
+    ? "n8n API key not set — add it in <b>Settings → Integrations → n8n</b>."
+    : (!st.url ? "Set the n8n URL (app setting <code>n8n_url</code>) to enable the editor link."
+      : (st.embed ? "" : "Use <b>Open n8n editor ↗</b> to build flows (inline embed is enabled in production)."));
+  const w = $("#n8n-workflows");
+  let d; try { d = await api("/n8n/workflows"); } catch (e) { w.innerHTML = empty(e.message); return; }
+  const wf = d.workflows || [];
+  w.innerHTML = wf.length ? wf.map(x => `<div class="row"><div><b>${esc(x.name)}</b> <span class="hint">${x.active ? "🟢 active" : "⚪ inactive"}</span></div>
+      <button class="ghost n8n-tog" data-id="${esc(x.id)}" data-active="${x.active ? 1 : 0}">${x.active ? "Deactivate" : "Activate"}</button></div>`).join("")
+    : empty("No workflows yet — build them in the n8n editor or via Claude (MCP).");
+  w.querySelectorAll(".n8n-tog").forEach(b => b.onclick = async () => {
+    try { await api("/n8n/workflows/" + encodeURIComponent(b.dataset.id) + "/activate?active=" + (b.dataset.active === "1" ? "false" : "true"), { method: "POST" }); loadAutomations(); }
+    catch (e) { alert(e.message.replace(/^.*-> \d+ /, "")); }
+  });
+}
+
 hydrateIcons();
 applyFeatures();
+loadPages();
+initAutoTab();
 loadHealth(); loadVersion(); loadHome().then(loadDashboard);
 attachAutocomplete($("#home-loc"), x => state._homePick = x);
 setInterval(loadHealth, 20000);
+loadMailBadge(); setInterval(loadMailBadge, 60000);
