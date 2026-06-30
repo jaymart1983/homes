@@ -1307,12 +1307,29 @@ async function loadNews() {
     sel.onchange = loadNews;
   }
   const items = data.items || [];
-  $("#news-list").innerHTML = items.length ? items.map(n => `
-    <a class="row news-row" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer"><div class="row-main">
-      <div><b>${esc(n.title)}</b></div>
-      <div class="sub">${esc(n.source || "")}${n.area ? " · " + esc(n.area) : ""}${n.published ? " · " + fmtWhen(n.published) : ""}</div>
-    </div><div class="right">↗</div></a>`).join("")
+  $("#news-list").className = items.length ? "cards-grid" : "list";
+  $("#news-list").innerHTML = items.length ? items.map(newsTile).join("")
     : empty("No news yet — add areas in Locations, then “Scan now”.");
+}
+const NEWS_CAT = {
+  policy: "🏛️ Policy", development: "🏗️ Development", market: "📈 Market",
+  infrastructure: "🛣️ Infrastructure", community: "🏘️ Community",
+};
+function newsTile(n) {
+  const cat = (n.category || "community").toLowerCase();
+  const when = n.published ? fmtWhen(n.published).split(",")[0] : "";
+  const thumb = n.image_url
+    ? `<div class="news-thumb" style="background-image:url('${esc(n.image_url)}')"></div>`
+    : `<div class="news-thumb cat-${esc(cat)}"><span>${(NEWS_CAT[cat] || "📰").split(" ")[0]}</span></div>`;
+  const badge = n.category ? `<span class="news-cat cat-${esc(cat)}">${esc(NEWS_CAT[cat] || cat)}</span>` : "";
+  return `<a class="news-tile" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">
+    ${thumb}
+    <div class="news-tile-body">
+      <div class="news-tile-top">${badge}${n.area ? `<span class="news-area">${esc(n.area)}</span>` : ""}</div>
+      <div class="news-tile-title">${esc(n.title)}</div>
+      ${n.summary && n.ai ? `<div class="news-tile-sum">${esc(n.summary)}</div>` : ""}
+      <div class="news-tile-meta">${esc(n.source || "")}${when ? " · " + esc(when) : ""}</div>
+    </div></a>`;
 }
 async function newsScan() {
   const btn = $("#news-scan"); if (btn) { btn.disabled = true; btn.textContent = "Scanning…"; }

@@ -203,9 +203,29 @@ a { color: var(--accent); }
 .tag.error { color: var(--bad); border-color: var(--bad); }
 .qrow { cursor: pointer; }
 .research-card { cursor: pointer; }
-.news-row { text-decoration: none; color: inherit; }
-.news-row:hover { background: var(--line); }
-.news-row b { color: var(--text); font-weight: 600; }
+/* News tiles */
+.news-tile { display: flex; flex-direction: column; text-decoration: none; color: inherit;
+  background: var(--panel, var(--bg)); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+  transition: transform .12s, border-color .12s; }
+.news-tile:hover { transform: translateY(-2px); border-color: var(--accent); }
+.news-thumb { height: 150px; background-size: cover; background-position: center; background-color: var(--line);
+  display: flex; align-items: center; justify-content: center; }
+.news-thumb span { font-size: 40px; opacity: .85; }
+.news-thumb.cat-policy { background: linear-gradient(135deg, #3b4a6b, #1e2740); }
+.news-thumb.cat-development { background: linear-gradient(135deg, #6b4a3b, #402a1e); }
+.news-thumb.cat-market { background: linear-gradient(135deg, #2f6b4a, #16402a); }
+.news-thumb.cat-infrastructure { background: linear-gradient(135deg, #6b6233, #403a1a); }
+.news-thumb.cat-community { background: linear-gradient(135deg, #5a3b6b, #2e1e40); }
+.news-tile-body { padding: 11px 13px 13px; display: flex; flex-direction: column; gap: 6px; }
+.news-tile-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.news-cat { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; color: #fff; }
+.news-cat.cat-policy { background: #4a5d8a; } .news-cat.cat-development { background: #8a6147; }
+.news-cat.cat-market { background: #3f8a5f; } .news-cat.cat-infrastructure { background: #8a7d3f; }
+.news-cat.cat-community { background: #744a8a; }
+.news-area { font-size: 11.5px; color: var(--muted); }
+.news-tile-title { font-weight: 650; font-size: 15px; line-height: 1.3; color: var(--text); }
+.news-tile-sum { font-size: 13px; color: var(--muted); line-height: 1.4; }
+.news-tile-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .lrp { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 3000; display: flex; align-items: center; justify-content: center; }
 .lrp .lrp-inner { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 16px;
   width: min(440px, 92vw); max-height: 80vh; overflow: auto; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
