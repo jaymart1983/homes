@@ -20,7 +20,7 @@ jobs:
           python-version: "3.12"        # matches scout/backend/Dockerfile
       - name: Python syntax (compileall)
         run: python -m compileall -q scout/backend scout/scraper
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
       - name: Web JS syntax (node --check)
