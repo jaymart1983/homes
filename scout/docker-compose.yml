@@ -135,7 +135,10 @@ services:
     ports:
       - "5678:5678"
     volumes:
-      - n8ndata:/home/node/.n8n
+      # Bind-mounted into appdata (see the postgres note): keeps the n8n encryption
+      # key + config out of docker.img, so it survives a docker.img rebuild and is
+      # covered by appdata backups. Workflows themselves live in Postgres.
+      - /mnt/cache/appdata/scout/n8ndata:/home/node/.n8n
     restart: unless-stopped
 
   ntfy:
@@ -146,7 +149,7 @@ services:
     ports:
       - "8080:80"       # subscribe from the Android ntfy app over Tailscale
     volumes:
-      - ntfydata:/var/cache/ntfy
+      - /mnt/cache/appdata/scout/ntfydata:/var/cache/ntfy
     restart: unless-stopped
 
 # The scraper service (Patchright browser + captcha relay) and events-ingest are
