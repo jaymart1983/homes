@@ -9,7 +9,11 @@ services:
       POSTGRES_DB: ${SCOUT_PG_DB:-scout}
     volumes:
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
-      - pgdata:/var/lib/postgresql/data
+      # Bind-mounted into appdata (NOT a named volume): named volumes live inside
+      # docker.img, so they are capped by it, invisible to appdata backups, and
+      # destroyed if docker.img is ever recreated. Absolute /mnt/cache path bypasses
+      # shfs (faster, and immune to the share Minimum-Free-Space floor).
+      - /mnt/cache/appdata/scout/pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${SCOUT_PG_USER:-scout}"]
       interval: 5s
