@@ -706,7 +706,8 @@ const KIND_LABEL = { realestate: "🏠 Real estate", photo_enrich: "📷 Photos"
   detail_enrich: "🏠 Listing details", campgrounds_osm: "🏕️ Campgrounds (OSM)",
   campgrounds_rec: "🏕️ Campgrounds (rec.gov)", campground_poll: "🏕️ Availability poll",
   geocode_campgrounds: "📍 Geocode camps", events: "🎫 Events",
-  news_scan: "📰 News scan", research_watch: "🔬 Research watch" };
+  news_scan: "📰 News scan", research_watch: "🔬 Research watch",
+  gallery_enrich: "🖼️ Photo galleries" };
 const _pj = (v) => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return null; } };
 function fmtResult(kind, r) {
   r = _pj(r);
@@ -868,6 +869,8 @@ function initMap() {
   maps.layers = { heat: L.layerGroup().addTo(m), re: L.layerGroup().addTo(m), camp: L.layerGroup().addTo(m), events: L.layerGroup().addTo(m) };
   attachAutocomplete($("#map-loc"), (x) => centerMap(x.lat, x.lng));
   $("#map-here").onclick = useMyLocation;
+  $("#ws-btn").onclick = () => wsToggle();
+  $("#ws-exit").onclick = () => wsToggle(false);
   $("#map-q").addEventListener("change", refreshMap);
   // viewport-driven: any pan/zoom reloads dots for the new visible area (debounced).
   m.on("moveend", () => { clearTimeout(maps._mt); maps._mt = setTimeout(refreshMap, 250); });
@@ -1134,6 +1137,8 @@ async function refreshMap() {
   }
   if ($("#lyr-heat").checked) renderPriceHeat(re, L1.heat);
   updateHeatLegend(re);
+  state.lastRe = re;                     // Window Shop reads the freshest filtered set
+  if (ws.on) wsRender();
   // list on the side, nearest to the center of the view first
   const items = [...re, ...camp, ...ev];
   items.forEach(it => it._d = dist(c, it));
@@ -1496,7 +1501,118 @@ async function linkToResearch(listingId) {
   };
 }
 
-window.Scout = { trackCg, addStop, removeStop, openModal, showOnMap, locToggle, locEnable, locRemove, saveSecret, clearSecret, approveJob, toggleFeature, listingTake, researchLink, researchRun, researchDelete, linkToResearch };
+// ---------- Window Shop (drive-by browsing) ----------
+// Fullscreen mode: map follows your GPS at ~500 ft, the 4 nearest listings that
+// pass the current map filters tile a 2x2 grid below and wear red pins. Tapping a
+// tile or red pin expands a detail card (photo swipe via the lazy gallery endpoint).
+const ws = { on: false, ids: "", timer: null, houses: [], pi: 0 };
+function wsToggle(on) {
+  ws.on = on ?? !ws.on;
+  document.body.classList.toggle("ws-on", ws.on);
+  $("#ws-panel").hidden = !ws.on;
+  setTimeout(() => maps.main && maps.main.invalidateSize(), 80);
+  if (ws.on) {
+    if (!maps.layers.ws) maps.layers.ws = L.layerGroup().addTo(maps.main);
+    if (!$("#lyr-re").checked) { $("#lyr-re").checked = true; renderMapFilters(); }
+    const g = nativeGeo(); if (g) state.me = g;
+    const p = state.me || state.mapCenter;
+    if (p) maps.main.setView([p.lat, p.lng], 16);   // scale legend ≈ 500 ft
+    ws.timer = setInterval(wsTick, 2500);
+    wsTick(); refreshMap();
+    try { document.documentElement.requestFullscreen?.(); } catch {}
+  } else {
+    clearInterval(ws.timer); ws.timer = null; ws.ids = "";
+    maps.layers.ws?.clearLayers();
+    $("#ws-detail").hidden = true;
+    try { document.exitFullscreen?.(); } catch {}
+    refreshMap();
+  }
+}
+// Reference point: live GPS when we have it, else wherever the map is centered
+// (so Window Shop still works pre-fix / with GPS off — pan to browse).
+function wsRefPoint() {
+  if (state.me) return state.me;
+  const c = maps.main && maps.main.getCenter();
+  return c ? { lat: c.lat, lng: c.lng } : null;
+}
+function wsTick() {
+  if (!ws.on) return;
+  const g = nativeGeo(); if (g) state.me = g;        // APK: poll native GPS while driving
+  const p = state.me;
+  if (p) {                                           // GPS-follow only with a real fix
+    if (maps.me) maps.me.setLatLng([p.lat, p.lng]);
+    const c = maps.main.getCenter();
+    if (dist(c, p) > 25) maps.main.setView([p.lat, p.lng], Math.max(maps.main.getZoom(), 16));
+  }
+  wsRender();                                        // moveend → refreshMap refreshes lastRe
+}
+function wsRender() {
+  const p = wsRefPoint(); if (!p || !ws.on) return;
+  const houses = (state.lastRe || []).filter(h => h.lat != null)
+    .map(h => ({ ...h, _d: dist(p, h) })).sort((a, b) => a._d - b._d).slice(0, 4);
+  maps.layers.ws.clearLayers();                      // red pins for the tiled four
+  houses.forEach(h => L.marker([h.lat, h.lng], { zIndexOffset: 4000, icon: L.divIcon({ className: "",
+      html: `<div class="house-pin">${houseSvg("#e5484d")}<div class="hp-price">${fmtMoneyShort(h.price)}</div></div>`,
+      iconSize: [60, 44], iconAnchor: [30, 16] }) })
+    .on("click", () => wsExpand(h.id)).addTo(maps.layers.ws));
+  const ids = houses.map(h => h.id).join(",");
+  if (ids !== ws.ids) {                              // re-tile only when the set changes
+    ws.ids = ids;
+    $("#ws-grid").innerHTML = houses.map(h => `
+      <div class="ws-tile" onclick="Scout.wsExpand('${esc(h.id)}')">
+        ${h.thumbnail_url ? `<div class="ws-img" style="background-image:url('${esc(h.thumbnail_url)}')"></div>`
+                          : `<div class="ws-img ws-noimg">🏠</div>`}
+        <div class="ws-cap"><b>${fmtMoney(h.price)}</b><span>${h.beds || "?"}bd ${h.baths || "?"}ba${h.sqft ? " · " + (+h.sqft).toLocaleString() + "ft²" : ""}</span>
+          <span class="ws-addr">${esc((h.address || h.id).split(",")[0])}</span><span class="ws-dist">${milesFromM(h._d)}</span></div>
+      </div>`).join("")
+      || `<div class="hint ws-empty">${state.me ? "" : "Waiting for a GPS fix — showing the map center meanwhile.<br>"}No listings match the map filters near here — drive on, pan the map, or loosen the filters.</div>`;
+  }
+  ws.houses = houses;
+}
+async function wsExpand(id) {
+  const d = $("#ws-detail"); d.hidden = false;
+  d.innerHTML = `<div class="ws-dcard"><div class="hint" style="margin:auto">Loading…</div></div>`;
+  d.onclick = (e) => { if (e.target === d) wsBack(); };          // tap outside → back
+  let det = {}; try { det = await api("/listings/detail?id=" + encodeURIComponent(id)); } catch {}
+  let photos = [det.thumbnail_url].filter(Boolean);
+  ws.pi = 0;
+  const f = det.facts || {};
+  const render = () => {
+    d.innerHTML = `<div class="ws-dcard">
+      <button class="ws-back" onclick="Scout.wsBack()">‹ Back</button>
+      <div class="ws-photo" id="ws-photo" style="background-image:url('${esc(photos[ws.pi] || "")}')">
+        ${photos.length > 1 ? `<button class="ws-nav ws-prev">‹</button><button class="ws-nav ws-next">›</button>
+        <div class="ws-dots">${photos.map((_, i) => `<i class="${i === ws.pi ? "on" : ""}"></i>`).join("")}</div>` : ""}
+      </div>
+      <div class="ws-dinfo">
+        <div class="m-price">${fmtMoney(det.price)}</div>
+        <div class="m-addr">${esc(det.address || id)}</div>
+        <div class="stat-strip">${det.beds ?? "?"} bd · ${det.baths ?? "?"} ba · ${det.sqft ? (+det.sqft).toLocaleString() + " ft²" : "? ft²"}${f.lot_size ? " · " + esc(f.lot_size) + " lot" : ""}${f.year_built ? " · built " + f.year_built : ""}</div>
+        <div class="modal-actions">${det.url ? `<a class="btn ghost" target="_blank" href="${esc(det.url)}">Redfin ↗</a>` : ""}
+          <button class="ghost" onclick="Scout.openModal('listing','${esc(id)}')">Full details</button>
+          <button class="ghost" onclick="Scout.linkToResearch('${esc(id)}')">🔬 Research</button></div>
+      </div></div>`;
+    const ph = $("#ws-photo");
+    let x0 = null;
+    ph.addEventListener("touchstart", e => x0 = e.touches[0].clientX, { passive: true });
+    ph.addEventListener("touchend", e => {
+      if (x0 == null) return;
+      const dx = e.changedTouches[0].clientX - x0; x0 = null;
+      if (Math.abs(dx) > 40 && photos.length > 1) { ws.pi = (ws.pi + (dx < 0 ? 1 : -1) + photos.length) % photos.length; render(); }
+    }, { passive: true });
+    d.querySelector(".ws-prev")?.addEventListener("click", e => { e.stopPropagation(); ws.pi = (ws.pi - 1 + photos.length) % photos.length; render(); });
+    d.querySelector(".ws-next")?.addEventListener("click", e => { e.stopPropagation(); ws.pi = (ws.pi + 1) % photos.length; render(); });
+  };
+  render();
+  try {                                              // lazy full gallery (cached server-side)
+    const g = await api("/listings/gallery?id=" + encodeURIComponent(id));
+    if (!d.hidden && g.photos && g.photos.length > photos.length) { photos = g.photos; ws.pi = 0; render(); }
+  } catch {}
+}
+function wsBack() { $("#ws-detail").hidden = true; }
+document.addEventListener("keydown", e => { if (e.key === "Escape" && ws.on) { $("#ws-detail").hidden ? wsToggle(false) : wsBack(); } });
+
+window.Scout = { trackCg, addStop, removeStop, openModal, showOnMap, locToggle, locEnable, locRemove, saveSecret, clearSecret, approveJob, toggleFeature, listingTake, researchLink, researchRun, researchDelete, linkToResearch, wsExpand, wsBack };
 applyTheme(localStorage.getItem("scout.theme") || localStorage.getItem("scout:theme") || "dark");
 if (location.hash) setTimeout(routeHash, 300);
 

@@ -109,6 +109,7 @@
       <div class="toolbar">
         <div class="ac-wrap"><input id="map-loc" placeholder="City, State or address…" autocomplete="off"><div class="ac-menu"></div></div>
         <button id="map-here" class="ghost"><span data-ic="pin" data-icsz="14"></span> My location</button>
+        <button id="ws-btn" class="ghost" title="Drive-by browsing: follow your GPS and tile the 4 nearest matching houses">🚗 Window Shop</button>
         <input id="map-q" placeholder="search text…">
       </div>
       <div class="toolbar">
@@ -124,6 +125,11 @@
         <div class="map-side">
           <div class="hint" id="map-count"></div>
           <div id="map-list" class="map-cards"></div>
+        </div>
+        <div id="ws-panel" hidden>
+          <button id="ws-exit" title="Exit Window Shop">✕</button>
+          <div id="ws-grid"></div>
+          <div id="ws-detail" hidden></div>
         </div>
       </div>
     </section>

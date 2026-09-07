@@ -115,6 +115,50 @@ async def listing_detail(id: str):
     return d
 
 
+@router.get("/listings/gallery")
+async def listing_gallery(id: str):
+    """Photo set for the Window Shop swiper. Cached in details.photos; on first
+    request, loads the listing page through the stealth scraper and keeps the
+    Redfin-CDN photo URLs found in the DOM. Falls back to the single thumbnail."""
+    if not is_up():
+        raise HTTPException(503, "database unavailable")
+    async with pool().acquire() as conn:
+        r = await conn.fetchrow("SELECT thumbnail_url, details FROM listings WHERE id=$1", id)
+    if not r:
+        raise HTTPException(404, "listing not found")
+    details = r["details"]
+    details = json.loads(details) if isinstance(details, str) else (details or {})
+    cached = details.get("photos") or []
+    if cached:
+        return {"photos": cached, "cached": True}
+    url = details.get("listing_url")
+    fetched: list[str] = []
+    if url:
+        from ..config import settings
+        try:
+            async with httpx.AsyncClient(timeout=90) as c:
+                resp = await c.post(f"{settings.scraper_base_url}/fetch_extract", json={
+                    "url": url, "wait_ms": 1500, "row_selector": "img", "limit": 200,
+                    "fields": [{"key": "src", "kind": "attr", "attr": "src"},
+                               {"key": "dsrc", "kind": "attr", "attr": "data-src"}]})
+                resp.raise_for_status()
+                seen: set[str] = set()
+                for row in resp.json().get("rows", []):
+                    for u in (row.get("src"), row.get("dsrc")):
+                        if u and "cdn-redfin.com/photo" in u and u not in seen:
+                            seen.add(u)
+                            fetched.append(u)
+        except Exception:  # noqa: BLE001 — gallery is best-effort; swiper falls back
+            fetched = []
+    if fetched:
+        async with pool().acquire() as conn:
+            await conn.execute(
+                "UPDATE listings SET details = details || jsonb_build_object('photos', $2::jsonb) WHERE id=$1",
+                id, json.dumps(fetched[:40]))
+        return {"photos": fetched[:40], "cached": False}
+    return {"photos": [r["thumbnail_url"]] if r["thumbnail_url"] else [], "cached": False}
+
+
 @router.get("/campgrounds/detail")
 async def campground_detail(id: str):
     if not is_up():

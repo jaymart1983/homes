@@ -162,13 +162,15 @@ _EVENTS_RECUR = 86400
 _CAMP_RECUR = 604800
 _NEWS_RECUR = 86400        # daily news scan across all locations
 _RESEARCH_RECUR = 10800    # research watch every 3h (cheap: DB diff + news match)
+_GALLERY_RECUR = 1800      # gallery backfill every 30 min (few pages, Redfin lane)
 
 
 async def ensure_singletons(conn) -> dict:
     """Ensure the always-on recurring jobs exist exactly once (news scan, research
     watch). Unlike sync_locations these are app-wide, not per-location, and run via
     the in-process drain regardless of the orchestrator flag."""
-    spec = {"news_scan": _NEWS_RECUR, "research_watch": _RESEARCH_RECUR}
+    spec = {"news_scan": _NEWS_RECUR, "research_watch": _RESEARCH_RECUR,
+            "gallery_enrich": _GALLERY_RECUR}
     added = 0
     for kind, recur in spec.items():
         exists = await conn.fetchval(
@@ -409,6 +411,44 @@ async def _h_campgrounds_captcha(conn, job) -> dict:
     return {"fetched": len(cgs), "new": new, "note": res.get("note") or res.get("error")}
 
 
+async def _h_gallery_enrich(conn, job) -> dict:
+    """Slowly backfill full photo galleries (details.photos) for active listings —
+    the Window Shop swiper's on-tap fetch is the priority path and caches the same
+    way; this keeps the swipe instant for listings you haven't tapped yet. Gentle:
+    a few Redfin pages per pass, sharing the redfin lane's pacing/backoff."""
+    limit = int(job["params"].get("limit", 8))
+    rows = await conn.fetch(
+        """SELECT id, details->>'listing_url' AS url FROM listings
+           WHERE status='active' AND details ? 'listing_url'
+             AND NOT details ? 'photos' AND NOT details ? 'photos_miss'
+           ORDER BY last_seen DESC LIMIT $1""", limit)
+    done = misses = 0
+    for r in rows:
+        out = await _scraper_post("/fetch_extract", {
+            "url": r["url"], "wait_ms": 1200, "row_selector": "img", "limit": 200,
+            "fields": [{"key": "src", "kind": "attr", "attr": "src"},
+                       {"key": "dsrc", "kind": "attr", "attr": "data-src"}]}, timeout=120)
+        photos, seen = [], set()
+        for row in out.get("rows", []):
+            for u in (row.get("src"), row.get("dsrc")):
+                if u and "cdn-redfin.com/photo" in u and u not in seen:
+                    seen.add(u)
+                    photos.append(u)
+        if photos:
+            await conn.execute(
+                "UPDATE listings SET details = details || jsonb_build_object('photos', $2::jsonb) WHERE id=$1",
+                r["id"], json.dumps(photos[:40]))
+            done += 1
+        else:   # page loaded but no gallery found — mark so we don't hammer it (on-tap still retries live)
+            await conn.execute(
+                "UPDATE listings SET details = details || '{\"photos_miss\": true}'::jsonb WHERE id=$1", r["id"])
+            misses += 1
+    remaining = await conn.fetchval(
+        """SELECT count(*) FROM listings WHERE status='active' AND details ? 'listing_url'
+             AND NOT details ? 'photos' AND NOT details ? 'photos_miss'""")
+    return {"galleries": done, "misses": misses, "remaining": remaining}
+
+
 async def _h_news_scan(conn, job) -> dict:
     """Pull Google News RSS for every enabled location into news_items, then run the
     research watch so news matching a tracked item fires its notification."""
@@ -439,6 +479,7 @@ HANDLERS = {
     "events": _h_events,
     "news_scan": _h_news_scan,
     "research_watch": _h_research_watch,
+    "gallery_enrich": _h_gallery_enrich,
 }
 
 
@@ -461,6 +502,7 @@ LANE = {
     "campgrounds_captcha": "captcha",   # own lane; human-approval-gated (see _claim_due)
     "events": "events",
     "news_scan": "news", "research_watch": "research",   # HTTP/DB only — own light lanes
+    "gallery_enrich": "redfin",   # hits Redfin pages — must share the redfin lane's pacing
 }
 def _lane(kind: str) -> str:
     return LANE.get(kind, kind)
