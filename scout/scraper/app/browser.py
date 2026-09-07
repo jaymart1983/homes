@@ -7,6 +7,8 @@ only ever has to deal with one challenge at a time.
 """
 from __future__ import annotations
 
+import os
+
 import asyncio
 import random
 
@@ -16,6 +18,12 @@ from .config import cfg
 
 _UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
        "Chrome/124.0.0.0 Safari/537.36")
+
+
+# Viewport tracks the Xvfb screen (see entrypoint.sh). Portrait + narrow so the
+# CAPTCHA fills a phone screen under noVNC's scale-to-fit; still desktop-width.
+_VW = int(os.environ.get("SCRAPER_VIEW_W", "900"))
+_VH = int(os.environ.get("SCRAPER_VIEW_H", "1160"))
 
 
 class Browser:
@@ -34,7 +42,7 @@ class Browser:
             user_data_dir="/tmp/scout-profile",  # nosec B108 - deliberate ephemeral profile in the container
             headless=False,                      # headful so noVNC mirrors it
             channel="chromium",
-            viewport={"width": 1366, "height": 860},
+            viewport={"width": _VW, "height": _VH},
             user_agent=_UA,
             locale="en-US",
             timezone_id="America/Boise",
