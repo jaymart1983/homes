@@ -37,6 +37,11 @@ services:
       SCOUT_REALESTATE_CUSTOM_STATUS_VALUE: ${SCOUT_REALESTATE_CUSTOM_STATUS_VALUE:-forSale}
       # Auth gate (login enforced on every non-/auth,/ui,/health request when true).
       SCOUT_AUTH_REQUIRED: ${SCOUT_AUTH_REQUIRED:-false}
+      # Capability token for the public CAPTCHA proxy at /captcha-<token>/... .
+      # The tunnel points at the backend (not Caddy), so noVNC is proxied here to
+      # avoid needing Tailscale. The path IS the credential: rotate this AND the
+      # matching value inside SCRAPER_NOVNC_URL below if it ever leaks.
+      SCRAPER_CAPTCHA_TOKEN: ${SCRAPER_CAPTCHA_TOKEN:-71d67caa35334187abd68ed26d0238742c26a539f80d5e2c}
       # Scheduling owner: "python" (in-process) | "n8n" (n8n cron enqueues). Queue drain
       # stays in-process either way; flip to python as an instant fallback.
       SCOUT_ORCHESTRATOR: ${SCOUT_ORCHESTRATOR:-python}
@@ -72,7 +77,10 @@ services:
       SCRAPER_BACKEND_TOKEN: ${SCRAPER_BACKEND_TOKEN:-}
       SCOUT_NTFY_BASE_URL: http://ntfy:80
       SCRAPER_NTFY_TOPIC: ${SCRAPER_NTFY_TOPIC:-scout-captcha}
-      SCRAPER_NOVNC_URL: ${SCRAPER_NOVNC_URL:-https://captcha.scoutguide.net:8443/vnc.html?autoconnect=1&resize=scale}
+      # CAPTCHA solve window (s) — generous so a phone has time to load + solve.
+      SCRAPER_CAPTCHA_WAIT: ${SCRAPER_CAPTCHA_WAIT:-900}
+      # noVNC over the public app tunnel (capability path) so no Tailscale is needed.
+      SCRAPER_NOVNC_URL: ${SCRAPER_NOVNC_URL:-https://app.scoutguide.net/captcha-71d67caa35334187abd68ed26d0238742c26a539f80d5e2c/vnc.html?autoconnect=1&resize=scale&path=captcha-71d67caa35334187abd68ed26d0238742c26a539f80d5e2c/websockify}
     ports:
       - "127.0.0.1:9100:9100"   # control API — loopback only (Caddy/backend reach it internally)
       # noVNC (6080) is now proxied by Caddy at https://captcha.scoutguide.net:8443

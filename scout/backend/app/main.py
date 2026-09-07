@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import db, scheduler
 from .config import settings
-from .routers import (activity, ai, auth, campgrounds, collections, events, jobs, listings,
+from .routers import (activity, ai, auth, campgrounds, captcha_proxy, collections, events, jobs, listings,
                       locations, mail, meta, n8n, news, pages, realestate, research, routing,
                       scrape, scrapers, secrets, tokens)
 
@@ -63,6 +63,7 @@ app.include_router(collections.router)
 app.include_router(pages.router)
 app.include_router(n8n.router)
 app.include_router(scrapers.router)
+app.include_router(captcha_proxy.router)
 app.include_router(research.router)
 app.include_router(news.router)
 app.include_router(meta.router)
@@ -93,7 +94,8 @@ async def _auth_gate(request, call_next):
         path = request.url.path
         if request.method != "OPTIONS" and not (
             path.startswith("/auth") or path.startswith("/ui") or path.startswith("/static")
-            or path.startswith("/mcp") or path in ("/health", "/")  # /mcp authenticates internally
+            or path.startswith("/mcp") or path.startswith("/captcha-")  # both authenticate internally
+            or path in ("/health", "/")
         ):
             if request.state.principal is None:
                 from fastapi.responses import JSONResponse

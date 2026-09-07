@@ -10,7 +10,15 @@ app.scoutguide.net:8443 {
 		dns cloudflare {env.CF_API_TOKEN}
 	}
 	encode gzip
-	reverse_proxy backend:8000
+	# CAPTCHA surface over the public tunnel (no Tailscale needed). Unguessable
+	# capability path — it proxies straight to the scraper browser, bypassing app
+	# auth, so the path IS the credential. Rotate by changing this token.
+	handle_path /captcha-71d67caa35334187abd68ed26d0238742c26a539f80d5e2c/* {
+		reverse_proxy scraper:6080
+	}
+	handle {
+		reverse_proxy backend:8000
+	}
 }
 
 # CAPTCHA-solving surface (noVNC) on its own host so the live browser mirrors cleanly.
