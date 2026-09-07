@@ -115,6 +115,14 @@ async def listing_detail(id: str):
     return d
 
 
+# Listing-photo CDNs we accept into a gallery (keeps out icons/logos/tracking pixels).
+_PHOTO_CDNS = ("cdn-redfin.com/photo", "photos.zillowstatic.com", "zillowstatic.com/fp")
+
+
+def is_listing_photo(u: str) -> bool:
+    return any(h in u for h in _PHOTO_CDNS)
+
+
 @router.get("/listings/gallery")
 async def listing_gallery(id: str):
     """Photo set for the Window Shop swiper. Cached in details.photos; on first
@@ -145,7 +153,7 @@ async def listing_gallery(id: str):
                 seen: set[str] = set()
                 for row in resp.json().get("rows", []):
                     for u in (row.get("src"), row.get("dsrc")):
-                        if u and "cdn-redfin.com/photo" in u and u not in seen:
+                        if u and is_listing_photo(u) and u not in seen:
                             seen.add(u)
                             fetched.append(u)
         except Exception:  # noqa: BLE001 — gallery is best-effort; swiper falls back

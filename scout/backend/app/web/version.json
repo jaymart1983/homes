@@ -1,7 +1,7 @@
 {
   "apk": "1.5",
   "apk_file": "scout-1.5.apk",
-  "ui": "2026.06.19.12",
+  "ui": "2026.09.07.1",
   "base_url": "https://app.scoutguide.net",
-  "notes": "Mail QA (row dividers + fixed kebab menu) + AI everywhere: email Summarize/AI-reply, listing investor 'AI take'."
+  "notes": "Window Shop drive-by mode (2x2 nearest, red pins, photo swipe) + Zillow listings on map/search + gallery backfill."
 }

@@ -416,10 +416,13 @@ async def _h_gallery_enrich(conn, job) -> dict:
     the Window Shop swiper's on-tap fetch is the priority path and caches the same
     way; this keeps the swipe instant for listings you haven't tapped yet. Gentle:
     a few Redfin pages per pass, sharing the redfin lane's pacing/backoff."""
+    from .routers.meta import is_listing_photo
     limit = int(job["params"].get("limit", 8))
+    # NB: sources disagree on status casing ("Active" vs "active") — normalise.
     rows = await conn.fetch(
         """SELECT id, details->>'listing_url' AS url FROM listings
-           WHERE status='active' AND details ? 'listing_url'
+           WHERE lower(replace(COALESCE(status,''),' ','_')) NOT IN ('off_market','sold')
+             AND details ? 'listing_url'
              AND NOT details ? 'photos' AND NOT details ? 'photos_miss'
            ORDER BY last_seen DESC LIMIT $1""", limit)
     done = misses = 0
@@ -431,7 +434,7 @@ async def _h_gallery_enrich(conn, job) -> dict:
         photos, seen = [], set()
         for row in out.get("rows", []):
             for u in (row.get("src"), row.get("dsrc")):
-                if u and "cdn-redfin.com/photo" in u and u not in seen:
+                if u and is_listing_photo(u) and u not in seen:
                     seen.add(u)
                     photos.append(u)
         if photos:
@@ -444,7 +447,9 @@ async def _h_gallery_enrich(conn, job) -> dict:
                 "UPDATE listings SET details = details || '{\"photos_miss\": true}'::jsonb WHERE id=$1", r["id"])
             misses += 1
     remaining = await conn.fetchval(
-        """SELECT count(*) FROM listings WHERE status='active' AND details ? 'listing_url'
+        """SELECT count(*) FROM listings
+           WHERE lower(replace(COALESCE(status,''),' ','_')) NOT IN ('off_market','sold')
+             AND details ? 'listing_url'
              AND NOT details ? 'photos' AND NOT details ? 'photos_miss'""")
     return {"galleries": done, "misses": misses, "remaining": remaining}
 

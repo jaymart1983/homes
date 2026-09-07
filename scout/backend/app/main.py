@@ -119,6 +119,23 @@ async def root() -> RedirectResponse:
 from . import mcp_server  # noqa: E402
 app.mount("/mcp", mcp_server.mcp_asgi)
 
+@app.middleware("http")
+async def _ui_no_cache(request, call_next):
+    """Force revalidation of the SPA's HTML/JS/CSS.
+
+    The APK's WebView runs cacheMode=LOAD_DEFAULT, so without this it happily
+    serves a months-old app.js and never sees new features. `no-cache` means
+    "revalidate every time", not "don't cache" — StaticFiles' ETag still answers
+    304, so this costs a conditional request, not a re-download. Binary assets
+    (the APK, images) keep normal caching.
+    """
+    resp = await call_next(request)
+    p = request.url.path
+    if p.startswith("/ui") and (p.endswith((".html", ".js", ".css", ".json")) or p.rstrip("/") == "/ui"):
+        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return resp
+
+
 # Web UI (served over Tailscale). Mounted last so API routes take precedence.
 # html=True serves index.html for /ui/ and the APK download lives at /ui/scout.apk.
 app.mount("/ui", StaticFiles(directory=str(_WEB_DIR), html=True), name="ui")

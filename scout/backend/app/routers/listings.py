@@ -30,16 +30,21 @@ async def listings_search(
     north: float | None = None, east: float | None = None,
     sort: str = Query("recent", pattern="^(recent|distance|price)$"),
     include_inactive: bool = False,
+    source: str | None = Query(None, description="restrict to one source_site (redfin|zillow); all by default"),
     limit: int = Query(60, ge=1, le=3000),
 ):
     if not is_up():
         raise HTTPException(503, "database unavailable")
-    where = ["source_site = 'redfin'"]
-    if not include_inactive:                       # hide off-market/sold by default
-        where.append("COALESCE(status,'') NOT IN ('off_market','sold')")
+    where = []
     args: list = []
     def add(cond, val):
         args.append(val); where.append(cond.format(n=len(args)))
+    if source:                                     # optional: restrict to one source
+        add("source_site = ${n}", source)
+    if not include_inactive:
+        # Hide off-market/sold. Sources disagree on casing/spacing ("Off Market" vs
+        # "off_market"), so normalise before comparing.
+        where.append("lower(replace(COALESCE(status,''),' ','_')) NOT IN ('off_market','sold')")
     if q:
         add("address ILIKE ${n}", f"%{q}%")
     if min_beds is not None: add("beds >= ${n}", min_beds)
@@ -70,7 +75,7 @@ async def listings_search(
         SELECT id, address, ST_Y(geom::geometry) AS lat, ST_X(geom::geometry) AS lng,
                price, beds, baths, sqft, is_open_house, thumbnail_url,
                details->>'listing_url' AS url, {dist_sel}
-        FROM listings WHERE {' AND '.join(where)}
+        FROM listings WHERE {' AND '.join(where) if where else 'TRUE'}
         ORDER BY {order} LIMIT {int(limit)}
     """  # nosec B608 - values are parameterized ($N args); f-string only builds clause/column structure
     async with pool().acquire() as conn:
