@@ -221,6 +221,12 @@ async def _extract(scope, f, page):
             return None
         if kind == "attr":
             return await target.get_attribute(f.get("attr", "href"))
+        if kind == "html":
+            # Raw markup — for diagnosing sites whose data lives in embedded JSON
+            # rather than rendered text. Capped so a response stays manageable.
+            raw = await (target.inner_html() if sel else page.content())
+            n = int(f.get("max_chars", 4000))
+            return raw[:n] if raw else None
         txt = await target.inner_text()
         return txt.strip() if txt else None
     except Exception:  # noqa: BLE001
