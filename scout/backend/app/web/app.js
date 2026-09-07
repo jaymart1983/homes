@@ -707,7 +707,7 @@ const KIND_LABEL = { realestate: "🏠 Real estate", photo_enrich: "📷 Photos"
   campgrounds_rec: "🏕️ Campgrounds (rec.gov)", campground_poll: "🏕️ Availability poll",
   geocode_campgrounds: "📍 Geocode camps", events: "🎫 Events",
   news_scan: "📰 News scan", research_watch: "🔬 Research watch",
-  gallery_enrich: "🖼️ Photo galleries" };
+  gallery_enrich: "🖼️ Photo galleries", queue_prune: "🧹 Queue cleanup" };
 const _pj = (v) => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return null; } };
 function fmtResult(kind, r) {
   r = _pj(r);
@@ -719,6 +719,7 @@ function fmtResult(kind, r) {
   if (kind === "events") return `${n(r.new)} new · ${n(r.fetched)} found`;
   if (kind === "news_scan") return `${n(r.new)} new · ${n(r.areas)} area(s)`;
   if (kind === "research_watch") return `${n(r.events)} change(s) · ${n(r.items)} item(s)`;
+  if (kind === "queue_prune") return `${n(r.pruned)} pruned · ${n(r.remaining)} left`;
   if (kind === "campgrounds_osm" || kind === "campgrounds_rec") return `${n(r.new)} new · ${n(r.fetched)} found`;
   if (kind === "campground_poll") return `${n(r.newly_available)} new opening(s) · ${n(r.watches)} watch(es)`;
   if (kind === "geocode_campgrounds") return `${n(r.geocoded)} geocoded · ${r.remaining ?? "?"} left`;

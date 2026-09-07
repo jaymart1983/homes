@@ -163,6 +163,8 @@ _CAMP_RECUR = 604800
 _NEWS_RECUR = 86400        # daily news scan across all locations
 _RESEARCH_RECUR = 10800    # research watch every 3h (cheap: DB diff + news match)
 _GALLERY_RECUR = 1800      # gallery backfill every 30 min (few pages, Redfin lane)
+_PRUNE_RECUR = 86400       # queue-history prune, daily
+_QUEUE_RETAIN_DAYS = 14    # keep this much finished history for the Queue tab
 
 
 async def ensure_singletons(conn) -> dict:
@@ -170,7 +172,7 @@ async def ensure_singletons(conn) -> dict:
     watch). Unlike sync_locations these are app-wide, not per-location, and run via
     the in-process drain regardless of the orchestrator flag."""
     spec = {"news_scan": _NEWS_RECUR, "research_watch": _RESEARCH_RECUR,
-            "gallery_enrich": _GALLERY_RECUR}
+            "gallery_enrich": _GALLERY_RECUR, "queue_prune": _PRUNE_RECUR}
     added = 0
     for kind, recur in spec.items():
         exists = await conn.fetchval(
@@ -454,6 +456,22 @@ async def _h_gallery_enrich(conn, job) -> dict:
     return {"galleries": done, "misses": misses, "remaining": remaining}
 
 
+async def _h_queue_prune(conn, job) -> dict:
+    """Trim finished queue history so the table (and the Queue tab's sort) stays small.
+
+    Deliberately narrow: only rows that are BOTH status='done' AND non-recurring.
+    Recurring rows are the live schedule — deleting one silently stops that pipeline
+    forever, so they are excluded even though a recurring row is never 'done'."""
+    days = int(job["params"].get("retain_days", _QUEUE_RETAIN_DAYS))
+    res = await conn.execute(
+        """DELETE FROM scrape_queue
+           WHERE status = 'done' AND recur_seconds IS NULL
+             AND updated_at < now() - ($1 || ' days')::interval""", str(days))
+    pruned = int(res.rsplit(" ", 1)[-1]) if res.startswith("DELETE") else 0
+    remaining = await conn.fetchval("SELECT count(*) FROM scrape_queue")
+    return {"pruned": pruned, "retain_days": days, "remaining": remaining}
+
+
 async def _h_news_scan(conn, job) -> dict:
     """Pull Google News RSS for every enabled location into news_items, then run the
     research watch so news matching a tracked item fires its notification."""
@@ -485,6 +503,7 @@ HANDLERS = {
     "news_scan": _h_news_scan,
     "research_watch": _h_research_watch,
     "gallery_enrich": _h_gallery_enrich,
+    "queue_prune": _h_queue_prune,
 }
 
 
@@ -507,6 +526,7 @@ LANE = {
     "campgrounds_captcha": "captcha",   # own lane; human-approval-gated (see _claim_due)
     "events": "events",
     "news_scan": "news", "research_watch": "research",   # HTTP/DB only — own light lanes
+    "queue_prune": "maint",     # DB-only bookkeeping — never blocks a scrape lane
     "gallery_enrich": "redfin",   # hits Redfin pages — must share the redfin lane's pacing
 }
 def _lane(kind: str) -> str:
