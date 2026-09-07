@@ -303,29 +303,47 @@ async def _h_campground_poll(conn, job) -> dict:
 
 
 async def _h_geocode_campgrounds(conn, job) -> dict:
-    """Backfill city/state on campgrounds via reverse geocoding (gentle, recurring)."""
+    """Backfill city/state on campgrounds via reverse geocoding (gentle, recurring).
+
+    Every attempt stamps meta.geo_checked, and selection skips stamped rows. Without
+    that this loops forever: rural/foreign campgrounds reverse-geocode to a state but
+    no city, the old code wrote {"city": null}, and `meta->>'city' IS NULL` is TRUE for
+    a JSON null — so the same rows were re-fetched every 30s indefinitely (that ran
+    from June to September and produced ~89k queue rows + constant Nominatim 429s).
+    """
     from .geocode import reverse
+    _PENDING = """geom IS NOT NULL
+                  AND (meta->>'city') IS NULL AND (meta->>'addr:city') IS NULL
+                  AND NOT (meta ? 'geo_checked')"""
     rows = await conn.fetch(
-        """SELECT id, meta, ST_Y(geom::geometry) AS lat, ST_X(geom::geometry) AS lng
-           FROM campgrounds WHERE geom IS NOT NULL
-             AND (meta->>'city') IS NULL AND (meta->>'addr:city') IS NULL
-           LIMIT $1""", job["params"].get("limit", 15))
-    done = 0
+        f"""SELECT id, meta, ST_Y(geom::geometry) AS lat, ST_X(geom::geometry) AS lng
+            FROM campgrounds WHERE {_PENDING} LIMIT $1""",
+        job["params"].get("limit", 15))
+    done = missed = answered = 0
     for r in rows:
         city, state = await reverse(r["lat"], r["lng"])
         if city or state:
-            meta = r["meta"]
-            meta = json.loads(meta) if isinstance(meta, str) else (meta or {})
-            meta["city"], meta["state"] = city, state
-            await conn.execute("UPDATE campgrounds SET meta=$2::jsonb WHERE id=$1",
-                               r["id"], json.dumps(meta))
+            answered += 1               # the API responded with *something* → not throttled
+        meta = r["meta"]
+        meta = json.loads(meta) if isinstance(meta, str) else (meta or {})
+        meta["geo_checked"] = True          # attempted — never re-queue this row
+        if city:
+            meta["city"] = city
             done += 1
-    remaining = await conn.fetchval(
-        """SELECT count(*) FROM campgrounds WHERE geom IS NOT NULL
-             AND (meta->>'city') IS NULL AND (meta->>'addr:city') IS NULL""")
-    if remaining:  # keep draining the backlog gently
-        await enqueue(conn, "geocode_campgrounds", params={"limit": 15}, priority=700, not_before_s=30)
-    return {"geocoded": done, "remaining": remaining}
+        else:
+            missed += 1                     # no city for this point (rural/foreign)
+        if state:
+            meta["state"] = state
+        await conn.execute("UPDATE campgrounds SET meta=$2::jsonb WHERE id=$1",
+                           r["id"], json.dumps(meta))
+    remaining = await conn.fetchval(f"SELECT count(*) FROM campgrounds WHERE {_PENDING}")
+    # Keep draining gently. Back off hard ONLY when nothing answered at all — that is
+    # the rate-limit signature. A pass of genuine rural "state but no city" misses is a
+    # real result, so it must not slow the drain (that would stretch it to ~35h).
+    if remaining and rows:
+        await enqueue(conn, "geocode_campgrounds", params={"limit": 15}, priority=700,
+                      not_before_s=60 if answered else 600)
+    return {"geocoded": done, "no_city": missed, "answered": answered, "remaining": remaining}
 
 
 async def _h_events(conn, job) -> dict:
