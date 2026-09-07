@@ -14,4 +14,6 @@ pwdlib[argon2]
 qrcode
 dkimpy
 dnspython
-mcp
+# Pinned: mcp 2.x renamed FastMCP -> MCPServer and changed APIs, which crash-loops
+# app/mcp_server.py on import. Unpinned, a routine rebuild silently took prod down.
+mcp<2

@@ -224,19 +224,30 @@ async def rss_scan(conn, *, limit_per_area: int = 30) -> dict:
     return {"mode": "rss", "areas": len(locs), "found": found, "new": new}
 
 
+async def _ai_enabled() -> bool:
+    """Honour the 'ai' feature switch — curation costs Claude credit."""
+    async with db.pool().acquire() as c:
+        row = await c.fetchval("SELECT value FROM app_settings WHERE key='features'")
+    if not row:
+        return True
+    feats = json.loads(row) if isinstance(row, str) else row
+    return (feats or {}).get("ai", True) is not False
+
+
 async def run_scan(conn) -> dict:
     """AI curation when an Anthropic key is configured; RSS otherwise / on AI failure."""
     locs = await conn.fetchval("SELECT count(*) FROM locations WHERE enabled=TRUE")
     if not locs:
         return {"areas": 0, "found": 0, "new": 0, "note": "no enabled locations"}
-    key = await secrets.get_secret("anthropic")
+    key = await secrets.get_secret("anthropic") if await _ai_enabled() else None
     if key:
         out = await ai_scan(conn, key)
         if out["new"] == 0 and out.get("ai_errors"):
             out["fallback"] = await rss_scan(conn)   # don't leave the feed empty
         return out
     out = await rss_scan(conn)
-    out["note"] = "no Anthropic key — set one in Settings for AI-curated news"
+    out["note"] = ("AI features are off — using RSS" if not await _ai_enabled()
+                   else "no Anthropic key — set one in Settings for AI-curated news")
     return out
 
 

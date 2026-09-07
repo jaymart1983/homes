@@ -595,11 +595,13 @@ async def _run_job(job: dict) -> None:
             if still_valid:
                 await conn.execute(
                     """UPDATE scrape_queue SET status='queued', result=$2::jsonb,
+                       last_error=NULL, attempts=0,
                        not_before=now() + ($3 || ' seconds')::interval, updated_at=now()
                        WHERE id=$1""", job["id"], json.dumps(result, default=str), str(recur))
             else:
                 await conn.execute(
-                    "UPDATE scrape_queue SET status='done', result=$2::jsonb, updated_at=now() WHERE id=$1",
+                    """UPDATE scrape_queue SET status='done', result=$2::jsonb,
+                       last_error=NULL, updated_at=now() WHERE id=$1""",
                     job["id"], json.dumps(result, default=str))
         except Exception as exc:  # noqa: BLE001
             err = str(exc)[:500]

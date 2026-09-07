@@ -16,8 +16,32 @@ class SuggestBody(BaseModel):
     radius: int = 250
 
 
+async def _ai_enabled() -> bool:
+    """The 'ai' feature flag gates every Claude-backed endpoint.
+
+    Enforced server-side, not just by hiding buttons: these calls cost real money,
+    so a disabled switch must make them impossible even from a stale page, the API,
+    or MCP."""
+    from .. import db
+    if not db.is_up():
+        return True
+    import json as _json
+    async with db.pool().acquire() as c:
+        row = await c.fetchval("SELECT value FROM app_settings WHERE key='features'")
+    if not row:
+        return True
+    feats = _json.loads(row) if isinstance(row, str) else row
+    return (feats or {}).get("ai", True) is not False
+
+
+def _ai_off():
+    raise HTTPException(503, "AI features are turned off (Settings → Features → AI)")
+
+
 @router.post("/suggest")
 async def suggest(body: SuggestBody | None = None):
+    if not await _ai_enabled():
+        _ai_off()
     radius = (body.radius if body else 250)
     return await ai.suggest(int(radius))
 
@@ -44,6 +68,8 @@ class MailAIBody(BaseModel):
 
 @router.post("/mail/summarize")
 async def mail_summarize(body: MailAIBody):
+    if not await _ai_enabled():
+        _ai_off()
     text, msg = await _mail_text(body.id)
     if not text:
         return {"error": "empty"}
@@ -57,6 +83,8 @@ async def mail_summarize(body: MailAIBody):
 
 @router.post("/mail/reply")
 async def mail_reply(body: MailAIBody):
+    if not await _ai_enabled():
+        _ai_off()
     text, msg = await _mail_text(body.id)
     intent = body.intent.strip() or "a brief, friendly, professional reply"
     r = await ai.complete(
@@ -73,6 +101,8 @@ class ListingAIBody(BaseModel):
 
 @router.post("/listing/take")
 async def listing_take(body: ListingAIBody):
+    if not await _ai_enabled():
+        _ai_off()
     if not db.is_up():
         raise HTTPException(503, "db down")
     async with db.pool().acquire() as conn:

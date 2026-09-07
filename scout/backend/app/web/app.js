@@ -218,7 +218,7 @@ async function openModal(type, id) {
             <div class="m-addr">${esc(d.address || d.id)}</div>
             ${stat ? `<div class="stat-strip">${stat}</div>` : ""}
             <div class="modal-actions">${nav}${src}${extListingLinks(d.address)}
-              <button class="ghost" onclick="Scout.listingTake('${esc(d.id)}')" title="AI investor take">✨ AI take</button>
+              ${aiOn() ? `<button class="ghost" onclick="Scout.listingTake('${esc(d.id)}')" title="AI investor take">✨ AI take</button>` : ""}
               <button class="ghost" onclick="Scout.linkToResearch('${esc(d.id)}')" title="Track this listing in Research">🔬 Research</button></div>
             <div id="ai-take-box"></div>
             ${facts}
@@ -1013,6 +1013,8 @@ function renderMapFilters() {
     el.addEventListener("change", refreshMap);
   });
 }
+// AI switch: dynamically-rendered AI buttons check this (static ones use data-feature).
+const aiOn = () => window._features?.ai !== false;
 const _mv = id => (document.getElementById(id)?.value || "").trim();
 const _mc = id => !!document.getElementById(id)?.checked;
 
@@ -1659,7 +1661,8 @@ async function applyFeatures() {
 }
 async function loadFeatures() {
   let f; try { f = await api("/features"); } catch (e) { $("#features-list").innerHTML = empty(e.message); return; }
-  const LABELS = { invest: "Invest (flip/value finder)", neighborhoods: "Neighborhoods (where to live)", explore: "Explore (family adventures)" };
+  const LABELS = { invest: "Invest (flip/value finder)", neighborhoods: "Neighborhoods (where to live)", explore: "Explore (family adventures)",
+    ai: "AI features (Claude) — dashboard suggestions, AI take, mail summarise/reply, news curation. Uses your Anthropic key (costs money)." };
   $("#features-list").innerHTML = Object.keys(LABELS).map(k =>
     `<div class="row"><div class="row-main"><div><b>${esc(LABELS[k])}</b></div></div>
       <div class="right"><label class="hint"><input type="checkbox" ${f[k] !== false ? "checked" : ""} onchange="Scout.toggleFeature('${k}', this.checked)"> ${f[k] !== false ? "on" : "off"}</label></div></div>`).join("");
@@ -2043,11 +2046,11 @@ async function openMail(id) {
       <div class="mail-vtop">
         <div class="mail-vsubj">${esc(m.subject || "(no subject)")}</div>
         <div class="mail-vactions">
-          <button class="ghost" data-act="summarize" title="Summarize with AI">✨ Summarize</button>
+          ${aiOn() ? `<button class="ghost" data-act="summarize" title="Summarize with AI">✨ Summarize</button>` : ""}
           <button class="ghost" data-act="reply">Reply</button>
           <button class="ghost mail-kebab" data-act="menu" title="More">⋯</button>
           <div class="mail-menu" hidden>
-            <button data-act="aireply">✨ Draft AI reply</button>
+            ${aiOn() ? `<button data-act="aireply">✨ Draft AI reply</button>` : ""}
             <button data-act="headers">View headers</button>
             <button data-act="move">Move to…</button>
             ${m.folder === "junk" ? '<button data-act="notjunk">Not junk</button>' : '<button data-act="junk">Mark as junk</button>'}
