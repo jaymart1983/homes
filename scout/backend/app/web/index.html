@@ -54,7 +54,24 @@
 
   <div id="captcha-banner" class="banner" style="display:none">
     ⚠️ <b>CAPTCHA pending</b> — <span id="captcha-msg"></span>
-    <a id="captcha-open" class="btn" target="_blank">Solve it</a>
+    <button id="captcha-solve" class="btn">Solve it</button>
+    <a id="captcha-open" class="btn ghost" target="_blank">Open in new tab ↗</a>
+  </div>
+
+  <!-- Solve-in-place overlay: a challenge blocks scraping and expires in ~15 min, so
+       it interrupts whatever you're doing, then closes itself the moment it's solved
+       and leaves you exactly where you were. -->
+  <div id="captcha-modal" hidden>
+    <div class="cm-card">
+      <div class="cm-head">
+        <b>🤖 Solve the CAPTCHA</b>
+        <span id="cm-msg" class="hint"></span>
+        <button id="cm-later" class="ghost">Later</button>
+      </div>
+      <iframe id="cm-frame" title="CAPTCHA challenge"
+              allow="clipboard-write; fullscreen"></iframe>
+      <div class="cm-foot hint">Press &amp; hold the button until it clears — this closes automatically.</div>
+    </div>
   </div>
 
   <main>

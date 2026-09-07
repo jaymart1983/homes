@@ -579,3 +579,18 @@ body.ws-on #leaflet-map { width: 100%; height: 42dvh; min-height: 220px; border-
 .ws-dots i { width: 7px; height: 7px; border-radius: 50%; background: rgba(255,255,255,.45); }
 .ws-dots i.on { background: #fff; }
 .ws-dinfo { padding: 12px 14px; }
+
+/* ---------- CAPTCHA solve-in-place overlay ---------- */
+#captcha-modal { position: fixed; inset: 0; z-index: 6000; background: rgba(0,0,0,.72);
+  display: flex; align-items: center; justify-content: center; padding: 10px; }
+#captcha-modal[hidden] { display: none; }
+.cm-card { display: flex; flex-direction: column; width: min(940px, 100%); height: min(96vh, 100%);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+  box-shadow: 0 16px 50px rgba(0,0,0,.5); }
+.cm-head { display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border-bottom: 1px solid var(--line); flex: none; }
+.cm-head b { font-size: 15px; }
+.cm-head .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-head button { margin-left: auto; flex: none; }
+#cm-frame { flex: 1; width: 100%; border: 0; background: #000; min-height: 0; }
+.cm-foot { padding: 8px 12px; border-top: 1px solid var(--line); flex: none; text-align: center; }

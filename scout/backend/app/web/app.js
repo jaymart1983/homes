@@ -841,6 +841,20 @@ $("#loc-go").onclick = async () => {
 };
 attachAutocomplete($("#loc-add"), x => state._locPick = x);
 let captchaTimer = null;
+let captchaShownFor = null;   // novnc_url of the challenge we already popped up for
+
+function openCaptchaModal(url, msg) {
+  const m = $("#captcha-modal"); if (!m) return;
+  $("#cm-msg").textContent = msg || "";
+  const f = $("#cm-frame");
+  if (f.src !== url) f.src = url;
+  m.hidden = false;
+}
+function closeCaptchaModal() {
+  const m = $("#captcha-modal"); if (!m || m.hidden) return;
+  m.hidden = true;
+  $("#cm-frame").src = "about:blank";   // stop the VNC socket when not visible
+}
 async function pollCaptcha() {
   try {
     const c = await api("/realestate/captcha");
@@ -848,12 +862,27 @@ async function pollCaptcha() {
     $("#captcha-banner").style.display = pending ? "block" : "none";
     $("#novnc-wrap").style.display = pending ? "block" : "none";
     $("#novnc-hint").style.display = pending ? "none" : "block";
-    if (pending) { $("#captcha-msg").textContent = c.message || "solve the challenge";
+    if (pending) {
+      $("#captcha-msg").textContent = c.message || "solve the challenge";
       $("#captcha-open").href = c.novnc_url || "#";
-      if (c.novnc_url && $("#novnc").src !== c.novnc_url) $("#novnc").src = c.novnc_url; }
+      if (c.novnc_url && $("#novnc").src !== c.novnc_url) $("#novnc").src = c.novnc_url;
+      // Interrupt with the challenge itself — but only once per challenge, so
+      // dismissing with "Later" isn't undone by the next poll.
+      if (c.novnc_url && captchaShownFor !== c.novnc_url) {
+        captchaShownFor = c.novnc_url;
+        openCaptchaModal(c.novnc_url, c.message);
+      }
+    } else {
+      captchaShownFor = null;
+      closeCaptchaModal();     // solved elsewhere (or expired) → get out of the way
+    }
   } catch {}
   clearTimeout(captchaTimer);
-  if ($("#queue").classList.contains("active")) captchaTimer = setTimeout(pollCaptcha, 5000);
+  // Poll app-wide, not just on the Queue tab. A CAPTCHA blocks scraping no matter
+  // which tab you're on, the banner is global markup, and the solve window is only
+  // ~15 min — previously you had to be sitting on Queue to ever find out.
+  // Faster cadence on Queue (where the embedded noVNC viewer lives).
+  captchaTimer = setTimeout(pollCaptcha, $("#queue").classList.contains("active") ? 5000 : 15000);
 }
 
 // ---------- map ----------
@@ -2260,3 +2289,9 @@ loadHealth(); loadVersion(); loadHome().then(loadDashboard);
 attachAutocomplete($("#home-loc"), x => state._homePick = x);
 setInterval(loadHealth, 20000);
 loadMailBadge(); setInterval(loadMailBadge, 60000);
+$("#cm-later").onclick = () => closeCaptchaModal();          // stays dismissed; banner remains
+$("#captcha-solve").onclick = () => {                        // re-open from the banner
+  const u = $("#captcha-open").getAttribute("href");
+  if (u && u !== "#") openCaptchaModal(u, $("#captcha-msg").textContent);
+};
+pollCaptcha();          // start the app-wide CAPTCHA watch immediately on load
