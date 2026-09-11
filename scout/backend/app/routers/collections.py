@@ -3,23 +3,14 @@ GET needs `read`, mutations need `write` (a cookie user session implies both).""
 from __future__ import annotations
 
 import json
-import os
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from ..permissions import need
 from ..services import collections as C
 
 router = APIRouter(prefix="/collections", tags=["collections"])
-
-
-def _check(request: Request, scope: str) -> None:
-    if os.environ.get("SCOUT_AUTH_REQUIRED", "false").lower() not in ("1", "true", "yes"):
-        return  # auth disabled → open (mirrors the rest of the app)
-    scopes = getattr(request.state, "scopes", []) or []
-    if "user" in scopes or "admin" in scopes or scope in scopes:
-        return
-    raise HTTPException(403, f"requires '{scope}' scope")
 
 
 class CollBody(BaseModel):
@@ -32,41 +23,36 @@ class RecBody(BaseModel):
     data: dict
 
 
-@router.get("")
+@router.get("", dependencies=[need("data:view")])
 async def list_colls(request: Request):
-    _check(request, "read")
     return {"collections": await C.list_collections()}
 
 
-@router.post("")
+@router.post("", dependencies=[need("data:edit")])
 async def create_coll(body: CollBody, request: Request):
-    _check(request, "write")
     try:
         return await C.create_collection(body.name, body.label, body.fields)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-@router.get("/{name}")
+@router.get("/{name}", dependencies=[need("data:view")])
 async def get_coll(name: str, request: Request):
-    _check(request, "read")
     c = await C.get_collection(name)
     if not c:
         raise HTTPException(404, "collection not found")
     return c
 
 
-@router.delete("/{name}")
+@router.delete("/{name}", dependencies=[need("data:delete")])
 async def del_coll(name: str, request: Request):
-    _check(request, "write")
     await C.delete_collection(name)
     return {"ok": True}
 
 
-@router.get("/{name}/records")
+@router.get("/{name}/records", dependencies=[need("data:view")])
 async def list_records(name: str, request: Request, filter: str | None = None,
                        near: str | None = None, limit: int = 100, offset: int = 0):
-    _check(request, "read")
     filters = None
     if filter:
         try:
@@ -83,27 +69,24 @@ async def list_records(name: str, request: Request, filter: str | None = None,
     return {"records": await C.query_records(name, filters, near_t, limit, offset)}
 
 
-@router.post("/{name}/records")
+@router.post("/{name}/records", dependencies=[need("data:edit")])
 async def create_record(name: str, body: RecBody, request: Request):
-    _check(request, "write")
     try:
         return await C.create_record(name, body.data)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-@router.get("/{name}/records/{rid}")
+@router.get("/{name}/records/{rid}", dependencies=[need("data:view")])
 async def get_record(name: str, rid: int, request: Request):
-    _check(request, "read")
     r = await C.get_record(name, rid)
     if not r:
         raise HTTPException(404, "record not found")
     return r
 
 
-@router.put("/{name}/records/{rid}")
+@router.put("/{name}/records/{rid}", dependencies=[need("data:edit")])
 async def update_record(name: str, rid: int, body: RecBody, request: Request):
-    _check(request, "write")
     try:
         r = await C.update_record(name, rid, body.data)
     except ValueError as e:
@@ -113,8 +96,7 @@ async def update_record(name: str, rid: int, body: RecBody, request: Request):
     return r
 
 
-@router.delete("/{name}/records/{rid}")
+@router.delete("/{name}/records/{rid}", dependencies=[need("data:delete")])
 async def delete_record(name: str, rid: int, request: Request):
-    _check(request, "write")
     await C.delete_record(name, rid)
     return {"ok": True}

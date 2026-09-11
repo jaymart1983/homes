@@ -10,7 +10,9 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from ..config import settings
 from ..db import is_up, pool
+from ..permissions import need, need_any
 
 router = APIRouter(tags=["meta"])
 
@@ -35,7 +37,7 @@ async def get_settings():
     return out
 
 
-@router.put("/settings")
+@router.put("/settings", dependencies=[need("settings:edit")])
 async def put_setting(body: SettingBody):
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -89,7 +91,7 @@ def _campground_source_url(cid: str, provider: str, meta: dict) -> str | None:
     return None
 
 
-@router.get("/listings/detail")
+@router.get("/listings/detail", dependencies=[need_any("listings:view", "map:view", "dashboard:view", "invest:view", "route:view", "neighborhoods:view")])
 async def listing_detail(id: str):
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -123,7 +125,7 @@ def is_listing_photo(u: str) -> bool:
     return any(h in u for h in _PHOTO_CDNS)
 
 
-@router.get("/listings/gallery")
+@router.get("/listings/gallery", dependencies=[need_any("listings:view", "map:view", "dashboard:view", "invest:view", "route:view", "neighborhoods:view")])
 async def listing_gallery(id: str):
     """Photo set for the Window Shop swiper. Cached in details.photos; on first
     request, loads the listing page through the stealth scraper and keeps the
@@ -167,7 +169,7 @@ async def listing_gallery(id: str):
     return {"photos": [r["thumbnail_url"]] if r["thumbnail_url"] else [], "cached": False}
 
 
-@router.get("/campgrounds/detail")
+@router.get("/campgrounds/detail", dependencies=[need_any("camp:view", "map:view", "dashboard:view", "explore:view", "events:view")])
 async def campground_detail(id: str):
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -200,7 +202,7 @@ async def campground_detail(id: str):
     return d
 
 
-@router.get("/events/detail")
+@router.get("/events/detail", dependencies=[need_any("events:view", "map:view", "dashboard:view", "explore:view")])
 async def event_detail(id: str):
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -221,7 +223,7 @@ async def event_detail(id: str):
 
 # ───────────────────────── dashboard summary + suggestions ─────────────────────────
 
-@router.get("/dashboard/summary")
+@router.get("/dashboard/summary", dependencies=[need("dashboard:view")])
 async def dashboard_summary():
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -265,37 +267,44 @@ async def dashboard_summary():
     }
 
 
-@router.get("/dashboard/trends")
+@router.get("/dashboard/trends", dependencies=[need("dashboard:view")])
 async def dashboard_trends(metric: str = Query("new", pattern="^(new|active|avg_dom|removed)$"),
                            days: int = Query(60, ge=7, le=365)):
-    """Daily trend series. `new`/`active`/`avg_dom` are derived from each listing's
-    market list date = today − days_on_market (Redfin DOM, NOT days in our DB; falls
-    back to first_seen when a listing isn't enriched yet). `removed` is the per-day
-    count of listings flagged off-market (details.removed_at), forward-looking."""
+    """Daily trend series, bucketed by the LOCAL calendar day (settings.local_tz).
+
+    `new`/`active`/`avg_dom` use each listing's market list date: facts.list_date,
+    stamped when the detail fetch captured days_on_redfin, falling back to
+    first_seen − days_on_redfin for rows enriched before the stamp existed. It must
+    never be CURRENT_DATE − days_on_redfin: DOM is a frozen snapshot, so that formula
+    drifts every listing a day forward per day, and it put ~1.6k of them on a UTC
+    'tomorrow'. `removed` counts listings flagged off-market per local day."""
     import datetime as dt
     from collections import Counter
     if not is_up():
         raise HTTPException(503, "database unavailable")
-    today = dt.date.today()
-    span = [today - dt.timedelta(days=i) for i in range(days - 1, -1, -1)]
+    tz = settings.local_tz
     async with pool().acquire() as conn:
+        today = await conn.fetchval("SELECT (now() AT TIME ZONE $1)::date", tz)
+        span = [today - dt.timedelta(days=i) for i in range(days - 1, -1, -1)]
         if metric == "removed":
             rows = await conn.fetch(
-                """SELECT (details->>'removed_at')::date AS d, count(*) AS n
-                   FROM listings WHERE source_site='redfin' AND details ? 'removed_at'
-                     AND (details->>'removed_at')::date >= $1 GROUP BY 1""", span[0])
+                """SELECT ((details->>'removed_at')::timestamptz AT TIME ZONE $2)::date AS d, count(*) AS n
+                   FROM listings
+                   WHERE source_site='redfin' AND (details->>'removed_at') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                     AND ((details->>'removed_at')::timestamptz AT TIME ZONE $2)::date >= $1
+                   GROUP BY 1""", span[0], tz)
             by_day = {r["d"]: r["n"] for r in rows}
             series = [{"day": d.isoformat(), "value": int(by_day.get(d, 0))} for d in span]
         else:
-            # market list date for ACTIVE listings = today − days_on_market (Redfin DOM).
-            # Only listings with a real DOM (enriched) count — never the DB first_seen
-            # date — per the requirement. Coverage grows as the detail backfill runs.
             rows = await conn.fetch(
-                """SELECT (CURRENT_DATE - (details->'facts'->>'days_on_redfin')::int) AS list_date
+                """SELECT COALESCE((details->'facts'->>'list_date')::date,
+                                   (first_seen AT TIME ZONE $1)::date
+                                     - (details->'facts'->>'days_on_redfin')::int) AS list_date
                    FROM listings
-                   WHERE source_site='redfin' AND COALESCE(status,'') NOT IN ('off_market','sold')
-                     AND (details->'facts'->>'days_on_redfin') IS NOT NULL""")
-            dates = [r["list_date"] for r in rows if r["list_date"]]
+                   WHERE source_site='redfin'
+                     AND lower(replace(COALESCE(status,''),' ','_')) NOT IN ('off_market','sold')
+                     AND (details->'facts'->>'days_on_redfin') ~ '^[0-9]+$'""", tz)
+            dates = [r["list_date"] for r in rows if r["list_date"] and r["list_date"] <= today]
             if metric == "new":
                 c = Counter(dates)
                 series = [{"day": d.isoformat(), "value": int(c.get(d, 0))} for d in span]
@@ -306,7 +315,7 @@ async def dashboard_trends(metric: str = Query("new", pattern="^(new|active|avg_
                 for d in span:
                     doms = [(d - x).days for x in dates if x <= d]
                     series.append({"day": d.isoformat(), "value": round(sum(doms) / len(doms), 1) if doms else 0})
-    return {"metric": metric, "days": days, "series": series}
+    return {"metric": metric, "days": days, "series": series, "today": today.isoformat()}
 
 
 @router.get("/weather")
@@ -319,7 +328,7 @@ async def weather(lat: float, lng: float, days: int = 5):
         return {"current": None, "days": [], "error": str(exc)[:120]}
 
 
-@router.get("/context")
+@router.get("/context", dependencies=[need_any("listings:view", "map:view", "dashboard:view", "invest:view", "route:view", "neighborhoods:view")])
 async def area_context(lat: float, lng: float, address: str | None = None):
     """Flood / parks / walk / schools for a point. Each field is null when its source
     is unavailable or unkeyed — never errors."""
@@ -348,7 +357,7 @@ async def get_features():
     return {**_FEATURE_DEFAULTS, **saved}
 
 
-@router.put("/features")
+@router.put("/features", dependencies=[need("settings:edit")])
 async def put_features(body: dict):
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -366,7 +375,7 @@ async def put_features(body: dict):
     return {**_FEATURE_DEFAULTS, **cur}
 
 
-@router.get("/demographics")
+@router.get("/demographics", dependencies=[need_any("neighborhoods:view", "listings:view", "map:view", "invest:view")])
 async def demographics(lat: float, lng: float):
     from ..services import census
     try:
@@ -375,7 +384,7 @@ async def demographics(lat: float, lng: float):
         return {"error": str(exc)[:120]}
 
 
-@router.get("/assessor")
+@router.get("/assessor", dependencies=[need_any("invest:view", "listings:view", "map:view")])
 async def assessor(lat: float, lng: float):
     """Parcel/assessor record at a point (best-effort, keyless where possible).
     None outside coverage; richer Ada-County fields need an `ada_arcgis_token` secret."""
@@ -387,7 +396,7 @@ async def assessor(lat: float, lng: float):
 
 
 # ───────────────────────── Invest: transparent flip/value ranker ─────────────────────────
-@router.get("/invest")
+@router.get("/invest", dependencies=[need("invest:view")])
 async def invest(area: str | None = Query(None, description="city filter, e.g. Boise"),
                  limit: int = Query(40, ge=1, le=120)):
     """Rank ACTIVE Redfin listings by an explainable Flip/Value score built only from data
@@ -488,7 +497,7 @@ async def invest(area: str | None = Query(None, description="city filter, e.g. B
 
 
 # ───────────────────── Explore: cross-domain family-adventure planner ─────────────────
-@router.get("/explore")
+@router.get("/explore", dependencies=[need("explore:view")])
 async def explore(lat: float = 43.61, lng: float = -116.20,
                   radius: float = Query(250, ge=10, le=600, description="drive radius, miles")):
     """Blend, within a drive radius of a point: campgrounds (availability-flagged), off-road
@@ -565,7 +574,7 @@ async def explore(lat: float = 43.61, lng: float = -116.20,
 
 
 # ───────────────────── Neighborhoods: where-to-live area scoring ─────────────────────
-@router.get("/neighborhoods")
+@router.get("/neighborhoods", dependencies=[need("neighborhoods:view")])
 async def neighborhoods(limit: int = Query(20, ge=1, le=40)):
     """Score Treasure-Valley areas on signals that don't need a key — amenity vibrancy
     (OSM, walkable count), new-build activity, listing supply, and price tier — then fold

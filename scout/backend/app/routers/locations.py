@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from .. import scheduler
 from ..db import is_up, pool
+from ..permissions import need, need_any
 
 router = APIRouter(prefix="/locations", tags=["locations"])
 
@@ -37,7 +38,7 @@ def _row(r) -> dict:
     return d
 
 
-@router.get("")
+@router.get("", dependencies=[need_any("locations:view", "dashboard:view", "news:view", "settings:view")])
 async def list_locations():
     _db()
     async with pool().acquire() as conn:
@@ -45,7 +46,7 @@ async def list_locations():
     return [_row(r) for r in rows]
 
 
-@router.post("")
+@router.post("", dependencies=[need("locations:edit")])
 async def create_location(body: LocationBody):
     _db()
     async with pool().acquire() as conn:
@@ -57,7 +58,7 @@ async def create_location(body: LocationBody):
     return {"id": row["id"], "sync": sync}
 
 
-@router.put("/{loc_id}")
+@router.put("/{loc_id}", dependencies=[need("locations:edit")])
 async def update_location(loc_id: int, body: LocationBody):
     _db()
     async with pool().acquire() as conn:
@@ -70,7 +71,7 @@ async def update_location(loc_id: int, body: LocationBody):
     return {"updated": loc_id, "sync": sync}
 
 
-@router.delete("/{loc_id}")
+@router.delete("/{loc_id}", dependencies=[need("locations:edit")])
 async def delete_location(loc_id: int):
     _db()
     async with pool().acquire() as conn:
@@ -79,7 +80,7 @@ async def delete_location(loc_id: int):
     return {"deleted": loc_id, "sync": sync}
 
 
-@router.post("/sync")
+@router.post("/sync", dependencies=[need("locations:edit")])
 async def sync_now():
     _db()
     async with pool().acquire() as conn:

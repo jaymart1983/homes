@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from .. import db
+from ..permissions import need
 from ..services import ai
 
 router = APIRouter(prefix="/ai", tags=["ai"])
@@ -38,7 +39,7 @@ def _ai_off():
     raise HTTPException(503, "AI features are turned off (Settings → Features → AI)")
 
 
-@router.post("/suggest")
+@router.post("/suggest", dependencies=[need("ai:use", "dashboard:view")])
 async def suggest(body: SuggestBody | None = None):
     if not await _ai_enabled():
         _ai_off()
@@ -66,7 +67,7 @@ class MailAIBody(BaseModel):
     intent: str = ""
 
 
-@router.post("/mail/summarize")
+@router.post("/mail/summarize", dependencies=[need("ai:use", "mail:view")])
 async def mail_summarize(body: MailAIBody):
     if not await _ai_enabled():
         _ai_off()
@@ -81,7 +82,7 @@ async def mail_summarize(body: MailAIBody):
     return r
 
 
-@router.post("/mail/reply")
+@router.post("/mail/reply", dependencies=[need("ai:use", "mail:view")])
 async def mail_reply(body: MailAIBody):
     if not await _ai_enabled():
         _ai_off()
@@ -99,7 +100,7 @@ class ListingAIBody(BaseModel):
     id: str
 
 
-@router.post("/listing/take")
+@router.post("/listing/take", dependencies=[need("ai:use", any_of=("listings:view", "map:view", "dashboard:view", "invest:view", "route:view"))])
 async def listing_take(body: ListingAIBody):
     if not await _ai_enabled():
         _ai_off()

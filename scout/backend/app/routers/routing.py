@@ -15,6 +15,7 @@ from ..config import settings
 from ..db import is_up, pool
 from ..models import Itinerary, LatLng, MostHousesRequest, RouteStop
 from ..optimization import Candidate, build_itinerary
+from ..permissions import need
 
 router = APIRouter(prefix="/route", tags=["routing"])
 
@@ -71,7 +72,7 @@ async def _corridor_candidates(req: MostHousesRequest) -> list[Candidate]:
     return cands
 
 
-@router.post("/most-houses", response_model=Itinerary)
+@router.post("/most-houses", dependencies=[need("route:view")], response_model=Itinerary)
 async def most_houses(req: MostHousesRequest):
     if not is_up():
         raise HTTPException(503, "database unavailable")

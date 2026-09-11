@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..db import is_up
+from ..permissions import need
 from ..services import secrets
 
 router = APIRouter(prefix="/secrets", tags=["secrets"])
@@ -41,7 +42,7 @@ def _part(p: str) -> str:
     return "secret" if (p or "").lower() == "secret" else "key"
 
 
-@router.get("")
+@router.get("", dependencies=[need("admin:secrets")])
 async def list_secrets():
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -62,7 +63,7 @@ async def list_secrets():
     return out
 
 
-@router.put("/{name}")
+@router.put("/{name}", dependencies=[need("admin:secrets")])
 async def put_secret(name: str, body: SecretBody):
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -73,7 +74,7 @@ async def put_secret(name: str, body: SecretBody):
     return {"ok": True, "name": name, "part": part, "set": True}
 
 
-@router.delete("/{name}")
+@router.delete("/{name}", dependencies=[need("admin:secrets")])
 async def del_secret(name: str, part: str = "key"):
     if not is_up():
         raise HTTPException(503, "database unavailable")

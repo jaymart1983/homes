@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from .. import itinerary_store, scheduler
 from ..db import is_up, pool
+from ..permissions import need, need_any
 
 router = APIRouter(prefix="/scrape", tags=["scrape"])
 
@@ -21,7 +22,7 @@ def _db():
         raise HTTPException(503, "database unavailable")
 
 
-@router.get("/queue")
+@router.get("/queue", dependencies=[need("queue:view")])
 async def queue(limit: int = 200):
     _db()
     async with pool().acquire() as conn:
@@ -45,7 +46,7 @@ class EnqueueBody(BaseModel):
     recur_seconds: int | None = None
 
 
-@router.post("/enqueue")
+@router.post("/enqueue", dependencies=[need("queue:run")])
 async def enqueue(body: EnqueueBody):
     _db()
     if body.kind not in scheduler.HANDLERS:
@@ -57,7 +58,7 @@ async def enqueue(body: EnqueueBody):
     return {"queued": body.kind, "location": body.location}
 
 
-@router.post("/photos/route/{itinerary_id}")
+@router.post("/photos/route/{itinerary_id}", dependencies=[need("route:view")])
 async def photos_for_route(itinerary_id: str):
     """High-priority: fetch photos for the houses on a planned route, now."""
     _db()
@@ -76,7 +77,7 @@ class NearBody(BaseModel):
     radius_m: float = 3000
 
 
-@router.post("/photos/listing")
+@router.post("/photos/listing", dependencies=[need_any("listings:view", "map:view", "dashboard:view", "invest:view", "route:view", "neighborhoods:view")])
 async def photo_for_listing(id: str):
     """Fetch ONE listing's photo right now (synchronous) — used when you open a
     listing whose thumbnail hasn't been backfilled yet. Returns the photo URL."""
@@ -107,7 +108,7 @@ async def photo_for_listing(id: str):
         return {"photo": None, "reason": "blocked"}
 
 
-@router.post("/listing/detail")
+@router.post("/listing/detail", dependencies=[need_any("listings:view", "map:view", "dashboard:view", "invest:view", "route:view", "neighborhoods:view")])
 async def listing_detail_now(id: str):
     """Fetch ONE listing's facts (year built, lot, HOA, days-on-Redfin, tax,
     assessment) + photo right now — used when you open a listing. Caches into
@@ -141,7 +142,7 @@ async def listing_detail_now(id: str):
         return {"facts": facts, "photo": d.get("photo") or row["thumbnail_url"]}
 
 
-@router.post("/photos/near")
+@router.post("/photos/near", dependencies=[need_any("listings:view", "map:view", "dashboard:view", "invest:view", "route:view", "neighborhoods:view")])
 async def photos_near(body: NearBody):
     """High-priority: fetch photos for listings near your GPS position, now."""
     _db()
@@ -153,7 +154,7 @@ async def photos_near(body: NearBody):
     return {"queued": "near", "bbox": bbox}
 
 
-@router.post("/approve/{job_id}")
+@router.post("/approve/{job_id}", dependencies=[need("queue:run")])
 async def approve_job(job_id: int):
     """Approve a CAPTCHA-gated job (needs_approval → queued, top priority). The scrape
     then starts and pauses for the human to solve the CAPTCHA via the noVNC surface."""

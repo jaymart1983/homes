@@ -7,6 +7,7 @@ import datetime as dt
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from ..permissions import need
 from ..services import auth as A
 
 router = APIRouter(prefix="/tokens", tags=["tokens"])
@@ -14,12 +15,9 @@ router = APIRouter(prefix="/tokens", tags=["tokens"])
 VALID_SCOPES = {"read", "write", "admin", "n8n", "mcp"}
 
 
-async def _require_admin(request: Request) -> str:
-    data = A.read_token(A.token_from_request(request))
-    email = data.get("sub") if data else None
-    if not email or not await A.is_admin(email):
-        raise HTTPException(403, "admin only")
-    return email
+def _actor(request: Request) -> str:
+    """Who is acting. Access itself is enforced by need("admin:tokens") on each route."""
+    return getattr(request.state, "principal", None) or "unknown"
 
 
 class NewToken(BaseModel):
@@ -28,9 +26,9 @@ class NewToken(BaseModel):
     expires_days: int | None = None
 
 
-@router.post("")
+@router.post("", dependencies=[need("admin:tokens")])
 async def create(body: NewToken, request: Request):
-    admin = await _require_admin(request)
+    admin = _actor(request)
     bad = [s for s in body.scopes if s not in VALID_SCOPES]
     if bad:
         raise HTTPException(400, f"invalid scopes: {bad}; valid={sorted(VALID_SCOPES)}")
@@ -41,14 +39,12 @@ async def create(body: NewToken, request: Request):
     return {"id": tid, "token": secret, "note": "Copy this now — it is not shown again."}
 
 
-@router.get("")
+@router.get("", dependencies=[need("admin:tokens")])
 async def lst(request: Request):
-    await _require_admin(request)
     return {"tokens": await A.list_api_tokens()}
 
 
-@router.delete("/{tid}")
+@router.delete("/{tid}", dependencies=[need("admin:tokens")])
 async def revoke(tid: int, request: Request):
-    await _require_admin(request)
     await A.revoke_api_token(int(tid))
     return {"ok": True}

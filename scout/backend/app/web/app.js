@@ -10,9 +10,57 @@ async function api(path, opts) {
   const r = await fetch(path, opts);
   // Server requires auth and our session is missing/expired → surface the login overlay.
   if (r.status === 401 && !String(path).startsWith("/auth")) { showLogin(); throw new Error("auth required"); }
-  if (!r.ok) throw new Error(path + " -> " + r.status + " " + (await r.text()).slice(0, 200));
+  if (!r.ok) {
+    const txt = await r.text();
+    // 403 = your role lacks a permission: surface the server's plain-English reason.
+    if (r.status === 403) { let d = txt; try { d = JSON.parse(txt).detail || txt; } catch {} throw new Error(d); }
+    throw new Error(path + " -> " + r.status + " " + txt.slice(0, 200));
+  }
   const ct = r.headers.get("content-type") || "";
   return ct.includes("json") ? r.json() : r.text();
+}
+function errMsg(e) {   // "…/path -> 400 {"detail":"x"}" → "x"
+  const m = String(e && e.message || e).replace(/^.*?-> \d+ /, "");
+  try { return JSON.parse(m).detail || m; } catch { return m; }
+}
+
+// ---------- access control ----------
+// Mirrors the server's role permissions so pages and buttons you can't use are hidden.
+// Purely cosmetic: every API route checks the same permissions server-side.
+let _me = null;
+const can = (p) => !_me || !_me.auth_required || _me.permissions.includes("*") || _me.permissions.includes(p);
+const canAny = (...ps) => ps.some(can);
+const TAB_PERM = { dashboard: "dashboard:view", map: "map:view", route: "route:view", listings: "listings:view",
+  camp: "camp:view", events: "events:view", news: "news:view", research: "research:view", invest: "invest:view",
+  neighborhoods: "neighborhoods:view", explore: "explore:view", locations: "locations:view", queue: "queue:view",
+  settings: "settings:view", mail: "mail:view", automations: "automations:view" };
+async function loadMe() {
+  try { _me = await api("/auth/me"); } catch { _me = null; }
+  const pb = $("#profile-btn");
+  if (pb) { pb.hidden = !(_me && _me.email); if (_me && _me.email) pb.textContent = _me.email[0].toUpperCase(); }
+  applyAccess();
+  return _me;
+}
+function applyAccess() {
+  $$("#tabs button[data-tab]").forEach(b => {
+    const t = b.dataset.tab; if (t === "profile") return;
+    const perm = t.startsWith("page-") ? "data:view" : TAB_PERM[t];
+    if (perm) b.classList.toggle("no-access", !can(perm));
+  });
+  $$("[data-perm]").forEach(el => { el.hidden = !can(el.dataset.perm); });
+  const sub = (id, ok) => { const e = $(id); if (e) e.hidden = !ok; };
+  sub("#integ-subtab-btn", can("admin:secrets"));
+  sub("#admin-subtab-btn", canAny("admin:users", "admin:tokens"));
+  sub("#roles-subtab-btn", can("admin:roles"));
+  const sa = $("#set-subtabs button.active");
+  if (sa && sa.hidden) { const v = $$("#set-subtabs button").find(b => !b.hidden); if (v) v.click(); }
+  // never leave someone parked on a page their role can't open
+  const usable = b => !b.hidden && !b.classList.contains("no-access") && b.style.display !== "none";
+  const active = $("#tabs button.active");
+  if (active && active.dataset.tab !== "profile" && !usable(active)) {
+    const first = $$("#tabs button[data-tab]").find(b => b.dataset.tab !== "profile" && usable(b));
+    if (first) activateTab(first);
+  }
 }
 // ---- IndexedDB-backed cache (large, disk-based quota; works in the WebView too).
 // Replaces the old ~5 MB localStorage cache that thrashed on big map payloads. ----
@@ -218,8 +266,8 @@ async function openModal(type, id) {
             <div class="m-addr">${esc(d.address || d.id)}</div>
             ${stat ? `<div class="stat-strip">${stat}</div>` : ""}
             <div class="modal-actions">${nav}${src}${extListingLinks(d.address)}
-              ${aiOn() ? `<button class="ghost" onclick="Scout.listingTake('${esc(d.id)}')" title="AI investor take">✨ AI take</button>` : ""}
-              <button class="ghost" onclick="Scout.linkToResearch('${esc(d.id)}')" title="Track this listing in Research">🔬 Research</button></div>
+              ${aiOn() && can("ai:use") ? `<button class="ghost" onclick="Scout.listingTake('${esc(d.id)}')" title="AI investor take">✨ AI take</button>` : ""}
+              ${can("research:edit") ? `<button class="ghost" onclick="Scout.linkToResearch('${esc(d.id)}')" title="Track this listing in Research">🔬 Research</button>` : ""}</div>
             <div id="ai-take-box"></div>
             ${facts}
             ${d._area ? `<h3>Area</h3><div class="kv">${d._area}</div>` : ""}
@@ -358,7 +406,8 @@ function activateTab(b) {
   if (t === "queue") { loadQueue(); pollCaptcha(); if (queueTimer) clearInterval(queueTimer); queueTimer = setInterval(loadQueue, 4000); }
   if (t === "mail") loadMail();
   if (t === "automations") loadAutomations();
-  if (t === "settings") { loadHome(); loadNotifs(); loadSecrets(); loadFeatures(); loadAbout(); loadAccount(); loadAdmin(); }
+  if (t === "settings") { loadHome(); loadNotifs(); if (can("admin:secrets")) loadSecrets(); loadFeatures(); loadAbout(); loadAccount(); if (canAny("admin:users", "admin:tokens")) loadAdmin(); }
+  if (t === "profile") loadProfile();
   if (t === "dashboard") loadDashboard();
   if (t && t.startsWith("page-")) renderPage(t.slice(5));   // dynamic registry pages
 }
@@ -470,6 +519,7 @@ $("#set-subtabs")?.addEventListener("click", (e) => {
   const b = e.target.closest("button[data-sub]"); if (!b) return;
   $$("#set-subtabs button").forEach(x => x.classList.toggle("active", x === b));
   document.querySelectorAll("#settings .subpanel").forEach(p => { p.hidden = (p.dataset.sub !== b.dataset.sub); });
+  if (b.dataset.sub === "roles") loadRoles();
 });
 async function saveSecret(name, part = "key") {
   const v = ($(`#sec-${name}-${part}`)?.value || "").trim();
@@ -655,7 +705,7 @@ $("#c-search").onclick = async () => {
   try {
     const res = await api("/campgrounds/search?q=" + encodeURIComponent(q));
     $("#c-results").innerHTML = res.map(f => row(esc(f.name), "id " + esc(f.id),
-      `<button class="ghost" onclick='Scout.trackCg(${JSON.stringify(f).replace(/'/g,"&#39;")})'>Track</button>`)).join("") || empty("No campgrounds found — try another name.");
+      (can("camp:watch") ? `<button class="ghost" onclick='Scout.trackCg(${JSON.stringify(f).replace(/'/g,"&#39;")})'>Track</button>` : ""))).join("") || empty("No campgrounds found — try another name.");
   } catch (e) { $("#c-results").innerHTML = empty(e.message); }
 };
 async function trackCg(f) {
@@ -742,7 +792,7 @@ async function loadQueue() {
     const doneCount = q.jobs.filter(isDone).length;
     const shown = showDone ? q.jobs : q.jobs.filter(j => !isDone(j));
     const qrow = (j) => {
-      const approve = j.status === "needs_approval"
+      const approve = j.status === "needs_approval" && can("queue:run")
         ? `<button class="ghost" onclick="event.stopPropagation();Scout.approveJob(${j.id})" style="margin-left:8px">Approve ▶</button>` : "";
       return `<div class="row qrow" data-id="${j.id}"><div class="row-main"><div>${esc(KIND_LABEL[j.kind] || j.kind)}${j.location ? " · " + esc(j.location) : ""}</div>
        <div class="sub">${j.result ? "✓ " + esc(fmtResult(j.kind, j.result)) : (j.last_error ? "⚠ " + esc(j.last_error.slice(0, 60)) : (j.status === "needs_approval" ? "🔐 approve to start (you'll solve a CAPTCHA)" : "waiting…"))}</div></div>
@@ -856,6 +906,7 @@ function closeCaptchaModal() {
   $("#cm-frame").src = "about:blank";   // stop the VNC socket when not visible
 }
 async function pollCaptcha() {
+  if (!can("queue:run")) return;   // only roles that can run scrapes are asked to solve CAPTCHAs
   try {
     const c = await api("/realestate/captcha");
     const pending = !!c.pending;
@@ -1407,8 +1458,8 @@ async function openResearch(id) {
     || `<div class="hint">No changes detected yet.</div>`;
   const lst = it.listing
     ? `<b>${esc(it.listing.address || it.listing.id)}</b> — ${esc(it.listing.status || "")} ${it.listing.price ? fmtMoney(it.listing.price) : ""}
-        <button class="ghost" onclick="Scout.researchLink(${it.id}, null)">Unlink</button>`
-    : `<div class="ac-wrap"><input id="res-link-q" placeholder="search an address to link a listing…" autocomplete="off"><div class="ac-menu"></div></div>`;
+        ${can("research:edit") ? `<button class="ghost" onclick="Scout.researchLink(${it.id}, null)">Unlink</button>` : ""}`
+    : (can("research:edit") ? `<div class="ac-wrap"><input id="res-link-q" placeholder="search an address to link a listing…" autocomplete="off"><div class="ac-menu"></div></div>` : `<span class="hint">No listing linked.</span>`);
   d.innerHTML = `<div class="q-dhead"><b>${esc(it.title)}</b> <span class="hint">${esc(it.area || "")}</span>
       <span class="q-close" onclick="document.getElementById('research-detail').style.display='none'" title="close">✕</span></div>
     <div class="kv">${kv("Address", esc(it.address || "—"))}${kv("Watch radius", (it.radius_mi || 10) + " mi")}${kv("Keywords", esc((it.keywords || []).join(", ") || "—"))}</div>
@@ -1416,8 +1467,8 @@ async function openResearch(id) {
     <div class="q-log-label">Feasibility notes</div><pre class="q-log">${esc(it.notes || "(none)")}</pre>
     <div class="q-log-label">Activity</div>${ev}
     <div style="margin-top:10px;display:flex;gap:8px">
-      <button class="ghost" onclick="Scout.researchRun(${it.id})">Run watch now</button>
-      <button class="ghost" onclick="Scout.researchDelete(${it.id})">Delete</button></div>`;
+      ${can("research:edit") ? `<button class="ghost" onclick="Scout.researchRun(${it.id})">Run watch now</button>` : ""}
+      ${can("research:delete") ? `<button class="ghost" onclick="Scout.researchDelete(${it.id})">Delete</button>` : ""}</div>`;
   const q = $("#res-link-q"); if (q) attachListingLink(q, it.id);
   d.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
@@ -1622,7 +1673,7 @@ async function wsExpand(id) {
         <div class="stat-strip">${det.beds ?? "?"} bd · ${det.baths ?? "?"} ba · ${det.sqft ? (+det.sqft).toLocaleString() + " ft²" : "? ft²"}${f.lot_size ? " · " + esc(f.lot_size) + " lot" : ""}${f.year_built ? " · built " + f.year_built : ""}</div>
         <div class="modal-actions">${det.url ? `<a class="btn ghost" target="_blank" href="${esc(det.url)}">Redfin ↗</a>` : ""}
           <button class="ghost" onclick="Scout.openModal('listing','${esc(id)}')">Full details</button>
-          <button class="ghost" onclick="Scout.linkToResearch('${esc(id)}')">🔬 Research</button></div>
+          ${can("research:edit") ? `<button class="ghost" onclick="Scout.linkToResearch('${esc(id)}')">🔬 Research</button>` : ""}</div>
       </div></div>`;
     const ph = $("#ws-photo");
     let x0 = null;
@@ -1658,6 +1709,7 @@ async function applyFeatures() {
     const sec = document.getElementById(btn.dataset.tab);
     if (sec && !on) sec.classList.remove("active");
   });
+  applyAccess();
 }
 async function loadFeatures() {
   let f; try { f = await api("/features"); } catch (e) { $("#features-list").innerHTML = empty(e.message); return; }
@@ -1665,7 +1717,7 @@ async function loadFeatures() {
     ai: "AI features (Claude) — dashboard suggestions, AI take, mail summarise/reply, news curation. Uses your Anthropic key (costs money)." };
   $("#features-list").innerHTML = Object.keys(LABELS).map(k =>
     `<div class="row"><div class="row-main"><div><b>${esc(LABELS[k])}</b></div></div>
-      <div class="right"><label class="hint"><input type="checkbox" ${f[k] !== false ? "checked" : ""} onchange="Scout.toggleFeature('${k}', this.checked)"> ${f[k] !== false ? "on" : "off"}</label></div></div>`).join("");
+      <div class="right"><label class="hint"><input type="checkbox" ${f[k] !== false ? "checked" : ""} ${can("settings:edit") ? "" : "disabled"} onchange="Scout.toggleFeature('${k}', this.checked)"> ${f[k] !== false ? "on" : "off"}</label></div></div>`).join("");
 }
 async function toggleFeature(k, on) {
   try { await api("/features", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ [k]: on }) });
@@ -1815,52 +1867,33 @@ $("#login-card")?.addEventListener("submit", async (e) => {
 
 async function loadAccount() {
   const box = $("#account-box"); if (!box) return;
-  let me = null;
-  try { me = await api("/auth/me"); } catch { me = null; }
-  if (!me || !me.email) {
+  if (!_me || !_me.email) {
     box.innerHTML = "Auth is currently <b>open</b> (no login required). It is enforced server-side via <code>SCOUT_AUTH_REQUIRED=true</code>.";
     return;
   }
-  box.innerHTML = `Signed in as <b>${esc(me.email)}</b>${me.totp_enabled ? " · 🔐 2FA on" : ""}
-    <div class="toolbar" style="margin-top:8px">
-      ${me.totp_enabled ? "" : '<button id="acct-totp" class="ghost">Enable 2FA (TOTP)</button>'}
-      <button id="acct-logout" class="ghost">Sign out</button>
-    </div><div id="acct-totp-box"></div>`;
-  $("#acct-logout").onclick = async () => { try { await fetch("/auth/logout", { method: "POST" }); } catch {} location.reload(); };
-  const tb = $("#acct-totp");
-  if (tb) tb.onclick = async () => {
-    try {
-      const en = await api("/auth/totp/enroll", { method: "POST" });
-      $("#acct-totp-box").innerHTML = `<div class="hint" style="margin-top:8px">Scan this with your authenticator app (Google Authenticator, Authy, 1Password…), then enter a current code to confirm:</div>
-        <div class="totp-qr">${en.qr_svg || ""}</div>
-        <div class="hint">Can't scan? Enter this key manually: <code style="word-break:break-all">${esc(en.secret || "")}</code></div>
-        <div class="toolbar"><input id="acct-totp-code" placeholder="6-digit code" inputmode="numeric"><button id="acct-totp-verify" class="ghost">Confirm</button></div>`;
-      $("#acct-totp-verify").onclick = async () => {
-        try { await api("/auth/totp/verify", { method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ code: $("#acct-totp-code").value.trim() }) });
-          alert("2FA enabled."); loadAccount(); } catch (er) { alert(er.message); }
-      };
-    } catch (er) { alert(er.message); }
-  };
+  box.innerHTML = `Signed in as <b>${esc(_me.email)}</b> <span class="role-badge">${esc(_me.role_label)}</span> — change your password, 2FA and sign out on your <a href="#" id="acct-prof">Profile</a>.`;
+  $("#acct-prof").onclick = (e) => { e.preventDefault(); activateTab($('#tabs button[data-tab="profile"]')); };
 }
 
 // ================= ADMIN (user management) =================
 async function loadAdmin() {
-  let me = null;
-  try { me = await api("/auth/me"); } catch { me = null; }
-  const btn = $("#admin-subtab-btn");
-  const isAdmin = !!(me && me.is_admin);
-  if (btn) btn.hidden = !isAdmin;
-  if (!isAdmin) return;
-  const wrap = $("#admin-users");
-  let d; try { d = await api("/auth/users"); } catch (e) { wrap.innerHTML = empty(e.message); return; }
-  wrap.innerHTML = (d.users || []).map(u => `<div class="adm-row">
-      <div><b>${esc(u.email)}</b>${u.is_admin ? ' <span class="nav-badge" style="background:var(--accent)">admin</span>' : ""}${u.totp_enabled ? " · 🔐 2FA" : ""}</div>
+  if (can("admin:tokens")) loadTokens();
+  const wrap = $("#admin-users"); if (!wrap || !can("admin:users")) return;
+  let users, roles;
+  try { [users, roles] = await Promise.all([api("/auth/users").then(d => d.users || []), api("/auth/roles").then(d => d.roles || [])]); }
+  catch (e) { wrap.innerHTML = empty(errMsg(e)); return; }
+  const opts = sel => roles.map(r => `<option value="${esc(r.name)}" ${r.name === sel ? "selected" : ""}>${esc(r.label)}</option>`).join("");
+  const ar = $("#au-role"); if (ar) ar.innerHTML = opts("member");
+  wrap.innerHTML = users.map(u => {
+    const self = _me && u.email === _me.email;
+    return `<div class="adm-row">
+      <div><b>${esc(u.email)}</b>${u.totp_enabled ? " · 🔐 2FA" : ""}<br><span class="hint">since ${u.created_at ? new Date(u.created_at).toLocaleDateString() : "—"}</span></div>
       <div class="toolbar" style="margin:0">
+        <select class="adm-role" data-email="${esc(u.email)}" ${self ? 'disabled title="You can’t change your own role"' : ""}>${opts(u.role)}</select>
         <button class="ghost adm-pw" data-email="${esc(u.email)}">Reset pw</button>
-        ${u.email === me.email ? "" : `<button class="ghost link-danger adm-del" data-email="${esc(u.email)}">Remove</button>`}
-      </div></div>`).join("") || empty("No users.");
-  loadTokens();
+        ${self ? "" : `<button class="ghost link-danger adm-del" data-email="${esc(u.email)}">Remove</button>`}
+      </div></div>`;
+  }).join("") || empty("No users.");
 }
 async function loadTokens() {
   const w = $("#admin-tokens"); if (!w) return;
@@ -1889,13 +1922,13 @@ $("#admin-tokens")?.addEventListener("click", async (e) => {
   try { await api("/tokens/" + b.dataset.id, { method: "DELETE" }); loadTokens(); } catch (er) { alert(er.message); }
 });
 $("#au-add")?.addEventListener("click", async () => {
-  const email = $("#au-email").value.trim(), pw = $("#au-pw").value, admin = $("#au-admin").checked;
+  const email = $("#au-email").value.trim(), pw = $("#au-pw").value, role = $("#au-role").value;
   const s = $("#au-status"); s.textContent = "";
   if (!email || pw.length < 8) { s.textContent = "Email + ≥8-char password required."; return; }
   try {
     await api("/auth/users", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email, password: pw, is_admin: admin }) });
-    $("#au-email").value = ""; $("#au-pw").value = ""; $("#au-admin").checked = false;
+      body: JSON.stringify({ email, password: pw, role }) });
+    $("#au-email").value = ""; $("#au-pw").value = "";
     s.textContent = "Added ✓"; loadAdmin();
   } catch (e) { s.textContent = e.message.replace(/^.*-> \d+ /, ""); }
 });
@@ -2046,11 +2079,11 @@ async function openMail(id) {
       <div class="mail-vtop">
         <div class="mail-vsubj">${esc(m.subject || "(no subject)")}</div>
         <div class="mail-vactions">
-          ${aiOn() ? `<button class="ghost" data-act="summarize" title="Summarize with AI">✨ Summarize</button>` : ""}
-          <button class="ghost" data-act="reply">Reply</button>
+          ${aiOn() && can("ai:use") ? `<button class="ghost" data-act="summarize" title="Summarize with AI">✨ Summarize</button>` : ""}
+          ${can("mail:send") ? `<button class="ghost" data-act="reply">Reply</button>` : ""}
           <button class="ghost mail-kebab" data-act="menu" title="More">⋯</button>
           <div class="mail-menu" hidden>
-            ${aiOn() ? `<button data-act="aireply">✨ Draft AI reply</button>` : ""}
+            ${aiOn() && can("ai:use") ? `<button data-act="aireply">✨ Draft AI reply</button>` : ""}
             <button data-act="headers">View headers</button>
             <button data-act="move">Move to…</button>
             ${m.folder === "junk" ? '<button data-act="notjunk">Not junk</button>' : '<button data-act="junk">Mark as junk</button>'}
@@ -2140,6 +2173,7 @@ function composeMail(pre = {}) {
   };
 }
 async function loadMailBadge() {
+  if (!can("mail:view")) return;
   try { const d = await api("/mail/unread"); const b = $("#mail-badge");
     if (d.count > 0) { b.textContent = d.count; b.hidden = false; } else { b.hidden = true; } } catch {}
 }
@@ -2165,6 +2199,7 @@ $("#mail-compose")?.addEventListener("click", () => composeMail());
 // ================= DYNAMIC PAGES (registry) =================
 let _pagesCache = {};
 async function loadPages() {
+  if (!can("data:view")) return;
   let pages = [];
   try { pages = (await api("/pages")).pages || []; } catch { return; }
   _pagesCache = {};
@@ -2258,7 +2293,7 @@ async function renderWebhookPage(p, sec) {
 
 // ================= AUTOMATIONS (n8n) =================
 async function initAutoTab() {
-  try { const me = await api("/auth/me"); if (me && me.is_admin) $("#auto-tab").hidden = false; } catch {}
+  const t = $("#auto-tab"); if (t) t.hidden = !(_me && can("automations:view"));
 }
 async function loadAutomations() {
   let st = {}; try { st = await api("/n8n/status"); } catch (e) { $("#n8n-status").textContent = e.message; return; }
@@ -2284,17 +2319,172 @@ async function loadAutomations() {
   });
 }
 
+// ================= PROFILE (every signed-in user; the avatar in the header) =================
+async function loadProfile() {
+  const me = await loadMe();
+  const head = $("#prof-head"); if (!head) return;
+  if (!me || !me.email) { head.innerHTML = empty("Sign-in is turned off, so there's no account to manage."); return; }
+  head.innerHTML = `<div class="prof-id"><div class="prof-av">${esc(me.email[0].toUpperCase())}</div>
+    <div><div class="prof-email">${esc(me.email)}</div>
+      <div class="hint"><span class="role-badge">${esc(me.role_label)}</span> · member since ${me.created_at ? new Date(me.created_at).toLocaleDateString() : "—"}</div></div></div>`;
+  render2fa(me);
+  const pages = Object.entries(TAB_PERM).filter(([t, p]) => can(p) && $(`#tabs button[data-tab="${t}"]`))
+    .map(([t]) => $(`#tabs button[data-tab="${t}"]`).childNodes[0].textContent.trim());
+  $("#prof-access").innerHTML = me.permissions.includes("*") ? "Full access — you're an admin."
+    : `Your <b>${esc(me.role_label)}</b> role can open: ${pages.map(esc).join(", ") || "no pages yet"}. Ask an admin if you need more.`;
+  const ts = $("#prof-theme"); if (ts) ts.value = document.body.classList.contains("light") ? "light" : "dark";
+}
+function render2fa(me) {
+  const box = $("#prof-2fa");
+  const post = (url, body) => api(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (me.totp_enabled) {
+    box.innerHTML = `<div class="hint">🔐 Two-factor is <b>on</b> — sign-in asks for a code from your authenticator app.</div>
+      <div class="toolbar" style="margin-top:8px"><button id="prof-2fa-off" class="ghost link-danger">Turn off 2FA</button></div><div id="prof-2fa-box"></div>`;
+    $("#prof-2fa-off").onclick = () => {
+      $("#prof-2fa-box").innerHTML = `<div class="form-grid" style="margin-top:8px">
+          <label>Password<input id="p2-pw" type="password" autocomplete="current-password"></label>
+          <label>Current 2FA code<input id="p2-code" inputmode="numeric" autocomplete="one-time-code"></label></div>
+        <div class="toolbar"><button id="p2-go" class="ghost link-danger">Confirm — turn off 2FA</button><span id="p2-st" class="hint"></span></div>`;
+      $("#p2-go").onclick = async () => {
+        try { await post("/auth/totp/disable", { password: $("#p2-pw").value, code: $("#p2-code").value.trim() });
+          toast("2FA turned off"); loadProfile(); } catch (e) { $("#p2-st").textContent = errMsg(e); }
+      };
+    };
+  } else {
+    box.innerHTML = `<div class="hint">Add a second step at sign-in with an authenticator app (Google Authenticator, Authy, 1Password…).</div>
+      <div class="toolbar" style="margin-top:8px"><button id="prof-2fa-on">Set up 2FA</button></div><div id="prof-2fa-box"></div>`;
+    $("#prof-2fa-on").onclick = async () => {
+      let en; try { en = await api("/auth/totp/enroll", { method: "POST" }); } catch (e) { return alert(errMsg(e)); }
+      $("#prof-2fa-box").innerHTML = `<div class="hint" style="margin-top:8px">Scan this with your authenticator app, then enter the 6-digit code it shows:</div>
+        <div class="totp-qr">${en.qr_svg || ""}</div>
+        <div class="hint">Can't scan? Enter this key: <code style="word-break:break-all">${esc(en.secret || "")}</code></div>
+        <div class="toolbar"><input id="p2-vcode" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code"><button id="p2-verify">Turn on 2FA</button><span id="p2-st" class="hint"></span></div>`;
+      $("#p2-verify").onclick = async () => {
+        try { await post("/auth/totp/verify", { code: $("#p2-vcode").value.trim() }); toast("2FA is on"); loadProfile(); }
+        catch (e) { $("#p2-st").textContent = errMsg(e); }
+      };
+    };
+  }
+}
+$("#prof-pw-save")?.addEventListener("click", async () => {
+  const cur = $("#prof-pw-cur").value, nw = $("#prof-pw-new").value, cf = $("#prof-pw-conf").value, st = $("#prof-pw-status");
+  st.textContent = "";
+  if (nw.length < 8) { st.textContent = "New password must be at least 8 characters."; return; }
+  if (nw !== cf) { st.textContent = "The new passwords don't match."; return; }
+  try {
+    await api("/auth/me/password", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ current_password: cur, new_password: nw }) });
+    ["#prof-pw-cur", "#prof-pw-new", "#prof-pw-conf"].forEach(s => $(s).value = "");
+    st.textContent = "Password updated ✓";
+  } catch (e) { st.textContent = errMsg(e); }
+});
+$("#prof-theme")?.addEventListener("change", e => applyTheme(e.target.value));
+$("#prof-logout")?.addEventListener("click", async () => { try { await fetch("/auth/logout", { method: "POST" }); } catch {} location.reload(); });
+$("#admin-users")?.addEventListener("change", async (e) => {
+  const s = e.target.closest(".adm-role"); if (!s) return;
+  try {
+    await api("/auth/users/" + encodeURIComponent(s.dataset.email) + "/role",
+      { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: s.value }) });
+    toast(`${s.dataset.email} is now ${s.options[s.selectedIndex].text}`);
+  } catch (er) { alert(errMsg(er)); loadAdmin(); }
+});
+
+// ================= ROLES (admin) =================
+const rolesState = { catalog: [], roles: [], sel: null };
+async function loadRoles() {
+  let d; try { d = await api("/auth/roles"); } catch (e) { $("#roles-list").innerHTML = empty(errMsg(e)); return; }
+  rolesState.catalog = d.catalog; rolesState.roles = d.roles;
+  if (rolesState.sel !== "__new" && !d.roles.some(r => r.name === rolesState.sel)) rolesState.sel = d.roles[0]?.name || null;
+  renderRoleList(); renderRoleEditor();
+}
+function renderRoleList() {
+  $("#roles-list").innerHTML = rolesState.roles.map(r => `<button class="role-item ${r.name === rolesState.sel ? "active" : ""}" data-role="${esc(r.name)}">
+      <b>${esc(r.label)}</b><span class="hint">${r.builtin ? "built-in · " : ""}${r.users} user${r.users === 1 ? "" : "s"} · ${r.permissions.includes("*") ? "full access" : r.permissions.length + " permissions"}</span></button>`).join("")
+    + `<button class="role-item role-new ${rolesState.sel === "__new" ? "active" : ""}" data-role="__new">＋ New role</button>`;
+}
+$("#roles-list")?.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-role]"); if (!b) return;
+  rolesState.sel = b.dataset.role; renderRoleList(); renderRoleEditor();
+});
+function renderRoleEditor() {
+  const ed = $("#roles-editor"), isNew = rolesState.sel === "__new";
+  const r = isNew ? { name: "", label: "", description: "", permissions: ["dashboard:view"], builtin: false, users: 0 }
+                  : rolesState.roles.find(x => x.name === rolesState.sel);
+  if (!r) { ed.innerHTML = empty("Pick a role."); return; }
+  const locked = r.permissions.includes("*"), have = new Set(r.permissions);
+  const rows = rolesState.catalog.map(pg => `<div class="perm-row"><div class="perm-page">${esc(pg.label)}</div><div class="perm-acts">${
+      pg.actions.map(a => { const p = `${pg.page}:${a.key}`;
+        return `<label class="perm-cell"><input type="checkbox" data-perm-key="${esc(p)}" data-page="${esc(pg.page)}" data-action="${esc(a.key)}" ${locked || have.has(p) ? "checked" : ""} ${locked ? "disabled" : ""}> ${esc(a.label)}</label>`; }).join("")
+    }</div></div>`).join("");
+  ed.innerHTML = `
+    <div class="form-grid">
+      ${isNew ? `<label>Role id<input id="re-name" placeholder="e.g. family" maxlength="31"></label>` : ""}
+      <label>Name<input id="re-label" value="${esc(r.label)}" ${locked ? "disabled" : ""} placeholder="e.g. Family"></label>
+      <label style="grid-column:1/-1">Description<input id="re-desc" value="${esc(r.description || "")}" ${locked ? "disabled" : ""} placeholder="Who is this role for?"></label>
+    </div>
+    ${locked ? `<div class="hint" style="margin-bottom:10px">🔒 The admin role always has full access to everything and can't be edited.</div>`
+      : `<div class="toolbar" style="margin:2px 0 8px"><span class="hint">Pages this role can open, and what it can do on each. Ticking any action also grants view.</span>
+         <button class="ghost" id="re-allview">All pages: view</button><button class="ghost" id="re-clear">Clear</button></div>`}
+    <div class="perm-rows">${rows}</div>
+    ${locked ? "" : `<div class="toolbar" style="margin-top:12px">
+      <button id="re-save">${isNew ? "Create role" : "Save changes"}</button>
+      ${!isNew && !r.builtin ? `<button id="re-del" class="ghost link-danger">Delete role</button>` : ""}
+      <span id="re-status" class="hint"></span></div>`}`;
+  if (locked) return;
+  const boxes = () => $$("#roles-editor input[data-perm-key]");
+  ed.onchange = (e) => {           // an action implies view; unticking view clears that page's actions
+    const c = e.target; if (!c.dataset || !c.dataset.permKey) return;
+    const page = boxes().filter(x => x.dataset.page === c.dataset.page);
+    const view = page.find(x => x.dataset.action === "view");
+    if (c.checked && c.dataset.action !== "view" && view) view.checked = true;
+    if (!c.checked && c.dataset.action === "view") page.forEach(x => x.checked = false);
+  };
+  $("#re-allview").onclick = () => boxes().forEach(x => { if (x.dataset.action === "view") x.checked = true; });
+  $("#re-clear").onclick = () => boxes().forEach(x => x.checked = false);
+  $("#re-save").onclick = async () => {
+    const st = $("#re-status"); st.textContent = "";
+    const body = { label: $("#re-label").value.trim(), description: $("#re-desc").value.trim(),
+                   permissions: boxes().filter(x => x.checked).map(x => x.dataset.permKey) };
+    if (isNew) body.name = $("#re-name").value.trim().toLowerCase();
+    if (!body.label) { st.textContent = "Give the role a name."; return; }
+    const hdr = { "content-type": "application/json" };
+    try {
+      if (isNew) rolesState.sel = (await api("/auth/roles", { method: "POST", headers: hdr, body: JSON.stringify(body) })).name;
+      else await api("/auth/roles/" + encodeURIComponent(r.name), { method: "PUT", headers: hdr, body: JSON.stringify(body) });
+      toast(isNew ? "Role created" : "Role saved"); loadRoles();
+    } catch (e) { st.textContent = errMsg(e); }
+  };
+  const del = $("#re-del");
+  if (del) del.onclick = async () => {
+    let target = "";
+    if (r.users) {
+      const others = rolesState.roles.filter(x => x.name !== r.name).map(x => x.name).join(", ");
+      target = prompt(`${r.users} user(s) have “${r.label}”. Move them to which role?\n(${others})`, "member");
+      if (!target) return;
+    } else if (!confirm(`Delete the “${r.label}” role?`)) return;
+    try {
+      await api("/auth/roles/" + encodeURIComponent(r.name) + (target ? "?reassign=" + encodeURIComponent(target.trim()) : ""), { method: "DELETE" });
+      rolesState.sel = null; toast("Role deleted"); loadRoles();
+    } catch (e) { $("#re-status").textContent = errMsg(e); }
+  };
+}
+
 hydrateIcons();
 applyFeatures();
-loadPages();
-initAutoTab();
-loadHealth(); loadVersion(); loadHome().then(loadDashboard);
+loadHealth(); loadVersion();
 attachAutocomplete($("#home-loc"), x => state._homePick = x);
 setInterval(loadHealth, 20000);
-loadMailBadge(); setInterval(loadMailBadge, 60000);
 $("#cm-later").onclick = () => closeCaptchaModal();          // stays dismissed; banner remains
 $("#captcha-solve").onclick = () => {                        // re-open from the banner
   const u = $("#captcha-open").getAttribute("href");
   if (u && u !== "#") openCaptchaModal(u, $("#captcha-msg").textContent);
 };
-pollCaptcha();          // start the app-wide CAPTCHA watch immediately on load
+$("#profile-btn")?.addEventListener("click", () => activateTab($('#tabs button[data-tab="profile"]')));
+// Role-gated startup waits for /auth/me so we never fire requests the role can't make.
+loadMe().then(() => {
+  loadPages();
+  initAutoTab();
+  loadHome().then(() => { if (can("dashboard:view")) loadDashboard(); });
+  loadMailBadge(); setInterval(loadMailBadge, 60000);
+  pollCaptcha();          // app-wide CAPTCHA watch — only for roles that can solve them
+});

@@ -23,6 +23,7 @@ from ..config import settings
 from ..db import is_up, pool
 from ..models import AdvanceEvent, LatLng, RouteStop
 from ..notifications import manager, notify, recent
+from ..permissions import need, need_any
 from ..services import ntfy
 
 router = APIRouter(tags=["activity"])
@@ -68,7 +69,7 @@ class ArrivedBody(BaseModel):
     stop_id: str
 
 
-@router.post("/relay/arrived", response_model=AdvanceEvent)
+@router.post("/relay/arrived", dependencies=[need("route:view")], response_model=AdvanceEvent)
 async def relay_arrived(body: ArrivedBody) -> AdvanceEvent:
     """App reports it reached `stop_id`; server advances and emits the next leg."""
     if not is_up():
@@ -103,7 +104,7 @@ class TestAdvanceBody(BaseModel):
     label: str = "123 Test Ave"
 
 
-@router.post("/notify/test-advance")
+@router.post("/notify/test-advance", dependencies=[need("settings:edit")])
 async def test_advance(body: TestAdvanceBody) -> dict:
     """
     Emit a synthetic advance event so the Android Auto advance notification can be
@@ -161,7 +162,7 @@ class NotifyBody(BaseModel):
     data: dict = {}
 
 
-@router.post("/notify")
+@router.post("/notify", dependencies=[need_any("queue:run", "settings:edit")])
 async def post_notify(body: NotifyBody) -> dict:
     """Internal: other services (e.g. the scraper's CAPTCHA relay) push here."""
     return await notify(body.category, body.title, body.message, data=body.data)

@@ -127,16 +127,28 @@ async def _h_photo_enrich(conn, job) -> dict:
 
 async def _store_detail(conn, listing_id: str, facts: dict, photo, state: str) -> None:
     """Merge Redfin facts into listings.details (keeping listing_url/agent) and fill
-    the thumbnail if we don't have one yet."""
+    the thumbnail if we don't have one yet.
+
+    Also stamps facts.list_date = local today − days_on_redfin at capture. DOM is a
+    one-time snapshot that never updates, so deriving the list date later as
+    CURRENT_DATE − DOM drifts every listing a day forward per day — which stacked
+    thousands of them onto the dashboard trend's last day."""
     await conn.execute(
         """UPDATE listings SET
              details = COALESCE(details,'{}'::jsonb)
-                       || jsonb_build_object('facts', $2::jsonb, 'facts_state', $3::text),
+                       || jsonb_build_object('facts',
+                            CASE WHEN ($2::jsonb->>'days_on_redfin') ~ '^[0-9]+$'
+                                  AND NOT ($2::jsonb ? 'list_date')
+                                 THEN $2::jsonb || jsonb_build_object('list_date',
+                                        ((now() AT TIME ZONE $5)::date
+                                          - ($2::jsonb->>'days_on_redfin')::int)::text)
+                                 ELSE $2::jsonb END,
+                          'facts_state', $3::text),
              thumbnail_url = COALESCE(thumbnail_url, $4::text),
              photo_state = CASE WHEN thumbnail_url IS NULL AND $4::text IS NOT NULL
                                 THEN 'done' ELSE photo_state END
            WHERE id=$1""",
-        listing_id, json.dumps(facts or {}), state, photo)
+        listing_id, json.dumps(facts or {}), state, photo, settings.local_tz)
 
 
 async def _ensure_detail_backfill(conn) -> None:

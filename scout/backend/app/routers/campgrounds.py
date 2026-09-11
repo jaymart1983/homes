@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from ..db import is_up, pool
+from ..permissions import need, need_any
 from ..services import recreation
 
 router = APIRouter(prefix="/campgrounds", tags=["campgrounds"])
@@ -28,7 +29,7 @@ def _require_db():
         raise HTTPException(503, "database unavailable")
 
 
-@router.get("/search")
+@router.get("/search", dependencies=[need_any("camp:view", "map:view", "dashboard:view", "explore:view", "events:view")])
 async def search(q: str = Query(..., min_length=2), limit: int = Query(10, ge=1, le=25)):
     facs = await recreation.search(q, limit=limit)
     return [f.__dict__ for f in facs]
@@ -43,7 +44,7 @@ class ImportBody(BaseModel):
     end_date: dt.date | None = None
 
 
-@router.post("/import")
+@router.post("/import", dependencies=[need("camp:manage")])
 async def import_campground(body: ImportBody):
     _require_db()
     name, lat, lng, img = body.name, body.lat, body.lng, None
@@ -87,7 +88,7 @@ class WatchBody(BaseModel):
     enabled: bool = True
 
 
-@router.post("/{campground_id}/watch")
+@router.post("/{campground_id}/watch", dependencies=[need("camp:watch")])
 async def set_watch(campground_id: str, body: WatchBody):
     _require_db()
     if body.end_date < body.start_date:
@@ -155,7 +156,7 @@ def _derive_type(provider: str, name: str, meta: dict) -> str:
     return "Other"
 
 
-@router.get("")
+@router.get("", dependencies=[need_any("camp:view", "map:view", "dashboard:view", "explore:view", "events:view")])
 async def list_campgrounds(q: str | None = None, type: str | None = None,
                            state: str | None = None, available: bool = False,
                            reservable: bool = False,
@@ -212,14 +213,14 @@ async def list_campgrounds(q: str | None = None, type: str | None = None,
     return out
 
 
-@router.post("/poll")
+@router.post("/poll", dependencies=[need("camp:watch")])
 async def poll(notify: bool = Query(True)):
     _require_db()
     async with pool().acquire() as conn:
         return await recreation.run_poll(conn, notify=notify)
 
 
-@router.get("/changes")
+@router.get("/changes", dependencies=[need_any("camp:view", "map:view", "dashboard:view", "explore:view", "events:view")])
 async def changes(limit: int = Query(50, ge=1, le=500)):
     _require_db()
     async with pool().acquire() as conn:
@@ -232,7 +233,7 @@ async def changes(limit: int = Query(50, ge=1, le=500)):
     return [dict(r) for r in rows]
 
 
-@router.get("/{campground_id}/availability/live")
+@router.get("/{campground_id}/availability/live", dependencies=[need_any("camp:view", "map:view", "dashboard:view", "explore:view", "events:view")])
 async def availability_live(campground_id: str, start: dt.date, end: dt.date):
     """Live availability pulled from the reservation site (recreation.gov only)."""
     _require_db()
@@ -245,7 +246,7 @@ async def availability_live(campground_id: str, start: dt.date, end: dt.date):
     return await recreation.live_availability(campground_id, start, end)
 
 
-@router.get("/{campground_id}/availability")
+@router.get("/{campground_id}/availability", dependencies=[need_any("camp:view", "map:view", "dashboard:view", "explore:view", "events:view")])
 async def availability(campground_id: str,
                        only_available: bool = Query(False)):
     """Latest snapshot status per (site, night) for a campground."""

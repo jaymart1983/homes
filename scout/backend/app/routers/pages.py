@@ -2,24 +2,15 @@
 and keeps the n8n webhook URL private)."""
 from __future__ import annotations
 
-import os
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from ..permissions import need
 from ..services import pages as P
 
 router = APIRouter(prefix="/pages", tags=["pages"])
-
-
-def _check(request: Request, scope: str) -> None:
-    if os.environ.get("SCOUT_AUTH_REQUIRED", "false").lower() not in ("1", "true", "yes"):
-        return
-    scopes = getattr(request.state, "scopes", []) or []
-    if "user" in scopes or "admin" in scopes or scope in scopes:
-        return
-    raise HTTPException(403, f"requires '{scope}' scope")
 
 
 class PageBody(BaseModel):
@@ -32,24 +23,21 @@ class PageBody(BaseModel):
     sort: int = 100
 
 
-@router.get("")
+@router.get("", dependencies=[need("data:view")])
 async def list_pages(request: Request, all: bool = False):
-    _check(request, "read")
     return {"pages": await P.list_pages(include_disabled=all)}
 
 
-@router.get("/{slug}")
+@router.get("/{slug}", dependencies=[need("data:view")])
 async def get_page(slug: str, request: Request):
-    _check(request, "read")
     p = await P.get_page(slug)
     if not p:
         raise HTTPException(404, "page not found")
     return p
 
 
-@router.post("")
+@router.post("", dependencies=[need("data:edit")])
 async def upsert(body: PageBody, request: Request):
-    _check(request, "write")
     try:
         return await P.upsert_page(body.slug, body.title, body.icon, body.type, body.spec,
                                    body.enabled, body.sort)
@@ -57,17 +45,15 @@ async def upsert(body: PageBody, request: Request):
         raise HTTPException(400, str(e))
 
 
-@router.delete("/{slug}")
+@router.delete("/{slug}", dependencies=[need("data:delete")])
 async def delete(slug: str, request: Request):
-    _check(request, "write")
     await P.delete_page(slug)
     return {"ok": True}
 
 
-@router.get("/{slug}/data")
+@router.get("/{slug}/data", dependencies=[need("data:view")])
 async def page_data(slug: str, request: Request):
     """Fetch a webhook page's data server-side (n8n returns JSON rows or HTML)."""
-    _check(request, "read")
     p = await P.get_page(slug)
     if not p:
         raise HTTPException(404, "page not found")

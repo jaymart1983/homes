@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from ..config import settings
 from ..db import is_up, pool
+from ..permissions import need
 from ..services import realestate
 from ..services.ntfy import push as ntfy_push
 
@@ -29,7 +30,7 @@ class ScrapeBody(BaseModel):
     max_pages: int = 1
 
 
-@router.post("/scrape")
+@router.post("/scrape", dependencies=[need("queue:run")])
 async def scrape(body: ScrapeBody):
     """Proxy a scrape to the scraper service (which ingests results here)."""
     try:
@@ -43,7 +44,7 @@ async def scrape(body: ScrapeBody):
         raise HTTPException(502, f"scraper unreachable: {exc}")
 
 
-@router.get("/captcha")
+@router.get("/captcha", dependencies=[need("queue:run")])
 async def captcha_status():
     try:
         async with httpx.AsyncClient(timeout=5.0) as c:
@@ -73,7 +74,7 @@ class IngestBody(BaseModel):
     location: str | None = None
 
 
-@router.post("/ingest")
+@router.post("/ingest", dependencies=[need("queue:run")])
 async def ingest(body: IngestBody):
     """Receive normalized listings from the scraper service; upsert + snapshot."""
     if not is_up():
@@ -173,7 +174,7 @@ class PullBody(BaseModel):
     max_pages: int = 1            # each page ≈ 40 listings; keep small for free tier
 
 
-@router.post("/pull")
+@router.post("/pull", dependencies=[need("queue:run")])
 async def pull(body: PullBody):
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -187,7 +188,7 @@ async def pull(body: PullBody):
         raise HTTPException(502, str(exc))
 
 
-@router.get("/pulls")
+@router.get("/pulls", dependencies=[need("queue:view")])
 async def pulls(limit: int = 25):
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -198,7 +199,7 @@ async def pulls(limit: int = 25):
     return [dict(r) for r in rows]
 
 
-@router.get("/config")
+@router.get("/config", dependencies=[need("queue:view")])
 async def config():
     provs = [p.strip() for p in settings.realestate_providers.split(",") if p.strip()]
     return {

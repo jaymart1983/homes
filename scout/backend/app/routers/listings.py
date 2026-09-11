@@ -13,11 +13,12 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ..db import is_up, pool
 from ..models import ListingNear
+from ..permissions import need_any
 
 router = APIRouter(prefix="/listings", tags=["listings"])
 
 
-@router.get("/search", response_model=list[ListingNear])
+@router.get("/search", dependencies=[need_any("listings:view", "map:view", "dashboard:view", "invest:view", "route:view", "neighborhoods:view")], response_model=list[ListingNear])
 async def listings_search(
     q: str | None = Query(None, description="free text on address"),
     min_beds: int | None = None, min_baths: float | None = None,
@@ -90,7 +91,7 @@ async def listings_search(
     ]
 
 
-@router.get("/near", response_model=list[ListingNear])
+@router.get("/near", dependencies=[need_any("listings:view", "map:view", "dashboard:view", "invest:view", "route:view", "neighborhoods:view")], response_model=list[ListingNear])
 async def listings_near(
     lat: float = Query(...),
     lng: float = Query(...),

@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     # from the locations table) or "n8n" (n8n cron flows enqueue jobs). The queue DRAIN
     # stays in-process in both modes; flip to "python" anytime as an instant fallback.
     orchestrator: str = "python"
+    # Calendar for "today" and per-day buckets (dashboard trends, listing list dates).
+    # The server runs in UTC, which made every evening's bucket read as tomorrow.
+    local_tz: str = "America/Boise"
 
     @property
     def pg_dsn(self) -> str:

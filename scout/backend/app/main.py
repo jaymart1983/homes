@@ -77,24 +77,29 @@ async def _auth_gate(request, call_next):
     from .services import auth as _A
     # Resolve the caller (user session JWT first, then API token) on every request so
     # routers can enforce scopes — independent of whether the gate is on.
+    from . import permissions as _P
     request.state.principal = None
     request.state.scopes = []
+    request.state.perms = frozenset()
     tok = _A.token_from_request(request)
     if tok:
         sess = _A.read_token(tok)
         if sess:
             request.state.principal = sess.get("sub")
             request.state.scopes = ["user"]
+            request.state.perms = await _P.perms_for_user(sess.get("sub"))
         else:
             apt = await _A.verify_api_token(tok)
             if apt:
                 request.state.principal = apt["name"]
                 request.state.scopes = apt["scopes"]
+                request.state.perms = _P.perms_for_scopes(apt["scopes"])
     if _os.environ.get("SCOUT_AUTH_REQUIRED", "false").lower() in ("1", "true", "yes"):
         path = request.url.path
         if request.method != "OPTIONS" and not (
             path.startswith("/auth") or path.startswith("/ui") or path.startswith("/static")
             or path.startswith("/mcp") or path.startswith("/captcha-")  # both authenticate internally
+            or path == "/n8n/sso"   # redirects to login itself rather than returning 401 JSON
             or path in ("/health", "/")
         ):
             if request.state.principal is None:

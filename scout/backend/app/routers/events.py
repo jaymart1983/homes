@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from .. import scheduler
 from ..db import is_up, pool
+from ..permissions import need, need_any
 
 router = APIRouter(prefix="/events", tags=["events"])
 
@@ -41,7 +42,7 @@ def _derive_type(title: str | None, category: str | None) -> str:
     return "Other"
 
 
-@router.get("")
+@router.get("", dependencies=[need_any("events:view", "map:view", "dashboard:view", "explore:view")])
 async def list_events(limit: int = Query(200, ge=1, le=1000),
                       q: str | None = None, city: str | None = None,
                       state: str | None = None, type: str | None = None,
@@ -99,7 +100,7 @@ class WatchBody(BaseModel):
     months: int | None = None     # None = indefinite; else expire after N months
 
 
-@router.post("/watch")
+@router.post("/watch", dependencies=[need("events:manage")])
 async def watch(body: WatchBody):
     """Start (or refresh) pulling events for an area; recurs until it expires."""
     _db()
@@ -123,7 +124,7 @@ class SourcesBody(BaseModel):
     urls: list[str]               # AI browser extension supplies discovered event pages
 
 
-@router.post("/sources")
+@router.post("/sources", dependencies=[need("events:manage")])
 async def sources(body: SourcesBody):
     """AI-extension hook: scrape specific event-page URLs (generic JSON-LD)."""
     _db()
@@ -133,7 +134,7 @@ async def sources(body: SourcesBody):
     return {"queued": len(body.urls), "location": body.location}
 
 
-@router.post("/refresh")
+@router.post("/refresh", dependencies=[need("events:manage")])
 async def refresh(location: str = "Boise, ID"):
     _db()
     async with pool().acquire() as conn:
@@ -141,7 +142,7 @@ async def refresh(location: str = "Boise, ID"):
     return {"queued": location}
 
 
-@router.get("/near-campgrounds")
+@router.get("/near-campgrounds", dependencies=[need_any("events:view", "map:view", "dashboard:view", "explore:view")])
 async def near_campgrounds(radius_m: float = Query(40000, ge=100, le=200000),
                            limit: int = Query(100, ge=1, le=500)):
     """Events with a campground within radius_m (PostGIS join) — trip suggestions."""

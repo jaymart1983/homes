@@ -8,23 +8,14 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
+from ..permissions import has, need
 from ..services import n8n as N
 
 router = APIRouter(prefix="/n8n", tags=["n8n"])
 
 
-def _check(request: Request, scope: str = "admin") -> None:
-    if os.environ.get("SCOUT_AUTH_REQUIRED", "false").lower() not in ("1", "true", "yes"):
-        return
-    scopes = getattr(request.state, "scopes", []) or []
-    if "user" in scopes or "admin" in scopes or scope in scopes:
-        return
-    raise HTTPException(403, f"requires '{scope}' scope")
-
-
-@router.get("/status")
+@router.get("/status", dependencies=[need("automations:view")])
 async def status(request: Request):
-    _check(request, "read")
     return {"configured": await N.is_configured(),
             "url": await _setting("n8n_url", ""),
             "embed": bool(await _setting("n8n_embed", False)),
@@ -37,12 +28,7 @@ async def sso(request: Request):
     log into n8n server-side with the owner creds, set the n8n session cookie, and redirect
     into the editor. Reached via Caddy at n8n.scoutguide.net/scout-sso → backend."""
     principal = getattr(request.state, "principal", None)
-    scopes = getattr(request.state, "scopes", []) or []
-    is_admin = False
-    if principal and "user" in scopes:
-        from ..services import auth as A
-        is_admin = await A.is_admin(principal)
-    if not is_admin:
+    if not (principal and has(request, "automations:edit")):
         return RedirectResponse(await _setting("app_url", "https://app.scoutguide.net:8443/ui/"))
     from ..services import secrets as S
     owner_email = await S.get_secret("n8n_owner_email")
@@ -81,9 +67,8 @@ async def _setting(key: str, default):
     return v
 
 
-@router.get("/workflows")
+@router.get("/workflows", dependencies=[need("automations:view")])
 async def workflows(request: Request):
-    _check(request, "read")
     if not await N.is_configured():
         return {"configured": False, "workflows": []}
     try:
@@ -92,9 +77,8 @@ async def workflows(request: Request):
         raise HTTPException(502, f"n8n API error: {e}")
 
 
-@router.post("/workflows/{wid}/activate")
+@router.post("/workflows/{wid}/activate", dependencies=[need("automations:edit")])
 async def activate(wid: str, request: Request, active: bool = True):
-    _check(request, "write")
     try:
         await N.set_active(wid, active)
     except Exception as e:  # noqa: BLE001

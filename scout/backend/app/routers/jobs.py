@@ -9,11 +9,12 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from ..db import is_up, pool
+from ..permissions import need
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
-@router.get("")
+@router.get("", dependencies=[need("queue:view")])
 async def jobs():
     if not is_up():
         raise HTTPException(503, "database unavailable")
@@ -31,7 +32,7 @@ async def jobs():
     return [dict(r) for r in rows]
 
 
-@router.get("/runs")
+@router.get("/runs", dependencies=[need("queue:view")])
 async def runs(limit: int = Query(50, ge=1, le=500)):
     if not is_up():
         raise HTTPException(503, "database unavailable")
