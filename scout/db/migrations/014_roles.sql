@@ -16,10 +16,10 @@ INSERT INTO roles (name, label, description, permissions, builtin) VALUES
  ('admin', 'Admin', 'Full access to everything, including users, roles and secrets.',
    ARRAY['*'], TRUE),
  ('member', 'Member',
-   'Browse everything, keep research notes and watch campgrounds. No mail, settings, AI spend or admin.',
+   'Browse everything, keep research notes and watch campgrounds. Settings are view-only. No mail, AI spend or admin.',
    ARRAY['dashboard:view','map:view','route:view','listings:view','camp:view','events:view',
          'news:view','research:view','invest:view','neighborhoods:view','explore:view',
-         'locations:view','research:edit','camp:watch'], TRUE),
+         'locations:view','settings:view','research:edit','camp:watch'], TRUE),
  ('viewer', 'Viewer', 'Read-only browsing.',
    ARRAY['dashboard:view','map:view','route:view','listings:view','camp:view','events:view',
          'news:view','research:view','invest:view','neighborhoods:view','explore:view'], TRUE)
