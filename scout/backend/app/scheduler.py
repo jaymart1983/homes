@@ -27,8 +27,34 @@ from .services import overpass, recreation
 from .services import research as research_svc
 
 TICK = 45  # seconds between jobs (gentle pacing)
-_BLOCK_BACKOFF = 1800  # 30 min if a source rate-limits us
-_ERR_BACKOFF = 300
+_BLOCK_BACKOFF = 1800  # 30 min if a source rate-limits us (doubles per repeat block)
+_ERR_BACKOFF = 300     # 5 min after an ordinary error (doubles per repeat failure)
+_MAX_BLOCK_BACKOFF = 6 * 3600
+_MAX_ERR_BACKOFF = 2 * 3600
+_STALE_RUNNING_S = 2 * 3600   # a 'running' row this old with no live task is an orphan
+
+# Lane-wide cooldown after a block. A rate-limit is per *site*, not per job: without
+# this, each of the ~10 Redfin cities took its turn hitting the block page every few
+# minutes, which kept the IP banned indefinitely (Oct 2026: 29k failed scrapes).
+_lane_cooldown: dict[str, float] = {}   # lane -> monotonic time it may run again
+_lane_blocks: dict[str, int] = {}       # lane -> consecutive blocks (escalates cooldown)
+
+
+class ScraperError(RuntimeError):
+    """Scraper returned an HTTP error; the message carries its `detail` so block
+    detection sees "rate-limiting"/"CAPTCHA" rather than a bare "502 Bad Gateway"."""
+    def __init__(self, msg: str, status: int):
+        super().__init__(msg)
+        self.status = status
+
+
+def _note_block(lane: str) -> int:
+    """Pause every job in `lane` — the site is rate-limiting us. Escalates on repeats."""
+    n = _lane_blocks[lane] = _lane_blocks.get(lane, 0) + 1
+    cool = min(_MAX_BLOCK_BACKOFF, _BLOCK_BACKOFF * 2 ** (n - 1))
+    _lane_cooldown[lane] = time.monotonic() + cool
+    print(f"[scheduler] lane {lane} blocked ({n}x in a row) — pausing the whole lane {cool // 60} min")
+    return cool
 
 
 async def enqueue(conn, kind, *, location=None, params=None, priority=100,
@@ -45,16 +71,24 @@ async def enqueue(conn, kind, *, location=None, params=None, priority=100,
 
 async def _scraper_post(path: str, body: dict, timeout=420.0) -> dict:
     # Retry once on a transient failure (e.g. a cold-browser 502 on the first call
-    # after idle) before giving up to the queue's backoff.
+    # after idle) before giving up to the queue's backoff — but never retry a block:
+    # hitting a site again straight after it rate-limited us only extends the ban.
     last = None
     for attempt in range(2):
         try:
             async with httpx.AsyncClient(timeout=timeout) as c:
                 r = await c.post(f"{settings.scraper_base_url}{path}", json=body)
-                r.raise_for_status()
-                return r.json()
+            if r.status_code >= 400:
+                try:
+                    detail = r.json().get("detail")
+                except Exception:  # noqa: BLE001
+                    detail = r.text[:300]
+                raise ScraperError(f"scraper {path} {r.status_code}: {detail or r.reason_phrase}", r.status_code)
+            return r.json()
         except Exception as exc:  # noqa: BLE001
             last = exc
+            if _is_block(str(exc)) or (isinstance(exc, ScraperError) and exc.status < 500):
+                break
             if attempt == 0:
                 await asyncio.sleep(8)
     raise last
@@ -118,10 +152,13 @@ async def _h_photo_enrich(conn, job) -> dict:
         "SELECT count(*) FROM listings WHERE photo_state='pending' AND source_site='redfin'")
     # keep draining the bulk backlog GENTLY; if this batch was mostly blocked, back
     # off hard (30 min) so we don't keep hammering Redfin during an IP cooldown.
+    mostly_blocked = len(blocked) > max(1, len(listings) // 2)
     if remaining and not ids:
-        delay = 1800 if len(blocked) > max(1, len(listings) // 2) else 300
+        delay = 1800 if mostly_blocked else 300
         await enqueue(conn, "photo_enrich", params={"limit": 30}, priority=600, not_before_s=delay)
-    return {"enriched": enriched, "no_photo": len(no_photo), "blocked": len(blocked),
+    if mostly_blocked:            # pause the whole Redfin lane, not just this job
+        _note_block("redfin")
+    return {"lane_blocked": mostly_blocked, "enriched": enriched, "no_photo": len(no_photo), "blocked": len(blocked),
             "remaining_pending": remaining}
 
 
@@ -295,10 +332,13 @@ async def _h_detail_enrich(conn, job) -> dict:
     remaining = await conn.fetchval(
         """SELECT count(*) FROM listings WHERE source_site='redfin'
              AND (details->'facts') IS NULL AND details->>'listing_url' IS NOT NULL""")
+    mostly_blocked = len(blocked) > max(1, len(listings) // 2)
     if remaining and not ids:
-        delay = 1800 if len(blocked) > max(1, len(listings) // 2) else 300
+        delay = 1800 if mostly_blocked else 300
         await enqueue(conn, "detail_enrich", params={"limit": 15}, priority=650, not_before_s=delay)
-    return {"enriched": enriched, "blocked": len(blocked), "remaining": remaining}
+    if mostly_blocked:            # pause the whole Redfin lane, not just this job
+        _note_block("redfin")
+    return {"lane_blocked": mostly_blocked, "enriched": enriched, "blocked": len(blocked), "remaining": remaining}
 
 
 async def _h_campgrounds_osm(conn, job) -> dict:
@@ -597,11 +637,37 @@ async def _claim_due(busy_lanes: set) -> dict | None:
 async def _run_job(job: dict) -> None:
     """Run one already-claimed job: invoke its handler, store result / recur / backoff."""
     handler = HANDLERS.get(job["kind"])
+    lane = _lane(job["kind"])
+    try:
+        await _run_job_inner(job, handler, lane)
+    except Exception as exc:  # noqa: BLE001
+        # The job's own connection died mid-run (e.g. Postgres restarted). Record the
+        # failure on a fresh one so the row doesn't sit in 'running' forever.
+        print(f"[scheduler] job {job['id']} ({job['kind']}) bookkeeping failed: {exc}; re-queueing")
+        try:
+            async with db.pool().acquire() as conn:
+                await conn.execute(
+                    """UPDATE scrape_queue SET status='queued', attempts=attempts+1, last_error=$2,
+                       not_before=now() + ($3 || ' seconds')::interval, updated_at=now()
+                       WHERE id=$1 AND status='running'""",
+                    job["id"], str(exc)[:500], str(_ERR_BACKOFF))
+        except Exception as exc2:  # noqa: BLE001
+            print(f"[scheduler] could not re-queue job {job['id']}: {exc2} (stale sweep will)")
+
+
+def _backoff(err: str, attempts: int, blocked: bool) -> int:
+    base, cap = (_BLOCK_BACKOFF, _MAX_BLOCK_BACKOFF) if blocked else (_ERR_BACKOFF, _MAX_ERR_BACKOFF)
+    return min(cap, base * 2 ** min(max(attempts, 0), 8))
+
+
+async def _run_job_inner(job: dict, handler, lane: str) -> None:
     async with db.pool().acquire() as conn:
         try:
             if handler is None:
                 raise RuntimeError(f"unknown kind {job['kind']}")
             result = await handler(conn, job)
+            if not (isinstance(result, dict) and result.get("lane_blocked")):
+                _lane_blocks.pop(lane, None)        # the site is answering again
             recur = job["recur_seconds"]
             still_valid = recur and (job["expires_at"] is None or job["expires_at"] > _now_utc())
             if still_valid:
@@ -617,7 +683,10 @@ async def _run_job(job: dict) -> None:
                     job["id"], json.dumps(result, default=str))
         except Exception as exc:  # noqa: BLE001
             err = str(exc)[:500]
-            backoff = _BLOCK_BACKOFF if _is_block(err) else _ERR_BACKOFF
+            blocked = _is_block(err)
+            backoff = _backoff(err, job.get("attempts") or 0, blocked)
+            if blocked:
+                _note_block(lane)
             await conn.execute(
                 """UPDATE scrape_queue SET status='queued', attempts=attempts+1,
                    last_error=$2, not_before=now() + ($3 || ' seconds')::interval,
@@ -652,24 +721,42 @@ async def worker() -> None:
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] startup reset failed: {exc}")
     running: dict = {}     # lane -> asyncio.Task currently executing
+    running_ids: dict = {} # lane -> scrape_queue.id of that task
     ready_at: dict = {}    # lane -> monotonic time it may next start (gentle gap)
+    next_sweep = 0.0
     while True:
         try:
             if not db.is_up():
                 await asyncio.sleep(TICK); continue
+            # Re-queue orphans: 'running' rows with no live task (e.g. the lane task died
+            # when Postgres restarted). Previously only done at backend startup, so two
+            # Redfin jobs sat in 'running' for days.
+            if time.monotonic() >= next_sweep:
+                next_sweep = time.monotonic() + 600
+                async with db.pool().acquire() as conn:
+                    n = await conn.execute(
+                        """UPDATE scrape_queue SET status='queued', updated_at=now()
+                           WHERE status='running' AND updated_at < now() - ($1 || ' seconds')::interval
+                             AND NOT (id = ANY($2::bigint[]))""",
+                        str(_STALE_RUNNING_S), list(running_ids.values()))
+                    if n and n != "UPDATE 0":
+                        print(f"[scheduler] re-queued orphaned running jobs: {n}")
             # reap finished lane tasks; impose a TICK gap before that lane runs again
             for lane, t in list(running.items()):
                 if t.done():
                     running.pop(lane)
+                    running_ids.pop(lane, None)
                     ready_at[lane] = time.monotonic() + TICK
                     exc = t.exception()
                     if exc:
                         print(f"[scheduler] lane {lane} crashed: {exc}")
             now = time.monotonic()
-            busy = set(running) | {l for l, t0 in ready_at.items() if now < t0}
+            busy = (set(running) | {l for l, t0 in ready_at.items() if now < t0}
+                    | {l for l, t0 in _lane_cooldown.items() if now < t0})
             job = await _claim_due(busy)
             if job:
                 running[_lane(job["kind"])] = asyncio.create_task(_run_job(job))
+                running_ids[_lane(job["kind"])] = job["id"]
                 await asyncio.sleep(1)            # loop quickly to fill the other lanes
             else:
                 await asyncio.sleep(3 if running else TICK)

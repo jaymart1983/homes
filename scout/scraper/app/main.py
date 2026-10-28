@@ -32,7 +32,7 @@ class ScrapeBody(BaseModel):
 
 @app.get("/health")
 async def health() -> dict:
-    return {"status": "ok", "sites": list(SITES), "captcha": relay.status()}
+    return {"status": "ok", "sites": list(SITES), "captcha": relay.status(), "browser": browser.stats()}
 
 
 @app.get("/captcha")
@@ -42,22 +42,19 @@ async def captcha() -> dict:
 
 @app.get("/debug/redfin")
 async def debug_redfin(location: str = "Boise, ID") -> dict:
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         return await redfin.debug_gis(page, location)
 
 
 @app.get("/debug/redfin_auto")
 async def debug_redfin_auto(location: str = "Boise, ID") -> dict:
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         return await redfin.debug_autocomplete(page, location)
 
 
 @app.get("/debug/redfin_photo")
 async def debug_redfin_photo(url: str) -> dict:
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         return await redfin.debug_photo(page, url)
 
 
@@ -65,16 +62,14 @@ async def debug_redfin_photo(url: str) -> dict:
 async def debug_redfin_detail(url: str) -> dict:
     """Inspect Redfin's home-detail API for a listing so we can map fact fields.
     Returns top-level keys (and a few candidate paths) from below/aboveTheFold."""
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         return await redfin.debug_detail(page, url)
 
 
 @app.get("/debug/redfin_fetch")
 async def debug_redfin_fetch(url: str) -> dict:
     """Diagnose the in-page fetch() path (what og_photos actually sees)."""
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         return await page.evaluate(
             """async (u) => {
                 try {
@@ -112,8 +107,7 @@ class EventsBody(BaseModel):
 
 @app.post("/scrape_events")
 async def scrape_events(body: EventsBody) -> dict:
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         try:
             evs = await events_site.scrape(page, body.location, body.urls,
                                            lat=body.lat, lng=body.lng, radius_mi=body.radius_mi)
@@ -130,8 +124,7 @@ class EnrichBody(BaseModel):
 async def enrich_photos(body: EnrichBody) -> dict:
     """Gentle og:image fetch for given listing URLs; returns {id: photo_url}."""
     by_url = {l["url"]: l["id"] for l in body.listings if l.get("url")}
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         # og_photos uses in-page fetch(), which is same-origin only — the shared
         # page may be on about:blank (post-restart) or an events site, so land on
         # redfin.com first. Without this the whole batch throws "Failed to fetch".
@@ -153,8 +146,7 @@ async def enrich_details(body: EnrichBody) -> dict:
     by_url = {l["url"]: l["id"] for l in body.listings if l.get("url")}
     if not by_url:
         return {"details": {}, "no_data": [], "blocked": []}
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         if "redfin.com" not in (page.url or ""):
             await page.goto("https://www.redfin.com/", wait_until="domcontentloaded")
         res = await redfin.listing_details(page, list(by_url.keys()))
@@ -174,8 +166,7 @@ async def scrape_campgrounds_captcha(body: CaptchaCampBody) -> dict:
     """CAPTCHA-gated Idaho/ReserveAmerica campground scrape. Pauses for a human solve
     via the relay. Only called for human-approved jobs."""
     from .sites import idaho
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         try:
             return await idaho.scrape(page, body.location, relay)
         except Exception as exc:  # noqa: BLE001
@@ -187,8 +178,7 @@ async def scrape(body: ScrapeBody) -> dict:
     mod = SITES.get(body.site)
     if not mod:
         raise HTTPException(400, f"unknown site {body.site!r}")
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         try:
             listings = await mod.scrape(page, body.location, body.max_pages,
                                         with_photos=body.with_photos)
@@ -239,8 +229,7 @@ async def fetch_extract(body: FetchExtractBody) -> dict:
     row_selector, returns one row per matching element. The shared muscle for registry +
     n8n scrapers (protected sites the plain HTTP node can't reach)."""
     import asyncio
-    async with browser.lock:
-        page = await browser.page()
+    async with browser.job() as page:
         try:
             await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
         except Exception as exc:  # noqa: BLE001

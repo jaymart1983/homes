@@ -2,6 +2,8 @@ name: scout
 
 services:
   postgres:
+    labels:
+      net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/postgres.png"
     image: postgis/postgis:16-3.4
     environment:
       POSTGRES_USER: ${SCOUT_PG_USER:-scout}
@@ -22,6 +24,8 @@ services:
     restart: unless-stopped
 
   backend:
+    labels:
+      net.unraid.docker.icon: "file:///boot/config/plugins/dockerMan/images/scout-icon.png"
     build: ./backend
     environment:
       SCOUT_PG_HOST: postgres
@@ -75,6 +79,8 @@ services:
     restart: unless-stopped
 
   scraper:
+    labels:
+      net.unraid.docker.icon: "file:///boot/config/plugins/dockerMan/images/scout-icon.png"
     build: ./scraper
     environment:
       SCRAPER_BACKEND_URL: http://backend:8000
@@ -89,9 +95,12 @@ services:
       - "127.0.0.1:9100:9100"   # control API — loopback only (Caddy/backend reach it internally)
       # noVNC (6080) is now proxied by Caddy at https://captcha.scoutguide.net:8443
     shm_size: "1gb"     # Chromium needs shared memory
+    mem_limit: 3g       # cap leaks so they restart only the scraper, not starve Plex & co (28 Oct 2026)
     restart: unless-stopped
 
   caddy:
+    labels:
+      net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/caddy.png"
     build: ./caddy
     environment:
       CF_API_TOKEN: ${CF_API_TOKEN:-}
@@ -106,6 +115,8 @@ services:
     restart: unless-stopped
 
   cloudflared:
+    labels:
+      net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/cloudflare.png"
     image: cloudflare/cloudflared:latest
     command: tunnel --no-autoupdate run
     environment:
@@ -115,6 +126,8 @@ services:
     restart: unless-stopped
 
   n8n:
+    labels:
+      net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/n8n.png"
     image: n8nio/n8n:latest
     environment:
       N8N_HOST: 0.0.0.0
@@ -142,6 +155,8 @@ services:
     restart: unless-stopped
 
   ntfy:
+    labels:
+      net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/ntfy.png"
     image: binwiederhier/ntfy:latest
     command: serve
     environment:
