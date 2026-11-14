@@ -159,5 +159,11 @@ if [[ "${1:-}" == "--self-test" ]]; then
 else
   run_case scoutguide "$SCOUT_DIR/db/migrations" "$SCOUT_DIR/db/readonly-tables.txt" ||
     fail "The migration job failed."
+  # Database checks of the work packages. Each file raises an error on a failure.
+  for t in "$SCOUT_DIR"/db/tests/*.sql; do
+    [[ -e "$t" ]] || continue
+    log "[scoutguide] Run the checks in $(basename "$t")."
+    psql_db scoutguide -o /dev/null <"$t" || fail "The checks in $(basename "$t") failed."
+  done
   log "The migration job passed."
 fi

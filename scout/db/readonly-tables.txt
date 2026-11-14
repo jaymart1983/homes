@@ -2,3 +2,23 @@
 # Write one "schema.table" name on each line. Lines that start with # are comments.
 # The migration that grants SELECT to scout_readonly adds the table here in the same change.
 # CI (scout/ops/ci/migrations.sh) fails when this list and the grants differ.
+
+# P0-03 (0004 to 0008)
+core.source
+core.area
+core.area_external_id
+jobs.run
+ops.mcp_call
+ops.audit_log
+core.listing
+core.listing_event
+core.place_category
+core.place
+core.event
+core.news_item
+core.note
+core.ref_layer
+core.ref_feature
+core.metric_def
+core.market_stat
+core.area_metric
