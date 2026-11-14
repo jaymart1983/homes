@@ -6,8 +6,13 @@
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:e697c81897302a4c4333bade000d98038fbb21eb064f8ee1fd42d02ebcd9d337
 ARG NODE_IMAGE=node:26-bookworm-slim@sha256:bc0a2afd3b74ce12222fc8bab99271e66257f021078f5f4a5d687a77d280c1d9
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0
+# P0-08a: the Tunnel connector (cloudflared 2026.10.7) and dbmate 2.37.0 for the one-time migrate step.
+ARG CLOUDFLARED_IMAGE=cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
+ARG DBMATE_IMAGE=ghcr.io/amacneil/dbmate:2.37.0@sha256:0101fcc9999596f4a6930e5627296cd91f3bfa225e3e8c1699fc00881e439cc6
 
 FROM ${UV_IMAGE} AS uv
+FROM ${CLOUDFLARED_IMAGE} AS cloudflared
+FROM ${DBMATE_IMAGE} AS dbmate
 
 # Stage 1: build the static web app.
 FROM ${NODE_IMAGE} AS web
@@ -34,6 +39,12 @@ RUN groupadd --system --gid 10001 scout \
     && useradd --system --uid 10001 --gid scout --no-create-home --shell /usr/sbin/nologin scout
 COPY --from=python-deps /opt/venv /opt/venv
 COPY --from=web /src/web/build /opt/scout/web
+# P0-08a: static binaries for the Tunnel and the migrate step, the migrations, and the host ops files.
+# The ops files in the image let the owner copy the scripts of one release with "docker run".
+COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/cloudflared
+COPY --from=dbmate /usr/local/bin/dbmate /usr/local/bin/dbmate
+COPY db/migrations /opt/scout/db/migrations
+COPY ops /opt/scout/ops
 USER scout:scout
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

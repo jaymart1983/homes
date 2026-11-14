@@ -5,12 +5,17 @@ description = "Scout Guide rebuild: one Python package for the app and worker im
 requires-python = ">=3.12,<3.13"
 # Pin each dependency to an exact version that is 14 days old or more.
 dependencies = [
+    "argon2-cffi==25.1.0",
+    "cryptography==50.0.2",
     "fastapi==0.162.0",
+    "psycopg-pool==3.3.3",
+    "psycopg[binary]==3.3.6",
     "uvicorn==0.54.0",
 ]
 
 [dependency-groups]
 dev = [
+    "httpx==0.28.1",
     "pytest==9.2.0",
     "ruff==0.17.3",
 ]

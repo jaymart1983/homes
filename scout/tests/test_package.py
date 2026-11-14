@@ -9,5 +9,6 @@ def test_version_is_set() -> None:
 
 
 def test_health_route_exists() -> None:
-    paths = {route.path for route in app.routes}
+    # FastAPI wraps each included router. Only plain routes have a path attribute.
+    paths = {getattr(route, "path", None) for route in app.routes}
     assert "/healthz" in paths

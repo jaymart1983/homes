@@ -1,17 +1,9 @@
-"""Minimal ASGI entry point for the phase 0 skeleton.
+"""ASGI entry point: uvicorn scout.main:app.
 
-Work package P0-06 replaces this file with the real app factory.
-Keep the health route: the image health check calls it.
+The app reads its settings at start. It refuses to start without the session key, the secret store
+key and the database passwords (scout.api.config). Keep the health route: the image health check calls it.
 """
 
-from fastapi import FastAPI
+from scout.api.app import create_app
 
-from scout import __version__
-
-app = FastAPI(title="Scout Guide", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
-
-
-@app.get("/healthz", include_in_schema=False)
-def healthz() -> dict[str, str]:
-    """Return a static status. This route reads no data."""
-    return {"status": "ok"}
+app = create_app()

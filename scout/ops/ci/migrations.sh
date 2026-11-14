@@ -159,6 +159,14 @@ if [[ "${1:-}" == "--self-test" ]]; then
 else
   run_case scoutguide "$SCOUT_DIR/db/migrations" "$SCOUT_DIR/db/readonly-tables.txt" ||
     fail "The migration job failed."
+  # Seed files. Each seed must be idempotent, so the job loads each seed two times.
+  for pass in 1 2; do
+    for s in "$SCOUT_DIR"/db/seeds/*.sql; do
+      [[ -e "$s" ]] || continue
+      log "[scoutguide] Load the seed $(basename "$s") (pass $pass)."
+      psql_db scoutguide -o /dev/null <"$s" || fail "The seed $(basename "$s") failed."
+    done
+  done
   # Database checks of the work packages. Each file raises an error on a failure.
   for t in "$SCOUT_DIR"/db/tests/*.sql; do
     [[ -e "$t" ]] || continue

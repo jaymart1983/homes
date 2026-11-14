@@ -9,6 +9,10 @@ web/build
 **/*.env
 **/.DS_Store
 tests/
-ops/
-db/
+# P0-08a: the image holds the migrations and the host ops files. CI files and tests stay out.
+ops/ci/
+ops/tests/
+ops/cloudflare/
+db/*
+!db/migrations/
 mobile/

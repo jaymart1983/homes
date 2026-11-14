@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# Shared helpers for the host scripts in scout/ops/. Source this file. Do not run it.
+#
+# The host scripts run on the Unraid host as root. They need bash 4 or later, GNU coreutils,
+# openssl, Docker with the compose plugin, and rclone for the remote copy.
+#
+# Settings come from the host env file. The default path is /mnt/user/appdata/scout/env/host.env.
+# The variable SCOUT_HOST_ENV can give another path. A variable that is already set in the
+# environment wins over the file. An empty value in the file means "use the default".
+
+set -euo pipefail
+# A command substitution stops at the first error too.
+shopt -s inherit_errexit
+
+OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export OPS_DIR
+
+# Portal host names that must resolve to 0.0.0.0 in app, worker and mail (check E-4).
+# Keep this list equal to the list x-portal-hosts in scout/ops/compose.yml.
+PORTAL_HOSTS=(
+  redfin.com www.redfin.com ssl.cdn-redfin.com cdn-redfin.com
+  zillow.com www.zillow.com photos.zillowstatic.com zillowstatic.com
+  realtor.com www.realtor.com ap.rdcpix.com rdcpix.com
+  homes.com www.homes.com trulia.com www.trulia.com
+)
+
+ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+log() { printf '%s [%s] %s\n' "$(ts)" "${SCRIPT_NAME:-scout-ops}" "$*" >&2; }
+die() {
+  printf '%s [%s] ERROR: %s\n' "$(ts)" "${SCRIPT_NAME:-scout-ops}" "$*" >&2
+  exit 1
+}
+
+load_host_env() {
+  # Read KEY=VALUE lines from the host env file. Do not run the file as code.
+  local file="${SCOUT_HOST_ENV:-/mnt/user/appdata/scout/env/host.env}" line key value
+  if [[ -f "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+      [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || die "Bad line in $file. Use KEY=VALUE."
+      key="${BASH_REMATCH[1]}"
+      value="${BASH_REMATCH[2]}"
+      value="${value%\"}"
+      value="${value#\"}"
+      [[ -z "$value" ]] && continue
+      [[ -n "${!key:-}" ]] && continue
+      export "$key=$value"
+    done <"$file"
+  fi
+
+  export SCOUT_COMPOSE_PROJECT="${SCOUT_COMPOSE_PROJECT:-scoutv2}"
+  export SCOUT_ENV_DIR="${SCOUT_ENV_DIR:-/mnt/user/appdata/scout/env}"
+  export SCOUT_STATE_DIR="${SCOUT_STATE_DIR:-/mnt/user/appdata/scout/state}"
+  export SCOUT_SECRETS_DIR="${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}"
+  export SCOUT_TILES_DIR="${SCOUT_TILES_DIR:-/mnt/user/appdata/scout/tiles}"
+  export SCOUT_PGDATA="${SCOUT_PGDATA:-/mnt/cache/appdata/scout/pgdata}"
+  export SCOUT_BACKUP_DIR="${SCOUT_BACKUP_DIR:-/mnt/user/backups/scout}"
+  export SCOUT_BACKUP_PASSPHRASE_FILE="${SCOUT_BACKUP_PASSPHRASE_FILE:-$SCOUT_SECRETS_DIR/backup_passphrase}"
+  export SCOUT_BACKUP_REMOTE="${SCOUT_BACKUP_REMOTE:-}"
+  export SCOUT_BACKUP_REMOTE_TARGET="${SCOUT_BACKUP_REMOTE_TARGET:-r2}"
+  export SCOUT_DB_SUPERUSER="${SCOUT_DB_SUPERUSER:-postgres}"
+  export SCOUT_DB_NAME="${SCOUT_DB_NAME:-scoutguide}"
+  export SCOUT_HEALTH_TIMEOUT="${SCOUT_HEALTH_TIMEOUT:-180}"
+  export SCOUT_CAPTURE_DIR="${SCOUT_CAPTURE_DIR:-/mnt/user/backups/scout/captures}"
+  export RCLONE="${RCLONE:-rclone}"
+}
+
+dc() {
+  # Run docker compose for the Scout project. Tests add a second file in SCOUT_COMPOSE_OVERRIDE.
+  # The app image is SCOUT_APP_IMAGE if the caller set it. Else it is the image in state/release.env.
+  # Before the first deploy, the image is the placeholder "scout-app:no-release". Commands such as
+  # "ps" and "logs" work with it. A command that starts the app then fails with "pull access denied".
+  local files=(-f "$OPS_DIR/compose.yml") img="${SCOUT_APP_IMAGE:-}"
+  if [[ -n "${SCOUT_COMPOSE_OVERRIDE:-}" ]]; then
+    files+=(-f "$SCOUT_COMPOSE_OVERRIDE")
+  fi
+  if [[ -z "$img" && -f "$SCOUT_STATE_DIR/release.env" ]]; then
+    img="$(sed -n 's/^SCOUT_APP_IMAGE=//p' "$SCOUT_STATE_DIR/release.env" | tail -1)"
+  fi
+  SCOUT_APP_IMAGE="${img:-scout-app:no-release}" docker compose -p "$SCOUT_COMPOSE_PROJECT" "${files[@]}" "$@"
+}
+
+container_id() {
+  # Print the container ID of service $1. Print nothing if it does not exist.
+  dc ps -a -q "$1" 2>/dev/null | head -1
+}
+
+db_ctr() {
+  local id
+  id="$(dc ps -q db 2>/dev/null | head -1)"
+  [[ -n "$id" ]] || die "The db container does not run. Start it with: dc.sh up -d db"
+  printf '%s\n' "$id"
+}
+
+db_psql() {
+  # Run SQL from stdin in database $1 as the superuser, over the local socket in the db container.
+  local dbname="$1"
+  shift
+  docker exec -i "$(db_ctr)" psql -X -q -v ON_ERROR_STOP=1 -U "$SCOUT_DB_SUPERUSER" -d "$dbname" "$@"
+}
+
+sql_quote() {
+  # Print $1 as an SQL text literal. Print NULL for an empty value.
+  if [[ -z "$1" ]]; then
+    printf 'NULL'
+  else
+    printf "'%s'" "${1//\'/\'\'}"
+  fi
+}
+
+wait_healthy() {
+  # Wait until the container of service $1 is healthy. Give up after $2 seconds.
+  # Return 1 if the container is unhealthy, restarts, stops, or the time ends.
+  local svc="$1" limit="$2" id status restarts running waited=0
+  while ((waited < limit)); do
+    id="$(container_id "$svc")"
+    if [[ -n "$id" ]]; then
+      status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id" 2>/dev/null || echo gone)"
+      restarts="$(docker inspect -f '{{.RestartCount}}' "$id" 2>/dev/null || echo 0)"
+      running="$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null || echo false)"
+      case "$status" in
+        healthy) return 0 ;;
+        unhealthy)
+          log "The service $svc is unhealthy."
+          return 1
+          ;;
+      esac
+      if [[ "$restarts" != "0" ]]; then
+        log "The service $svc restarted $restarts time(s). It does not start correctly."
+        return 1
+      fi
+      if [[ "$running" != "true" && "$status" != "starting" ]]; then
+        log "The service $svc does not run."
+        return 1
+      fi
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  log "The service $svc did not become healthy in $limit seconds."
+  return 1
+}
+
+check_portal_names() {
+  # Check E-4 in the running container of service $1. Each portal name must resolve to 0.0.0.0 or :: only.
+  local svc="$1" id host out bad=0
+  id="$(dc ps -q "$svc" | head -1)"
+  [[ -n "$id" ]] || die "The service $svc does not run. E-4 cannot run."
+  for host in "${PORTAL_HOSTS[@]}"; do
+    out="$(docker exec "$id" getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' || true)"
+    if [[ -z "$out" ]] || grep -qvE '^((0\.0\.0\.0|::) )+$' <<<"$out"; then
+      log "E-4 FAILED in $svc: $host resolves to '${out:-nothing}'."
+      bad=1
+    fi
+  done
+  [[ $bad -eq 0 ]] || return 1
+  log "E-4 passed in $svc: ${#PORTAL_HOSTS[@]} portal names resolve to 0.0.0.0 or :: only."
+}
+
+check_no_host_port() {
+  # Fail if a container of the Scout project publishes a host port.
+  local ids id ports bad=0
+  ids="$(docker ps -a -q --filter "label=com.docker.compose.project=$SCOUT_COMPOSE_PROJECT")"
+  for id in $ids; do
+    ports="$(docker inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{$p}} {{end}}' "$id")"
+    if [[ -n "${ports// /}" ]]; then
+      log "The container $(docker inspect -f '{{.Name}}' "$id") publishes host ports: $ports"
+      bad=1
+    fi
+  done
+  [[ $bad -eq 0 ]] || return 1
+  log "No container of the project $SCOUT_COMPOSE_PROJECT publishes a host port."
+}
+
+EXIT_HOOKS=()
+run_exit_hooks() {
+  local i
+  for ((i = ${#EXIT_HOOKS[@]} - 1; i >= 0; i--)); do
+    eval "${EXIT_HOOKS[$i]}" || true
+  done
+}
+trap run_exit_hooks EXIT
+on_exit() {
+  # Add one shell command to run when the script ends. The last command added runs first.
+  EXIT_HOOKS+=("$1")
+}
+
+take_lock() {
+  # Allow one deploy, rollback or backup at a time. mkdir is atomic.
+  # A child script of a script that holds the lock gets SCOUT_LOCK_HELD=1 and skips the lock.
+  [[ "${SCOUT_LOCK_HELD:-0}" == "1" ]] && return 0
+  local lock="$SCOUT_STATE_DIR/ops.lock"
+  mkdir -p "$SCOUT_STATE_DIR"
+  if ! mkdir "$lock" 2>/dev/null; then
+    die "Another ops script runs now ($lock exists). If no script runs, remove the folder $lock."
+  fi
+  printf '%s %s\n' "$$" "${SCRIPT_NAME:-}" >"$lock/owner"
+  on_exit "rm -rf '$lock'"
+}

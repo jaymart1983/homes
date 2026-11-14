@@ -2339,14 +2339,25 @@ CREATE TABLE core.listing (
     locked_fields text[] DEFAULT '{}'::text[] NOT NULL,
     hidden_at timestamp with time zone,
     hidden_by text,
+    is_builder_plan boolean DEFAULT false NOT NULL,
+    listing_kind text,
+    photo_count smallint DEFAULT 0 NOT NULL,
+    detail_state text DEFAULT 'none'::text NOT NULL,
+    in_band boolean DEFAULT true NOT NULL,
+    price_known boolean GENERATED ALWAYS AS ((list_price IS NOT NULL)) STORED,
     CONSTRAINT listing_baths_check CHECK ((baths >= (0)::numeric)),
     CONSTRAINT listing_beds_check CHECK ((beds >= 0)),
+    CONSTRAINT listing_builder_plan_kind CHECK (((NOT is_builder_plan) OR (listing_kind = 'builder_plan'::text))),
+    CONSTRAINT listing_detail_state_check CHECK ((detail_state = ANY (ARRAY['none'::text, 'queued'::text, 'done'::text, 'skipped'::text, 'error'::text]))),
     CONSTRAINT listing_hoa_fee_monthly_check CHECK ((hoa_fee_monthly >= 0)),
+    CONSTRAINT listing_in_band_needs_price CHECK ((in_band OR (list_price IS NOT NULL))),
     CONSTRAINT listing_list_price_check CHECK ((list_price >= 0)),
+    CONSTRAINT listing_listing_kind_check CHECK ((listing_kind = ANY (ARRAY['mls'::text, 'builder_plan'::text, 'fsbo'::text, 'other'::text]))),
     CONSTRAINT listing_lot_sqft_check CHECK ((lot_sqft >= 0)),
+    CONSTRAINT listing_photo_count_check CHECK ((photo_count >= 0)),
     CONSTRAINT listing_property_type_check CHECK ((property_type = ANY (ARRAY['single_family'::text, 'condo'::text, 'townhouse'::text, 'multi_family'::text, 'manufactured'::text, 'land'::text, 'other'::text]))),
     CONSTRAINT listing_sqft_check CHECK ((sqft >= 0)),
-    CONSTRAINT listing_status_check CHECK ((status = ANY (ARRAY['active'::text, 'pending'::text, 'off_market'::text, 'sold'::text, 'unknown'::text])))
+    CONSTRAINT listing_status_check CHECK ((status = ANY (ARRAY['active'::text, 'coming_soon'::text, 'pending'::text, 'off_market'::text, 'sold'::text, 'unknown'::text])))
 );
 
 
@@ -2438,7 +2449,7 @@ COMMENT ON COLUMN core.listing.zip_area_id IS 'ZIP area that contains the point.
 -- Name: COLUMN listing.status; Type: COMMENT; Schema: core; Owner: -
 --
 
-COMMENT ON COLUMN core.listing.status IS 'Status: active, pending, off_market, sold or unknown.';
+COMMENT ON COLUMN core.listing.status IS 'Status: active, coming_soon, pending, off_market, sold or unknown.';
 
 
 --
@@ -2645,6 +2656,284 @@ COMMENT ON COLUMN core.listing.hidden_by IS 'Actor text of the person or AI that
 
 
 --
+-- Name: COLUMN listing.is_builder_plan; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing.is_builder_plan IS 'True if the row is a builder floor plan or a ready-to-build plan, not a built home.';
+
+
+--
+-- Name: COLUMN listing.listing_kind; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing.listing_kind IS 'Listing kind: mls, builder_plan, fsbo or other. Null if the source gives no kind.';
+
+
+--
+-- Name: COLUMN listing.photo_count; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing.photo_count IS 'Count of photos in the last search result of the source.';
+
+
+--
+-- Name: COLUMN listing.detail_state; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing.detail_state IS 'State of the detail request: none, queued, done, skipped or error.';
+
+
+--
+-- Name: COLUMN listing.in_band; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing.in_band IS 'True if the price is in the owner price band (225,000 to 1,200,000 USD) or the price is not known. The default map hides false rows.';
+
+
+--
+-- Name: COLUMN listing.price_known; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing.price_known IS 'True if list_price has a value. False if the source gives no price or hides it. The database calculates this column.';
+
+
+--
+-- Name: listing_detail; Type: TABLE; Schema: core; Owner: -
+--
+
+CREATE TABLE core.listing_detail (
+    listing_id bigint NOT NULL,
+    description text,
+    parcel_apn text,
+    stories smallint,
+    year_renovated smallint,
+    tax_history jsonb,
+    insurance_estimate integer,
+    property_tax_rate numeric(6,4),
+    schools jsonb,
+    amenities jsonb,
+    walk_score jsonb,
+    mls_source_name text,
+    mls_disclaimer text,
+    fetched_at timestamp with time zone NOT NULL,
+    raw_record_id bigint,
+    source_id smallint NOT NULL,
+    first_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_run_id bigint,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_by text NOT NULL,
+    updated_by text NOT NULL,
+    field_source jsonb DEFAULT '{}'::jsonb NOT NULL,
+    locked_fields text[] DEFAULT '{}'::text[] NOT NULL,
+    hidden_at timestamp with time zone,
+    hidden_by text,
+    CONSTRAINT listing_detail_insurance_estimate_check CHECK ((insurance_estimate >= 0)),
+    CONSTRAINT listing_detail_property_tax_rate_check CHECK ((property_tax_rate >= (0)::numeric)),
+    CONSTRAINT listing_detail_schools_check CHECK (((schools IS NULL) OR (jsonb_typeof(schools) = 'array'::text))),
+    CONSTRAINT listing_detail_stories_check CHECK ((stories >= 0)),
+    CONSTRAINT listing_detail_tax_history_check CHECK (((tax_history IS NULL) OR (jsonb_typeof(tax_history) = 'array'::text)))
+);
+
+
+--
+-- Name: TABLE listing_detail; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON TABLE core.listing_detail IS 'Detail data of a listing. One row for each listing that had a detail request.';
+
+
+--
+-- Name: COLUMN listing_detail.listing_id; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.listing_id IS 'Listing of the detail data.';
+
+
+--
+-- Name: COLUMN listing_detail.description; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.description IS 'Marketing remarks of the listing, joined.';
+
+
+--
+-- Name: COLUMN listing_detail.parcel_apn; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.parcel_apn IS 'Parcel number (APN) from the public records.';
+
+
+--
+-- Name: COLUMN listing_detail.stories; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.stories IS 'Number of stories.';
+
+
+--
+-- Name: COLUMN listing_detail.year_renovated; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.year_renovated IS 'Year of the last renovation.';
+
+
+--
+-- Name: COLUMN listing_detail.tax_history; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.tax_history IS 'Tax history as a JSON list: year, taxes_due, land_value, improvement_value.';
+
+
+--
+-- Name: COLUMN listing_detail.insurance_estimate; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.insurance_estimate IS 'Home insurance estimate in USD each year. Redfin estimate. The method is not published.';
+
+
+--
+-- Name: COLUMN listing_detail.property_tax_rate; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.property_tax_rate IS 'Property tax rate from the source.';
+
+
+--
+-- Name: COLUMN listing_detail.schools; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.schools IS 'Schools that serve the home as a JSON list: name, grades, rating, distance_mi.';
+
+
+--
+-- Name: COLUMN listing_detail.amenities; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.amenities IS 'MLS amenity groups as key-value lists.';
+
+
+--
+-- Name: COLUMN listing_detail.walk_score; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.walk_score IS 'Walk score data of the source.';
+
+
+--
+-- Name: COLUMN listing_detail.mls_source_name; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.mls_source_name IS 'Name of the MLS that supplied the listing.';
+
+
+--
+-- Name: COLUMN listing_detail.mls_disclaimer; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.mls_disclaimer IS 'MLS disclaimer text. The UI shows it with the detail data.';
+
+
+--
+-- Name: COLUMN listing_detail.fetched_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.fetched_at IS 'Time of the detail request.';
+
+
+--
+-- Name: COLUMN listing_detail.raw_record_id; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.raw_record_id IS 'Raw record of the detail response (external_id redfin:<propertyId>:detail).';
+
+
+--
+-- Name: COLUMN listing_detail.source_id; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.source_id IS 'Source that created the row (core.source).';
+
+
+--
+-- Name: COLUMN listing_detail.first_seen_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.first_seen_at IS 'Time when a source or a person first supplied the row.';
+
+
+--
+-- Name: COLUMN listing_detail.last_seen_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.last_seen_at IS 'Time of the last sighting in a source. A pull with no change updates only this time.';
+
+
+--
+-- Name: COLUMN listing_detail.last_run_id; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.last_run_id IS 'Last run that saw the row (jobs.run).';
+
+
+--
+-- Name: COLUMN listing_detail.created_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.created_at IS 'Time when the row was created.';
+
+
+--
+-- Name: COLUMN listing_detail.updated_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.updated_at IS 'Time of the last change to a data column.';
+
+
+--
+-- Name: COLUMN listing_detail.created_by; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.created_by IS 'Actor text of the creator: connector:<slug>, user:<id>, ai:<user id>:<client> or migration:legacy.';
+
+
+--
+-- Name: COLUMN listing_detail.updated_by; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.updated_by IS 'Actor text of the last change.';
+
+
+--
+-- Name: COLUMN listing_detail.field_source; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.field_source IS 'Column name to source id of the current value. The merge step uses it with trust_rank.';
+
+
+--
+-- Name: COLUMN listing_detail.locked_fields; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.locked_fields IS 'Columns that a person or an approved AI change set. A connector never replaces them.';
+
+
+--
+-- Name: COLUMN listing_detail.hidden_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.hidden_at IS 'Time when a person or the AI hid the row. A hidden row stays hidden after the next pull.';
+
+
+--
+-- Name: COLUMN listing_detail.hidden_by; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_detail.hidden_by IS 'Actor text of the person or AI that hid the row.';
+
+
+--
 -- Name: listing_event; Type: TABLE; Schema: core; Owner: -
 --
 
@@ -2756,6 +3045,64 @@ ALTER TABLE core.listing_event ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY 
 
 
 --
+-- Name: listing_external_id; Type: TABLE; Schema: core; Owner: -
+--
+
+CREATE TABLE core.listing_external_id (
+    scheme text NOT NULL,
+    external_id text NOT NULL,
+    listing_id bigint NOT NULL,
+    listing_ref text,
+    portal_path text,
+    CONSTRAINT listing_external_id_external_id_check CHECK ((external_id <> ''::text)),
+    CONSTRAINT listing_external_id_portal_path_check CHECK (((portal_path IS NULL) OR (portal_path ~ '^/'::text))),
+    CONSTRAINT listing_external_id_scheme_check CHECK ((scheme = ANY (ARRAY['redfin'::text, 'realtor'::text, 'mls'::text])))
+);
+
+
+--
+-- Name: TABLE listing_external_id; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON TABLE core.listing_external_id IS 'Portal ids of a listing. One id scheme for each portal. RealtyAPI, HasData and a project collector write the same redfin ids.';
+
+
+--
+-- Name: COLUMN listing_external_id.scheme; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_external_id.scheme IS 'Id scheme: redfin, realtor or mls. The scheme names the portal, not the vendor.';
+
+
+--
+-- Name: COLUMN listing_external_id.external_id; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_external_id.external_id IS 'Id in the scheme. redfin: the propertyId. mls: <mls name>:<mls number>.';
+
+
+--
+-- Name: COLUMN listing_external_id.listing_id; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_external_id.listing_id IS 'Listing that has this id.';
+
+
+--
+-- Name: COLUMN listing_external_id.listing_ref; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_external_id.listing_ref IS 'Redfin listingId. The detail request needs it. A new value for the same propertyId is a relist.';
+
+
+--
+-- Name: COLUMN listing_external_id.portal_path; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_external_id.portal_path IS 'Portal path of the listing, for example /UT/Salt-Lake-City/.../home/91726399. A path only. The server never fetches it.';
+
+
+--
 -- Name: listing_id_seq; Type: SEQUENCE; Schema: core; Owner: -
 --
 
@@ -2767,6 +3114,160 @@ ALTER TABLE core.listing ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
     NO MAXVALUE
     CACHE 1
 );
+
+
+--
+-- Name: listing_photo; Type: TABLE; Schema: core; Owner: -
+--
+
+CREATE TABLE core.listing_photo (
+    listing_id bigint NOT NULL,
+    seq smallint NOT NULL,
+    url_medium text NOT NULL,
+    url_large text,
+    gone_at timestamp with time zone,
+    source_id smallint NOT NULL,
+    first_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_run_id bigint,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_by text NOT NULL,
+    updated_by text NOT NULL,
+    field_source jsonb DEFAULT '{}'::jsonb NOT NULL,
+    locked_fields text[] DEFAULT '{}'::text[] NOT NULL,
+    hidden_at timestamp with time zone,
+    hidden_by text,
+    CONSTRAINT listing_photo_seq_check CHECK ((seq >= 0)),
+    CONSTRAINT listing_photo_url_large_check CHECK (((url_large IS NULL) OR (url_large ~ '^https://ssl\.cdn-redfin\.com/photo/'::text))),
+    CONSTRAINT listing_photo_url_medium_check CHECK ((url_medium ~ '^https://ssl\.cdn-redfin\.com/photo/'::text))
+);
+
+
+--
+-- Name: TABLE listing_photo; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON TABLE core.listing_photo IS 'Photo URLs of a listing. The app shows a photo only through the image proxy. The server never downloads a photo.';
+
+
+--
+-- Name: COLUMN listing_photo.listing_id; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.listing_id IS 'Listing of the photo.';
+
+
+--
+-- Name: COLUMN listing_photo.seq; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.seq IS 'Position of the photo. 0 is the cover photo.';
+
+
+--
+-- Name: COLUMN listing_photo.url_medium; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.url_medium IS 'Source URL of the medium photo. The UI never uses it directly. The explorer shows it as plain text only.';
+
+
+--
+-- Name: COLUMN listing_photo.url_large; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.url_large IS 'Source URL of the large photo. Same rules as url_medium.';
+
+
+--
+-- Name: COLUMN listing_photo.gone_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.gone_at IS 'Time when the source stopped listing this photo. A complete run sets it. The row stays.';
+
+
+--
+-- Name: COLUMN listing_photo.source_id; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.source_id IS 'Source that created the row (core.source).';
+
+
+--
+-- Name: COLUMN listing_photo.first_seen_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.first_seen_at IS 'Time when a source or a person first supplied the row.';
+
+
+--
+-- Name: COLUMN listing_photo.last_seen_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.last_seen_at IS 'Time of the last sighting in a source. A pull with no change updates only this time.';
+
+
+--
+-- Name: COLUMN listing_photo.last_run_id; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.last_run_id IS 'Last run that saw the row (jobs.run).';
+
+
+--
+-- Name: COLUMN listing_photo.created_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.created_at IS 'Time when the row was created.';
+
+
+--
+-- Name: COLUMN listing_photo.updated_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.updated_at IS 'Time of the last change to a data column.';
+
+
+--
+-- Name: COLUMN listing_photo.created_by; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.created_by IS 'Actor text of the creator: connector:<slug>, user:<id>, ai:<user id>:<client> or migration:legacy.';
+
+
+--
+-- Name: COLUMN listing_photo.updated_by; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.updated_by IS 'Actor text of the last change.';
+
+
+--
+-- Name: COLUMN listing_photo.field_source; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.field_source IS 'Column name to source id of the current value. The merge step uses it with trust_rank.';
+
+
+--
+-- Name: COLUMN listing_photo.locked_fields; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.locked_fields IS 'Columns that a person or an approved AI change set. A connector never replaces them.';
+
+
+--
+-- Name: COLUMN listing_photo.hidden_at; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.hidden_at IS 'Time when a person or the AI hid the row. A hidden row stays hidden after the next pull.';
+
+
+--
+-- Name: COLUMN listing_photo.hidden_by; Type: COMMENT; Schema: core; Owner: -
+--
+
+COMMENT ON COLUMN core.listing_photo.hidden_by IS 'Actor text of the person or AI that hid the row.';
 
 
 --
@@ -5244,6 +5745,93 @@ ALTER TABLE jobs.schedule ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
 
 
 --
+-- Name: search_part; Type: TABLE; Schema: jobs; Owner: -
+--
+
+CREATE TABLE jobs.search_part (
+    id integer NOT NULL,
+    provider_key text NOT NULL,
+    area_id integer NOT NULL,
+    kind text NOT NULL,
+    query jsonb NOT NULL,
+    last_rows integer,
+    enabled boolean DEFAULT true NOT NULL,
+    CONSTRAINT search_part_kind_check CHECK ((kind = ANY (ARRAY['polygon'::text, 'location'::text]))),
+    CONSTRAINT search_part_last_rows_check CHECK ((last_rows >= 0))
+);
+
+
+--
+-- Name: TABLE search_part; Type: COMMENT; Schema: jobs; Owner: -
+--
+
+COMMENT ON TABLE jobs.search_part IS 'Search parts of a listing provider. Each part is one request that returns fewer than 1,000 rows.';
+
+
+--
+-- Name: COLUMN search_part.id; Type: COMMENT; Schema: jobs; Owner: -
+--
+
+COMMENT ON COLUMN jobs.search_part.id IS 'Search part id.';
+
+
+--
+-- Name: COLUMN search_part.provider_key; Type: COMMENT; Schema: jobs; Owner: -
+--
+
+COMMENT ON COLUMN jobs.search_part.provider_key IS 'Provider of the search, for example realtyapi-redfin.';
+
+
+--
+-- Name: COLUMN search_part.area_id; Type: COMMENT; Schema: jobs; Owner: -
+--
+
+COMMENT ON COLUMN jobs.search_part.area_id IS 'Collection area of the part, for example Salt Lake County, Lehi or Ada County.';
+
+
+--
+-- Name: COLUMN search_part.kind; Type: COMMENT; Schema: jobs; Owner: -
+--
+
+COMMENT ON COLUMN jobs.search_part.kind IS 'Part kind: polygon or location.';
+
+
+--
+-- Name: COLUMN search_part.query; Type: COMMENT; Schema: jobs; Owner: -
+--
+
+COMMENT ON COLUMN jobs.search_part.query IS 'Query of the part: a polygon ring (longitude first) or a locationName.';
+
+
+--
+-- Name: COLUMN search_part.last_rows; Type: COMMENT; Schema: jobs; Owner: -
+--
+
+COMMENT ON COLUMN jobs.search_part.last_rows IS 'Row count of the last complete run of the part.';
+
+
+--
+-- Name: COLUMN search_part.enabled; Type: COMMENT; Schema: jobs; Owner: -
+--
+
+COMMENT ON COLUMN jobs.search_part.enabled IS 'True if the collector runs the part.';
+
+
+--
+-- Name: search_part_id_seq; Type: SEQUENCE; Schema: jobs; Owner: -
+--
+
+ALTER TABLE jobs.search_part ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME jobs.search_part_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: ai_usage; Type: TABLE; Schema: ops; Owner: -
 --
 
@@ -6940,11 +7528,35 @@ ALTER TABLE ONLY core.event
 
 
 --
+-- Name: listing_detail listing_detail_pkey; Type: CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_detail
+    ADD CONSTRAINT listing_detail_pkey PRIMARY KEY (listing_id);
+
+
+--
 -- Name: listing_event listing_event_pkey; Type: CONSTRAINT; Schema: core; Owner: -
 --
 
 ALTER TABLE ONLY core.listing_event
     ADD CONSTRAINT listing_event_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: listing_external_id listing_external_id_pkey; Type: CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_external_id
+    ADD CONSTRAINT listing_external_id_pkey PRIMARY KEY (scheme, external_id);
+
+
+--
+-- Name: listing_photo listing_photo_pkey; Type: CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_photo
+    ADD CONSTRAINT listing_photo_pkey PRIMARY KEY (listing_id, seq);
 
 
 --
@@ -7161,6 +7773,14 @@ ALTER TABLE ONLY jobs.schedule
 
 ALTER TABLE ONLY jobs.schedule
     ADD CONSTRAINT schedule_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: search_part search_part_pkey; Type: CONSTRAINT; Schema: jobs; Owner: -
+--
+
+ALTER TABLE ONLY jobs.search_part
+    ADD CONSTRAINT search_part_pkey PRIMARY KEY (id);
 
 
 --
@@ -7384,10 +8004,24 @@ CREATE INDEX listing_event_listing_ix ON core.listing_event USING btree (listing
 
 
 --
+-- Name: listing_external_id_listing_ix; Type: INDEX; Schema: core; Owner: -
+--
+
+CREATE INDEX listing_external_id_listing_ix ON core.listing_external_id USING btree (listing_id);
+
+
+--
 -- Name: listing_geom_gix; Type: INDEX; Schema: core; Owner: -
 --
 
 CREATE INDEX listing_geom_gix ON core.listing USING gist (geom);
+
+
+--
+-- Name: listing_map_ix; Type: INDEX; Schema: core; Owner: -
+--
+
+CREATE INDEX listing_map_ix ON core.listing USING gist (geom) WHERE (in_band AND (hidden_at IS NULL));
 
 
 --
@@ -7542,6 +8176,13 @@ CREATE INDEX request_log_provider_ix ON jobs.request_log USING btree (provider_k
 --
 
 CREATE INDEX run_source_ix ON jobs.run USING btree (source_id, started_at DESC);
+
+
+--
+-- Name: search_part_provider_ix; Type: INDEX; Schema: jobs; Owner: -
+--
+
+CREATE INDEX search_part_provider_ix ON jobs.search_part USING btree (provider_key, area_id) WHERE enabled;
 
 
 --
@@ -7854,6 +8495,38 @@ ALTER TABLE ONLY core.listing
 
 
 --
+-- Name: listing_detail listing_detail_last_run_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_detail
+    ADD CONSTRAINT listing_detail_last_run_id_fkey FOREIGN KEY (last_run_id) REFERENCES jobs.run(id);
+
+
+--
+-- Name: listing_detail listing_detail_listing_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_detail
+    ADD CONSTRAINT listing_detail_listing_id_fkey FOREIGN KEY (listing_id) REFERENCES core.listing(id) ON DELETE CASCADE;
+
+
+--
+-- Name: listing_detail listing_detail_raw_record_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_detail
+    ADD CONSTRAINT listing_detail_raw_record_id_fkey FOREIGN KEY (raw_record_id) REFERENCES raw.record(id);
+
+
+--
+-- Name: listing_detail listing_detail_source_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_detail
+    ADD CONSTRAINT listing_detail_source_id_fkey FOREIGN KEY (source_id) REFERENCES core.source(id);
+
+
+--
 -- Name: listing_event listing_event_listing_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: -
 --
 
@@ -7886,11 +8559,43 @@ ALTER TABLE ONLY core.listing_event
 
 
 --
+-- Name: listing_external_id listing_external_id_listing_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_external_id
+    ADD CONSTRAINT listing_external_id_listing_id_fkey FOREIGN KEY (listing_id) REFERENCES core.listing(id) ON DELETE CASCADE;
+
+
+--
 -- Name: listing listing_last_run_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: -
 --
 
 ALTER TABLE ONLY core.listing
     ADD CONSTRAINT listing_last_run_id_fkey FOREIGN KEY (last_run_id) REFERENCES jobs.run(id);
+
+
+--
+-- Name: listing_photo listing_photo_last_run_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_photo
+    ADD CONSTRAINT listing_photo_last_run_id_fkey FOREIGN KEY (last_run_id) REFERENCES jobs.run(id);
+
+
+--
+-- Name: listing_photo listing_photo_listing_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_photo
+    ADD CONSTRAINT listing_photo_listing_id_fkey FOREIGN KEY (listing_id) REFERENCES core.listing(id) ON DELETE CASCADE;
+
+
+--
+-- Name: listing_photo listing_photo_source_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: -
+--
+
+ALTER TABLE ONLY core.listing_photo
+    ADD CONSTRAINT listing_photo_source_id_fkey FOREIGN KEY (source_id) REFERENCES core.source(id);
 
 
 --
@@ -8182,6 +8887,22 @@ ALTER TABLE ONLY jobs.schedule
 
 
 --
+-- Name: search_part search_part_area_id_fkey; Type: FK CONSTRAINT; Schema: jobs; Owner: -
+--
+
+ALTER TABLE ONLY jobs.search_part
+    ADD CONSTRAINT search_part_area_id_fkey FOREIGN KEY (area_id) REFERENCES core.area(id);
+
+
+--
+-- Name: search_part search_part_provider_key_fkey; Type: FK CONSTRAINT; Schema: jobs; Owner: -
+--
+
+ALTER TABLE ONLY jobs.search_part
+    ADD CONSTRAINT search_part_provider_key_fkey FOREIGN KEY (provider_key) REFERENCES jobs.provider(key);
+
+
+--
 -- Name: audit_log audit_log_change_set_id_fkey; Type: FK CONSTRAINT; Schema: ops; Owner: -
 --
 
@@ -8299,4 +9020,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('0008'),
     ('0009'),
     ('0010'),
-    ('0011');
+    ('0011'),
+    ('0012');

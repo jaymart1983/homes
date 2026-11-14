@@ -50,6 +50,21 @@ jobs:
           cache-dependency-path: scout/web/package-lock.json
       - run: scout/ops/ci/web.sh
 
+  app-db:
+    name: App tests on postgis 16-3.6 (auth, CSRF, explorer, read API)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/app-db-tests.sh
+        env:
+          CI_TAG: app-${{ github.run_id }}
+
   migrations:
     name: Migrations on empty postgis 16-3.6 and migration rule
     runs-on: ubuntu-24.04
@@ -98,12 +113,26 @@ jobs:
       - run: scout/ops/ci/shellcheck.sh
       - run: scout/ops/ci/no-browser.sh source
 
+  ops:
+    name: Ops files, deploy, rollback, backup and restore test (P0-08a, E-4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scout/ops/ci/ops.sh
+        env:
+          CI_TAG: ops-${{ github.run_id }}
+
   image:
-    name: Image build and no-browser image check (E-3)
+    name: Image build, no-browser image check (E-3), publish to GHCR
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [python, web, migrations, secrets, audit, no-browser-source]
+    needs: [python, web, app-db, migrations, secrets, audit, no-browser-source, ops]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # P0-08a: the job publishes the image to the private GitHub registry. Only this job can write packages.
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -119,3 +148,27 @@ jobs:
           cache-from: type=gha,scope=scout-app
           cache-to: type=gha,scope=scout-app,mode=max
       - run: scout/ops/ci/no-browser.sh image scout-app:ci
+      - name: Publish the image to ghcr.io and write the digest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${OWNER,,}/scout-app"
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          docker tag scout-app:ci "$repo:sha-$SHA"
+          docker tag scout-app:ci "$repo:main"
+          docker push -q "$repo:sha-$SHA"
+          docker push -q "$repo:main"
+          ref="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$repo:sha-$SHA" | grep -F "$repo@" | head -1)"
+          echo "Deploy with: scout/ops/deploy.sh $ref"
+          {
+            echo "### App image"
+            echo
+            echo "Deploy command for the Unraid host:"
+            echo
+            echo "    /mnt/user/appdata/scout/ops/deploy.sh $ref"
+          } >>"$GITHUB_STEP_SUMMARY"
+          docker logout ghcr.io

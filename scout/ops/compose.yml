@@ -1,0 +1,205 @@
+# Scout Guide v2 stack on the Unraid server (PLAN.md sections 3.1 and 12.2, work package P0-08a).
+#
+# Rules:
+# - The project name is scoutv2. It differs from the old project, so an orphan cleanup cannot remove an old container.
+# - No service publishes a host port. Cloudflare Tunnel reaches the app from inside the app container.
+# - Each container reads its own env file. The owner writes each file from scout/ops/env/*.env.example.
+# - The profiles "worker" and "mail" are off in phase 0. "docker compose up" starts db and app only.
+# - The service "migrate" runs one time for each deploy (profile "tools"). The app never runs migrations at start.
+# - Each portal host name resolves to 0.0.0.0 (IPv4) and :: (IPv6) in app, worker and mail (check E-4).
+#
+# Do not run this file directly. Use scout/ops/dc.sh. It sets SCOUT_APP_IMAGE from the release file.
+
+name: scoutv2
+
+x-portal-hosts: &portal-hosts
+  # Keep this list equal to PORTAL_HOSTS in scout/ops/lib/common.sh. scout/ops/ci/ops.sh compares them.
+  - "redfin.com=0.0.0.0"
+  - "www.redfin.com=0.0.0.0"
+  - "ssl.cdn-redfin.com=0.0.0.0"
+  - "cdn-redfin.com=0.0.0.0"
+  - "zillow.com=0.0.0.0"
+  - "www.zillow.com=0.0.0.0"
+  - "photos.zillowstatic.com=0.0.0.0"
+  - "zillowstatic.com=0.0.0.0"
+  - "realtor.com=0.0.0.0"
+  - "www.realtor.com=0.0.0.0"
+  - "ap.rdcpix.com=0.0.0.0"
+  - "rdcpix.com=0.0.0.0"
+  - "homes.com=0.0.0.0"
+  - "www.homes.com=0.0.0.0"
+  - "trulia.com=0.0.0.0"
+  - "www.trulia.com=0.0.0.0"
+  - "redfin.com=::"
+  - "www.redfin.com=::"
+  - "ssl.cdn-redfin.com=::"
+  - "cdn-redfin.com=::"
+  - "zillow.com=::"
+  - "www.zillow.com=::"
+  - "photos.zillowstatic.com=::"
+  - "zillowstatic.com=::"
+  - "realtor.com=::"
+  - "www.realtor.com=::"
+  - "ap.rdcpix.com=::"
+  - "rdcpix.com=::"
+  - "homes.com=::"
+  - "www.homes.com=::"
+  - "trulia.com=::"
+  - "www.trulia.com=::"
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  db:
+    # postgis/postgis:16-3.6, pinned by digest. The same pin is in scout/ops/ci/lib.sh.
+    image: ${SCOUT_DB_IMAGE:-postgis/postgis:16-3.6@sha256:d07ce3f06f657b6516c7511412232e97174d7e9dcf4c9fe520109b682b44a201}
+    platform: linux/amd64
+    env_file:
+      - ${SCOUT_ENV_DIR:-/mnt/user/appdata/scout/env}/db.env
+    volumes:
+      # The cutover (PLAN.md section 12.2 step 4) starts db on the old data folder.
+      - ${SCOUT_PGDATA:-/mnt/cache/appdata/scout/pgdata}:/var/lib/postgresql/data
+    networks:
+      - data
+    shm_size: 256m
+    stop_grace_period: 60s
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1 -p 5432"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    extra_hosts: *portal-hosts
+    <<: *logging
+
+  app:
+    image: ${SCOUT_APP_IMAGE:?Set SCOUT_APP_IMAGE. Use scout/ops/dc.sh or scout/ops/deploy.sh.}
+    init: true
+    command: ["/opt/scout/ops/app-entry.sh"]
+    env_file:
+      - ${SCOUT_ENV_DIR:-/mnt/user/appdata/scout/env}/app.env
+    environment:
+      SCOUT_TILES_DIR: /srv/tiles
+    volumes:
+      - ${SCOUT_TILES_DIR:-/mnt/user/appdata/scout/tiles}:/srv/tiles:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    read_only: true
+    networks:
+      - edge
+      - data
+      - mail-app
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 30s
+    extra_hosts: *portal-hosts
+    <<: [*hardening, *logging]
+
+  migrate:
+    # One-time step. deploy.sh runs "dc.sh run --rm migrate" before it starts a new app version.
+    # It uses the scout_owner credential from migrate.env. The app does not hold that credential.
+    image: ${SCOUT_APP_IMAGE:?Set SCOUT_APP_IMAGE. Use scout/ops/dc.sh or scout/ops/deploy.sh.}
+    profiles: ["tools"]
+    entrypoint: ["dbmate", "--no-dump-schema", "--migrations-dir", "/opt/scout/db/migrations", "--wait", "--wait-timeout", "60s"]
+    command: ["migrate", "--strict"]
+    env_file:
+      - ${SCOUT_ENV_DIR:-/mnt/user/appdata/scout/env}/migrate.env
+    networks:
+      - data
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    read_only: true
+    extra_hosts: *portal-hosts
+    <<: [*hardening, *logging]
+
+  worker:
+    # Off in phase 0. Work package W-01 sets the start command.
+    image: ${SCOUT_APP_IMAGE:?Set SCOUT_APP_IMAGE. Use scout/ops/dc.sh or scout/ops/deploy.sh.}
+    profiles: ["worker"]
+    init: true
+    command: ["python", "-m", "scout.worker"]
+    env_file:
+      - ${SCOUT_ENV_DIR:-/mnt/user/appdata/scout/env}/worker.env
+    secrets:
+      - realtyapi_key
+      - anthropic_key
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    read_only: true
+    networks:
+      - data
+      - egress
+      - mail-ingest
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    extra_hosts: *portal-hosts
+    <<: [*hardening, *logging]
+
+  mail:
+    # Off until the mail phase. A mail work package pins the Stalwart image by digest.
+    image: ${SCOUT_MAIL_IMAGE:-stalwartlabs/stalwart:unset}
+    profiles: ["mail"]
+    env_file:
+      - ${SCOUT_ENV_DIR:-/mnt/user/appdata/scout/env}/mail.env
+    volumes:
+      - ${SCOUT_MAIL_DIR:-/mnt/user/appdata/scout/mail}:/opt/stalwart
+    networks:
+      - data
+      - mail-app
+      - mail-ingest
+      - mail-out
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    extra_hosts: *portal-hosts
+    <<: *logging
+
+secrets:
+  # File secrets of the worker (PLAN.md section 3.1). Only the worker mounts them.
+  realtyapi_key:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/realtyapi_key
+  anthropic_key:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/anthropic_key
+
+networks:
+  # Fixed bridge names let scout/ops/capture.sh find the Scout bridges. A Linux bridge name has 15 characters or fewer.
+  data:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-data
+  edge:
+    driver_opts:
+      com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-edge
+  egress:
+    driver_opts:
+      com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-egress
+  mail-app:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-mailapp
+  mail-ingest:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-mailin
+  mail-out:
+    driver_opts:
+      com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-mailout
