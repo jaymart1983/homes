@@ -1,61 +1,121 @@
 name: CI
 
-# Runs on every push and pull request. Fresh Ubuntu VM each time — no access to
-# the live server or scraped data.
-#   static-checks  : does the code parse + is the config valid?      (blocking)
-#   secret-scan    : gitleaks — no credentials committed?            (blocking)
-#   python-security: bandit (SAST) + pip-audit (dep CVEs)            (report-only for now)
-# See README for the optional Tier 2 boot-smoke (Postgres + backend).
+# Scout Guide rebuild CI (PLAN.md section 13.2, P0-02).
+# Each job calls a script in scout/ops/ci/. Run the same script on a laptop to repeat a job.
+# Runs on pull requests and on pushes to main and rebuild/** branches.
+# Images build only on pushes to main, with the GitHub Actions layer cache.
 on:
-  push:
   pull_request:
+  push:
+    branches:
+      - main
+      - "rebuild/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.6"
+  NODE_VERSION: "26.13.0"
 
 jobs:
-  static-checks:
-    runs-on: ubuntu-latest
+  python:
+    name: Python lint, unit tests, egress import check (E-2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          python-version: "3.12"        # matches scout/backend/Dockerfile
-      - name: Python syntax (compileall)
-        run: python -m compileall -q scout/backend scout/scraper
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "20"
-      - name: Web JS syntax (node --check)
-        run: node --check scout/backend/app/web/app.js
-      - name: version.json is valid JSON
-        run: python -c "import json; json.load(open('scout/backend/app/web/version.json'))"
-      - name: docker-compose config is valid
-        run: docker compose -f scout/docker-compose.yml config -q
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/python.sh
 
-  # Fails the build if a credential/secret is ever committed (safety net behind .gitignore).
-  secret-scan:
-    runs-on: ubuntu-latest
+  web:
+    name: Web eslint, HTML rule, svelte-check, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          fetch-depth: 0               # full history so gitleaks scans every commit
-      - uses: gitleaks/gitleaks-action@v2
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: scout/web/package-lock.json
+      - run: scout/ops/ci/web.sh
+
+  migrations:
+    name: Migrations on empty postgis 16-3.6 and migration rule
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Self-test of the migration rule check
+        run: scout/ops/ci/migrations.sh --self-test
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_TAG: selftest-${{ github.run_id }}
+      - name: Apply scout/db/migrations and check the rule
+        run: scout/ops/ci/migrations.sh
+        env:
+          CI_TAG: main-${{ github.run_id }}
 
-  # BLOCKING: findings were triaged + resolved (SHA1 usedforsecurity=False, /tmp + the
-  # parameterized-SQL f-strings annotated with reviewed `# nosec`, pytest CVE bumped), so a
-  # NEW finding now fails the build. bandit -ll = medium+ severity.
-  python-security:
-    runs-on: ubuntu-latest
+  secrets:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.12"
-      - name: Install scanners
-        run: pip install --quiet bandit pip-audit
-      - name: Bandit — static security analysis (medium+ severity)
-        run: bandit -r scout/backend scout/scraper -ll
-      - name: pip-audit — backend dependency CVEs
-        run: pip-audit -r scout/backend/requirements.txt
-      - name: pip-audit — scraper dependency CVEs
-        run: pip-audit -r scout/scraper/requirements.txt
+          fetch-depth: 0
+      - run: scout/ops/ci/gitleaks.sh
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: scout/ops/ci/audit.sh
+
+  no-browser-source:
+    name: Shell lint and no-browser check on Dockerfiles and lock files (E-3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scout/ops/ci/shellcheck.sh
+      - run: scout/ops/ci/no-browser.sh source
+
+  image:
+    name: Image build and no-browser image check (E-3)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [python, web, migrations, secrets, audit, no-browser-source]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the app image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: scout
+          file: scout/Dockerfile
+          target: app
+          load: true
+          push: false
+          tags: scout-app:ci
+          cache-from: type=gha,scope=scout-app
+          cache-to: type=gha,scope=scout-app,mode=max
+      - run: scout/ops/ci/no-browser.sh image scout-app:ci

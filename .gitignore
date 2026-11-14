@@ -1,6 +1,9 @@
 # Secrets / credentials (NEVER commit)
 unraid
 rapidapi
+realtyapi
+claude-api_scout-guide-ai
+github_pat*
 CREDENTIALS.local.txt
 *.local.txt
 .env
@@ -38,3 +41,10 @@ scoutshots/
 backups/
 *.bak
 *.log
+
+# RealtyAPI raw test responses (MLS content, do not commit)
+.realtyapi-samples/
+
+# Rebuild tool output
+.svelte-kit/
+.ruff_cache/

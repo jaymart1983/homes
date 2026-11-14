@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+# One package, two images (proposal-data-first.md 2.2). The target "app" is the phase 0 image.
+# Each base image is pinned by digest. Each digest is 14 days old or more on 2026-11-14.
+# No stage installs a browser (E-3). scout/ops/ci/no-browser.sh checks the result.
+
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:e697c81897302a4c4333bade000d98038fbb21eb064f8ee1fd42d02ebcd9d337
+ARG NODE_IMAGE=node:26-bookworm-slim@sha256:bc0a2afd3b74ce12222fc8bab99271e66257f021078f5f4a5d687a77d280c1d9
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0
+
+FROM ${UV_IMAGE} AS uv
+
+# Stage 1: build the static web app.
+FROM ${NODE_IMAGE} AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json web/.npmrc ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+# Stage 2: install the locked Python dependencies into a virtual environment.
+FROM ${PYTHON_IMAGE} AS python-deps
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=/opt/venv
+WORKDIR /src
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
+COPY scout/ ./scout/
+RUN uv sync --locked --no-dev --no-editable
+
+# Stage 3: the app image. A non-root user runs it.
+FROM ${PYTHON_IMAGE} AS app
+ENV PATH=/opt/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN groupadd --system --gid 10001 scout \
+    && useradd --system --uid 10001 --gid scout --no-create-home --shell /usr/sbin/nologin scout
+COPY --from=python-deps /opt/venv /opt/venv
+COPY --from=web /src/web/build /opt/scout/web
+USER scout:scout
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+CMD ["uvicorn", "scout.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

@@ -1,0 +1,10 @@
+{
+ "model_option": "opus-now-fable-review",
+ "coding_model": "opus",
+ "fable_use": [
+  "detailed design specs for hard packages",
+  "hard code only when Opus fails",
+  "code review and clean-up after 2026-11-19"
+ ],
+ "set_by": "owner 2026-11-14"
+}

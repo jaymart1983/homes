@@ -1,0 +1,386 @@
+{
+ "judge:cost-safety": {
+  "scores": [
+   {
+    "proposal": "data-first",
+    "score": 8.5,
+    "strengths": [
+     "Cost: RentCast at about 34 USD each month (estimate) with a hard limit of 300 requests, which is 50 USD. Section 14 states the honest maximum of about 59 USD with Apple and mail. Each option above the budget has a flag.",
+     "Home IP: no scraper, no browser, no proxy. One egress module with a CI check on HTTP and socket imports, an allowlist check before the DNS query, a deny list in code that the UI and MCP cannot change, a request row for each outbound request, a global pause, and all providers disabled after install.",
+     "Home IP proof: Phase 1 requires 0 rows in jobs.request_log after 48 hours and a 24-hour packet capture. Tests A to F cover deny, allowlist, pause, budget and block state after a restart.",
+     "Terms as data: core.source has licence, attribution, terms_url, storage_rule (store, id_only, expire) and retention_days. Ticketmaster uses expire with 30 days. The URE question asks for written permission for MCP access.",
+     "MCP security: scout_readonly has an explicit table list, a read-only transaction, 5 seconds and 200 rows. It has no right on auth or raw. Raw alert mail is in raw.mail_message, thus the AI cannot read it.",
+     "MCP security: TOTP secrets and OAuth client secrets are encrypted. ops.mcp_call records each tool call with its arguments. Tokens have scout:read and scout:write scopes and the resource value. request_refresh is admin only with 3 calls each day.",
+     "Credential isolation: cloudflared is a separate stock container, thus the tunnel token is not in the app container. A host script makes the backup, thus the worker holds no credential that reads the auth schema.",
+     "Supply chain: exact pins, a 14-day age rule for each release, a lock file with hashes, gitleaks and a dependency audit in CI."
+    ],
+    "weaknesses": [
+     "Terms: the Redfin Data Center files are a monthly loader (about 6.4 GB from a Redfin-owned host). Redfin states no licence, and terms sections 2.3.5 and 2.9.4 prohibit automated query and data mining. The proposal sends a question but does not say that the provider stays disabled until Redfin answers.",
+     "Terms: the migration moves scraped Redfin and Zillow listings (legacy-redfin, legacy-zillow) into core.listing and shows them in Phase 1. The migration text does not say that thumbnail_url and details.photos are removed, although egress control 12 requires no portal image URL.",
+     "MCP surface: 21 tools is the largest set. update_record lets the AI change listing rows, which is a path to copy Zillow connector data into Scout. merge_records adds a destructive admin tool.",
+     "Cost: request_refresh through the AI can spend the paid RentCast budget up to the limit. The least-ops proposal refuses the paid source in this tool.",
+     "Home IP: the deny list is only in code. The proposal has no compose-level host mapping as a second guard outside the code.",
+     "MCP: /register has a rate limit and a redirect allowlist by prefix, but no maximum client count and no closed state. The proposal does not name the allowed-host setting for the MCP mount.",
+     "Terms: Google News RSS is on at the start with a known terms conflict. The Ticketmaster clause about calls that are not caused by direct user actions is not recorded.",
+     "Phase 2 accepts RentCast at 70% of the Realtor.com count. The other proposals use 85%. Payment can start with weaker coverage.",
+     "The public app process applies migrations at start, thus it holds the scout_owner password. FastMCP 4.x has a fast release rate (4.2.0 was 1 day old)."
+    ]
+   },
+   {
+    "proposal": "least-ops",
+    "score": 7.5,
+    "strengths": [
+     "Cost: the lowest total. About 35 USD each month for phases 1 to 7 and about 43 USD from phase 8 (estimate). The RentCast limit is 250 requests, which is 40 USD. No Google billing account and no Firebase project.",
+     "Cost control: the MCP tool request_refresh refuses the RentCast source. Only the admin starts a paid refresh on the Jobs page.",
+     "Home IP: the smallest footprint. About 12 hosts and fewer than 300 requests each day (estimate). No scraper and no browser. An allow-list module plus a compose-level deny list for portal host names, which works outside the code.",
+     "Home IP: stop rules (403 or 429 stops a source for 24 hours, no second try), a six-part proof test, a reputation check before the start and a 14-day watch for new restrictions.",
+     "Terms: it leaves out the Redfin Data Center files because of the unclear licence. It archives all scraped legacy rows and stores no portal photo link. It sends an honest client name with a contact address and asks the Utah Cultural Alliance first.",
+     "MCP: 18 typed tools. query_data reads the core schema only. Redirect allow-list, maximum of 20 clients, resource check, mandatory TOTP, review_state 'unreviewed' for AI rows, no mail tool, no free URL.",
+     "It uses the official mcp SDK 2.x, which has fewer releases than FastMCP 4.x. It states each difference from a research recommendation in section 15.3."
+    ],
+    "weaknesses": [
+     "Contradicts a verified fact: section 5.1 offers a second weekly refresh for about 42 USD, and risk 3 says about 8 USD more. The verifier says 42 USD is correct only with no daily query. With the daily query the schedule is about 352 requests and about 60 USD, which is more than the budget and more than the 300-request limit.",
+     "MCP and database security: the worker runs pg_dump for the full database. The worker then needs a credential that reads the auth schema, which contradicts the role table (scout_worker has no right on auth). The worker also parses external content and holds the R2 key.",
+     "Credentials: the compose sketch gives one .env file to db, app and worker. The worker then holds the app database password and the tunnel token. cloudflared runs inside the app container, and the app start script uses the owner role.",
+     "Secrets at rest: the migration moves the plain-text TOTP secrets. OAuth client secrets are stored as issued. No encryption key exists in the design. The array copy of the dump is not encrypted.",
+     "MCP data leak path: raw alert mail is stored in core.raw_record, and query_data can read the core schema. The AI can then read raw portal mail with tracking links, account links and hostile text. This contradicts section 11.6 (no MCP tool reads mail).",
+     "Terms: update_record lets the AI change listing rows. This is a path to copy Zillow connector data into Scout, which Zillow restricts.",
+     "Terms: Google News RSS is the only news source, with a known terms conflict and no publisher feed as the default.",
+     "Home IP proof is weaker: the ledger counts by host and day and has no row for each request. No CI check stops a second HTTP client. Test 1 sends a real curl request to www.redfin.com if the deny list has an error.",
+     "The proposal states as fact that Gemini reads /.well-known/oauth-authorization-server first and does not support structuredContent. The verifier says that the Google guide names the Connected Apps Platform, not custom apps.",
+     "Tokens have no defined read and write scopes."
+    ]
+   },
+   {
+    "proposal": "experience-first",
+    "score": 7,
+    "strengths": [
+     "Home IP: Phase 1 has no worker container, thus the server sends no data request until the egress gate has tests. A DNS capture is necessary for each release.",
+     "Home IP: guards in the code and outside it. Egress gate with a provider table, a row for each request in ops.http_log, a CI import check, a compose-level host mapping for portal names, no browser in the image, 'Pause all', and a paused state after install.",
+     "Cost accuracy: it flags two full refreshes plus the daily query at about 60 USD as more than the budget, which agrees with the verifier. It offers a focus refresh at about 40 USD. An acceptance check compares the request counter with the RentCast account.",
+     "Terms: publisher RSS feeds are the news default and Google News RSS is disabled at the start. Listing rows from a source are read-only for the AI. Google Places follows the terms (place ID only, UI Kit, no stored ratings).",
+     "MCP: 18 tools, scopes with a read-only grant, a maximum of 20 clients, removal of a client with no token after 7 days, an exact match for the Claude redirect URI, host_origin_protection, request_refresh for the admin only with 2 calls each day.",
+     "It defines a gate for a later source with bot protection: an owner decision, an unblocker API, a default-drop firewall and an exit address check."
+    ],
+    "weaknesses": [
+     "Cost: the highest total (43 to 49 USD, estimate) and the most paid-service exposure. Phase 5 needs a Google billing account, and the charge for ID-only Text Search on about 25,000 places is not verified. It also adds a Firebase project and an optional PurpleAir cost.",
+     "MCP data leak path: scout_readonly has SELECT on all of core, jobs and ops. query_data can then read ops.push_subscription (push endpoints and keys), ops.mail_log, ops.app_setting and core.raw_record, which holds raw alert mail.",
+     "Terms: the Redfin Data Center files are the primary market source. The proposal has only a provider switch. It sends no question to Redfin and does not keep the provider disabled until an answer.",
+     "Terms: the migration moves scraped Boise listings and 3,652 campground rows into the new tables. It does not say that thumbnail_url is removed, and core.listing_media has a source_photo kind.",
+     "Home IP and terms: the gate sends the client name 'Scout Guide personal app'. The research measured HTTP 403 from the NowPlayingUtah feed for a custom client name. The largest footprint: 300 to 500 requests each day and the most hosts.",
+     "Contradicts a verifier correction: section 5.5 says a private person with no sponsor has no route at URE. The verifier calls this too strong. Section 14.2 uses 10 to 25 USD as the possible URE fee. The verifier says these numbers are vendor charges and not evidence of the URE fee.",
+     "Credentials: the compose sketch gives one .env file to db, app and worker. OAuth client secrets are stored with no hash and no encryption. The app applies migrations at start with the owner role.",
+     "FastMCP 4.x had 22 releases in 11 weeks. The proposal accepts this with an exact pin only, with no age rule."
+    ]
+   }
+  ],
+  "winner": "data-first",
+  "graft": [
+   "From least-ops: set the default RentCast limit to 250 requests each month (40 USD). The admin raises it to 300 only by a decision on the Jobs page.",
+   "From least-ops: the MCP tool request_refresh refuses each paid source. Only the admin starts a paid refresh on the Jobs page.",
+   "From least-ops and experience-first: add the compose-level host mapping that sends the portal host names to a null address in the app and worker containers. Keep the deny list in code also.",
+   "From least-ops: leave the Redfin Data Center files out of the first release. Use the app's own statistics, the Realtor.com files and the Zillow index.",
+   "From least-ops: archive all scraped legacy listing rows. Do not show scraped Redfin or Zillow data in the new app.",
+   "From least-ops and experience-first: limit /register to 20 clients and remove a client that has no token after 7 days.",
+   "From least-ops: give each AI-added place or event the state 'unreviewed' and show a Review list. Send a weekly status mail with RentCast requests and cost, contacted hosts, failed runs and backup age.",
+   "From least-ops and experience-first: set the allowed host app.scoutguide.net for the MCP mount, and add one Cloudflare rate limit rule for the login, /authorize, /token and /register paths.",
+   "From experience-first: start Phase 1 with no worker container. Add the worker only after the egress gate tests pass.",
+   "From experience-first: make listing rows from a source read-only for the AI. The AI can add a note or hide a row.",
+   "From experience-first: use publisher RSS feeds as the news default. Keep Google News RSS disabled at the start.",
+   "From experience-first: record that two full refreshes plus the daily query cost about 60 USD (estimate) and are more than the budget. Use the focus refresh if more speed is necessary. Compare the request counter with the RentCast account each month.",
+   "From experience-first: if Google Places is added, first run a batch of 100 ID requests with a charge of 0 USD, set a quota for each API, and set a budget alert at 1 USD.",
+   "From experience-first: run a 24-hour DNS capture for each release, and permit a read-only OAuth grant on the consent page."
+  ],
+  "must_fix": [
+   "RentCast cost: remove each statement that a second weekly full refresh costs about 42 USD with the daily query. The verified numbers are 222 requests for about 34 USD, 261 requests for about 42 USD with no daily query, and about 352 requests for about 60 USD with the daily query. Count each request before it leaves, and stop at the limit.",
+   "RentCast terms: the research confirmed storage in 'internal systems' only. Read the RentCast API terms for disclosure of API data to Claude and Gemini through MCP before the listing tools go online. Ask RentCast if the text is not clear.",
+   "Redfin Data Center files: keep the provider disabled until Redfin gives a written answer. Do not download from a Redfin-owned host from the home IP address before that answer.",
+   "NowPlayingUtah: the research measured HTTP 403 for a custom client name. Keep the source disabled until the Utah Cultural Alliance answers. Do not send a browser client name to pass the block. A 403 must start the stop rule.",
+   "Ticketmaster: record the terms clause about a large number of calls that are not caused by direct user actions. Set a daily call budget of 120 or fewer, and keep the purge 30 days after the event.",
+   "Portal images: the migration must not copy thumbnail_url or details.photos into a served table. Set the Content-Security-Policy img-src so that the web app cannot load an image from a Redfin or Zillow image host.",
+   "Raw alert mail: store it in a schema that query_data, describe_data and the explorer SQL box cannot read. Accept mail at alerts@ only from known portal sender domains with a DKIM pass. Discard other mail.",
+   "Read-only SQL: give scout_readonly an explicit table list. Exclude push subscriptions, settings, the mail log, raw records, sessions and all OAuth tables. Run each query as one statement in a read-only transaction, set the limits with SET LOCAL, end with ROLLBACK, and apply the row limit on the server.",
+   "Credentials for each container: use a separate environment file for each container. The worker must not hold the app database password, the owner password, the session key or the tunnel token. The app must not hold a data API key. Run migrations as a one-time step, so that the public process does not hold the scout_owner password.",
+   "Backup: make the dump from the Unraid host, not from the worker. The worker must have no credential that reads the auth schema. Encrypt the array copy and the R2 copy.",
+   "Dynamic Client Registration: keep /register closed by default. The admin opens it for a short time (for example 10 minutes) to add a connector. After the first registration, store the exact redirect URI for each client. The Google URI contains the Google user ID and the server host, thus a prefix match is too wide. Plan the CIMD allowlist for Claude, because the 2026-07-28 specification deprecates this registration method.",
+   "Consent step: require the password and TOTP for each /authorize approval, also when a session exists. Show the client name and the full redirect URI. Tell the user to approve only a flow that the user started. Send the iss parameter.",
+   "Secrets at rest: encrypt each TOTP secret or enroll each user again. Encrypt each OAuth client secret. Add recovery codes.",
+   "Zillow connector: the server instructions must tell the AI not to copy data from the Zillow connector into Scout. Source fields of a listing must be read-only for the AI.",
+   "Egress test: do not prove the deny list with a real request to www.redfin.com. First check that the name resolves to the null address in the container. Use a neutral host for the allowlist test.",
+   "Old stack: disable the Unraid autostart and delete the old scraper container and image before the first worker start, not 30 days later. Enable the new providers one at a time, and do the Akamai reputation check before the first one.",
+   "Cloudflare: an IP Access Allow rule applies to the full zone, not to one path. Record this in the plan. Check Bot Fight Mode and the AI agent policy before the OAuth tests."
+  ]
+ },
+ "judge:requirements": {
+  "scores": [
+   {
+    "proposal": "experience-first",
+    "score": 8,
+    "strengths": [
+     "Scope 1 (AI access): one public /mcp endpoint, own OAuth server, 18 typed tools (12 read, 6 write), one identity for each user. The Gemini 'Custom apps' check is first. A free Claude account is the fallback. Each result has a map_url.",
+     "Scope 2 (database): one database, one provenance column set, a raw record for each ingested item and each AI write, an audit log with undo. The explorer reads the Postgres catalog. The admin edits all visible tables. The member edits core tables.",
+     "Scope 3 (data types): Overture plus OpenStreetMap supplies each owner type. Winery, brewery, distillery, bar, coffee, shopping and entertainment are separate kinds. One card design and one detail view serve all record types.",
+     "Scope 4 (map): the map is the home screen. Layer chips cover homes, food, coffee, drinks, shopping, fun, events, camp and overlays. News is a feed, not a layer. The phone layout has a bottom sheet with three heights.",
+     "Scope 5 (email): Purelymail with four mailboxes, IMAP and SMTP in the phone mail apps, the seven DNS records and a change sequence. The phase can run in parallel with phases 2 and 3.",
+     "Scope 6 (mobile): the iPhone gets a Home Screen app in phase 1 and Web Push in phase 2. Phase 7 adds a TestFlight shell and a Google Play internal shell with background position. Phase 8 adds the official Android Auto POI module, the Fermata experiment and a CarPlay Live Activity.",
+     "Home IP constraint: phase 1 has no worker container, thus zero outbound data requests. One egress gate with provider budgets and a request log. An extra_hosts guard blocks portal names. A DNS capture test runs for each release.",
+     "Budget constraint: 34 to 40 USD each month (estimate) with a hard limit of 300 requests. It states correctly that two full refreshes plus the daily query cost about 60 USD. It flags each option above the budget.",
+     "Owner decisions: Drive mode arrives in phase 2 and sends no server request for each position. n8n, the route planner, ntfy and Caddy go away, with plain explanations. The answers on tile cost and email cost are clear (section 14.1).",
+     "Salt Lake focus: core.listing_context stores flood, liquefaction, fault, wildfire, rail and parcel values for each listing. The Compare view shows Southeast Boise next to a Utah group."
+    ],
+    "weaknesses": [
+     "Container constraint: four containers. The three-container variant depends on a host cloudflared connector that the proposal marks 'not verified'.",
+     "Complexity conflicts with the owner decision 'less complicated': nine phases, Procrastinate, APNs plus FCM with a Firebase project, a background location plugin, drive log tables, user photos, a split map, a cost calculator and a Live Activity.",
+     "Security defect: the legacy schema stays in the new database. The migration copies users through it and archives secrets in it. The explorer role scout_explorer can read legacy (sections 3.1, 4.2, 9.5).",
+     "Contradicts the poi verifier: section 7.1 and phase 5 make the Utah DABS list a monthly load. The verifier found no confirmed file download and says the layer must be optional or manual.",
+     "Contradicts the poi verifier: risk 17 names a 'Google ID check' as a control for wrong places. The verifier says to keep the place ID in the database only and to make no mark from Google data.",
+     "Contradicts the boise-compare verifier: Redfin Data Center files are the primary Compare source (section 9.6), but no question goes to Redfin before the first scheduled load.",
+     "Contradicts the mls-official conditions: section 5.5 asks URE for an IDX license only. The verifier says to ask for IDX, VOW or a custom feed.",
+     "Contradicts the platform verifier: postgis/postgis:16-3.4 with an exact digest stays the db image. The verifier says to use it only for the data move and then change to a current tag such as 16-3.6.",
+     "Understates two verified facts. Purelymail: 'six status notices' (verifier: 8 events in about 12.5 months, one lost about 30 messages). Standby basemap: 'one setting' (verifier: the Protomaps file needs a second tested style).",
+     "Egress gate rule 8 sends a custom client name. The NowPlayingUtah feed returned HTTP 403 to a custom client name in the research test. The proposal asks the Utah Cultural Alliance only about a daily read.",
+     "The Boise listing pull covers only the city of Boise. The owner decision says 'the Boise area'. The other two proposals use the Ada County cities.",
+     "Smaller gaps: all 3,652 Idaho campground rows stay on the map. No MCP tool creates a saved search. Listing alert emails wait until phase 9. The BrightQuery filter has no exact definition.",
+     "Listings have no photos, no open-house data and no pending status. RentCast coverage is not tested. This limit is the same in all three proposals."
+    ]
+   },
+   {
+    "proposal": "data-first",
+    "score": 7.7,
+    "strengths": [
+     "Scope 2 (database): the most complete design. Immutable raw.record with reject rows, a source for each column (field_source), locked fields, a run row and a request row for each outbound request, an audit log and an MCP call log. A reprocess job builds rows again with 0 requests.",
+     "It applies the verifier corrections most carefully. Examples: the URE question names IDX, VOW or a custom feed. The Redfin question goes out before the first load. DABS and Google place IDs are optional in phase 8. The includeTotalCount test is first.",
+     "Scope 1 (AI access): 21 typed tools (13 read, 8 write) with a role for each tool, own OAuth server, separate identity for each user, Gemini check first, two fallbacks.",
+     "Scope 3 and 4: Overture plus OpenStreetMap for all owner place types, events from NowPlayingUtah and Ticketmaster, the map as the start view with grouped layer chips, news as a feed, one core.map_feature view for all layers.",
+     "Scope 5 (email): Purelymail with four mailboxes, DNS records, change sequence. The proposal says the owner can do the mailbox work at any time after phase 1.",
+     "Home IP constraint: the strongest proof. Phase 1 needs 0 request log rows in 48 hours. Tests A to F cover deny list, allowlist, global pause, budget, block state after restart and a packet capture.",
+     "Budget constraint: about 43 USD each month (estimate) with a hard limit of 300 requests. Each option above the budget has a flag. Section 0 answers the tile cost and email cost questions first.",
+     "Salt Lake focus and Idaho decision: 45 municipalities in 9 groups, Ada County cities for Boise, Southeast Boise as a separate area, core.listing_context, reference layers. Only Boise-area legacy rows move. The legacy schema goes away after the count check.",
+     "Mobile and car: PWA, Capacitor shells for both phones, official Android Auto POI module in the same Android project, Fermata experiment, optional CarPlay Live Activity. Drive mode sends no server request for each position."
+    ],
+    "weaknesses": [
+     "Complexity conflicts with the owner decision 'less complicated'. It is the heaviest design: field_source, trust_rank merge, raw record links, a request row for each request, table_meta, outbox, NOTIFY with server-sent events, a Fernet secret store, Procrastinate and 21 tools.",
+     "Container constraint: four containers. The three-container variant is one sentence with no design.",
+     "Scope 2: the explorer edits only core tables. The raw, jobs and ops tables are read-only there. The scope says 'view and edit all tables'.",
+     "Scope 6 and 5 arrive late. The PWA install files wait until phase 5a. The mailboxes are phase 6. Android Auto is phase 8.",
+     "The RentCast pass threshold is 70% of the Realtor.com count (phase 2). This is weak against the owner condition 'all listings'. The other proposals use 85%.",
+     "Contradicts the platform verifier: postgis/postgis:16-3.4 stays the db image with no change to a current tag.",
+     "Contradicts the map-ui verifier two times. Risk 14 says the basemap fallback 'is one style URL' (a second tested style is necessary). FastAPI serves the app at /ui (the verifier says site root or a second build for Capacitor).",
+     "Understates a verified fact: Purelymail 'six status notices' (verifier: 8 events, two with Gmail delays, one lost about 30 messages).",
+     "The BrightQuery rule has no exact definition. The verifier found that a simple 'only source' test matches 0 records. The backup section has no R2 subscription step.",
+     "Two unclear points: the worker has no right on auth, but the secret store is in auth. The FastMCP host guard is off by default and the proposal does not enable it.",
+     "Listings have no photos, no open-house data and no pending status. RentCast coverage is not tested. This limit is the same in all three proposals."
+    ]
+   },
+   {
+    "proposal": "least-ops",
+    "score": 6.9,
+    "strengths": [
+     "Container constraint: the only proposal with exactly three containers (cloudflared inside the app image, with a start script design and the trade-off stated).",
+     "Best match to the owner decision 'less complicated': one image, one sequential job loop, no queue library, one place source, no Firebase project, 18 MCP tools, five UI destinations.",
+     "Lowest cost: about 35 USD each month until the iPhone shell, then about 43 USD (estimate). The app cap is 250 requests (40 USD). Each option above the budget has a FLAG.",
+     "Scope 1 (AI access): complete. Own OAuth server on the official mcp SDK, 11 read tools and 7 write tools, separate identity for each user, review mark for AI rows, Gemini check in phase 0.",
+     "Scope 5 (email): the mailbox change is phase 2, needs no app code and can run with phase 1. This is the earliest email result.",
+     "Home IP constraint: no scraper and no browser. An allow-list module, an extra_hosts deny list, a CI check for browser packages, a request ledger and a six-part test. Live listings arrive in phase 1.",
+     "Scope 4 (map): the map is the start view with layers for homes, events, food and drink, shopping, entertainment, campgrounds, notes and context. News is a feed.",
+     "Honest records: section 15.3 lists each difference from a research recommendation. Section 12.3 lists the recurring work for the one maintainer. Section 0 lists the known losses.",
+     "Android Auto: a small official car app in phase 7, before the iPhone shell, with a QR-code token that has only the scope near:read."
+    ],
+    "weaknesses": [
+     "Scope 3 (data types): OpenStreetMap is the only place source. Research facts: 0 wineries in Salt Lake County, 83% coverage and 34% opening hours in Boise, about half of the Overture count. This is the research fallback, not the recommendation.",
+     "Salt Lake focus is thin: no listing context values, no parcel facts, no school or air data, no Redfin market files. Transit and hazard overlays wait until phase 6.",
+     "Contradicts the listing-apis verifier: section 5.1 and risk 3 give a second weekly refresh as 'about 42 USD' or 'about 8 USD more' with a 300-request cap. With the daily query that schedule needs about 352 requests and costs about 60 USD (estimate), which is more than the budget.",
+     "Owner decision 'keep drive with me': Drive mode waits until phase 7. It calls the server after each 150 m and needs a data connection.",
+     "Scope 6 (mobile): Android gets only the PWA. The iPhone shell is the last build phase and adds only APNs and keep-awake. Section 10.2 says the owner can stop at the PWA, but the owner said an iPhone app is necessary.",
+     "Scope 2 (database): only the two user rows move. All other legacy data goes to an archive dump. The member cannot edit in the explorer. Raw records have no reject state and no reprocess job.",
+     "The hand-written job loop is the research fallback. The platform report recommends Procrastinate, and the old hand-written queue had many defects. The backup also depends on the worker, not on a host script.",
+     "Contradicts the platform verifier: postgis/postgis:16-3.4 stays the db image. Contradicts the map-ui verifier: risk 11 says 'one style URL changes' for the basemap fallback.",
+     "Understates or misses verified facts: Purelymail 'six status notices' (verifier: 8 events). R2 'not verified' (verifier: an R2 subscription with a checkout step is necessary). The URE question names only IDX.",
+     "It removes functions that the owner did not name (campground availability alerts, weather, the Compare parts for air and taxes). The plan must ask the owner.",
+     "Listings have no photos, no open-house data and no pending status. RentCast coverage is not tested. This limit is the same in all three proposals."
+    ]
+   }
+  ],
+  "winner": "experience-first",
+  "graft": [
+   "From data-first: the raw record rules. Keep rejected records with a parse_status and a reason. Add a 'reprocess' job that builds canonical rows again from stored raw records with 0 outbound requests.",
+   "From data-first: the connector contract with plan, fetch and a pure normalize function. The framework does run, resolve, merge and reconcile. Only a complete pull of the same source and the same area can count a miss.",
+   "From data-first: egress tests A to F as phase acceptance checks. Include the budget test (limit 5, the sixth request does not leave), the block test that survives a worker restart, the 24-hour global pause test and the daily ledger query for denied domains.",
+   "From data-first: the ops.mcp_call table. Record user, client, tool, arguments, duration and error for each MCP tool call.",
+   "From data-first: the URE question text. Ask which license type applies (IDX, VOW or a custom feed). Ask for the fee, the storage rules and written permission for MCP access.",
+   "From data-first: the Redfin Data Center rule. Send the question to the Redfin data contact in phase 1. Keep the provider disabled until the answer. The Compare view must work with the provider disabled.",
+   "From data-first: the migration scope. Move only rows inside the Boise area. Set moved listings to status 'unknown'. Move campgrounds only near the two regions. Remove the legacy schema after the row count check.",
+   "From data-first and least-ops: use the Ada County cities as the default Boise listing area, with Southeast Boise and Barber Valley as separate areas. Ask the owner to confirm.",
+   "From data-first: the version rule. Pin each dependency to an exact version and select a release that is 14 days old or more. FastMCP 4.2.0 was 1 day old and Procrastinate 3.11.0 was 3 days old.",
+   "From data-first: the save_search MCP write tool, and the 'Where did this come from?' provenance drawer on each record.",
+   "From data-first: make the Utah DABS list, the TTB files and Google place IDs optional items in the last phase, each with its own provider switch.",
+   "From least-ops: the exactly-three-container variant as a ready option. Put cloudflared in the app image with the start script of section 1.2 (dbmate, cloudflared, web server, stop at the first exit). Ask the owner which count he wants.",
+   "From least-ops: do the mailbox change as an early phase with no app code, in parallel with the first build phase. Email is one of the six scope items.",
+   "From least-ops: a phase 0 'protect and record'. Dump and verify, rename the old compose file, check the Unraid autostart, remove router port forwards, record the Cloudflare state, list the old credentials to revoke.",
+   "From least-ops: the CI check that fails the build if an image has a browser package, and the 'fail closed' test with a wrong RentCast key.",
+   "From least-ops: the app cap below the hard limit (250 requests, 40 USD), all sources disabled after install, and request_refresh refuses the paid listing source.",
+   "From least-ops: the car app token with the single scope near:read, shown as a QR code. The token gets 403 on each other route.",
+   "From least-ops: the table of recurring work for the one maintainer (weekly status mail, monthly dependency update, quarterly restore test, TestFlight build before day 90, Play Console use before day 180).",
+   "From least-ops: a section that lists each difference from a research recommendation, with the reason.",
+   "From least-ops: use its cut list as the sequence to remove scope if the build is too large. First candidates: FCM and the Firebase project, the Google Places UI Kit, the drive log, the Live Activity, the split map."
+  ],
+  "must_fix": [
+   "Database image: all three proposals keep postgis/postgis:16-3.4. The platform verifier says to use it only for the data move, then change to a current PostgreSQL 16 tag (for example 16-3.6) and update the PostGIS extension.",
+   "RentCast cost: do not offer a second weekly full refresh together with the daily query. That schedule needs about 352 requests and costs about 60 USD (estimate). Keep the hard limit at 300 requests. Decrease the daily query if a second refresh is necessary.",
+   "RentCast gate: run the includeTotalCount test and one free full refresh before payment. Use one pass threshold (85% is the proposal in two documents, not 70%). Make the result a go or no-go decision with the owner, because each fallback costs more than the budget (HasData is 59 USD with monthly payment).",
+   "Owner acceptance before the build: listings have no photos, no open-house data and no pending status. The owner's budget condition was 'all listings'. The plan must show this limit and get a clear answer.",
+   "Legacy data security: the legacy schema must not hold users, secrets or api_tokens in a place that the explorer can read. Drop the schema after the row count check.",
+   "Standby basemap: the Protomaps file uses a different tile schema than the OpenFreeMap Liberty style. Prepare and test a second style with its font files and sprite files. The change is more than one URL.",
+   "Purelymail risk text: the verified record is 8 events in about 12.5 months. Two events delayed or blocked Gmail traffic and one lost about 30 messages. The two-week test with Gmail in the two directions is necessary, not optional.",
+   "Purelymail details from the verifier: use a send-only app password for scout@ and send only with scout@ as the From address. Use a full app password only for alerts@. Send alert mail to the scoutguide.net mailboxes. Portal senders are subject to the Purelymail inbound rate limit.",
+   "NowPlayingUtah client name: the feed returned HTTP 403 to a custom client name in the research test. Get permission and the client name from the Utah Cultural Alliance before the job is enabled. Do not send a browser name without permission. The 403 block rule can disable the source on the first day.",
+   "Overture filter: define the BrightQuery rule exactly. Ignore the dataset names 'Overture' and 'Overture-signals' in the test. The verifier measured 695 of 4,484 food records that the rule hides.",
+   "Google terms: keep the place ID in the database only. Make no mark, filter or hide decision from Google data. Put a small rectangle around the Overture point in each ID request. Keep the Places UI Kit out of the Android Auto view.",
+   "Utah DABS list: the verifier found no file download. Do not plan an automatic monthly load. Make the layer optional with a manual export.",
+   "Redfin Data Center files: the files state no license. Send the question to economics@rocket.com before the first scheduled load. Record the Zillow and Realtor.com attribution text.",
+   "URE route: ask for IDX, VOW or a custom feed, not only IDX. The fee is unknown. An IDX display does not contain each on-market listing. The plan must not depend on this route.",
+   "Container count: the owner prefers three containers. The final plan must state one default and ask one yes or no question (stock cloudflared container, or cloudflared inside the app image).",
+   "Boise and Utah area limits: confirm with the owner if the Boise area is the city, Ada County, or also Canyon County. Confirm if West Haven is in the Utah area.",
+   "Scope cuts that the owner did not name: campground availability alerts, weather, the in-app AI buttons, the Invest, Neighborhoods, Explore and Research tabs. List each cut and ask the owner to confirm.",
+   "MCP and Cloudflare details: do the Gemini 'Custom apps' check in the wife's account before OAuth work. Serve the two metadata documents. With FastMCP 4.x, enable host_origin_protection with the allowed host. Bot Fight Mode needs zone IP Access rules or must be off.",
+   "Android Auto and Google Play: add the Android Auto form factor in Play Console (Advanced settings, Form factors). Test isAppDrivenRefreshEnabled() on the Desktop Head Unit and in the car before the plan promises an automatic list update. Do the Fermata experiment with no older Android Auto version.",
+   "Phone shell details: serve the web app at the site root, not at /ui, or make a second build for Capacitor. Test MapLibre GL JS 6 (WebGL2, ESM-only) in the two phone web views before other map work. Decide Capacitor 8 or 9 at the start of the shell phase.",
+   "Cloudflare R2: the account needs an R2 subscription with a checkout step before the first backup. The cost stays 0 USD below the free amount (estimate).",
+   "Procrastinate: if its tables go in a schema other than public, each dbmate copy of a Procrastinate SQL file must set the same search_path.",
+   "Google News RSS has no key and no published usage policy. Keep it disabled, or limit it to one scan each day through the egress gate.",
+   "Drive mode: the research could not read the Utah and Idaho phone-use statutes. The owner must read them before the first drive. A passenger operates the phone."
+  ]
+ },
+ "judge:feasibility": {
+  "scores": [
+   {
+    "proposal": "least-ops",
+    "score": 7.5,
+    "strengths": [
+     "Smallest system to operate. Three Scout containers use one image. It has no queue library, no secret table, no live stream, no Firebase project, no Google billing account and one place loader.",
+     "It keeps asyncpg. This agrees with the code map verdict (core-auth.md:110). The two other proposals change the driver to psycopg 3.",
+     "Lowest migration risk. It moves only the two user rows. All other old data stays in a verified dump and in the old database for 30 days. It transforms no stale Redfin row.",
+     "Phase 0 protects before code: dump, compose file rename, Unraid autostart check, router port check, DNS record, n8n workflow count. Each item has an acceptance check.",
+     "It is the only proposal with a table of recurring work for the maintainer (section 12.3) and a work estimate for each phase.",
+     "Section 15.3 lists each difference from a research recommendation with the reason. The risk of each difference is visible.",
+     "Strong home IP controls: no scraper, one allow-list module, a deny list in the compose file, a six-part proof test, a stop rule for HTTP 403 and 429. The tool request_refresh refuses the paid source.",
+     "MCP uses the official SDK 2.x (2.3.0 from 2026-10-02). FastMCP 4.x had 22 releases in 11 weeks. The SDK gives fewer forced updates.",
+     "The owner can stop at the PWA. The iPhone shell and the car app are late and separate phases. Android needs no shell and no FCM.",
+     "Code map references are correct in my spot checks (permissions.py:122-139, the 161 functions and 137 innerHTML counts, mail.py:235-259, news.py:184-207, the Caddy and ntfy facts)."
+    ],
+    "weaknesses": [
+     "Contradicts a verified correction. It says that a second weekly RentCast refresh costs about 42 USD, or about 8 USD more. The verifier found that 42 USD applies only with no daily query. With the daily query the cost is about 60 USD (estimate), which is more than the budget (listing-apis.md, Verification item 2).",
+     "Contradicts a verified adjustment. Risk 11 says that the basemap fallback is one style URL. The verifier found that the Protomaps file needs a second tested style with fonts and sprites (map-ui.md, Verification).",
+     "It puts cloudflared in the app image. The code map does not recommend this (infra-docs.md:241), and the platform research rates the stock container as the strong option. The current stack already runs a stock cloudflared container, so this selection adds new start-script code.",
+     "Phase 1 is one large step (8 to 12 days, estimate). Tunnel, login, worker, the first paid source, UI, explorer and backup start together. No checkpoint proves zero outbound requests before RentCast starts.",
+     "The backup runs in the worker, but the worker role has no right on the auth schema. A full pg_dump then needs a stronger credential in the worker, or the dump omits auth. The design has no pg_dumpall --globals-only. The research rates a host schedule as the strong option.",
+     "It moves the TOTP secret as plain text (core-auth.md:179, defect D14) and it removes the secret store. No key encrypts the secret.",
+     "It does not copy /app/secret.key before the old containers go. The code map (infra-docs.md R6) and platform.md step 2 say to copy the file first. The copy costs nothing.",
+     "Raw alert mail and raw payloads are in core.raw_record, and query_data reads all of core. The AI can read raw portal mail with tracking links.",
+     "It omits verified steps: the includeTotalCount request before the test refresh, the R2 subscription checkout (the proposal lists this as not verified), the Play Console form factor step, and the change from the old postgis/postgis:16-3.4 tag.",
+     "Drive mode comes in phase 7 and calls the server each 150 m. The owner named this function. The two other proposals find the nearest listings in the browser.",
+     "The compose sketch gives one .env file to the three containers. The worker then holds each secret, also the owner database password.",
+     "The old agent documents (build prompt, PROGRESS.md) stay active until phase 9. The build uses an AI coding agent, and these documents direct an agent to n8n and ntfy (infra-docs.md R12).",
+     "Product losses: no campground layer and no event layer until phase 4. OpenStreetMap has 83% coverage in Boise and 0 wineries in Salt Lake County. The Boise price history from the old data does not move."
+    ]
+   },
+   {
+    "proposal": "experience-first",
+    "score": 6.5,
+    "strengths": [
+     "Best build sequence. Phase 1 has no worker container, so the server cannot send a data request. A 24-hour DNS capture gives a clean baseline. The worker and RentCast come in phase 2.",
+     "Each phase ends with a usable system. The wife gets the PWA on the iPhone in phase 1. Drive mode comes in phase 2. The mailbox phase can run in parallel.",
+     "Area polygons are seed files in the repository. Phase 1 thus needs no outbound request from the server.",
+     "Drive mode finds the nearest listings in the browser. It sends no server request for each position and tolerates a weak connection.",
+     "Safe handling of old secrets: copy secret.key first, each user enrolls TOTP again, the new TOTP secret is encrypted, secrets are only in .env.",
+     "Correct RentCast arithmetic. It flags a second weekly refresh plus the daily query at about 60 USD. It uses the includeTotalCount request and an 85% count test before payment.",
+     "Stock cloudflared container on its own network. Host-run backup with pg_dumpall --globals-only, the media folder and the script in the repository. A Pause all switch, and a paused state after a new install.",
+     "Phase 9 puts each optional upgrade behind a gate. Section 15.2 lists the facts that nobody verified. The app sends the TestFlight day-60 reminder.",
+     "It serves the web app at the site root. This agrees with the verifier adjustment for Capacitor (map-ui.md)."
+    ],
+    "weaknesses": [
+     "Largest total scope for one person: nine phases, two Capacitor shells, APNs and FCM with a Firebase project, a background location plugin, a Swift Live Activity, a Kotlin car module, drive log tables and user photos.",
+     "Most data sources and accounts to operate: Overture, OpenStreetMap, DABS, TTB, Google Places UI Kit with a Google billing account, Redfin files, EPA, AirNow, Utah DAQ, UTA, FEMA, RSS feeds each two hours.",
+     "It depends on parts that the research did not confirm. The Utah DABS list has no confirmed file download (poi.md, Verification item 4), but it is phase 5 work. The stored Google place ID with the UI Kit has a terms risk (item 3). No publisher RSS feed address is verified, but a phase 5 check needs five feeds for each region.",
+     "It misses a verified condition: no question to Redfin before the first scheduled load of the Data Center files (boise-compare.md, Verification). The files are about 6.4 GB each month from a Redfin S3 host.",
+     "Widest AI SQL access. The role scout_readonly reads all of core, jobs and ops. This includes raw alert mail in core.raw_record, push subscriptions and the mail log.",
+     "It pins Procrastinate 3.11 exactly, and that release was 3 days old. It has no age rule. It changes the driver to psycopg 3 against the code map verdict (core-auth.md:110). It gives no step for the Procrastinate SQL files and the search_path (platform.md, Verification).",
+     "The migration keeps more old data than necessary. The full legacy copy stays in the new database. All 3,652 campground rows move, but db-schema.md:504 says the rows cover more than the two areas and the owner must decide. The link from archived Redfin rows to RentCast rows by property_key is not tested.",
+     "The phase 1 step list runs the data migration before the area polygons load, but the migration selects rows by the Boise city polygon.",
+     "It decreases the Boise listing pull to the city of Boise. The owner decision says the Boise area. The proposal lists this as an open question.",
+     "It pins the postgis/postgis:16-3.4 image by digest. The verifier found that this tag got no PostgreSQL minor release after 2024-10-14 (platform.md, Verification).",
+     "It says that Gemini documents OAuth for a custom server. The verifier found that the Google OAuth guide is for the Connected Apps Platform and does not name custom apps (mcp-gemini.md, claim 3).",
+     "The phase 6 check of fewer than 2,000 import requests each month conflicts with one parcel point query for each Utah listing (about 5,000 to 8,000 listings, estimate).",
+     "The compose sketch gives one .env file to all containers, but section 12.2 says that the worker gets only its API keys.",
+     "It has no work estimate for a phase and no table of recurring work."
+    ]
+   },
+   {
+    "proposal": "data-first",
+    "score": 6,
+    "strengths": [
+     "Phase 1 is a safe base with each provider disabled. The checks are 0 request log rows after 48 hours and a 24-hour packet capture.",
+     "Best data integrity design: a raw record before the parse step, a complete-pull flag and a source filter for the off-market rule, kept reject rows, and a reprocess job that sends 0 requests. This protects the RentCast request budget.",
+     "Narrowest AI and explorer rights. The tool query_data cannot read raw, auth or most of ops. Raw mail has its own table. Raw records are immutable.",
+     "Stock cloudflared container on an edge network that the database does not share. Host-run backup with pg_dumpall --globals-only and the script in the repository.",
+     "Version rule: exact pins, and a release must be 14 days old or more.",
+     "Most complete risk list (28 items). It includes the Unraid autostart, legacy data quality, and live web files that can differ from git.",
+     "Fewest contradictions of verified facts. It uses the RentCast corrections (includeTotalCount, limit of 300 requests), the HasData price correction and the events correction. It asks Redfin before the first file load.",
+     "It marks optional parts as optional: Google place IDs, DABS and TTB lists, CarPlay Live Activity, background drive mode."
+    ],
+    "weaknesses": [
+     "Largest framework for one person to build and maintain: a connector framework with resolve and merge for each column (field_source, trust_rank), Procrastinate, a NOTIFY and SSE stream, a kept Fernet secret store, 21 MCP tools, a request log, an MCP call log and a table settings table.",
+     "Build sequence defect. The phase 1 legacy import selects rows by the new area polygons (listings in Ada County cities, campgrounds in 100 miles of an area). The area polygons are phase 2 work.",
+     "Highest migration risk of the three. It transforms five stale tables with filters and writes a raw record for each moved row. RentCast loads Boise again, and the match by address_key between old Redfin rows and RentCast rows is not tested.",
+     "Contradicts a verified adjustment. Risk 14 says that the basemap fallback is one style URL. The verifier found that the change is more than one URL (map-ui.md, Verification).",
+     "It serves the web app at /ui. The verifier said to serve it at the site root, or to make a second build for Capacitor (map-ui.md, Verification item 3).",
+     "It changes the driver to psycopg 3 against the code map verdict (core-auth.md:110). Procrastinate 3.11.0 was 3 days old and FastMCP 4.2.0 was 1 day old. It gives no step for the Procrastinate SQL files and the search_path. It does not enable the FastMCP host guard, which is off by default (mcp-claude.md, Verification item 4).",
+     "The Redfin Data Center files are the primary market source: about 6.4 GB each month from a Redfin S3 host with no stated licence. The verifier added that terms section 2.9.4 forbids data mining. The loader has a switch, but the default is a monthly load.",
+     "Late results for the couple. The PWA files and Drive mode come in phase 5. The mailbox phase is phase 6. It builds two Capacitor shells with FCM.",
+     "Section 10.6 says that the Fermata experiment shows the full web app on the car screen. The research says probably and did not test it.",
+     "The live event stream has no keepalive rule for the Cloudflare 125-second limit.",
+     "It has no work estimate for a phase and no table of recurring work. It uses four containers, which it states honestly."
+    ]
+   }
+  ],
+  "winner": "least-ops",
+  "graft": [
+   "From experience-first: divide the first phase. Phase 1a has db, app and the tunnel only, with no worker container. Prove zero outbound data requests with a 24-hour capture. Add the worker and RentCast in phase 1b. Add the data-first check of 0 request rows after 48 hours with each source disabled.",
+   "From experience-first and data-first: use a stock cloudflare/cloudflared container with an exact version on its own edge network. The code map advises against cloudflared in the app image (infra-docs.md:241). Use an existing host connector if Unraid already runs one.",
+   "From experience-first: store the area polygons as seed files in the repository. The first phase then needs no outbound request from the server.",
+   "From experience-first: Drive mode finds the nearest listings in the browser from the loaded GeoJSON. Keep GET /api/near only for the car app. Put Drive mode directly after the phase that makes listings current.",
+   "From experience-first: each of the two users enrolls TOTP again. Encrypt the new secret with a key from .env. Do not move the plain-text secret.",
+   "From experience-first and data-first: copy /app/secret.key from the stopped backend container before a container is removed.",
+   "From experience-first: the RentCast cost rule. Do not add a second weekly full refresh to the daily query (about 60 USD, estimate). If newer prices are necessary, use the weekly refresh of two focus circles (about 40 USD in total, estimate).",
+   "From data-first: send one request with includeTotalCount=true for each circle before the first full pull. Record the true counts.",
+   "From data-first and experience-first: make the backup with a host schedule that runs pg_dump -Fc and pg_dumpall --globals-only in the db container. Keep the script in the repository. Keep the least-ops age warning in the app.",
+   "From data-first: keep raw mail and raw source records in tables that query_data and the explorer edit role cannot read. Add a reprocess job that builds rows again from stored raw records with 0 requests.",
+   "From data-first: the version rule. Pin each dependency exactly, and select a release that is 14 days old or more.",
+   "From data-first: add three egress tests. A block pause survives a worker restart. A daily ledger query finds 0 rows for a denied host. A global pause gives 0 new ledger rows in 24 hours.",
+   "From experience-first: archive scout-claude-code-build-prompt.md and PROGRESS.md in the first phase, not in the last phase. The build uses an AI coding agent that reads the repository.",
+   "From data-first: compare the live web files in the server bind-mount folder with git before the old folders are removed.",
+   "From experience-first: put each optional upgrade behind a gate (URE feed, alert emails, drive-time bands). Let the app send the TestFlight day-60 reminder as a system alert."
+  ],
+  "must_fix": [
+   "Database cutover. No proposal gives the steps. The new db container uses the same data folder as the old postgres container, so POSTGRES_PASSWORD has no effect. Write the steps: remove the old container after the verified dump, start db on the same folder, let the old superuser create the new database, the extensions and the five roles, then change the superuser password. Its default is scout (infra-docs.md:64). From my knowledge, not from the research: PostGIS is not a trusted extension, so an owner role that is not a superuser cannot create it.",
+   "Compose project name. Two sketches use the name scout, and the old stack probably has the same name. A removal of orphan containers can then delete the stopped backend container that holds secret.key. Use a new project name, or remove the old containers by name after the key copy.",
+   "Database image. All three keep postgis/postgis:16-3.4. The verifier found that this tag got no PostgreSQL minor release after 2024-10-14. After the data move, change to a current tag such as 16-3.6 and run the PostGIS extension update (platform.md, Verification).",
+   "RentCast schedule and cost. Use the verified numbers: 222 requests for about 34 USD, a limit of 300 requests for 50 USD, and no second weekly refresh with the daily query. Record the real request count of one refresh before the schedule starts.",
+   "Owner decision before the build depends on RentCast. All three proposals leave this open: no photos, no open-house data, no pending status, and a price that can be 7 days old. Get a clear yes in phase 0.",
+   "Basemap fallback. Build and test the second map style with its fonts, its sprites and the PMTiles protocol in the phase that puts the map online. A file on disk alone is not a fallback (map-ui.md, Verification).",
+   "Deploy and rollback. No proposal defines them. State where the image build runs, because the host has 8 cores and 15 GB RAM and also runs Plex. Make a dump before each migration. Keep the image tag before the new one. State what the owner does when dbmate fails at start, because restart: unless-stopped then causes a restart loop.",
+   "Secrets for each container. Do not give one .env file to all containers. The worker must not hold the owner database password, the session key or OAuth data.",
+   "Backup rights and storage. The dump must include the auth schema and the roles, so the backup needs its own credential or the host method. Add the R2 subscription checkout step before the first backup (platform.md, Verification). For the host method, first confirm that the User Scripts plugin and rclone are available on Unraid.",
+   "AI SQL scope. The tool query_data must not read raw records, raw mail, push subscriptions or the mail log. Two proposals permit one or more of these.",
+   "OAuth risk first. No real test with the Claude and Gemini phone apps exists. Do a spike with one read tool and the real apps before the full tool set. Confirm the Gemini Custom apps option in phase 0.",
+   "Client registration. The MCP specification of 2026-07-28 deprecates Dynamic Client Registration. State the replacement: CIMD for Claude, which needs the token method none in the metadata (mcp-claude.md, Verification item 1), and a manual client for Gemini. Then /register can close.",
+   "Acceptance checks on the shared host. Unraid also runs Plex, NZBGet, Sonarr, Radarr and Bazarr. Each docker ps check and each packet capture must filter on the Scout compose project and the Scout networks. Two proposals have checks that fail as written.",
+   "Old stack. Disable the Unraid autostart and rename the old compose file as the first step. Remove the old images directly after the new stack passes its checks, not at the end. The old scheduler sends requests about 60 seconds after a start (scheduler.md:21).",
+   "Mail risk text and passwords. All three say six Purelymail notices in 12 months. The verifier found 8 events in about 12.5 months, and one event lost about 30 messages. Make the two-week Gmail test mandatory. Use a send-only app password for scout@ and a full app password only for alerts@ (email.md, Verification).",
+   "Android Auto steps. Add the Play Console step for the Android Auto form factor (mobile.md, Verification item 10). Target API level 36. Decide between Capacitor 8 and Capacitor 9 before the shell work.",
+   "Redfin Data Center files. Keep the loader disabled until Redfin answers the question to economics@rocket.com. The files are about 6.4 GB each month and state no licence.",
+   "Job system proof. For the hand-written loop, write tests for an interrupted run, a budget stop and a block stop, and measure the delay that a long job causes for mail and push. If the plan uses Procrastinate, add the dbmate step for its SQL files with the same search_path at each version change.",
+   "Scope decisions that change the first data load. The owner must decide the Boise area (Ada County cities or the city of Boise only) and which campground rows the map keeps (db-schema.md:504)."
+  ]
+ }
+}

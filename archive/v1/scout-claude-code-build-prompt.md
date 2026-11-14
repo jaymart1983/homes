@@ -1,3 +1,5 @@
+> **Replaced (2026-11-14).** This document belongs to the old Scout app (v1). It is archived and is not a build instruction. It names n8n, ntfy, Caddy and Tailscale-only access, which the rebuild removes. Use `docs/rebuild/PLAN.md`, `docs/rebuild/OWNER-DECISIONS.md` and the root `CLAUDE.md` instead.
+
 # Scout — Build Prompt for Claude Code
 
 You are helping me build **Scout**, a self-hosted personal system for scraping real-estate

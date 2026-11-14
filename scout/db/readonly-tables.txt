@@ -1,0 +1,4 @@
+# Tables that the role scout_readonly can read (the query_data tool, PLAN.md section 4.1).
+# Write one "schema.table" name on each line. Lines that start with # are comments.
+# The migration that grants SELECT to scout_readonly adds the table here in the same change.
+# CI (scout/ops/ci/migrations.sh) fails when this list and the grants differ.

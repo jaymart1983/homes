@@ -1,3 +1,5 @@
+> **Replaced (2026-11-14).** This document belongs to the old Scout app (v1). It is archived and is not a build instruction. It names n8n, ntfy, Caddy and Tailscale-only access, which the rebuild removes. Use `docs/rebuild/PLAN.md`, `docs/rebuild/OWNER-DECISIONS.md` and the root `CLAUDE.md` instead.
+
 # Scout overnight build — progress log
 (Durable state for autonomous resume. Plan: ~/.claude/plans/synchronous-munching-feigenbaum.md)
 

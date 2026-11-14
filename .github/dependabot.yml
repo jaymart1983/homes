@@ -1,21 +1,33 @@
+# Dependabot for the Scout Guide rebuild (PLAN.md P0-02).
+# Each update waits 14 days after a release (the pin rule). Old folders under archive/ get no updates.
 version: 2
 updates:
-  # Backend Python deps — weekly PRs to bump (incl. security updates)
-  - package-ecosystem: "pip"
-    directory: "/scout/backend"
+  - package-ecosystem: "uv"
+    directory: "/scout"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 14
     open-pull-requests-limit: 5
 
-  # Scraper Python deps
-  - package-ecosystem: "pip"
-    directory: "/scout/scraper"
+  - package-ecosystem: "npm"
+    directory: "/scout/web"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 14
     open-pull-requests-limit: 5
 
-  # Keep GitHub Actions versions current (also clears the "Node 20 deprecated" notice over time)
+  - package-ecosystem: "docker"
+    directory: "/scout"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 14
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 14

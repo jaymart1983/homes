@@ -1,0 +1,102 @@
+; Scout Guide DNS record, November 2026 (P0-01, plan 11.4 steps 1 and 2, mail M0)
+;
+; Owner: fill this file with runbook phase0-protect.md, Part C.
+; Lines that start with ";" are comments.
+;
+; RULES FOR THIS FILE (it goes into git)
+;  1. Paste only the "after" zone exports. The "before" exports stay in
+;     ~/ScoutBackup/v1/dns/ on the Mac. They contain the home IP address.
+;  2. Do not write the home IP address. Write HOME-IP in its place.
+;  3. Do not write a token, a password, a private key or an API key.
+;     A DKIM public key (p=...) is not a secret. Keep it.
+;  4. Replace each value of a site-verification TXT record with VERIFY-TOKEN.
+;  5. Do not write a personal mail address. Write PERSONAL-ADDRESS.
+;  6. Keep the tunnel CNAME targets (<id>.cfargotunnel.com). A tunnel ID is
+;     not a secret. The tunnel token is a secret.
+;
+; Date of the "before" export: ____________
+; Date of the "after" export:  ____________
+; Exported by: owner, Cloudflare dashboard > DNS > Records > Import and Export
+
+; =====================================================================
+; 1. Zone scoutguide.net, after the clean-up
+; =====================================================================
+; Paste the "after" export here.
+
+
+
+; =====================================================================
+; 2. Zone iamjason.net, after the clean-up
+; =====================================================================
+; Paste the "after" export here.
+
+
+
+; =====================================================================
+; 3. Records removed or changed on ____________
+; =====================================================================
+; One line for each record. Format:
+; zone | name | type | old value (HOME-IP in place of the address) | action
+;
+; Names to look for (from the old repository, archive/v1/):
+;   app.scoutguide.net      (Caddy on 8443, or the tunnel)
+;   captcha.scoutguide.net  (Caddy on 8443, scraper browser)
+;   mcp.scoutguide.net      (Caddy on 8443)
+;   n8n.scoutguide.net      (Caddy on 8443)
+;   scout.iamjason.net      (old name for the old Android app)
+;   captcha.iamjason.net    (old name, scraper browser)
+;   mail.iamjason.net       (old web inbox, Worker scout-mail)
+;   scout._domainkey        (TXT, DKIM selector "scout" of the old direct send)
+;   apex SPF                (an ip4: term with HOME-IP, or a second v=spf1 record)
+;
+; Example:
+; scoutguide.net | captcha.scoutguide.net | A | HOME-IP | deleted
+
+
+
+; =====================================================================
+; 4. Email Routing rules (Email > Email Routing > Routing rules)
+; =====================================================================
+; zone | custom address | action | destination
+; Example:
+; iamjason.net | catch-all | Send to a Worker | scout-mail
+; Email Routing state (enabled or disabled) for each zone:
+
+
+
+; =====================================================================
+; 5. Worker scout-mail: routes and custom domains
+; =====================================================================
+; Before the change:
+;   routes and custom domains: ____________
+;   workers.dev: enabled / disabled
+;   preview URLs: enabled / disabled
+; After the change:
+;   routes and custom domains: ____________
+;   workers.dev: enabled / disabled
+;   preview URLs: enabled / disabled
+; Option used for the old web inbox: route removed / Cloudflare Access
+
+
+
+; =====================================================================
+; 6. Cloudflare Tunnels (Zero Trust > Networks > Tunnels)
+; =====================================================================
+; tunnel name | tunnel ID | status | public hostname | service
+; Example:
+; scout | <id> | down | app.scoutguide.net | http://backend:8000
+
+
+
+; =====================================================================
+; 7. Checks (copy the results of runbook steps C4 and C5)
+; =====================================================================
+; Home IPv4 count in the "after" exports:             ____ (must be 0)
+; Home IPv6 prefix count in the "after" exports:      ____ (must be 0, or "no IPv6")
+; scout._domainkey count in the "after" exports:      ____ (must be 0)
+; Apex SPF records in each zone:                      ____ (must be 1 or less)
+; Public DNS answers with the home address (1.1.1.1): ____ (must be 0)
+; dig TXT scout._domainkey.scoutguide.net:            ____ (must be empty)
+; dig TXT scout._domainkey.iamjason.net:              ____ (must be empty)
+; mail.iamjason.net from mobile data:                 ____ (no sign-in page)
+; scout-mail workers.dev address from mobile data:    ____ (no sign-in page)

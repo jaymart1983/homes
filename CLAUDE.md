@@ -1,0 +1,120 @@
+# Build rules for agents (Scout Guide rebuild)
+
+Scout Guide is a personal app for one couple. This file gives the rules for each agent that builds the rebuild.
+
+## 1. Sources of truth
+
+1. Read `docs/rebuild/OWNER-DECISIONS.md` first. It replaces each different statement in other files.
+2. Read `docs/rebuild/PLAN.md` next. Section 13.1 gives the rules for each work package.
+3. Read the row of your work package in section 13 and each file in its "Inputs" column.
+4. Read `docs/rebuild/build-settings.json` to find the active model option.
+
+## 2. Files that you must not read or print
+
+- Do not read `CREDENTIALS.local.txt`, any `.env` file, `realtyapi`, `claude-api_scout-guide-ai` or `github_pat*`.
+- Do not print a secret value in a log, a test, a commit or a report.
+- Do not commit a real key. Env templates in `scout/ops/env/*.env.example` list each key with no value.
+
+## 3. Home IP protection
+
+- Do not send a request to a listing portal or a portal image host.
+  The denied hosts are `redfin.com`, `zillow.com`, `realtor.com`, `homes.com`, `trulia.com`,
+  `cdn-redfin.com`, `rdcpix.com`, `zillowstatic.com` and each subdomain.
+- Only the package `scout.egress` (`scout/scout/egress/`) can open an outbound connection.
+- Do not import an HTTP client or a socket library outside `scout/scout/egress/`.
+  CI check E-2 (`scout/ops/ci/check_egress_imports.py`) enforces this rule. `scout/tests/` is exempt.
+- Do not add a browser to an image: no Chromium, Playwright, Patchright, Xvfb or noVNC. CI check E-3 enforces this rule.
+- Do not run the photo Worker with a plain `wrangler dev`.
+
+## 4. Server and repository limits
+
+- Do not use SSH. Do not contact the Unraid server. Write a runbook for the owner.
+- Do not run `git commit`, `git push` or `git checkout` unless the lead agent tells you to.
+- Change only the files of your work package.
+- Before you change a shared file, read it again. Then make the smallest change.
+  Shared files include `scout/pyproject.toml`, `scout/uv.lock`, `scout/web/package.json` and `scout/web/package-lock.json`.
+
+## 5. Repository layout (PLAN.md section 12.6)
+
+| Path | Content |
+|---|---|
+| `archive/v1/` | The old app. Read only. Do not change it. |
+| `scout/scout/` | The Python package. One package serves the `app` image and the `worker` image. |
+| `scout/db/migrations/` | dbmate SQL files. |
+| `scout/db/readonly-tables.txt` | The table list for the role `scout_readonly`. |
+| `scout/web/` | SvelteKit web app (`adapter-static`, TypeScript). |
+| `scout/mobile/` | Capacitor phone shells. |
+| `scout/ops/` | Compose files, scripts, runbooks, Cloudflare Workers (`scout/ops/cloudflare/<name>/`). |
+| `scout/ops/ci/` | CI scripts. Each CI job calls one of these scripts. |
+| `scout/data/` | Seed files. |
+| `scout/tests/` | Python tests. |
+| `scout/contracts/` | Contracts between parts. |
+| `docs/rebuild/` | Plan, owner decisions, designs, code maps, runbooks, records. |
+
+- The code maps in `docs/rebuild/code/` name old paths. Add the prefix `archive/v1/` to each old path.
+  Example: `scout/backend/app/routers/meta.py` is now `archive/v1/scout/backend/app/routers/meta.py`.
+- A design path `scout/<module>/...` means `scout/scout/<module>/...`.
+- A design path `db/...`, `web/...`, `mobile/...`, `ops/...`, `tests/...` or `contracts/...` gets the prefix `scout/`.
+
+## 6. Dependencies
+
+- Pin each dependency to an exact version.
+- Use only a version that is 14 days old or more on the day that you add it.
+- Python: add the package to `scout/pyproject.toml` with `==`. Then run `uv lock` in `scout/`.
+  The setting `exclude-newer = "14 days"` makes uv refuse newer files. The lock file `scout/uv.lock` holds a hash for each file.
+- Web: run `npm install --save-exact --before=<date 14 days ago> <package>@<version>` in `scout/web/`.
+- Docker images and GitHub Actions: pin each one by digest or commit SHA. Write the version in a comment.
+- Do not change the pins in `scout/ops/ci/lib.sh` without a new date check.
+
+## 7. Database and migrations
+
+- Write each migration as a dbmate SQL file in `scout/db/migrations/` with `-- migrate:up` and `-- migrate:down`.
+- Each table belongs to the migration of exactly one work package (PLAN.md section 13.1, rule 12).
+- Each migration that adds a table must also do these steps in the same file:
+  1. Set the owner of the table to `scout_owner`.
+  2. Add a comment on the table and on each column.
+  3. Grant the privileges for the five roles: `scout_owner`, `scout_app`, `scout_worker`, `scout_explorer`, `scout_readonly`.
+  4. If `query_data` can read the table, grant SELECT to `scout_readonly`. Add the table to `scout/db/readonly-tables.txt`.
+- Do not give `scout_explorer` or `scout_readonly` a privilege on the schema `auth`.
+- CI applies the migrations one at a time to an empty `postgis/postgis:16-3.6` database.
+  After each migration, CI runs `scout/ops/ci/migration-rule.sql`. A violation fails the job.
+
+## 8. Web app rules
+
+- Do not use `{@html}`. Do not use `innerHTML`, `outerHTML` or `insertAdjacentHTML`.
+  The eslint configuration `scout/web/eslint.config.js` enforces this rule.
+- Bundle all scripts, fonts and styles. Do not load a script from a third-party host.
+- Do not show a portal image. Show a portal URL as plain text only.
+
+## 9. Writing style
+
+- Write code comments, log messages and error messages in Simplified Technical English.
+- Use short sentences and active voice. Do not use semicolons.
+- Write one instruction in each sentence.
+
+## 10. Tests and local checks
+
+- Write tests first for money guards, egress, merge rules and reconcile rules.
+- A work package is done only when each acceptance check passes in CI or in the stated manual test.
+- Run each CI job on your computer with its script:
+
+| CI job | Command |
+|---|---|
+| Python lint, unit tests, E-2 | `scout/ops/ci/python.sh` |
+| Web lint, HTML rule, svelte-check, build | `scout/ops/ci/web.sh` |
+| Migrations and migration rule | `CI_TAG=<package-id> scout/ops/ci/migrations.sh` and `--self-test` |
+| Secret scan | `scout/ops/ci/gitleaks.sh` |
+| Dependency audit | `scout/ops/ci/audit.sh` |
+| Shell lint and E-3 source check | `scout/ops/ci/shellcheck.sh` and `scout/ops/ci/no-browser.sh source` |
+| Image build and E-3 image check | `docker build --target app -t scout-app:local scout` and `scout/ops/ci/no-browser.sh image scout-app:local` |
+
+- Docker on a Mac runs `postgis/postgis` with `--platform linux/amd64` (Rosetta).
+- Give each test container a unique name with your work package ID, for example `pg-p0-03`.
+- If you publish a host port, use a free port above 55400.
+- Remove your containers at the end. Do not stop other containers. Do not change the Colima settings.
+
+## 11. CI
+
+- GitHub Actions runs `.github/workflows/ci.yml` on each pull request and on each push to `main` and `rebuild/**`.
+- The image job runs only on a push to `main`. It uses the GitHub Actions layer cache.
+- `.github/dependabot.yml` updates `/scout`, `/scout/web`, the Docker images and the Actions. Each update waits 14 days.

@@ -1,0 +1,3 @@
+# Fixture list: core.bad is listed, but the migration gives scout_readonly no SELECT.
+core.thing
+core.bad
