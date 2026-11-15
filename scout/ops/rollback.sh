@@ -50,6 +50,7 @@ fi
 check_portal_names app || die "E-4 failed after the rollback."
 if worker_profile_on; then
   log "Start the worker with $target (COMPOSE_PROFILES has worker)."
+  ensure_agent_trigger_files
   SCOUT_APP_IMAGE="$target" dc up -d --no-deps worker
   if ! wait_healthy worker "$SCOUT_HEALTH_TIMEOUT"; then
     dc logs --tail 50 worker >&2 || true

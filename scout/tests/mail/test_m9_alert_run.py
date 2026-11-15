@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from dataclasses import replace
 from typing import Any
 
 import psycopg
 import pytest
 
+from scout.connectors import alert_mail
 from scout.connectors.alert_mail import AlertRunResult, run_alert_mail
 from scout.mail.jmap import JmapClient
 from tests.jobs.fakes import worker_pool
@@ -284,6 +286,61 @@ def test_an_address_with_two_listings_is_ambiguous_and_writes_no_event(env: Env)
     assert env.counts() == (2, 0, 0)
 
 
+def test_the_house_number_filter_has_a_boundary(env: Env) -> None:
+    """The listings 12, 120 and 1234 are on the same street with the same ZIP code."""
+    twelve = env.listing("12 W Maple Ave", "84043")
+    env.listing("120 W Maple Ave", "84043")
+    env.listing("1234 W Maple Ave", "84043")
+    spaced = env.listing("  45 w maple avenue", "84043")
+    env.listing("450 W Maple Ave", "84043")
+    for number in (12, 45, 123):
+        env.jmap.add(
+            f"<div>$410,000</div><div>{number} W Maple Ave, Lehi, UT 84043</div>", sender="x@zillow.com"
+        )
+    result = env.run()
+    assert (result.items, result.matched) == (3, 2)
+    assert env.sql(
+        "SELECT address_text, match_status, listing_id FROM core.mail_alert_item ORDER BY email_id"
+    ) == [
+        ("12 W Maple Ave, Lehi, UT 84043", "matched", twelve),
+        ("45 W Maple Ave, Lehi, UT 84043", "matched", spaced),
+        ("123 W Maple Ave, Lehi, UT 84043", "unmatched", None),
+    ]
+    # The filter itself selects only the rows with the house number 12.
+    rows = env.sql(
+        "SELECT address_line FROM core.listing WHERE created_by = 'm9-test' AND address_line ~* %s",
+        r"^\s*12([^0-9]|$)",
+    )
+    assert rows == [("12 W Maple Ave",)]
+
+
+def test_a_match_after_more_than_200_rows_with_the_same_number_prefix_is_found(env: Env) -> None:
+    """The old query read only the first 200 rows that start with the digits of the house number."""
+    env.sql(
+        """
+        INSERT INTO core.listing (address_line, city, state, postal_code, address_key, geom, status,
+                                  list_price, source_id, created_by, updated_by)
+        SELECT '12 W Row' || n || ' St', 'Test City', 'UT', '84043', '12 w row' || n || ' st||84043',
+               ST_GeogFromText('POINT(-111.8 40.7)'), 'active', 500000,
+               (SELECT id FROM core.source WHERE slug = 'w01-test'), 'm9-test', 'm9-test'
+          FROM generate_series(1, 230) n
+        RETURNING id
+        """
+    )
+    first = env.listing("12 W Maple Ave", "84043")
+    env.jmap.add("<div>$410,000</div><div>12 W Maple Ave, Lehi, UT 84043</div>", sender="x@zillow.com")
+    assert env.run().matched == 1
+    assert env.sql("SELECT match_status, listing_id FROM core.mail_alert_item") == [("matched", first)]
+    # A second listing with the address, also after row 200, makes the address ambiguous.
+    env.listing("12 West Maple Avenue", "84043")
+    env.jmap.add("<div>$410,000</div><div>12 W Maple Ave, Lehi, UT 84043</div>", sender="x@zillow.com")
+    assert env.run().matched == 0
+    assert env.sql("SELECT match_status FROM core.mail_alert_item ORDER BY id DESC LIMIT 1") == [
+        ("ambiguous",)
+    ]
+    assert env.counts()[2] == 1
+
+
 def test_an_unknown_property_id_falls_back_to_the_address(env: Env) -> None:
     sample = s.sample("zillow", 0)
     home = sample.homes[0]
@@ -340,6 +397,116 @@ def test_a_mail_server_error_stops_the_run_and_the_next_run_finishes_the_work(en
     again = env.run()
     assert again.error is None and again.messages == 4 and env.counts()[0] > done
     assert env.sql("SELECT last_error FROM ops.mail_alert_state") == [(None,)]
+
+
+def test_a_message_with_a_non_ascii_zip_code_gives_one_parse_failed_row_and_the_next_is_parsed(
+    env: Env,
+) -> None:
+    bad = env.jmap.add(
+        "<div>$450,000</div><div>3 bd 2 ba</div><div>12 W Maple Ave, Salt Lake City, UT ٨٤١٠٦</div>",
+        sender="x@zillow.com",
+    )
+    good = env.add(s.sample("zillow", 0))
+    result = env.run()
+    assert (result.error, result.message_errors, result.state_saved) == (None, 0, True)
+    assert (result.messages, result.items, result.parse_failed) == (2, 1, 1)
+    assert env.sql("SELECT email_id, parse_status, fail_reason FROM core.mail_alert_item ORDER BY id") == [
+        (bad, "parse_failed", "no_listing_found"),
+        (good, "parsed", None),
+    ]
+
+
+def test_an_error_for_one_message_gives_one_parse_failed_row_and_does_not_stop_the_run(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The database refuses the second listing of the first message. No row of that message stays."""
+    first = s.sample("redfin", 1)
+    assert len(first.homes) == 2
+    listing = env.listing(first.homes[0].street, first.homes[0].zip, ext=("redfin", first.homes[0].ext))
+    bad = env.add(first)
+    good = env.add(s.sample("redfin", 0))
+    real = alert_mail.parse_email
+
+    def poison(email: dict[str, Any]) -> Any:
+        result, domain = real(email)
+        if email["id"] == bad:
+            items = (*result.items[:-1], replace(result.items[-1], postal_code="٨٤١٠٦"))
+            result = replace(result, items=items)
+        return result, domain
+
+    monkeypatch.setattr(alert_mail, "parse_email", poison)
+    result = env.run()
+    assert result.error == "CheckViolation for one message"
+    assert (result.message_errors, result.state_saved) == (1, True)
+    assert (result.messages, result.items, result.matched, result.parse_failed) == (2, 1, 0, 1)
+    assert env.sql(
+        "SELECT email_id, item_index, parse_status, fail_reason, portal, parser, match_status, listing_id"
+        " FROM core.mail_alert_item ORDER BY id"
+    ) == [
+        (bad, 0, "parse_failed", "error", "redfin", "redfin/1", "none", None),
+        (good, 0, "parsed", None, "redfin", "redfin/1", "unmatched", None),
+    ]
+    # The event and the link of the first listing of the bad message rolled back.
+    assert env.counts() == (2, 0, 0)
+    assert listing
+    assert env.sql(
+        "SELECT last_error, last_ok_at IS NULL, email_state IS NOT NULL FROM ops.mail_alert_state"
+    ) == [("CheckViolation for one message", True, True)]
+    # The next run does not read the bad message again.
+    monkeypatch.setattr(alert_mail, "parse_email", real)
+    gets = env.jmap.calls.count("Email/get")
+    second = env.run()
+    assert (second.error, second.messages, second.message_errors) == (None, 0, 0)
+    assert env.jmap.calls.count("Email/get") == gets
+    assert env.sql("SELECT last_error, last_ok_at IS NOT NULL FROM ops.mail_alert_state") == [(None, True)]
+    assert env.counts() == (2, 0, 0)
+
+
+def test_an_error_in_the_parser_for_one_message_does_not_stop_the_run(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = env.add(s.sample("zillow", 0))
+    good = env.add(s.sample("zillow", 1))
+    real = alert_mail.parse_email
+
+    def broken(email: dict[str, Any]) -> Any:
+        if email["id"] == bad:
+            raise ValueError("12 W Secret Text Ave")
+        return real(email)
+
+    monkeypatch.setattr(alert_mail, "parse_email", broken)
+    result = env.run()
+    assert (result.error, result.message_errors, result.state_saved) == (
+        "ValueError for one message",
+        1,
+        True,
+    )
+    assert env.sql(
+        "SELECT email_id, fail_reason, portal, sender_domain FROM core.mail_alert_item WHERE item_index = 0"
+        " ORDER BY id"
+    ) == [(bad, "error", None, None), (good, None, "zillow", "mail.zillow.com")]
+    assert "Secret" not in env.sql("SELECT last_error FROM ops.mail_alert_state")[0][0]
+
+
+def test_a_message_with_an_invalid_thread_id_does_not_stop_the_later_messages(env: Env) -> None:
+    """No row can hold this message. The state stays, and each other message is parsed."""
+    bad = env.add(s.sample("realtor", 0))
+    env.jmap.emails[bad]["threadId"] = "not a valid id!"
+    good = env.add(s.sample("realtor", 1))
+    result = env.run()
+    assert (result.error, result.message_errors, result.state_saved) == (
+        "RuntimeError for one message",
+        1,
+        False,
+    )
+    assert result.messages == 1
+    assert env.sql("SELECT DISTINCT email_id FROM core.mail_alert_item") == [(good,)]
+    later = env.add(s.sample("realtor", 2))
+    second = env.run()
+    assert second.messages == 1 and second.message_errors == 1
+    assert sorted(env.sql("SELECT DISTINCT email_id FROM core.mail_alert_item")) == sorted(
+        [(good,), (later,)]
+    )
 
 
 def test_a_run_with_more_messages_than_the_limit_continues_in_the_next_run(env: Env) -> None:

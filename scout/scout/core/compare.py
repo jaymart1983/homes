@@ -308,14 +308,17 @@ lst AS (
 )"""
 
 # Active spells of each listing from core.listing_event.
-# State events: listed and relisted start a spell. off_market and sold end it. A status_change sets
-# the state from its status (active and coming_soon are active). price_change and the other kinds do not
-# change the state. Only a change of state starts or ends a spell. A listing with no state event gets
+# State events: listed, relisted and status_change set the state from the event status (active and
+# coming_soon are active). A listed or relisted event with no status is active. off_market and sold end
+# a spell. The merge writes 'listed' with the sighting status, also for a listing that Scout sees first
+# as pending or sold. Such an event starts no spell. price_change and the other kinds do not change
+# the state. Only a change of state starts or ends a spell. A listing with no state event gets
 # one spell from its own columns (list_date, status, off_market_date).
 _SPANS_CTE = """
 ev AS (
   SELECT e.listing_id, e.id, e.at, e.kind,
-         CASE WHEN e.kind IN ('listed', 'relisted') THEN true
+         CASE WHEN e.kind IN ('listed', 'relisted')
+                THEN coalesce(e.status IN ('active', 'coming_soon'), true)
               WHEN e.kind IN ('off_market', 'sold') THEN false
               WHEN e.kind = 'status_change' AND e.status IS NOT NULL
                 THEN e.status IN ('active', 'coming_soon')
@@ -468,6 +471,17 @@ APP_STAT_COLUMNS = (
     "median_days_on_market",
     "price_drops_share",
 )
+
+
+async def history_start(conn: AsyncConnection) -> date | None:
+    """Return the local date of the first event in core.listing_event. Return None with no event.
+
+    Scout has no listing data before this date. A count for an earlier period is not known. It is not 0.
+    """
+    cur = await conn.execute("SELECT min(at) FROM core.listing_event")
+    row = await cur.fetchone()
+    first = row[0] if row else None
+    return first.astimezone(LOCAL_TZ).date() if first else None
 
 
 async def app_stats(
@@ -810,6 +824,7 @@ async def listing_trend(
     """Return the four series of the old Dashboard trend chart from core.listing_event history.
 
     Each point is one bucket. new and removed count the bucket. active and avg_dom are at the bucket end.
+    A bucket that ends before the history start has null values, because Scout has no data for it.
     """
     if bucket not in BUCKETS:
         raise CompareError("bucket must be day, week or month.")
@@ -828,30 +843,29 @@ async def listing_trend(
             {"area_ids": [a["id"] for a in areas], "d0": start, "d1": end, "step": BUCKETS[bucket]},
         )
         rows = await cur.fetchall()
-        await cur.execute("SELECT min(at) AS first FROM core.listing_event")
-        first = await cur.fetchone()
+    first_day = await history_start(conn)
     points: dict[int, list[dict[str, Any]]] = {a["id"]: [] for a in areas}
     for r in rows:
+        known = first_day is not None and r["end"] >= first_day
         points[r["area_id"]].append(
             {
                 "start": _iso(r["start"]),
                 "end": _iso(r["end"]),
-                **{k: _num(r[k]) for k in LISTING_METRIC_KEYS},
+                **{k: _num(r[k]) if known else None for k in LISTING_METRIC_KEYS},
             }
         )
-    first_at = first["first"] if first else None
     return {
         "metrics": [{"key": m.key, "label": m.label, "unit": m.unit} for m in LISTING_METRICS],
         "bucket": bucket,
         "start": start.isoformat(),
         "end": end.isoformat(),
-        "history_start": first_at.astimezone(LOCAL_TZ).date().isoformat() if first_at else None,
+        "history_start": first_day.isoformat() if first_day else None,
         "source": HISTORY_SOURCE,
         "areas": [_area_out(a) for a in areas],
         "series": [{"area": a["slug"], "name": a["name"], "points": points[a["id"]]} for a in areas],
         "notes": [
             "The history starts with the first listing event in Scout. "
-            "Values before that date are not known.",
+            "Values before that date are not known. They are null.",
             "Removed means that the active spell ended: off market, pending or sold.",
         ],
     }

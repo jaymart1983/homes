@@ -9,7 +9,8 @@ export const MAX_PATH_LENGTH = 2048;
 
 /**
  * Path forms that a universal link opens in the app (PLAN.md section 7.5).
- * The file ios/apple-app-site-association.json lists the same forms.
+ * The server lists the same forms in LINK_PATTERNS (scout/scout/api/wellknown.py, DL-01).
+ * The server makes the universal link document. The shell holds no copy.
  */
 export const DEEP_LINK_FORMS: readonly { form: string; pattern: RegExp }[] = [
 	{ form: '/l/<listing id>', pattern: /^\/l\/[A-Za-z0-9_-]{1,64}$/ },

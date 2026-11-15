@@ -2,6 +2,8 @@
 
 The client sends each request through the request gate of the run (ctx.http). The order is:
 GatedHttp (switches) -> BudgetedClient (credits, work package L2) -> SharedBalanceGuard -> egress client (L3).
+In the worker, the BudgetedClient is the client of the run in scout.jobs.run_budget.RunBudgetEgress (L9b).
+A run has exactly one BudgetedClient (connector.install_budget).
 The client imports no HTTP library (CI check E-2).
 
 Request (research/zillow-vs-redfin.md, first pull of 2026-11-14):
@@ -229,22 +231,40 @@ class SharedBalanceGuard:
        them to Redfin, and the L8 balance rule (more than 2 credits) would stop the Redfin provider.
     Rule that is not sure: RealtyAPI possibly also charges a credit for an error response. The guard
     lowers the balances only for HTTP 200.
+
+    only_provider: the guard applies the two steps only to this provider. A request of each other provider
+    passes with no change. The worker egress client serves each provider, so the worker sets it.
+    None applies the steps to each request.
     """
 
     def __init__(
-        self, inner: _Client, pool: _Pool | None = None, *, credits: int = CREDITS_PER_SEARCH
+        self,
+        inner: _Client,
+        pool: _Pool | None = None,
+        *,
+        credits: int = CREDITS_PER_SEARCH,
+        only_provider: str | None = None,
     ) -> None:
         self.inner = inner
         self.pool = pool
         self.credits = credits
+        self.only_provider = only_provider
 
     async def request(
         self, method: str, url: str, *, provider_key: str, run_id: int | None, **kwargs: Any
-    ) -> _NoBalanceResponse:
+    ) -> Any:
         response = await self.inner.request(method, url, provider_key=provider_key, run_id=run_id, **kwargs)
+        if self.only_provider is not None and provider_key != self.only_provider:
+            return response
         if self.pool is not None and response.status_code == 200 and self.credits > 0:
             await self.rebase_siblings(provider_key)
         return _NoBalanceResponse(response)
+
+    async def aclose(self) -> None:
+        """Close the inner client. The worker closes its egress client through this wrapper."""
+        aclose = getattr(self.inner, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
     async def rebase_siblings(self, provider_key: str) -> None:
         """Lower the stored balance of each other provider of the account by the credits of one request."""

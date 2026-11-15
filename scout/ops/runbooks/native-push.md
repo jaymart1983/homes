@@ -162,17 +162,21 @@ Read the worker log first: `./dc.sh logs --since 15m worker | grep -i -E "apns|f
 |---|---|---|
 | No `apns` or `fcm` ledger row | The provider is off, the global pause is on, or the worker has no key | Do steps 1 to 3 again. |
 | Log: `APNs refused the key` with `InvalidProviderToken` | The Key ID, the Team ID or the key file is wrong | Check `SCOUT_APNS_KEY_ID`, `SCOUT_APNS_TEAM_ID` and the file `apns_key`. Start the worker again. |
-| Ledger: `apns`, status 400, and the iPhone row is off (`BadDeviceToken`) | The build and `SCOUT_APNS_ENV` do not agree. A TestFlight build needs `production`. An Xcode build needs `sandbox`. | Correct `SCOUT_APNS_ENV`. Start the worker again. Then tap "Turn on push" in the app again. |
-| Ledger: `apns`, status 410 | The app is removed from the phone, or the token is old | Open the app. Tap "Turn on push" again. |
+| Ledger: `apns`, status 400, outbox error `BadDeviceToken` | The build and `SCOUT_APNS_ENV` do not agree. A TestFlight build needs `production`. An Xcode build needs `sandbox`. | Correct `SCOUT_APNS_ENV`. Start the worker again. The iPhone row stays on for the first 4 failures. If Settings shows the row as off (5 failures in sequence), tap "Renew push" in the app. |
+| Ledger: `apns`, status 410 | The app is removed from the phone, or the token is old | Open the app. Tap "Renew push" (or "Turn on push"). The tap always sends the token to the server again. |
 | Log: `The Google token host refused the FCM service account` | The file `fcm_service_account` is wrong or the key is deleted in the Google console. A clock that is wrong by minutes gives the same result. | Make a new key (mob-03-android.md step 2). Do step 1 again. Check the clock of the server. |
 | Log: `FCM refused the access token`, status 403 | The Firebase Cloud Messaging API is off for the project, or the service account has no right | Turn on the API in the Firebase console. Use the key of the Firebase Admin service account. |
-| Ledger: `fcm`, status 404, and the Android row is off | The app is removed from the phone, or the token is old | Open the app. Tap "Turn on push" again. |
+| Ledger: `fcm`, status 404, and the Android row is off (`UNREGISTERED`) | The app is removed from the phone, or the token is old | Open the app. Tap "Renew push" (or "Turn on push"). The tap always sends the token to the server again. |
+| Log: `FCM refused the access token or the project`, status 404 with no `UNREGISTERED`, or `SENDER_ID_MISMATCH` | The `project_id` of the file `fcm_service_account` is wrong, or the service account and `google-services.json` are from different Firebase projects | Use the key of the same Firebase project as the app (mob-03-android.md step 2). Do step 1 again. The Android rows stay on. |
 | Ledger: `fcm`, status 429 | The FCM quota is used | The provider has a pause of 1 hour. Three in sequence turn it off and show an alert. |
 | Outcome `denied` | The host or the path is not in the provider row | Do not change the row without a review. Record the host from the ledger. |
 | Android: the notification is late with the phone at rest | Battery saving of the phone | In the phone settings, set the battery mode of Scout Guide to "Unrestricted". |
 
 A refused key is not a fault of a phone. The device rows stay on. A waiting push tries again 5 times in
 about 30 minutes. Then it ends. A push that is older than 24 hours is not sent.
+
+A push for a phone type with no key, or with a provider row that is off, ends after 1 hour. Thus the
+phones get no group of old notifications when you add the key or turn on the provider.
 
 ## 7. Change a key
 

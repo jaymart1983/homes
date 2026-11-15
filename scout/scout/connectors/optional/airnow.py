@@ -18,6 +18,9 @@ Rules:
 7. A value of -999 or a value outside 0 to 500 means "no value". A monitor with no value gets no point.
 8. The connector counts the requests of the day in the ledger. It stops at DAILY_LIMIT requests.
 9. AirNow data are preliminary. The layer note says so.
+10. The layer shows live values, so a complete run is the truth. The count of monitors with a value changes
+    for normal reasons. Thus a complete run sets allow_shrink: the shrink guard of the reference layer
+    sink does not keep old values. A run with a failed box is not complete and removes no point.
 """
 
 from __future__ import annotations
@@ -316,6 +319,8 @@ class AirNowConnector(Connector):
             complete = self._boxes_done == len(self.config.boxes)
             if complete:
                 ctx.mark_complete()
+                # Rule 10: the sink reads allow_shrink from the params of the run.
+                ctx.params = {**ctx.params, "allow_shrink": True}
             return [done_item(self.layer, len(self._seen), len(self._seen), complete)]
         key = read_secret(KEY_ENV, KEY_FILE_ENV, DEFAULT_KEY_FILE, _KEY_RE, self._env)
         if key is None:

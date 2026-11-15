@@ -72,7 +72,13 @@ from scout.egress.allowlist import EgressDenied
 from scout.egress.deny import portal_hosts_in_text
 from scout.egress.http import EgressNetworkError
 from scout.ingest.gate import EgressClient
-from scout.ingest.provider_state import SendRefused, check_can_send, record_block, record_success
+from scout.ingest.provider_state import (
+    ProviderDisabled,
+    SendRefused,
+    check_can_send,
+    record_block,
+    record_success,
+)
 
 log = logging.getLogger("scout.push")
 
@@ -86,7 +92,12 @@ MAX_SEND_PER_TICK = 20
 CLAIM_LEASE = timedelta(minutes=10)
 # A push older than this is not sent. Its news is old. The row ends "dead".
 MAX_AGE = timedelta(hours=24)
+# A push for a target type that the worker cannot send (no key, or the provider row is off) ends "dead"
+# after this time. Thus a key that arrives later does not send a group of old notifications.
+NO_SENDER_MAX_AGE = timedelta(hours=1)
 MAX_ATTEMPTS = 6
+# Each target type of ops.push_subscription.platform.
+ALL_PLATFORMS = ("web", "ios", "android")
 BACKOFF_BASE = timedelta(minutes=1)
 BACKOFF_MAX = timedelta(hours=6)
 # A target with this count of failed pushes in sequence is disabled.
@@ -578,6 +589,42 @@ async def _claim(
     return sorted(rows, key=lambda r: r["id"])
 
 
+async def _end_old(conn: AsyncConnection, platforms: Sequence[str]) -> int:
+    """End the due push rows that the worker must not send. Return the count of ended rows.
+
+    platforms: the target types that have a sender with a key and a provider row that is on.
+    One UPDATE ends each due row with one of these conditions:
+    - The row is older than MAX_AGE.
+    - The target of the row is removed.
+    - The target type is not in platforms and the row is older than NO_SENDER_MAX_AGE.
+    A claimed row is not due, so this step does not touch a row that an other tick sends.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE ops.outbox o
+           SET state = 'dead', last_error = d.reason
+          FROM (SELECT x.id,
+                       CASE WHEN now() - x.created_at > %(max_age)s THEN 'The push is older than 24 hours.'
+                            WHEN s.id IS NULL THEN 'The push target is removed.'
+                            ELSE 'The worker had no sender for this target type for 1 hour.' END AS reason
+                  FROM ops.outbox x
+                  LEFT JOIN ops.push_subscription s
+                    ON s.id = CASE WHEN x.payload->>'subscription_id' ~ '^[0-9]{1,18}$'
+                                   THEN (x.payload->>'subscription_id')::bigint END
+                 WHERE x.channel = 'push' AND x.state IN ('pending', 'failed')
+                   AND x.next_attempt_at <= now()
+                   AND (now() - x.created_at > %(max_age)s
+                        OR s.id IS NULL
+                        OR (NOT s.platform = ANY(%(platforms)s)
+                            AND now() - x.created_at > %(no_sender_age)s))
+                   FOR UPDATE OF x SKIP LOCKED) d
+         WHERE o.id = d.id
+        """,
+        {"max_age": MAX_AGE, "no_sender_age": NO_SENDER_MAX_AGE, "platforms": list(platforms)},
+    )
+    return max(cur.rowcount, 0)
+
+
 async def _finish(
     conn: AsyncConnection,
     row_id: int,
@@ -752,27 +799,44 @@ async def send_pending(
 
     vapid: the Web Push identity. native: the senders for the iPhone app and the Android app (M8b).
     Each sender has its own provider row. A provider that cannot send does not stop the other providers.
-    The rows of a target type with no sender wait.
+    The rows of a target type with no sender wait for NO_SENDER_MAX_AGE at most. Then they end "dead".
+    A row older than MAX_AGE and a row of a removed target end "dead" before each send, for each target
+    type. This step does not depend on the senders.
     """
     result = SendResult()
     senders: list[Sender] = ([WebSender(vapid)] if vapid is not None else []) + list(native)
     reasons: list[str] = []
     if egress is None:
+        # The worker has no egress client. That is not a missing key, so only the 24-hour limit applies.
+        async with pool.connection() as conn:
+            result.dead += await _end_old(conn, ALL_PLATFORMS)
         result.waiting = "no egress client"
         return result
     if vapid is None:
         reasons.append("no VAPID key")
     left = limit
     async with pool.connection() as conn:
-        for position, sender in enumerate(senders):
-            if left <= 0:
-                break
+        ready: list[Sender] = []
+        # The target types that can get a sender soon: a pause ends without an action of the owner.
+        kept: set[str] = set()
+        for sender in senders:
             try:
                 await check_can_send(conn, sender.provider_key)
+            except ProviderDisabled as exc:
+                # The provider row is off. Its rows end after NO_SENDER_MAX_AGE, as with no key.
+                reasons.append(exc.reason)
+                continue
             except SendRefused as exc:
                 # No request and no ledger row while the provider cannot send (check E-10).
                 reasons.append(exc.reason)
+                kept.update(sender.platforms)
                 continue
+            ready.append(sender)
+            kept.update(sender.platforms)
+        result.dead += await _end_old(conn, sorted(kept))
+        for position, sender in enumerate(ready):
+            if left <= 0:
+                break
             rows = await _claim(conn, left, sender.platforms, orphans=position == 0)
             left -= len(rows)
             for index, row in enumerate(rows):

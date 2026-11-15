@@ -9,8 +9,10 @@ the pause agents.paused, the egress switches, the repair rules, the retry rules 
 Rules of the gate:
 1. The setting optional.area_research is off: the job waits. The worker sends no fire.
 2. The job has no request row: the job becomes "cancelled". The session has no question to read.
-3. The worker fired WEEKLY_FIRES area jobs this week (or the lower value of agents.caps.area_weekly):
-   the job waits until the next Monday 00:00 local time.
+3. The worker started WEEKLY_FIRES cloud sessions for area jobs this week (or the lower value of
+   agents.caps.area_weekly): the job waits until the next Monday 00:00 local time.
+   The limit counts fires, not jobs. The earlier fires of this job count also. Thus a job that the
+   repair rules put back in the queue does not fire again when the limit is used.
 The fire text is job:<id>. The question of the person never goes into the request.
 """
 
@@ -52,13 +54,14 @@ async def gate_area_job(conn: AsyncConnection, job: Any, now: datetime, report: 
         log.warning("The agent job %s is cancelled. It has no area research request.", job.id)
         return False
     limit = await area_research.read_weekly_limit(conn)
-    used = await area_research.fires_this_week(conn, af.week_start(now), not_job=job.id)
+    # The count includes the earlier fires of this job. Each fire started one cloud session.
+    used = await area_research.fires_this_week(conn, af.week_start(now))
     if used >= limit:
         monday = af.next_monday(now)
         await conn.execute("UPDATE jobs.agent_job SET not_before = %s WHERE id = %s", (monday, job.id))
         report.deferred[job.id] = "weekly_limit"
         log.info(
-            "The weekly limit of %s area research jobs is used. The agent job %s waits until %s.",
+            "The weekly limit of %s area research sessions is used. The agent job %s waits until %s.",
             limit,
             job.id,
             monday.isoformat(),

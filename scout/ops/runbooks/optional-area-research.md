@@ -36,10 +36,15 @@ The fire uses the provider row `anthropic-agents` of `agents-fire.md`. The part 
 |---|---|---|
 | Open area research jobs | 1 | Unique index `agent_job_open_ux` |
 | Requests of one person each day | 3 | `scout/scout/core/area_research.py` |
-| Fires each week | 3. Job 4 waits until Monday 00:00 (America/Denver) | Same file. Setting `agents.caps`, key `area_weekly`, can lower it |
+| Cloud sessions each week | 3. Fire 4 waits until Monday 00:00 (America/Denver) | Same file. Setting `agents.caps`, key `area_weekly`, can lower it |
+| Fires of one job | 3 or fewer (`MAX_ATTEMPTS` of `agents-fire.md`). Each fire counts for the week | `scout/scout/jobs/agents_fire.py` |
 | Reports each day | 5 | Same file |
 | Lease of a run | 90 minutes | Same file |
 | Report | 1,200 words, 40 sources, 120 items | Contract `scout/contracts/agent/area/area_report.schema.json` |
+
+The weekly limit counts fires, not jobs. Each fire starts one cloud session.
+A job fires again after a missed claim or an ended lease. That second fire counts as one more session.
+If the week has 3 sessions, the job waits until Monday. The page then shows "3 of 3".
 
 The weekly limit is separate from the 10 favorite research jobs each week. Both use the same Claude plan limit.
 
@@ -83,29 +88,39 @@ Do not paste the token in a chat, a ticket, a commit or a shell command line.
 
 The worker reads the token from the file secret `agent_trigger_area` at each fire.
 
-1. Make the file. The command reads the token without an echo:
+`scout/ops/compose.yml` mounts the file in the worker at `/run/secrets/agent_trigger_area`.
+It also mounts `agent_trigger_favorite` and `agent_trigger_candidates`.
+`deploy.sh` and `rollback.sh` make an empty file for each token file that is absent. An empty file means "no token".
+
+1. Write the token into the file. The command reads the token without an echo.
+   The worker runs as uid 10001. Thus uid 10001 must own the file (`worker.md`, step 2).
 
    ```sh
    SECD=/mnt/user/appdata/scout/secrets
    printf 'Token of the area task: '; IFS= read -rs TOKEN; echo
-   install -m 400 /dev/null "$SECD/agent_trigger_area"
+   [ -e "$SECD/agent_trigger_area" ] || install -m 400 /dev/null "$SECD/agent_trigger_area"
+   chmod 600 "$SECD/agent_trigger_area"
    printf '%s\n' "$TOKEN" > "$SECD/agent_trigger_area"
    unset TOKEN
+   chown 10001:10001 "$SECD/agent_trigger_area"
+   chmod 400 "$SECD/agent_trigger_area"
    wc -l "$SECD/agent_trigger_area"
+   ls -ln "$SECD/agent_trigger_area"
    ```
 
-2. The compose file must mount the file in the worker, the same as the two other token files
-   (`agents-fire.md`, step 1.3). The entries are:
+   The `ls -ln` output must show `-r--------` and `10001 10001`.
+   The command writes into the file that exists. Do not replace the file with a new file (`mv` or `cp` to a new name).
+   A file secret is a bind mount of one file. A new file is visible to the worker only after a restart.
 
-   ```yaml
-   # services.worker.secrets
-   - agent_trigger_area
-   # secrets
-   agent_trigger_area:
-     file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_area
+2. Check that the worker can read the file. The command must show `ok`. It does not print the token.
+
+   ```sh
+   cd /mnt/user/appdata/scout/ops
+   ./dc.sh exec -T worker sh -c 'test -s /run/secrets/agent_trigger_area && echo ok || echo FAIL'
    ```
 
-   If `scout/ops/compose.yml` does not list them, stop here. Tell the build team. Then deploy the release that has them.
+   If the command shows `FAIL`, do step 1 again. If the file is not in the worker, the worker runs an older release.
+   Deploy this release (`deploy.md`). Then do this check again.
 3. Keep a copy of the token in Bitwarden.
 
 ## 3. Set the trigger id
@@ -174,8 +189,8 @@ To stop also a session that runs now, pause the task in claude.ai.
 
 | What you see | Cause | Action |
 |---|---|---|
-| Row stays "Waiting to start", log line "The area task has no valid trigger id ..." | Step 2 or step 3 is not done | Do the step. The job fires at the next tick |
-| Row shows "Waiting for next week" | 3 fires this week | Wait, or cancel the request |
+| Row stays "Waiting to start", log line "The area task has no valid trigger id ..." | Section 2 or section 3 is not done, or the token file is empty or not readable | Do the section. The job fires at the next tick |
+| Row shows "Waiting for next week" | 3 cloud sessions this week. A second fire of one job counts also | Wait, or cancel the request |
 | Notice "Trigger token invalid" | The token is wrong, or the task was deleted | New token, step 2. Then turn `agents.paused` off |
 | Row shows "Failed" | 3 attempts without a report, or the run ended without a report | Read the session in claude.ai. Ask again |
 | "Another area research is open" | One job is open | Wait, or cancel the queued request |

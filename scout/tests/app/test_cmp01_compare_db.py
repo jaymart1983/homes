@@ -58,11 +58,13 @@ TODAY = date(2026, 11, 10)
 LISTINGS_SQL = """
 WITH se AS (SELECT label_point AS p FROM core.area WHERE slug = 'id-boise-southeast'),
      sl AS (SELECT label_point AS p FROM core.area WHERE slug = 'ut-salt-lake-city'),
+     le AS (SELECT label_point AS p FROM core.area WHERE slug = 'ut-lehi'),
      src AS (SELECT id FROM core.source WHERE slug = 'legacy-redfin')
 INSERT INTO core.listing (address_line, city, state, postal_code, address_key, geom, status, list_price,
                           list_date, beds, baths, sqft, property_type, is_builder_plan, listing_kind,
                           hidden_at, hidden_by, source_id, created_by, updated_by)
-SELECT v.addr, v.city, v.state, '00000', v.addr, CASE v.region WHEN 'se' THEN se.p ELSE sl.p END, v.status,
+SELECT v.addr, v.city, v.state, '00000', v.addr,
+       CASE v.region WHEN 'se' THEN se.p WHEN 'le' THEN le.p ELSE sl.p END, v.status,
        v.price, v.list_date::date, v.beds, 2.0, v.sqft, 'single_family', v.plan,
        CASE WHEN v.plan THEN 'builder_plan' END,
        CASE WHEN v.hidden THEN now() END, CASE WHEN v.hidden THEN 'user:1' END,
@@ -75,9 +77,11 @@ SELECT v.addr, v.city, v.state, '00000', v.addr, CASE v.region WHEN 'se' THEN se
     ('L5 Test', 'Boise', 'ID', 'se', 'active',  500000, '2026-10-15', 3, 2000, false, true),
     ('L6 Test', 'Boise', 'ID', 'se', 'active',  650000, '2026-10-15', 4, 2500, true,  false),
     ('S1 Test', 'Salt Lake City', 'UT', 'sl', 'active', 640000, '2026-10-01', 4, 2600, false, false),
-    ('S2 Test', 'Salt Lake City', 'UT', 'sl', 'active', 900000, '2026-11-04', 5, 3000, false, false)
+    ('S2 Test', 'Salt Lake City', 'UT', 'sl', 'active', 900000, '2026-11-04', 5, 3000, false, false),
+    ('P1 Test', 'Lehi', 'UT', 'le', 'pending', 520000, '2026-10-28', 3, 2100, false, false),
+    ('P2 Test', 'Lehi', 'UT', 'le', 'pending', 610000, '2026-10-22', 4, 2500, false, false)
   ) AS v(addr, city, state, region, status, price, list_date, beds, sqft, plan, hidden)
-  CROSS JOIN se CROSS JOIN sl CROSS JOIN src;
+  CROSS JOIN se CROSS JOIN sl CROSS JOIN le CROSS JOIN src;
 
 INSERT INTO core.listing_event (listing_id, at, kind, price, status, source_id)
 SELECT l.id, v.at::timestamptz, v.kind, v.price, v.status, l.source_id
@@ -92,7 +96,13 @@ SELECT l.id, v.at::timestamptz, v.kind, v.price, v.status, l.source_id
     ('S1 Test', '2026-10-01 12:00-06', 'listed', 650000, 'active'),
     ('S1 Test', '2026-10-25 12:00-06', 'off_market', NULL, 'off_market'),
     ('S1 Test', '2026-11-02 12:00-07', 'relisted', 640000, 'active'),
-    ('S2 Test', '2026-11-04 12:00-07', 'listed', 900000, 'active')
+    ('S2 Test', '2026-11-04 12:00-07', 'listed', 900000, 'active'),
+    -- P1: the first sighting is a pending listing. The merge writes 'listed' with the status 'pending'.
+    ('P1 Test', '2026-11-06 12:00-07', 'listed', 520000, 'pending'),
+    -- P2: the detail history has 'listed' and 'pending'. Then the merge writes 'listed' (pending).
+    ('P2 Test', '2026-10-22 12:00-06', 'listed', 610000, 'active'),
+    ('P2 Test', '2026-11-02 12:00-07', 'status_change', NULL, 'pending'),
+    ('P2 Test', '2026-11-08 12:00-07', 'listed', 610000, 'pending')
   ) AS v(addr, at, kind, price, status)
   JOIN core.listing l ON l.address_line = v.addr;
 """
@@ -328,6 +338,98 @@ def test_app_stats_load(cmp_db: dict[str, Any], su: psycopg.Connection) -> None:
     assert (slc["active_listings"], slc["new_listings"]) == (2, 2)
     county = _stat(su, "ut-salt-lake-county", "2026-10-01")
     assert county["active_listings"] == 0 and county["new_listings"] == 1
+
+
+def test_app_stats_skip_months_before_the_history(cmp_db: dict[str, Any], su: psycopg.Connection) -> None:
+    # The first listing event is on 2026-09-15. August 2026 ends before that date.
+    # An old run wrote a row with 0 for August. The value 0 there means "not known".
+    su.execute(
+        """
+        INSERT INTO core.market_stat (area_id, source_id, period_kind, period_start, period_end,
+                                      active_listings, new_listings)
+        SELECT a.id, s.id, 'month', '2026-08-01', '2026-08-31', 0, 0
+          FROM core.area a, core.source s
+         WHERE a.slug = 'id-boise-southeast' AND s.slug = 'scout-listings'
+        """
+    )
+    result = _run(
+        cmp_db, mf.AppStatsConnector(), FakeEgress(), params={"months": 5, "today": TODAY.isoformat()}
+    )
+    assert result.outcome == "ok", result.error
+    starts = {
+        r[0].isoformat()
+        for r in su.execute(
+            """
+            SELECT DISTINCT m.period_start FROM core.market_stat m
+              JOIN core.source s ON s.id = m.source_id WHERE s.slug = 'scout-listings'
+            """
+        ).fetchall()
+    }
+    # July has no row. August has only the old row. September has the history start, so it has rows.
+    assert starts == {"2026-08-01", "2026-09-01", "2026-10-01", "2026-11-01"}
+    august = su.execute(
+        """
+        SELECT a.slug, m.active_listings, m.new_listings FROM core.market_stat m
+          JOIN core.area a ON a.id = m.area_id JOIN core.source s ON s.id = m.source_id
+         WHERE s.slug = 'scout-listings' AND m.period_start = '2026-08-01'
+        """
+    ).fetchall()
+    # The run sets the old values to NULL. A NULL value does not show in the market trend.
+    assert august == [("id-boise-southeast", None, None)]
+    september = _stat(su, "id-boise-southeast", "2026-09-01")
+    assert (september["active_listings"], september["new_listings"]) == (1, 1)
+    trend = _app_call(
+        cmp_db,
+        compare.market_trend,
+        ["id-boise-southeast"],
+        "active_listings",
+        "scout-listings",
+        today=TODAY,
+    )
+    assert [p["period_start"] for p in trend["series"][0]["points"]] == [
+        "2026-09-01",
+        "2026-10-01",
+        "2026-11-01",
+    ]
+
+
+def test_pending_listed_event_starts_no_active_spell(cmp_db: dict[str, Any]) -> None:
+    # A 'listed' or 'relisted' event with a status that is not active does not start an active spell
+    # (review finding CMP-01, high). P1 and P2 are the only listings in Lehi.
+    trend = _app_call(cmp_db, compare.listing_trend, ["ut-lehi"], days=30, today=TODAY)
+    lehi = {p["start"]: p for p in trend["series"][0]["points"]}
+    # P2 is active from 2026-10-22 to its pending event on 2026-11-02.
+    assert (lehi["2026-10-22"]["listing_new"], lehi["2026-10-22"]["listing_active"]) == (1, 1)
+    assert lehi["2026-11-01"]["listing_active"] == 1
+    assert (lehi["2026-11-02"]["listing_removed"], lehi["2026-11-02"]["listing_active"]) == (1, 0)
+    for day in ("2026-11-06", "2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"):
+        point = lehi[day]
+        assert (point["listing_new"], point["listing_active"], point["listing_removed"]) == (0, 0, 0), day
+        assert point["listing_avg_dom"] is None
+    assert sum(p["listing_new"] for p in lehi.values()) == 1
+    lehi_id = _app_call(cmp_db, compare.resolve_areas, ["ut-lehi"])[0]["id"]
+    stats = _app_call(cmp_db, compare.app_stats, [lehi_id], date(2026, 11, 1), TODAY)[lehi_id]
+    assert (stats["active_listings"], stats["new_listings"], stats["removed_listings"]) == (0, 0, 1)
+    assert stats["median_list_price"] is None and stats["median_days_on_market"] is None
+    cards = _app_call(cmp_db, compare.compare_areas, ["ut-lehi"], ["active_listings"], today=TODAY)
+    cell = next(r for r in cards["groups"][0]["rows"] if r["source"]["slug"] == "scout-listings")["cells"][0]
+    assert cell["value"] == 0
+
+
+def test_listing_trend_is_null_before_the_history(cmp_db: dict[str, Any]) -> None:
+    trend = _app_call(cmp_db, compare.listing_trend, ["id-boise-southeast"], days=90, today=TODAY)
+    assert trend["history_start"] == "2026-09-15"
+    points = {p["start"]: p for p in trend["series"][0]["points"]}
+    for day in ("2026-08-13", "2026-09-14"):
+        assert all(points[day][k] is None for k in compare.LISTING_METRIC_KEYS), day
+    assert (points["2026-09-15"]["listing_new"], points["2026-09-15"]["listing_active"]) == (1, 1)
+    # A bucket that holds the history start has values. A bucket that ends before it has none.
+    monthly = _app_call(
+        cmp_db, compare.listing_trend, ["id-boise-southeast"], days=120, bucket="month", today=TODAY
+    )
+    by_month = {p["start"]: p for p in monthly["series"][0]["points"]}
+    assert by_month["2026-08-01"]["listing_active"] is None and by_month["2026-08-01"]["listing_new"] is None
+    assert by_month["2026-09-01"]["listing_active"] == 1
 
 
 # -- service -----------------------------------------------------------------------------------------

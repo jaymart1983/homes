@@ -92,7 +92,9 @@ _ACCESS_TOKEN = re.compile(r"^[A-Za-z0-9._~+/=\-]{8,4096}$")
 _APNS_REASON = re.compile(r"^[A-Za-z]{1,64}$")
 _FCM_CODE = re.compile(r"^[A-Z_]{1,64}$")
 # APNs reasons that mean: this device token is not valid for this app.
-_APNS_GONE = frozenset({"BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered", "ExpiredToken"})
+# BadDeviceToken is not in this list. A wrong SCOUT_APNS_ENV gives BadDeviceToken for each valid token, so
+# that answer counts as one failure of the target. Five failures in sequence disable the target.
+_APNS_GONE = frozenset({"DeviceTokenNotForTopic", "Unregistered", "ExpiredToken"})
 
 
 def valid_device_token(platform: object, token: object) -> bool:
@@ -409,8 +411,15 @@ def fcm_verdict(status: int, body: bytes) -> Verdict:
         return Verdict("sent", status=status)
     name, code = _fcm_codes(body)
     text = f"HTTP {status}." + (f" FCM error: {code or name}." if code or name else "")
-    if status == 404 or code in ("UNREGISTERED", "SENDER_ID_MISMATCH"):
+    if code == "UNREGISTERED":
         return Verdict("gone", text + " The target is gone.", status)
+    if status == 404 or code == "SENDER_ID_MISMATCH":
+        # A 404 without UNREGISTERED comes from a wrong project_id. SENDER_ID_MISMATCH means that the service
+        # account and the google-services.json of the app are from different Firebase projects.
+        # Each is a fault of the worker setting. The target stays on and the row tries again.
+        return Verdict(
+            "provider_auth", text + " The Firebase project of the worker does not agree with the app.", status
+        )
     if status in (401, 403):
         return Verdict("provider_auth", text + " FCM refused the access token.", status)
     if status == 429:
@@ -536,8 +545,10 @@ class FcmSender:
         if verdict.kind == "provider_auth":
             self.fcm.reset_token()
             log.error(
-                "FCM refused the access token of the worker (%s). Check that the service account can use "
-                "Firebase Cloud Messaging. The worker sends no FCM push until the next try.",
+                "FCM refused the access token or the project of the worker (%s). Check that the service "
+                "account can use Firebase Cloud Messaging. Check that the service account and the file "
+                "google-services.json of the app are from the same Firebase project. "
+                "The worker sends no FCM push until the next try.",
                 verdict.error,
             )
         return verdict

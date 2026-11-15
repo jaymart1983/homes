@@ -6,10 +6,13 @@
 	4. Same budget: active listings in a price range for each area.
 	The MCP tools compare_areas and get_market_trend return the same numbers (one service function).
 	Values show as Svelte text. The view loads no outside resource.
+	The page shows headers, labels, buttons and short values only (CLAUDE.md section 8).
+	The notes and the source attribution are in the tooltips of the info marks.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, errorText } from '../../lib/api';
+	import Info from '../../lib/plan/Info.svelte';
 	import LineChart from './LineChart.svelte';
 	import {
 		MARKET_MEASURES,
@@ -132,12 +135,21 @@
 
 	const historyLabel = $derived(history?.metrics.find((m) => m.key === historyMetric)?.label ?? '');
 	const historyUnit = $derived(history?.metrics.find((m) => m.key === historyMetric)?.unit ?? '');
+	// Tooltip texts of the info marks. The API gives the notes and the source attribution.
+	const cardsInfo = $derived((cards?.notes ?? []).join(' '));
+	const trendInfo = $derived(trend?.source?.attribution ?? '');
+	const historyInfo = $derived(
+		history ? [...history.notes, history.source.attribution ?? ''].filter(Boolean).join(' ') : ''
+	);
 </script>
 
 <svelte:head><title>Compare · Scout Guide</title></svelte:head>
 
 <main class="page wide">
-	<h1>Compare areas</h1>
+	<h1 class="head">
+		Compare areas
+		{#if cardsInfo}<Info text={cardsInfo} />{/if}
+	</h1>
 
 	<section class="card" aria-label="Areas">
 		<div class="pickers">
@@ -220,19 +232,14 @@
 				{/if}
 			</section>
 		{/each}
-		<section class="card notes">
-			<h2>About these numbers</h2>
-			<ul>
-				{#each cards.notes as note (note)}
-					<li>{note}</li>
-				{/each}
-			</ul>
-		</section>
 	{/if}
 
 	{#if trend}
 		<section class="card">
-			<h2>Market trend</h2>
+			<h2 class="head">
+				Market trend
+				{#if trendInfo}<Info text={trendInfo} />{/if}
+			</h2>
 			<div class="controls">
 				<div>
 					<label for="measure">Measure</label>
@@ -268,15 +275,15 @@
 					points: s.points.map((p) => ({ x: p.period_start, y: p.value }))
 				}))}
 			/>
-			{#if trend.source?.attribution}
-				<p class="meta">{trend.source.attribution}</p>
-			{/if}
 		</section>
 	{/if}
 
 	{#if history}
 		<section class="card">
-			<h2>Listing history</h2>
+			<h2 class="head">
+				Listing history
+				{#if historyInfo}<Info text={historyInfo} />{/if}
+			</h2>
 			<div class="controls">
 				<div>
 					<label for="hmetric">Series</label>
@@ -312,14 +319,17 @@
 				}))}
 			/>
 			{#if history.history_start}
-				<p class="meta">History starts on {history.history_start}. {history.source.attribution}</p>
+				<p class="meta">From {history.history_start}</p>
 			{/if}
 		</section>
 	{/if}
 
 	{#if cards}
 		<section class="card">
-			<h2>Same budget</h2>
+			<h2 class="head">
+				Same budget
+				{#if budget?.source.attribution}<Info text={budget.source.attribution} />{/if}
+			</h2>
 			<div class="controls">
 				<div>
 					<label for="minp">Lowest price (USD)</label>
@@ -362,7 +372,6 @@
 						</div>
 					{/each}
 				</div>
-				<p class="meta">{budget.source.attribution}</p>
 			{/if}
 		</section>
 	{/if}
@@ -436,10 +445,10 @@
 	.error {
 		color: var(--danger);
 	}
-	.notes ul {
-		margin: 0;
-		padding-left: 20px;
-		color: var(--text-2);
+	.head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
 	}
 	.budget {
 		display: grid;

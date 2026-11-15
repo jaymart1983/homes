@@ -6,6 +6,8 @@ Checks:
   no question text.
 - Without a trigger id or a token for the task area, the job waits. The other tasks still fire.
 - The weekly limit moves job 4 to the next Monday. The override agents.caps.area_weekly lowers the limit.
+- The weekly limit counts cloud sessions, not jobs. Each fire of a job counts, also a fire that the repair
+  rules put back in the queue. A job with an ended lease does not fire again when the limit is used.
 - A job without a request row becomes "cancelled".
 - The pause agents.paused stops the area fires. The repair rules apply to area jobs.
 - One open area research job at a time. Only the origins button and chat are permitted.
@@ -273,6 +275,98 @@ def test_caps_override_lowers_the_weekly_limit(area: dict[str, str], su: psycopg
     su.execute("UPDATE ops.setting SET value = %s WHERE key = 'agents.caps'", (Jsonb({"area_weekly": 99}),))
     su.execute("UPDATE jobs.agent_job SET not_before = %s WHERE id = %s", (NOW, job_id))
     assert tick(area["worker"], AreaMockFire()).fired == [job_id]
+
+
+def week_count(dsn: str, now: datetime = NOW) -> int:
+    async def go() -> int:
+        async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+            return await ar.fires_this_week(conn, af.week_start(now))
+
+    return asyncio.run(go())
+
+
+def test_ended_lease_does_not_fire_again_at_the_weekly_limit(
+    area: dict[str, str], su: psycopg.Connection
+) -> None:
+    # 2 sessions of done jobs and 1 session of the claimed job: the limit of 3 is used.
+    for n in range(ar.WEEKLY_FIRES - 1):
+        area_job(
+            su, state="done", fired_at=NOW - timedelta(hours=n + 3), finished_at=NOW - timedelta(hours=n + 2)
+        )
+    job_id = area_job(
+        su, state="claimed", fired_at=NOW - timedelta(hours=2), lease_until=NOW - timedelta(minutes=1)
+    )
+    mock = AreaMockFire()
+    report = tick(area["worker"], mock)
+    # The repair rule puts the job back in the queue. The gate then refuses session 4 of this week.
+    assert report.requeued == [job_id]
+    assert mock.calls == [] and report.fired == []
+    assert report.deferred == {job_id: "weekly_limit"}
+    row = t.job(su, job_id)
+    assert (row["state"], row["attempts"]) == ("queued", 1)
+    assert row["not_before"] == af.next_monday(NOW)
+    assert week_count(area["dsn"]) == ar.WEEKLY_FIRES
+    # On the next Monday the sessions of last week do not count. The job fires again.
+    monday = af.next_monday(NOW) + timedelta(minutes=1)
+    assert tick(area["worker"], mock, now=monday).fired == [job_id]
+
+
+def test_missed_claim_does_not_fire_again_at_the_weekly_limit(
+    area: dict[str, str], su: psycopg.Connection
+) -> None:
+    su.execute(
+        "INSERT INTO ops.setting (key, value, updated_by) VALUES ('agents.caps', %s, 'test')",
+        (Jsonb({"area_weekly": 1}),),
+    )
+    job_id = area_job(su, state="fired", fired_at=NOW - timedelta(minutes=31))
+    mock = AreaMockFire()
+    report = tick(area["worker"], mock)
+    assert report.requeued == [job_id]
+    assert mock.calls == []
+    assert report.deferred == {job_id: "weekly_limit"}
+
+
+def test_second_fire_of_a_job_is_permitted_below_the_weekly_limit(
+    area: dict[str, str], su: psycopg.Connection
+) -> None:
+    job_id = area_job(su, state="fired", fired_at=NOW - timedelta(minutes=31))
+    mock = AreaMockFire()
+    report = tick(area["worker"], mock)
+    assert report.requeued == [job_id] and report.fired == [job_id]
+    assert len(mock.calls) == 1
+    # Session 1 had no claim. Session 2 runs now.
+    assert week_count(area["dsn"]) == 2
+
+
+def test_each_session_of_a_job_counts_for_the_week(area: dict[str, str], su: psycopg.Connection) -> None:
+    hour = timedelta(hours=1)
+    # A job that failed after 3 sessions without a claim: 3 sessions.
+    area_job(su, state="failed", attempts=af.MAX_ATTEMPTS, fired_at=NOW - hour, finished_at=NOW)
+    assert week_count(area["dsn"]) == 3
+    # A job that is done at attempt 2: 1 session with an ended lease and 1 session with a report.
+    area_job(su, state="done", attempts=1, fired_at=NOW - hour, finished_at=NOW)
+    assert week_count(area["dsn"]) == 5
+    # A run that ended without a report: the job failed with 0 attempts, and 1 session ran.
+    area_job(su, state="failed", fired_at=NOW - hour, finished_at=NOW)
+    assert week_count(area["dsn"]) == 6
+    # A queued job that had 1 session, and then a person cancelled it: 1 session.
+    area_job(su, state="cancelled", attempts=1, fired_at=NOW - hour, finished_at=NOW)
+    assert week_count(area["dsn"]) == 7
+    # A job without a fire does not count. A session of last week does not count.
+    area_job(su, state="cancelled", finished_at=NOW)
+    area_job(su, state="failed", finished_at=NOW)
+    last_week = af.week_start(NOW) - hour
+    area_job(su, state="done", attempts=2, fired_at=last_week, finished_at=last_week)
+    assert week_count(area["dsn"]) == 7
+    # The open job: 1 session.
+    area_job(su, state="claimed", fired_at=NOW - hour, lease_until=NOW + hour)
+    assert week_count(area["dsn"]) == 8
+    # A new job waits, because the week has more sessions than the limit.
+    su.execute("UPDATE jobs.agent_job SET state = 'done', finished_at = now() WHERE state = 'claimed'")
+    job_id = area_job(su)
+    mock = AreaMockFire()
+    assert tick(area["worker"], mock).deferred == {job_id: "weekly_limit"}
+    assert mock.calls == []
 
 
 def test_job_without_request_is_cancelled(area: dict[str, str], su: psycopg.Connection) -> None:

@@ -35,21 +35,36 @@ Do these steps on your Mac. Do not put the messages into the repository.
    uv run --locked python -m scout.connectors.alert_mail_parsers eval ~/scout-private/alerts
    ```
 
-5. Read the result. Each portal line must show `PASS`: 20 messages or more, and 95 percent or more of the listings
-   with an address and a price.
-6. If a portal line shows `FAIL`, do not turn the job on. Tell the build agent the portal name and the counts.
-   The agent then fits the parser of that portal to the real layout. The files that name a message with no listing
-   are in the lines `no listing: <file name>`.
-7. Read the `From` domain of one message of each portal. Add each domain to `ops.mail_alert_sender`
+5. Read the result. Each portal line must show `PASS`. A line shows `PASS` only when these conditions are true:
+   - The portal has 20 alert messages or more.
+   - The parser found one listing or more in each alert message.
+   - 95 percent or more of the found listings have an address and a price.
+6. Compare the listing counts. The report has one line for each file: `<file name>: <portal>, <n> listings, <m> with a price`.
+   Open each message and count its listings. Each count must be the same as `<n>`.
+   A larger count in the message means that the parser missed a listing. A smaller count means that the parser
+   read a text that is not a listing, for example the postal address of the portal in the footer.
+7. If a saved file is not a listing alert (for example a market report), name it with `--no-listing`.
+   Use the option one time for each file. The file is then not in the message count:
+
+   ```sh
+   uv run --locked python -m scout.connectors.alert_mail_parsers eval ~/scout-private/alerts --no-listing report-1.eml
+   ```
+
+8. If a portal line shows `FAIL` or a count of step 6 is different, do not turn the job on.
+   Tell the build agent the portal name, the counts and the file lines that show `FAIL`.
+   The agent then fits the parser of that portal to the real layout.
+9. Read the postal address in the footer of one message of each portal. Compare it with the comment
+   "The footer addresses" in `scout/scout/connectors/alert_mail_parsers.py`. Tell the build agent each difference.
+10. Read the `From` domain of one message of each portal. Add each domain to `ops.mail_alert_sender`
    (`scout/ops/runbooks/mail-ingest.md` section 4). The parser knows these domains and their subdomains:
    `redfin.com`, `zillow.com`, `realtor.com`.
-8. Register `alerts@scoutguide.net` as the alert address at each portal.
+11. Register `alerts@scoutguide.net` as the alert address at each portal.
 
 ## 4. Turn the job on (owner, on Unraid)
 
 Conditions: the mail ingest job runs (`SCOUT_MAIL_INGEST=on`), and section 3 shows `PASS` for each portal that you use.
 
-1. Apply the migration `1060_m9_mail_alerts.sql` with the deploy runbook (`scout/ops/runbooks/deploy.md`).
+1. Apply the migrations `1060_m9_mail_alerts.sql` and `1061_m9_fail_reason_error.sql` with the deploy runbook (`scout/ops/runbooks/deploy.md`).
 2. Run one pass by hand. This works while the switch is off:
 
    ```sh
@@ -58,6 +73,8 @@ Conditions: the mail ingest job runs (`SCOUT_MAIL_INGEST=on`), and section 3 sho
    ```
 
 3. Read the counts. `error=None` must show. `parse_failed` must be small.
+   A text such as `error=CheckViolation for one message` means that one message caused an error.
+   The run did not stop. That message has one row with `fail_reason = 'error'`. Tell the build agent.
 4. Set `SCOUT_MAIL_ALERT_PARSER=on` in `worker.env`. Start the worker again.
 5. The worker then runs the parser each 5 minutes on the queue `mail`.
 
@@ -69,7 +86,7 @@ Record each result in `docs/rebuild/research/mail-tests.md`.
 
 | Check | How |
 |---|---|
-| 95 percent or more of the listings give an address and a price | Section 3, step 5, on the 20 saved messages of each portal. |
+| 95 percent or more of the listings give an address and a price | Section 3, steps 5 and 6, on the 20 saved messages of each portal. |
 | Zero requests to a portal or a tracking host | `SELECT host, count(*) FROM jobs.request_log WHERE at > now() - interval '1 day' GROUP BY host` shows no portal host and no tracking host. The egress rules of the worker also refuse each such host. |
 | An unknown layout gives one `parse_failed` row and the message stays | `SELECT email_id, fail_reason FROM core.mail_alert_item WHERE parse_status = 'parse_failed'`. Open the message in Mail > Alerts. |
 | Two runs add zero rows the second time | Run `run-once` two times. The second run shows `messages=0`. |

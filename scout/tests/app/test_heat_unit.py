@@ -69,3 +69,53 @@ def test_collection_with_one_value_or_no_cell() -> None:
     assert one["legend"]["unit"] == "USD per square foot"
     empty = heat.build_collection([], 500.0, "price")
     assert empty["features"] == [] and empty["legend"]["low"] == 0.0
+
+
+def test_cell_range_snaps_the_view_outward_to_the_grid() -> None:
+    cell = 1000.0
+    box = (heat.lon_of(1500.0), heat.lat_of(4_500_250.0), heat.lon_of(3200.0), heat.lat_of(4_501_999.0))
+    assert heat.cell_range(box, cell) == (1, 4500, 4, 4502)
+    # An edge on a grid line adds no cell.
+    exact = (heat.lon_of(2000.0), heat.lat_of(4_500_250.0), heat.lon_of(3200.0), heat.lat_of(4_501_999.0))
+    assert heat.cell_range(exact, cell)[0] == 2
+    # A view inside one cell gives this one cell.
+    inside = (heat.lon_of(1100.0), heat.lat_of(4_500_100.0), heat.lon_of(1200.0), heat.lat_of(4_500_200.0))
+    assert heat.cell_range(inside, cell) == (1, 4500, 2, 4501)
+    # West of longitude 0 the cell index is negative.
+    west = (heat.lon_of(-1500.0), heat.lat_of(100.0), heat.lon_of(-100.0), heat.lat_of(200.0))
+    assert heat.cell_range(west, cell) == (-2, 0, 0, 1)
+
+
+def test_search_box_contains_each_cell_of_the_range() -> None:
+    cell = 1000.0
+    rng = (1, 4500, 4, 4502)
+    box = heat.search_box(rng, cell)
+    assert box is not None
+    west, south, east, north = box
+    assert west < heat.lon_of(1000.0) and east > heat.lon_of(4000.0)
+    assert south < heat.lat_of(4_500_000.0) and north > heat.lat_of(4_502_000.0)
+    # The box is only a small margin larger than the cells.
+    assert heat.lon_of(1000.0) - west <= heat.SEARCH_PAD_DEG + 1e-9
+
+
+def test_search_box_stays_in_the_valid_range_and_refuses_a_wide_view() -> None:
+    cell = heat.WORLD_M / 8
+    assert heat.search_box((-4, -4, 4, 4), cell) is None
+    assert heat.search_box((0, 0, 4, 1), cell) is None
+    box = heat.search_box((-4, 3, -3, 4), cell)
+    assert box is not None
+    assert box[0] == -180.0 and box[3] <= heat.MAX_SEARCH_LAT
+
+
+@pytest.mark.parametrize(
+    ("bbox", "zoom", "wide"),
+    [
+        ((-180.0, -85.0, 180.0, 85.0), 11.0, True),
+        ((-120.0, 30.0, 60.0, 50.0), 11.0, True),
+        ((-112.0, 40.6, -111.8, 40.8), 5.9, True),
+        ((-112.0, 40.6, -111.8, 40.8), 6.0, False),
+        ((-150.0, 20.0, -60.0, 60.0), 6.0, False),
+    ],
+)
+def test_view_too_wide(bbox: tuple[float, float, float, float], zoom: float, wide: bool) -> None:
+    assert heat.view_too_wide(zoom, bbox) is wide

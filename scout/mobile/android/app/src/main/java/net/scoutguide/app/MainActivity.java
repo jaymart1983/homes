@@ -1,5 +1,6 @@
 package net.scoutguide.app;
 
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,6 +27,7 @@ import com.getcapacitor.WebViewListener;
  *   <li>It makes the notification channels for FCM.
  *   <li>It writes the session cookie to disk at each pause.
  *   <li>It makes the activity again when the web view renderer stops. Without this, the full app stops.
+ *   <li>It removes the launch intent of an earlier start. A link or a push tap must open one time only.
  * </ol>
  */
 public class MainActivity extends BridgeActivity {
@@ -38,6 +40,11 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         // Register local plugins before super.onCreate. Capacitor makes the bridge in super.onCreate.
         registerPlugin(ScoutShellPlugin.class);
+        // Capacitor sends getIntent() to the plugins in super.onCreate. Replace an old intent before that.
+        Intent launch = getIntent();
+        if (launch != null && ShellRules.isOldLaunchIntent(savedInstanceState != null, launch.getFlags())) {
+            forgetLaunchIntent();
+        }
         super.onCreate(savedInstanceState);
         if (bridge == null || bridge.getWebView() == null) {
             Log.e(TAG, "The bridge did not start. The shell cannot add its Android functions.");
@@ -56,6 +63,14 @@ public class MainActivity extends BridgeActivity {
         // Android can stop the process at each time after a pause. Write the session cookie to disk now.
         CookieManager.getInstance().flush();
         super.onPause();
+    }
+
+    /**
+     * Replaces the intent of the activity with a plain launcher intent.
+     * Then a new activity does not open the App Link or the push target of an earlier start again.
+     */
+    private void forgetLaunchIntent() {
+        setIntent(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(getPackageName()));
     }
 
     private ScoutShellPlugin shellPlugin() {
@@ -92,7 +107,10 @@ public class MainActivity extends BridgeActivity {
         public boolean onRenderProcessGone(WebView webView, RenderProcessGoneDetail detail) {
             // The shell script opens the last view again after the new start (resume.ts).
             Log.w(TAG, "The web view renderer stopped. The shell makes the activity again.");
-            mainHandler.post(MainActivity.this::recreate);
+            mainHandler.post(() -> {
+                forgetLaunchIntent();
+                recreate();
+            });
             return true;
         }
     }

@@ -62,6 +62,7 @@ class ScoutSession : Session() {
             clock = { SystemClock.elapsedRealtime() },
             background = thread,
             main = { handler.post(it) },
+            retry = HandlerRetryTimer(handler),
             onAlert = { notifier.alert(it) },
         )
         made.appDrivenRefresh = hostTest(prefs)
@@ -115,5 +116,21 @@ class ScoutSession : Session() {
         Log.i(TAG, "Host test: $record")
         prefs.hostRecord = record
         return appDriven
+    }
+}
+
+/** RetryTimer on the main thread. */
+class HandlerRetryTimer(private val handler: Handler) : RetryTimer {
+    private var waiting: Runnable? = null
+
+    override fun set(delayMs: Long, task: Runnable) {
+        cancel()
+        waiting = task
+        handler.postDelayed(task, delayMs)
+    }
+
+    override fun cancel() {
+        waiting?.let { handler.removeCallbacks(it) }
+        waiting = null
     }
 }

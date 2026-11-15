@@ -11,10 +11,17 @@ Rules:
 - The provider rows apns and fcm are off after the migration. A disabled provider or the global pause
   gives 0 requests and 0 ledger rows (E-10). The other providers still send.
 - Mail of one user goes only to the phones of that user.
-- An APNs answer 410 or BadDeviceToken, and an FCM answer UNREGISTERED, disable the target.
+- An APNs answer 410 or DeviceTokenNotForTopic, and an FCM answer UNREGISTERED, disable the target.
+- An APNs answer BadDeviceToken is one failure of the target. A wrong SCOUT_APNS_ENV gives it for each
+  valid token. Five failures in sequence disable the target.
+- An FCM answer 404 without UNREGISTERED, and SENDER_ID_MISMATCH, are faults of the worker setting.
+  The target stays. The row tries again.
 - A refused APNs key or FCM token is not a fault of the phone. The target stays. The row tries again.
 - The worker asks for one FCM access token and uses it for each message.
 - Without the APNs key or the FCM key, the native rows wait and the Web Push rows still leave.
+- A push older than 24 hours ends "dead" for each target type, with or without a sender.
+  A push for a target type with no sender (no key, or the provider row is off) ends after 1 hour.
+  A key that arrives later sends only the new rows.
 
 No test sends a real push. A mock of the three services (httpx.MockTransport) checks each request.
 """
@@ -429,7 +436,7 @@ async def test_without_the_native_keys_the_native_rows_wait_and_web_push_still_l
 # ---------------------------------------------------------------- answers of the services
 
 
-@pytest.mark.parametrize(("status", "reason"), [(410, "Unregistered"), (400, "BadDeviceToken")])
+@pytest.mark.parametrize(("status", "reason"), [(410, "Unregistered"), (400, "DeviceTokenNotForTopic")])
 async def test_apns_removes_a_token_that_is_not_valid(
     m8b: dict[str, str], keys: Keys, status: int, reason: str
 ) -> None:
@@ -447,6 +454,35 @@ async def test_apns_removes_a_token_that_is_not_valid(
     assert row["state"] == "dead" and reason in row["last_error"]
     provider = query(m8b["dsn"], "SELECT block_count, paused_until FROM jobs.provider WHERE key = 'apns'")
     assert provider == [{"block_count": 0, "paused_until": None}]
+
+
+async def test_apns_bad_device_token_disables_the_phone_only_after_five_failures(
+    m8b: dict[str, str], keys: Keys
+) -> None:
+    # A wrong SCOUT_APNS_ENV gives BadDeviceToken for each valid token. One answer must not disable the phone.
+    add_device(m8b["dsn"], "m8b-anna", "ios", IOS_ANNA)
+    keys.services.apns_status[IOS_ANNA] = (400, "BadDeviceToken")
+    state = "SELECT failure_count, disabled_at IS NOT NULL AS off FROM ops.push_subscription"
+    async with worker(m8b["worker"], keys.services) as (pool, client):
+        tick = keys.tick(fcm=False)
+        for n in range(1, 5):
+            assert await queue_mail(pool, m8b["dsn"], "m8b-anna", n=n) == 1
+            result = await tick.send(pool, client)
+            assert (result.sent, result.dead) == (0, 1)
+            assert query(m8b["dsn"], state) == [{"failure_count": n, "off": False}]
+        # The owner corrects the setting. The next push arrives and the count starts again.
+        del keys.services.apns_status[IOS_ANNA]
+        await queue_mail(pool, m8b["dsn"], "m8b-anna", n=5)
+        assert (await tick.send(pool, client)).sent == 1
+        assert query(m8b["dsn"], state) == [{"failure_count": 0, "off": False}]
+        # Five failures in sequence disable the phone.
+        keys.services.apns_status[IOS_ANNA] = (400, "BadDeviceToken")
+        for n in range(6, 11):
+            await queue_mail(pool, m8b["dsn"], "m8b-anna", n=n)
+            await tick.send(pool, client)
+    assert query(m8b["dsn"], state) == [{"failure_count": 5, "off": True}]
+    row = query(m8b["dsn"], "SELECT state, last_error FROM ops.outbox ORDER BY id LIMIT 1")[0]
+    assert row["state"] == "dead" and "BadDeviceToken" in row["last_error"]
 
 
 async def test_a_refused_apns_key_is_not_a_fault_of_the_phone(
@@ -499,6 +535,170 @@ async def test_fcm_removes_an_unregistered_token(m8b: dict[str, str], keys: Keys
     assert (result.sent, result.dead) == (0, 1)
     subs = query(m8b["dsn"], "SELECT endpoint FROM ops.push_subscription WHERE disabled_at IS NOT NULL")
     assert subs == [{"endpoint": FCM_ANNA}]
+
+
+FCM_ERROR_TYPE = "type.googleapis.com/google.firebase.fcm.v1.FcmError"
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        # A wrong project_id in the service-account file.
+        (404, {"code": 404, "status": "NOT_FOUND"}),
+        # The service account and google-services.json are from different Firebase projects.
+        (
+            403,
+            {
+                "code": 403,
+                "status": "PERMISSION_DENIED",
+                "details": [{"@type": FCM_ERROR_TYPE, "errorCode": "SENDER_ID_MISMATCH"}],
+            },
+        ),
+    ],
+)
+async def test_a_wrong_firebase_project_is_not_a_fault_of_the_phone(
+    m8b: dict[str, str], keys: Keys, caplog: pytest.LogCaptureFixture, status: int, error: dict[str, Any]
+) -> None:
+    add_device(m8b["dsn"], "m8b-anna", "android", FCM_ANNA)
+    add_device(m8b["dsn"], "m8b-ben", "android", FCM_BEN)
+    keys.services.fcm_status[FCM_ANNA] = (status, error)
+    keys.services.fcm_status[FCM_BEN] = (status, error)
+    async with worker(m8b["worker"], keys.services) as (pool, client):
+        await queue_mail(pool, m8b["dsn"], "m8b-anna")
+        await queue_mail(pool, m8b["dsn"], "m8b-ben", n=2)
+        tick = keys.tick(apns=False)
+        result = await tick.send(pool, client)
+        # The run stops after the first refusal.
+        assert (result.sent, result.failed, result.dead) == (0, 1, 0) and len(keys.services.fcm) == 1
+        subs = query(m8b["dsn"], "SELECT failure_count, disabled_at FROM ops.push_subscription ORDER BY id")
+        assert subs == [{"failure_count": 0, "disabled_at": None}] * 2
+        assert "Firebase project" in caplog.text
+        # The owner corrects the setting. The two phones get their push with no new registration.
+        keys.services.fcm_status.clear()
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE ops.outbox SET next_attempt_at = now()")
+        result = await tick.send(pool, client)
+    assert result.sent == 2
+    provider = query(m8b["dsn"], "SELECT enabled, block_count FROM jobs.provider WHERE key = 'fcm'")
+    assert provider == [{"enabled": True, "block_count": 0}]
+
+
+# ---------------------------------------------------------------- old rows
+
+
+def age_rows(dsn: str, age: str, where: str = "true") -> None:
+    """Make the push rows older. The test database role can change created_at."""
+    query(
+        dsn,
+        f"UPDATE ops.outbox SET created_at = now() - %s::interval WHERE {where} RETURNING id",  # noqa: S608
+        age,
+    )
+
+
+def outbox(dsn: str) -> list[tuple[str, str, str | None]]:
+    """Return (platform, state, last_error) of each push row in the sequence of the row id."""
+    rows = query(
+        dsn,
+        """
+        SELECT s.platform, o.state, o.last_error
+          FROM ops.outbox o
+          LEFT JOIN ops.push_subscription s ON s.id = (o.payload->>'subscription_id')::bigint
+         ORDER BY o.id
+        """,
+    )
+    return [(r["platform"], r["state"], r["last_error"]) for r in rows]
+
+
+async def test_rows_with_no_sender_end_after_1_hour_and_a_late_key_sends_only_new_rows(
+    m8b: dict[str, str], keys: Keys
+) -> None:
+    add_device(m8b["dsn"], "m8b-anna", "ios", IOS_ANNA)
+    add_device(m8b["dsn"], "m8b-anna", "android", FCM_ANNA)
+    async with worker(m8b["worker"], keys.services) as (pool, client):
+        assert await queue_mail(pool, m8b["dsn"], "m8b-anna", n=1) == 2
+        age_rows(m8b["dsn"], "2 hours")
+        assert await queue_mail(pool, m8b["dsn"], "m8b-anna", n=2) == 2
+        age_rows(m8b["dsn"], "50 minutes", "created_at > now() - interval '1 hour'")
+        # The state after the install: no APNs key and no FCM key.
+        result = await push.PushTick().send(pool, client)
+        assert (result.sent, result.dead) == (0, 2)
+        no_sender = "The worker had no sender for this target type for 1 hour."
+        assert outbox(m8b["dsn"]) == [
+            ("ios", "dead", no_sender),
+            ("android", "dead", no_sender),
+            ("ios", "pending", None),
+            ("android", "pending", None),
+        ]
+        # The owner adds the keys. Only the new rows leave.
+        result = await keys.tick().send(pool, client)
+    assert (result.sent, result.dead) == (2, 0)
+    assert len(keys.services.apns) == 1 and len(keys.services.fcm) == 1
+    assert [state for _, state, _ in outbox(m8b["dsn"])] == ["dead", "dead", "sent", "sent"]
+
+
+async def test_a_provider_row_that_is_off_ends_its_rows_after_1_hour_and_a_pause_does_not(
+    m8b: dict[str, str], keys: Keys
+) -> None:
+    add_device(m8b["dsn"], "m8b-anna", "ios", IOS_ANNA)
+    add_device(m8b["dsn"], "m8b-anna", "android", FCM_ANNA)
+    query(m8b["dsn"], "UPDATE jobs.provider SET enabled = false WHERE key = 'apns' RETURNING key")
+    query(
+        m8b["dsn"],
+        "UPDATE jobs.provider SET paused_until = now() + interval '30 minutes'"
+        " WHERE key = 'fcm' RETURNING key",
+    )
+    async with worker(m8b["worker"], keys.services) as (pool, client):
+        await queue_mail(pool, m8b["dsn"], "m8b-anna")
+        age_rows(m8b["dsn"], "2 hours")
+        result = await keys.tick().send(pool, client)
+        assert (result.sent, result.dead) == (0, 1)
+        assert [(p, state) for p, state, _ in outbox(m8b["dsn"])] == [("ios", "dead"), ("android", "pending")]
+        # A paused provider keeps its rows until the 24-hour limit.
+        age_rows(m8b["dsn"], "25 hours")
+        result = await keys.tick().send(pool, client)
+    assert (result.sent, result.dead) == (0, 1)
+    assert outbox(m8b["dsn"])[1] == ("android", "dead", "The push is older than 24 hours.")
+    assert keys.services.apns == [] and keys.services.fcm == [] and ledger(m8b["dsn"]) == []
+
+
+async def test_old_rows_and_rows_of_a_removed_target_end_without_a_sender(
+    m8b: dict[str, str], keys: Keys
+) -> None:
+    vapid = push.Vapid(private_key=push.load_private_key(push.generate_vapid_keys()[0]))
+    pwa = Browser(WEB_ANNA)
+    subscribe(m8b["dsn"], "m8b-anna", pwa, "Anna PWA")
+    add_device(m8b["dsn"], "m8b-anna", "ios", IOS_ANNA)
+    gone = add_device(m8b["dsn"], "m8b-anna", "android", FCM_ANNA)
+    keys.services.web = PushService(vapid.private_key.public_key(), {WEB_ANNA: pwa})
+    async with worker(m8b["worker"], keys.services) as (pool, client):
+        assert await queue_mail(pool, m8b["dsn"], "m8b-anna") == 3
+        age_rows(m8b["dsn"], "25 hours")
+        assert await queue_mail(pool, m8b["dsn"], "m8b-anna", n=2) == 3
+        # The person removes the Android phone in Settings.
+        query(m8b["dsn"], "DELETE FROM ops.push_subscription WHERE id = %s RETURNING id", gone)
+        # A claimed row is not due. The step does not touch it.
+        query(
+            m8b["dsn"],
+            "UPDATE ops.outbox SET next_attempt_at = now() + interval '5 minutes'"
+            " WHERE id = (SELECT min(id) FROM ops.outbox) RETURNING id",
+        )
+        # No sender at all, and also no egress client: the rows end.
+        result = await push.send_pending(pool, None, None)
+        assert (result.sent, result.dead) == (0, 3) and result.waiting == "no egress client"
+        states = query(m8b["dsn"], "SELECT state, last_error FROM ops.outbox ORDER BY id")
+        old, removed = "The push is older than 24 hours.", "The push target is removed."
+        assert [(r["state"], r["last_error"]) for r in states] == [
+            ("pending", None),
+            ("dead", old),
+            ("dead", old),
+            ("pending", None),
+            ("pending", None),
+            ("dead", removed),
+        ]
+        # The senders arrive. Only the new rows of the two targets that remain leave.
+        result = await keys.tick(vapid).send(pool, client)
+    assert (result.sent, result.dead) == (2, 0)
+    assert len(keys.services.apns) == 1 and keys.services.fcm == []
 
 
 async def test_a_refused_fcm_access_token_is_replaced(m8b: dict[str, str], keys: Keys) -> None:

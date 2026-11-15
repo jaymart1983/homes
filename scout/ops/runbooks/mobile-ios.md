@@ -7,6 +7,7 @@ The owner does each step in this runbook. An agent does not sign, upload or inst
 - `scout/mobile/` holds the Capacitor 8.6.0 project. `scout/mobile/README.md` describes the parts.
 - `scout/mobile/ios/App/App.xcodeproj` is the Xcode project. Bundle ID: `net.scoutguide.app`. Display name: Scout Guide.
 - The app loads `https://app.scoutguide.net`. Without a network it shows a local error page and opens the app again when the server answers.
+  The app shows the same page when the network works but the server or the tunnel is down (HTTP status 500 or more).
 - Capabilities in `App/App.entitlements`: Push Notifications (`aps-environment`) and Associated Domains (`applinks:app.scoutguide.net`).
 - The Team ID is not in the repository. You set it in Xcode (step 3.4).
 
@@ -48,10 +49,17 @@ The owner does each step in this runbook. An agent does not sign, upload or inst
 
 ### 3.5 Universal link file (with DL-01)
 
-1. Set the app setting `SCOUT_APPLE_TEAM_ID` to your Team ID. The route `/.well-known/apple-app-site-association` (DL-01) uses it with the template `scout/mobile/ios/apple-app-site-association.json`.
+The app server makes the file. The route is `/.well-known/apple-app-site-association` (`scout/scout/api/wellknown.py`).
+The route reads only the setting `SCOUT_IOS_APP_IDS`. The repository holds no other copy of the file.
+
+1. In `/mnt/user/appdata/scout/env/app.env` on Unraid, set `SCOUT_IOS_APP_IDS=<Team ID>.net.scoutguide.app`.
+   Use the Team ID of step 3.1 (10 characters, capital letters and digits). Runbook `deep-links.md` section 3 gives the same step.
 2. Deploy the app (runbook `deploy.md`).
-3. Check from the Mac: `curl -sI https://app.scoutguide.net/.well-known/apple-app-site-association`. Expect HTTP 200, `content-type: application/json` and no redirect.
-4. Apple loads the file through its CDN. A change can take up to 24 hours to reach the phones.
+3. Check from the Mac: `curl -si https://app.scoutguide.net/.well-known/apple-app-site-association`.
+4. Expect HTTP 200, `content-type: application/json` and no redirect.
+5. Expect this entry in the body: `"appIDs":["<Team ID>.net.scoutguide.app"]`.
+   If the body is `{"applinks":{"details":[]}}`, the setting is empty or not valid. Universal links then open Safari. Do step 1 again.
+6. Apple loads the file through its CDN. A change can take up to 24 hours to reach the phones.
 
 ### 3.6 App Store Connect and the internal tester (owner action 6.3)
 
@@ -71,8 +79,17 @@ The owner does each step in this runbook. An agent does not sign, upload or inst
 
 ## 5. Day-60 reminder
 
-- The app shows a bar from day 60 after the build date: "This iPhone build ... stops on <date>". It shows one time each day. From day 80 the text says "now".
-- A TestFlight build stops on day 90. The PWA at `https://app.scoutguide.net` continues to work.
+A TestFlight build stops on day 90. The PWA at `https://app.scoutguide.net` continues to work.
+
+| Where | Who sees it | What |
+|---|---|---|
+| System alert in Scout | Each admin, in the browser and in the apps | One alert at day 60, one at day 80 and one at day 90: "The iPhone build stops on <date>". The worker writes it one time each day (`scout/scout/jobs/build_reminder.py`). |
+| Bar in the iPhone app | The person who opens the iPhone app | From day 60, one time each day: "Build stops on <date>". |
+
+- When you see the alert or the bar, do section 4.
+- The worker reads the build date from the push device of the iPhone (Settings > Devices and push, label "iPhone app 1.0 (YYYYMMDDNN)").
+  The worker sees a build only after one iPhone enabled notifications with that build (test T2). Without that, no alert comes.
+- The newest build on an iPhone counts. After each phone has the new build, no more alerts come for the old build.
 - Optional: add a calendar event for day 60 after each upload.
 
 ## 6. Device tests (MOB-02 acceptance checks)
@@ -87,9 +104,12 @@ Do these tests on your wife's iPhone with the TestFlight build. Write each resul
 | T4 | Link in mail | Open a mail in the Scout mail view. Tap a link to another site. | Safari opens with the link. The mail view stays in the app. |
 | T5 | Map after the background | Open the map. Use another app for 15 minutes or more. Return. | The map shows tiles and listings. Pan and zoom work. |
 | T6 | Offline | Turn on Airplane Mode. Close the app. Open it. | The page "Scout Guide cannot reach the server" shows. |
+| T6b | Server stopped, network on | Keep the network on. On Unraid, stop the app container (`docker compose stop app`). Open a view in the app, or close the app and open it. | The page "Scout Guide cannot reach the server" shows. No Cloudflare error page shows. The page stays while the server is down. |
 | T7 | Recovery | Turn off Airplane Mode while the error page shows. | The app opens again in 30 seconds or less, on the last view. |
+| T7b | Recovery after T6b | Start the app container again while the error page shows. | The app opens again in 60 seconds or less, on the last view. |
 | T8 | Resume | Open a listing. Press the Home button. Wait 10 minutes. Open the app. | The same listing shows. No new login. |
 | T9 | Restart | Open a listing. Close the app from the app switcher. Open it. | The same listing shows (12 hours or less). No new login. |
+| T10 | Logout and the other person | After T2: in Settings, tap "Log out". Log in as the other person. Press the Home button and open the app again. Send a test push as each person. | Settings > Devices and push of the first person does not list this iPhone. The phone shows only the test push of the person who is logged in. |
 
 ## 7. Results and the `server.url` decision
 
@@ -101,14 +121,17 @@ Do these tests on your wife's iPhone with the TestFlight build. Write each resul
 | T4 | | | | |
 | T5 | | | | |
 | T6 | | | | |
+| T6b | | | | |
 | T7 | | | | |
+| T7b | | | | |
 | T8 | | | | |
 | T9 | | | | |
+| T10 | | | | |
 
 Decision rule (PLAN.md section 10 item 3):
 
-1. If T5 to T9 pass: keep `server.url`. Write "server.url kept" with the date in `scout/mobile/README.md`.
-2. If T6 or T7 fails: tell the lead agent. The fallback is the bundled build (`SCOUT_SHELL_MODE=bundled`). The fallback needs web changes first (see the README).
+1. If T5 to T9 pass (T6b and T7b included): keep `server.url`. Write "server.url kept" with the date in `scout/mobile/README.md`.
+2. If T6, T6b, T7 or T7b fails: tell the lead agent. The fallback is the bundled build (`SCOUT_SHELL_MODE=bundled`). The fallback needs web changes first (see the README).
 3. If only T5 fails: tell the lead agent. The map must listen to the `scout:resume` event (contract `scout/contracts/mobile-shell.json`).
 
 ## 8. If something fails
@@ -117,7 +140,9 @@ Decision rule (PLAN.md section 10 item 3):
 |---|---|
 | Xcode: "No profiles for net.scoutguide.app" | Step 3.3. The App ID must exist with Push Notifications and Associated Domains. |
 | No push token | The iPhone must allow notifications for Scout Guide. The App ID must have Push Notifications. |
-| Universal link opens Safari | Step 3.5. A long press on the link and "Open in Scout Guide" also resets the choice. |
+| Universal link opens Safari | Step 3.5, items 3 to 5. The body must hold your app ID. A long press on the link and "Open in Scout Guide" also resets the choice. |
 | Links, push taps or the reminder do nothing | Run `npm run sync:ios` again. The file `public/scout-shell.js` must exist in the app. The Xcode log shows "Scout shell: public/scout-shell.js is missing" if not. |
-| Error page at start with a network | Open `https://app.scoutguide.net/healthz` in Safari. If Safari also fails, the server or the tunnel is down. |
+| Error page at start with a network | Open `https://app.scoutguide.net/healthz` in Safari. If Safari also fails or shows a Cloudflare error, the server or the tunnel is down. |
+| Error page stays, but Safari shows `{"status":"ok"}` | The server must run a version with the `/healthz` CORS header for the app. Deploy the app (runbook `deploy.md`). Check: `curl -si -H 'Origin: capacitor://localhost' https://app.scoutguide.net/healthz` shows `access-control-allow-origin: capacitor://localhost`. |
+| No alert at day 60 | Section 5. One iPhone must have notifications on with the current build. Check Settings > Devices and push for the label "iPhone app 1.0 (YYYYMMDDNN)". The worker must run. |
 | The build stops after 90 days | Section 4. Upload a new build. Use the PWA until then. |

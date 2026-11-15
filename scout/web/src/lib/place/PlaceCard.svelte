@@ -127,6 +127,7 @@
 		{/if}
 	</p>
 	{#if properties.phone}<p>Phone: {text(properties.phone)}</p>{/if}
+	{#if text(properties.alcohol_licence)}<p data-testid="alcohol-licence">Licence: {text(properties.alcohol_licence)}</p>{/if}
 	{#if website}
 		<p>
 			Website:

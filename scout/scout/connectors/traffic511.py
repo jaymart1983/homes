@@ -13,13 +13,19 @@ Rules:
    A call inside the gap is refused at once. It does not wait. The result is "gap".
    The egress client also keeps the gap (jobs.provider.min_gap_ms = 6000).
 5. The daily limit: jobs.provider.daily_request_budget (50) requests each day (America/Denver).
-6. A per-feed advisory lock serializes two refreshes. The second caller then reads the fresh cache.
+6. A per-feed lock serializes two refreshes. The second caller then reads the fresh cache.
+   A caller in the same process waits with no pool connection. A caller in another process polls
+   pg_try_advisory_lock. A caller that waits too long gets the result "gap" (refresh_in_progress).
 7. The key goes in the query string. No log line, error text, ledger row or raw record holds the URL.
 8. The field map of each feed names each documented source field. A field that is not in the map
    is dropped before any storage, also before raw.record.
 9. The cache keeps road work and closures only. An event with a planned end before now is not stored.
 10. The rows of the cache are core.activity_item rows with the layer key of the feed.
     A current row has last_seen_at >= core.gis_layer.last_ok_at (one transaction sets both values).
+11. One bad record does not stop the feed. Each record is written in its own savepoint.
+    A record that the mapping or the database refuses is counted as a reject.
+12. ensure_fresh() returns a CacheResult for each failure of the database, the pool or the egress client.
+    The reason of such a failure is the type name of the error only. It never holds the URL.
 
 The module sends requests only through the egress client (ctx gate: scout.ingest.gate.GatedHttp).
 It imports no HTTP client (CI check E-2).
@@ -27,10 +33,14 @@ It imports no HTTP client (CI check E-2).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import math
 import os
 import re
+import time
+import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -38,6 +48,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
+import psycopg
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -72,8 +83,12 @@ MAX_POLYLINE_POINTS = 5000
 LOCAL_TZ = ZoneInfo("America/Denver")
 # Namespace of the feed advisory lock. The text "SCEV" in ASCII.
 FEED_LOCK_NS = 0x53434556
-# Wait at most this long for the lock of a refresh in another process.
-FEED_LOCK_WAIT_MS = 60_000
+# Wait at most this long for the lock of a refresh in another task or process.
+FEED_LOCK_WAIT_S = 60.0
+# Time between two tries of the advisory lock.
+FEED_LOCK_POLL_S = 0.5
+# A value that is nested deeper than this in a record is dropped.
+MAX_VALUE_DEPTH = 16
 DEFAULT_SECRETS_DIR = "/run/secrets"
 SECRETS_DIR_ENV = "SCOUT_TRAFFIC_SECRETS_DIR"
 _KEY_RE = re.compile(r"^[A-Za-z0-9._~-]{8,256}$")
@@ -252,16 +267,23 @@ def _in_box(lon: float, lat: float, bbox: tuple[float, float, float, float]) -> 
 
 
 def _number(value: Any) -> float | None:
+    """Return the value as a finite number. NaN, an infinite value or a bad value gives None."""
     if isinstance(value, bool) or value is None:
         return None
+    number: float
     if isinstance(value, int | float):
-        return float(value)
-    if isinstance(value, str):
         try:
-            return float(value.strip())
+            number = float(value)
+        except OverflowError:
+            return None
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
         except ValueError:
             return None
-    return None
+    else:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _epoch(value: Any) -> datetime | None:
@@ -269,7 +291,42 @@ def _epoch(value: Any) -> datetime | None:
     number = _number(value)
     if number is None or number <= 0 or number > 32503680000:  # Year 3000.
         return None
-    return datetime.fromtimestamp(number, UTC)
+    try:
+        return datetime.fromtimestamp(number, UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _clean_text(text: str) -> str:
+    """Remove the characters that PostgreSQL refuses in text and jsonb: U+0000 and lone surrogates."""
+    if "\x00" in text:
+        text = text.replace("\x00", "")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = text.encode("utf-8", "replace").decode("utf-8")
+    return text
+
+
+def sanitize(value: Any, _depth: int = 0) -> Any:
+    """Return a copy of a JSON value that PostgreSQL can store as jsonb.
+
+    The copy has no U+0000 and no lone surrogate in a string or a key. NaN and infinite numbers become None.
+    A value that is nested deeper than MAX_VALUE_DEPTH becomes None.
+    """
+    if isinstance(value, str):
+        return _clean_text(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if value is None or isinstance(value, bool | int):
+        return value
+    if _depth >= MAX_VALUE_DEPTH:
+        return None
+    if isinstance(value, Mapping):
+        return {_clean_text(str(k)): sanitize(v, _depth + 1) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [sanitize(v, _depth + 1) for v in value]
+    return None
 
 
 def _local_date(value: datetime | None) -> date | None:
@@ -280,7 +337,7 @@ def _text(value: Any, limit: int = 4000) -> str | None:
     if value is None:
         return None
     text = value if isinstance(value, str) else str(value)
-    text = text.strip()
+    text = _clean_text(text).strip()
     return text[:limit] if text else None
 
 
@@ -295,7 +352,7 @@ def _bool(value: Any) -> bool | None:
 def allowlisted(feed: TrafficFeed, record: Mapping[str, Any]) -> dict[str, Any]:
     """Return the record with the kept fields only. The raw store gets this form, never the full record."""
     keep = set(feed.kept_fields)
-    return {name: record[name] for name in record if name in keep}
+    return {name: sanitize(record[name]) for name in record if name in keep}
 
 
 @dataclass(frozen=True)
@@ -345,6 +402,7 @@ def map_event(feed: TrafficFeed, record: Mapping[str, Any], *, now: datetime) ->
             continue
         value = record[name]
         if target.startswith("detail."):
+            value = sanitize(value)
             if value is not None and value != "" and value != []:
                 detail[target.removeprefix("detail.")] = value
         else:
@@ -418,7 +476,7 @@ def parse_body(body: bytes) -> list[Any]:
     """Return the event list of a response body. Raise ValueError for a body that is not a JSON list."""
     try:
         data = json.loads(body)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         raise ValueError("The response is not valid JSON.") from None
     if not isinstance(data, list):
         raise ValueError("The response is not a JSON list of events.")
@@ -495,6 +553,17 @@ RETURNING id, (xmax = 0) AS inserted
 
 UPSERT_SQL = _upsert_sql()
 
+# The locks of this process: pool -> layer key -> lock. A waiting task holds no pool connection.
+_LOCAL_LOCKS: weakref.WeakKeyDictionary[Any, dict[str, asyncio.Lock]] = weakref.WeakKeyDictionary()
+
+
+def _local_lock(pool: Any, layer_key: str) -> asyncio.Lock:
+    locks = _LOCAL_LOCKS.setdefault(pool, {})
+    lock = locks.get(layer_key)
+    if lock is None:
+        lock = locks[layer_key] = asyncio.Lock()
+    return lock
+
 
 class StatewideEventCache:
     """The statewide cache of one 511 feed. The report job calls ensure_fresh(), then events_near()."""
@@ -527,21 +596,57 @@ class StatewideEventCache:
         key = self._keys.key_for(feed.key_file)
         if key is None:
             return CacheResult(feed.layer_key, "off", "no_key")
-        async with self._pool.connection() as conn:
-            if not conn.autocommit:
-                raise RuntimeError("The statewide event cache needs a pool with autocommit connections.")
-            off = await self._switch_state(conn)
-            if off is not None:
-                return off
-            await conn.execute("SELECT set_config('lock_timeout', %s, false)", (f"{FEED_LOCK_WAIT_MS}ms",))
-            await conn.execute("SELECT pg_advisory_lock(%s, hashtext(%s))", (FEED_LOCK_NS, feed.layer_key))
-            try:
-                return await self._refresh_locked(conn, key, requested_by, force, now)
-            finally:
-                await conn.execute(
-                    "SELECT pg_advisory_unlock(%s, hashtext(%s))", (FEED_LOCK_NS, feed.layer_key)
+        deadline = time.monotonic() + FEED_LOCK_WAIT_S
+        local = _local_lock(self._pool, feed.layer_key)
+        try:
+            await asyncio.wait_for(local.acquire(), FEED_LOCK_WAIT_S)
+        except TimeoutError:
+            return CacheResult(feed.layer_key, "gap", "refresh_in_progress")
+        try:
+            return await self._refresh_with_lock(key, requested_by, force, now, deadline)
+        except psycopg.Error as exc:
+            # A pool timeout, a lost connection or a refused statement.
+            # The text of the error can hold data. Log the type name only.
+            reason = type(exc).__name__
+            log.warning("The refresh of the feed %s failed in the database: %s", feed.layer_key, reason)
+            return CacheResult(feed.layer_key, "error", reason)
+        finally:
+            local.release()
+
+    async def _refresh_with_lock(
+        self, key: str, requested_by: str, force: bool, now: datetime | None, deadline: float
+    ) -> CacheResult:
+        """Take the advisory lock of the feed with a poll, then refresh. The poll holds no connection."""
+        feed = self._feed
+        while True:
+            async with self._pool.connection() as conn:
+                if not conn.autocommit:
+                    raise RuntimeError("The statewide event cache needs a pool with autocommit connections.")
+                off = await self._switch_state(conn)
+                if off is not None:
+                    return off
+                cur = await conn.execute(
+                    "SELECT pg_try_advisory_lock(%s, hashtext(%s))", (FEED_LOCK_NS, feed.layer_key)
                 )
-                await conn.execute("SELECT set_config('lock_timeout', '0', false)")
+                row = await cur.fetchone()
+                if row is not None and row[0]:
+                    try:
+                        return await self._refresh_locked(conn, key, requested_by, force, now)
+                    finally:
+                        await self._unlock(conn)
+            if time.monotonic() + FEED_LOCK_POLL_S > deadline:
+                log.info("The feed %s has a refresh in progress in another process.", feed.layer_key)
+                return CacheResult(feed.layer_key, "gap", "refresh_in_progress")
+            await asyncio.sleep(FEED_LOCK_POLL_S)
+
+    async def _unlock(self, conn: AsyncConnection) -> None:
+        """Release the advisory lock. A closed connection has no lock, so its error is not a failure."""
+        try:
+            await conn.execute(
+                "SELECT pg_advisory_unlock(%s, hashtext(%s))", (FEED_LOCK_NS, self._feed.layer_key)
+            )
+        except psycopg.Error as exc:
+            log.warning("The feed %s did not release its lock: %s", self._feed.layer_key, type(exc).__name__)
 
     async def _switch_state(self, conn: AsyncConnection) -> CacheResult | None:
         """Return an "off" or "blocked" result when a switch stops the feed. Else return None."""
@@ -624,32 +729,45 @@ class StatewideEventCache:
         assert run_row is not None
         run_id = int(run_row[0])
         gate = GatedHttp(self._pool, provider_key=feed.provider_key, run_id=run_id, client=self._client)
-        outcome, reason, body = await self._send(gate, key)
-        if body is None:
-            await self._record_failure(conn, run_id, outcome, reason)
-            return CacheResult(
-                feed.layer_key,
-                outcome,
-                reason,
-                gate.requests_made,
-                fetched_at=state["last_ok_at"],
-                run_id=run_id,
-            )
+        last_ok_at = state["last_ok_at"]
         try:
-            events = parse_body(body)
-        except ValueError as exc:
-            await self._record_failure(conn, run_id, "error", str(exc))
-            return CacheResult(
-                feed.layer_key,
-                "error",
-                str(exc),
-                gate.requests_made,
-                fetched_at=state["last_ok_at"],
-                run_id=run_id,
+            outcome, reason, body = await self._send(gate, key)
+            if body is None:
+                await self._record_failure(conn, run_id, outcome, reason)
+                return CacheResult(
+                    feed.layer_key, outcome, reason, gate.requests_made, fetched_at=last_ok_at, run_id=run_id
+                )
+            try:
+                events = parse_body(body)
+            except ValueError as exc:
+                await self._record_failure(conn, run_id, "error", str(exc))
+                return CacheResult(
+                    feed.layer_key,
+                    "error",
+                    str(exc),
+                    gate.requests_made,
+                    fetched_at=last_ok_at,
+                    run_id=run_id,
+                )
+            return await self._store(
+                conn, run_id, source_id, events, gate.requests_made, now or datetime.now(UTC)
             )
-        return await self._store(
-            conn, run_id, source_id, events, gate.requests_made, now or datetime.now(UTC)
-        )
+        except Exception as exc:  # noqa: BLE001
+            # Each other failure: no egress client, a pool timeout, a refused write.
+            # The text of the error can hold the URL or data. Keep the type name only.
+            reason = type(exc).__name__
+            try:
+                await self._record_failure(conn, run_id, "error", reason)
+            except psycopg.Error as exc2:
+                log.warning(
+                    "The feed %s did not record the failure of run %s: %s",
+                    feed.layer_key,
+                    run_id,
+                    type(exc2).__name__,
+                )
+            return CacheResult(
+                feed.layer_key, "error", reason, gate.requests_made, fetched_at=last_ok_at, run_id=run_id
+            )
 
     async def _send(self, gate: GatedHttp, key: str) -> tuple[str, str | None, bytes | None]:
         """Send the one request. Return (outcome, reason, body). body is None on each failure."""
@@ -732,56 +850,39 @@ class StatewideEventCache:
                     continue
                 except RejectEvent as exc:
                     rejects += 1
-                    raw_id = await self._store_reject(conn, run_id, source_id, record, expires)
-                    if raw_id is not None:
-                        await set_parse_result(conn, raw_id, status="reject", error=exc.reason)
+                    await self._keep_reject(conn, run_id, source_id, record, expires, exc.reason)
+                    continue
+                except Exception as exc:  # noqa: BLE001
+                    # A fault of the mapping for one record must not stop the feed.
+                    rejects += 1
+                    reason = f"The mapping failed: {type(exc).__name__}."
+                    log.warning("The feed %s rejected one record. %s", feed.layer_key, reason)
+                    await self._keep_reject(conn, run_id, source_id, record, expires, reason)
                     continue
                 if item.external_id in seen_ids:
                     skipped += 1
                     continue
                 seen_ids.add(item.external_id)
-                stored = await store_raw(
-                    conn,
-                    source_id=source_id,
-                    run_id=run_id,
-                    item=RawItem(
-                        external_id=f"{feed.layer_key}:{item.external_id}",
-                        payload=allowlisted(feed, record),
-                    ),
-                    expires_at=expires,
-                )
-                if stored.created or stored.changed:
-                    changed += 1
-                cur = await conn.execute(
-                    UPSERT_SQL,
-                    {
-                        "layer": feed.layer_key,
-                        "external_id": item.external_id,
-                        "kind": item.kind,
-                        "title": item.title,
-                        "description": item.description,
-                        "status": item.status,
-                        "agency": item.agency,
-                        "starts_on": item.starts_on,
-                        "ends_on": item.ends_on,
-                        "full_closure": item.full_closure,
-                        "geom": json.dumps(item.geometry),
-                        "detail": Jsonb(item.detail),
-                        "source_id": source_id,
-                        "run_id": run_id,
-                        "actor": actor,
-                    },
-                )
-                row = await cur.fetchone()
-                assert row is not None
+                try:
+                    # The savepoint keeps the earlier records when the database refuses this record.
+                    async with conn.transaction():
+                        row_created, raw_changed = await self._write_item(
+                            conn, run_id, source_id, record, item, expires, actor
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    if conn.broken:
+                        raise
+                    rejects += 1
+                    reason = f"The database refused the record: {type(exc).__name__}."
+                    log.warning("The feed %s rejected one record. %s", feed.layer_key, reason)
+                    await self._keep_reject(conn, run_id, source_id, record, expires, reason)
+                    continue
                 items += 1
-                if row[1]:
+                changed += 1 if raw_changed else 0
+                if row_created:
                     created += 1
                 else:
                     updated += 1
-                await set_parse_result(
-                    conn, stored.id, status="ok", entity_type="activity_item", entity_id=row[0]
-                )
             # Remove old rows that no report links. A linked row stays for the stored report.
             await conn.execute(
                 """
@@ -826,6 +927,80 @@ class StatewideEventCache:
             fetched_at=ok_row[0] if ok_row else None,
             run_id=run_id,
         )
+
+    async def _write_item(
+        self,
+        conn: AsyncConnection,
+        run_id: int,
+        source_id: int,
+        record: Mapping[str, Any],
+        item: EventItem,
+        expires: datetime,
+        actor: str,
+    ) -> tuple[bool, bool]:
+        """Write the raw record and the item. Return (the item row is new, the raw record changed)."""
+        feed = self._feed
+        stored = await store_raw(
+            conn,
+            source_id=source_id,
+            run_id=run_id,
+            item=RawItem(
+                external_id=f"{feed.layer_key}:{item.external_id}",
+                payload=allowlisted(feed, record),
+            ),
+            expires_at=expires,
+        )
+        cur = await conn.execute(
+            UPSERT_SQL,
+            {
+                "layer": feed.layer_key,
+                "external_id": item.external_id,
+                "kind": item.kind,
+                "title": item.title,
+                "description": item.description,
+                "status": item.status,
+                "agency": item.agency,
+                "starts_on": item.starts_on,
+                "ends_on": item.ends_on,
+                "full_closure": item.full_closure,
+                "geom": json.dumps(item.geometry),
+                "detail": Jsonb(item.detail),
+                "source_id": source_id,
+                "run_id": run_id,
+                "actor": actor,
+            },
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        await set_parse_result(conn, stored.id, status="ok", entity_type="activity_item", entity_id=row[0])
+        return bool(row[1]), bool(stored.created or stored.changed)
+
+    async def _keep_reject(
+        self,
+        conn: AsyncConnection,
+        run_id: int,
+        source_id: int,
+        record: Any,
+        expires: datetime,
+        reason: str,
+    ) -> None:
+        """Keep the raw record of a reject in its own savepoint.
+
+        A failure of this write loses the raw copy only.
+        """
+        try:
+            async with conn.transaction():
+                raw_id = await self._store_reject(conn, run_id, source_id, record, expires)
+                if raw_id is not None:
+                    await set_parse_result(conn, raw_id, status="reject", error=reason[:500])
+        except Exception as exc:  # noqa: BLE001
+            if conn.broken:
+                raise
+            log.warning(
+                "The feed %s did not keep the raw copy of a reject: %s",
+                self._feed.layer_key,
+                type(exc).__name__,
+            )
 
     async def _store_reject(
         self, conn: AsyncConnection, run_id: int, source_id: int, record: Any, expires: datetime

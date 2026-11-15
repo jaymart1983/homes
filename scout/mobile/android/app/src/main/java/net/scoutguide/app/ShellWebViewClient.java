@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.util.Log;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebViewClient;
@@ -17,6 +18,8 @@ import com.getcapacitor.BridgeWebViewClient;
  *   <li>A sub-frame load without a tap (for example the mail frame) stays in its frame. Capacitor would open
  *       each other host in the browser.
  *   <li>A main-frame load without a tap uses the Capacitor default.
+ *   <li>An HTTP error answer shows the local error page only for a main-frame status of 500 or more
+ *       (ShellRules.showsErrorPage). Capacitor would show it for each status of 400 or more.
  * </ul>
  */
 final class ShellWebViewClient extends BridgeWebViewClient {
@@ -62,6 +65,25 @@ final class ShellWebViewClient extends BridgeWebViewClient {
             case USE_DEFAULT:
             default:
                 return super.shouldOverrideUrlLoading(view, request);
+        }
+    }
+
+    /**
+     * This method does not call the Capacitor implementation. That implementation loads the error page for
+     * each main-frame status of 400 or more. Then a 401, 403 or 404 page of the app never shows.
+     * The web view listeners get no onReceivedHttpError call, because Capacitor keeps the listener list
+     * private to its package. The shell listener (MainActivity.ShellListener) does not use that call.
+     */
+    @Override
+    public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+        int status = errorResponse == null ? 0 : errorResponse.getStatusCode();
+        if (!ShellRules.showsErrorPage(request.isForMainFrame(), status)) {
+            return;
+        }
+        String errorUrl = bridge.getErrorUrl();
+        if (errorUrl != null) {
+            Log.w(MainActivity.TAG, "The server answered with HTTP status " + status + ". The shell shows the error page.");
+            view.loadUrl(errorUrl);
         }
     }
 

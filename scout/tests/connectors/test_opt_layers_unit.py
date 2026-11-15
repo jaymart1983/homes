@@ -9,6 +9,8 @@ import asyncio
 import json
 import logging
 import re
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -207,8 +209,43 @@ def test_google_error_statuses() -> None:
     with pytest.raises(TransientError):
         asyncio.run(connector.fetch(Ctx(Http([Response(503)])), target()))  # type: ignore[arg-type]
     with pytest.raises(gpi.GoogleResponseError) as info:
-        asyncio.run(connector.fetch(Ctx(Http([Response(400, {"error": {}})])), target()))  # type: ignore[arg-type]
+        asyncio.run(connector.fetch(Ctx(Http([Response(401, {"error": {}})])), target()))  # type: ignore[arg-type]
     assert TEST_KEY not in str(info.value)
+
+
+def test_google_place_error_and_error_streak() -> None:
+    """HTTP 400 gives the outcome "error". MAX_ERROR_STREAK of them with no good answer fail the run."""
+    connector = gpi.GooglePlaceIdConnector()
+    connector._api_key = TEST_KEY
+    connector._limit = 10
+    http = Http([Response(400, {"error": {}})])
+    ctx = Ctx(http)
+    for _ in range(gpi.MAX_ERROR_STREAK - 1):
+        items = list(asyncio.run(connector.fetch(ctx, target())))  # type: ignore[arg-type]
+        assert [i.payload for i in items] == [{"place_id": 7, "outcome": "error", "google_place_id": None}]
+    with pytest.raises(gpi.GoogleResponseError) as info:
+        asyncio.run(connector.fetch(ctx, target()))  # type: ignore[arg-type]
+    assert "HTTP 400" in str(info.value) and TEST_KEY not in str(info.value)
+    error = gpi.RawItem("place:7", {"place_id": 7, "outcome": "error", "google_place_id": None})
+    assert connector.normalize(error)[0].data == {"place_id": 7, "outcome": "error", "google_place_id": None}
+
+
+def test_google_failure_after_a_good_answer_stops_the_requests() -> None:
+    """Rule 12: the failure does not raise. Each later fetch() sends no request."""
+    connector = gpi.GooglePlaceIdConnector()
+    connector._api_key = TEST_KEY
+    connector._limit = 10
+    good = Response(200, {"places": [{"id": "ChIJtestplaceid0001"}]})
+    # Good, bad JSON (place error), good (the streak starts again), HTTP 503 (stop).
+    http = Http([good, Response(200, bad_json=True), good, Response(503)])
+    ctx = Ctx(http)
+    outcomes = []
+    for _ in range(6):
+        items = list(asyncio.run(connector.fetch(ctx, target())))  # type: ignore[arg-type]
+        outcomes.append([i.payload["outcome"] for i in items])
+    assert outcomes == [["match"], ["error"], ["match"], [], [], []]
+    assert len(http.calls) == 4, "No request after the stop."
+    assert connector._stopped is not None and "HTTP 503" in connector._stopped
 
 
 def test_google_normalize() -> None:
@@ -260,6 +297,10 @@ def test_api_layer_list_equals_the_connectors() -> None:
         weather.LAYER_KEY: ("weather", weather.KEY),
     }
     assert crime.load_crime_catalog().catalog.get(crime.BOISE_LAYER) is not None
+    # Each layer has an age limit entry. A live value layer has a limit. The crime layer has none.
+    assert set(api.MAX_AGE) == set(api.LAYERS)
+    assert api.MAX_AGE[airnow.LAYER_KEY] is not None and api.MAX_AGE[weather.LAYER_KEY] is not None
+    assert api.MAX_AGE[crime.BOISE_LAYER] is None
 
 
 def _provider_rows() -> dict[str, tuple[str, list[str], list[str]]]:
@@ -712,3 +753,21 @@ def test_dabs_scope() -> None:
     assert utah_dabs.in_scope({"city": "Provo"}), "With no county column the match decides."
     assert utah_dabs.is_active({"status": "Active"}) and utah_dabs.is_active({})
     assert not utah_dabs.is_active({"status": "Expired - not renewed"})
+
+
+def test_dabs_import_command_starts() -> None:
+    """The command of the runbook must start. It registers nothing, so runpy can load it as __main__."""
+    done = subprocess.run(  # noqa: S603 - a fixed command of this package
+        [sys.executable, "-m", "scout.connectors.optional.utah_dabs_import", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "--allow-shrink" in done.stdout
+    assert not hasattr(utah_dabs, "main"), "The command lives in utah_dabs_import only."
+    runbook = Path(__file__).resolve().parents[2] / "ops" / "runbooks" / "optional-layers.md"
+    text = runbook.read_text(encoding="utf-8")
+    assert "scout.connectors.optional.utah_dabs_import" in text
+    assert "-m scout.connectors.optional.utah_dabs " not in text

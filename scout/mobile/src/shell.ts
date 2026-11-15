@@ -12,6 +12,7 @@
 //   window.scoutShell.platform         'ios' or 'android'
 //   window.scoutShell.enablePush()     ask for the push permission and register (call it from a tap)
 //   window.scoutShell.pushState()      'granted', 'denied', 'prompt' or 'unavailable' (no prompt)
+//   window.scoutShell.disablePush()    remove the push target of this phone (call it before a logout)
 //   window.scoutShell.build            the native build number
 //   window.scoutShell.setBadge(count)  set the number on the app icon (M8b: unread Inbox threads)
 import type { AppPlugin, URLOpenListenerEvent } from '@capacitor/app';
@@ -20,6 +21,7 @@ import { browserNavigateHost, navigateInApp } from './navigate.ts';
 import { RESTORE_HASH } from './offline.ts';
 import {
 	attachPushListeners,
+	disablePush,
 	enablePush,
 	pushState,
 	refreshBadge,
@@ -27,9 +29,11 @@ import {
 	setBadge,
 	type BadgeDeps,
 	type BadgePlugin,
+	type DisableResult,
 	type KeyValueStore,
 	type NativePlatform,
 	type PushDeps,
+	type PushListeners,
 	type PushPlugin,
 	type PushState
 } from './push.ts';
@@ -53,11 +57,19 @@ export interface ScoutShellApi {
 	version: string;
 	enablePush(): Promise<PushState>;
 	pushState(): Promise<PushState>;
+	/**
+	 * Remove the push target of this phone on the server and stop the registration with APNs or FCM.
+	 * The web app calls it before POST /api/auth/logout, because the server call needs the session.
+	 */
+	disablePush(): Promise<DisableResult>;
 	/** Set the number on the app icon. The count 0 also removes the delivered mail notifications. */
 	setBadge(count: number): Promise<boolean>;
 }
 
 type ShellWindow = Window & { Capacitor?: CapacitorGlobal; scoutShell?: ScoutShellApi; __scoutShellStarted?: boolean };
+
+/** The longest time of one push request of the shell. A logout must not wait longer for the shell. */
+const REQUEST_TIMEOUT_MS = 8000;
 
 function plugin<T>(cap: CapacitorGlobal, name: string): T | undefined {
 	try {
@@ -148,14 +160,33 @@ export async function startShell(win: ShellWindow): Promise<void> {
 		platform,
 		deviceLabel: `${platform === 'ios' ? 'iPhone' : 'Android'} app ${version} (${build})`.trim(),
 		storage: local,
-		post: async (path, body, headers) => {
-			const res = await win.fetch(path, {
-				method: 'POST',
-				credentials: 'same-origin',
-				headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headers },
-				body: JSON.stringify(body)
-			});
-			return res.status;
+		request: async (method, path, body, headers) => {
+			const ctrl = new AbortController();
+			const timer = win.setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+			try {
+				const res = await win.fetch(path, {
+					method,
+					credentials: 'same-origin',
+					headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+					body: body === undefined ? undefined : JSON.stringify(body),
+					signal: ctrl.signal
+				});
+				let answer: unknown = null;
+				if (res.ok && res.status !== 204) {
+					try {
+						answer = await res.json();
+					} catch {
+						answer = null;
+					}
+				}
+				return { status: res.status, body: answer };
+			} finally {
+				win.clearTimeout(timer);
+			}
+		},
+		digest: async (text) => {
+			const bytes = new Uint8Array(await win.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+			return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 		},
 		cookies: () => win.document.cookie,
 		navigate: (path) => void go(path),
@@ -181,12 +212,19 @@ export async function startShell(win: ShellWindow): Promise<void> {
 		log
 	};
 
+	let listeners: PushListeners | null = null;
 	win.scoutShell = Object.freeze({
 		platform,
 		build,
 		version,
 		enablePush: () => enablePush(deps),
 		pushState: () => pushState(deps),
+		disablePush: async () => {
+			const result = await disablePush(deps);
+			// The token is not valid after this call. A later resume must not send it for the next person.
+			listeners?.forget();
+			return result;
+		},
 		setBadge: (count: number) => setBadge(badgeDeps, count)
 	});
 
@@ -225,7 +263,7 @@ export async function startShell(win: ShellWindow): Promise<void> {
 	}
 
 	// Push.
-	const listeners = await attachPushListeners(deps).catch(() => null);
+	listeners = await attachPushListeners(deps).catch(() => null);
 	void refreshPush(deps);
 	void refreshBadge(badgeDeps);
 
@@ -245,7 +283,9 @@ export async function startShell(win: ShellWindow): Promise<void> {
 		await app?.addListener('resume', () => {
 			const backgroundMs = clock.resume(Date.now());
 			win.dispatchEvent(new CustomEvent(RESUME_EVENT, { detail: { backgroundMs } }));
-			void listeners?.retry();
+			// First send a token that had no session. Then register again, because a logout stops the registration.
+			// The registration gives the token again. uploadToken skips it when nothing changed.
+			void (listeners?.retry() ?? Promise.resolve()).catch(() => {}).then(() => refreshPush(deps));
 			// The person can have read mail on an other device. Read the count again.
 			void refreshBadge(badgeDeps);
 			remind();

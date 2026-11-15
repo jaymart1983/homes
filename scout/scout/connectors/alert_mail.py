@@ -18,11 +18,16 @@ Rules:
 7. The run keeps the JMAP Email state in ops.mail_alert_state. The next run asks for the changes after
    that state (Email/changes). With no usable state, the run reads the Inbox list (Email/query).
 8. One run is active at a time (advisory lock).
+9. An error for one message does not stop the run. The rows of that message roll back. The run writes
+   one parse_failed row with the reason "error" for it, records the error class in
+   ops.mail_alert_state.last_error and continues with the next message. Thus the next run does not read
+   the message again.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -86,6 +91,7 @@ class AlertRunResult:
     items: int = 0  # Listing rows that this run wrote.
     matched: int = 0
     parse_failed: int = 0
+    message_errors: int = 0  # Messages that caused an error. Each one has a parse_failed row.
     full_scan: bool = False
     state_saved: bool = False
     locked_out: bool = False
@@ -248,15 +254,17 @@ async def match_listing(conn: AsyncConnection, item: AlertItem) -> tuple[str, in
     want = address_key(item.street, item.unit, item.postal_code)
     if not want.house_number or not want.postal_code:
         return "unmatched", None, None
+    # The filter needs a character that is not a digit after the house number. Thus the number 12 does
+    # not select 120 or 1234. The query has no row limit: a limit can hide the correct listing or the
+    # second listing of an ambiguous address.
     cur = await conn.execute(
         """
         SELECT id, address_line, unit, postal_code
           FROM core.listing
-         WHERE left(postal_code, 5) = %s AND address_line ILIKE %s
+         WHERE left(postal_code, 5) = %s AND address_line ~* %s
          ORDER BY id
-         LIMIT 200
         """,
-        (want.postal_code, want.house_number + "%"),
+        (want.postal_code, r"^\s*" + re.escape(want.house_number) + r"([^0-9]|$)"),
     )
     found = [
         int(row[0]) for row in await cur.fetchall() if address_key(row[1], row[2], row[3]).key == want.key
@@ -413,6 +421,44 @@ async def _write_message(
             )
 
 
+async def _write_error_row(
+    conn: AsyncConnection,
+    email: dict[str, Any],
+    result: ParseResult | None,
+    domain: str | None,
+    counts: AlertRunResult,
+) -> None:
+    """Write one parse_failed row with the reason "error" for a message that caused an error."""
+    email_id = str(email["id"])
+    thread_id = email.get("threadId")
+    if not is_id(thread_id):
+        raise RuntimeError("A message of the alerts account has no valid thread ID.")
+    async with conn.transaction():
+        cur = await conn.execute(
+            "SELECT 1 FROM core.mail_alert_item WHERE email_id = %s LIMIT 1", (email_id,)
+        )
+        if await cur.fetchone():
+            return
+        await conn.execute(
+            """
+            INSERT INTO core.mail_alert_item
+              (email_id, item_index, thread_id, received_at, sender_domain, portal, parser, parse_status,
+               fail_reason, match_status)
+            VALUES (%s, 0, %s, %s, %s, %s, %s, 'parse_failed', 'error', 'none')
+            """,
+            (
+                email_id,
+                thread_id,
+                _received_at(email),
+                domain,
+                result.portal if result else None,
+                result.parser if result else None,
+            ),
+        )
+        counts.messages += 1
+        counts.parse_failed += 1
+
+
 def parse_email(email: dict[str, Any]) -> tuple[ParseResult, str | None]:
     """Parse one JMAP Email object. Return the result and the From domain."""
     domain = _from_domain(email)
@@ -479,14 +525,36 @@ async def _run_locked(
         wanted.extend(i for i in part if i in allowed)
     complete = len(wanted) <= max_messages
     wanted = wanted[:max_messages]
-    # Step 2: read and parse the allowed messages.
+    # Step 2: read and parse the allowed messages. An error for one message does not stop the run.
     for start in range(0, len(wanted), chunk):
         for email in await _get(client, account, wanted[start : start + chunk], bodies=True):
             if not _allowed(email, inbox_id):
                 counts.skipped += 1  # The message moved after step 1.
                 continue
-            result, domain = parse_email(email)
-            await _write_message(conn, email, result, domain, counts)
+            result: ParseResult | None = None
+            domain: str | None = None
+            before = (counts.messages, counts.items, counts.matched, counts.parse_failed)
+            try:
+                result, domain = parse_email(email)
+                await _write_message(conn, email, result, domain, counts)
+            except Exception as exc:  # noqa: BLE001 - one bad message must not stop each later run.
+                # The transaction of _write_message removed the rows of this message.
+                counts.messages, counts.items, counts.matched, counts.parse_failed = before
+                counts.message_errors += 1
+                # The text holds the error class only. An error text can repeat text of the message.
+                name = type(exc).__name__
+                counts.error = counts.error or f"{name} for one message"[:200]
+                log.error("The alert parser failed for the message %s: %s", email["id"], name)
+                try:
+                    await _write_error_row(conn, email, result, domain, counts)
+                except Exception as second:  # noqa: BLE001
+                    # The message has no row. The state stays, so the next run reads the message again.
+                    complete = False
+                    log.error(
+                        "The alert parser wrote no row for the message %s: %s",
+                        email["id"],
+                        type(second).__name__,
+                    )
     return new_state if complete else None
 
 
@@ -500,8 +568,10 @@ async def run_alert_mail(
 ) -> AlertRunResult:
     """Run one pass of the alert parser on the alerts account. Return the counts.
 
-    A second run at the same time returns locked_out. An error stops the run. The state stays, so the
-    next run does the same work again and skips each message that has rows.
+    A second run at the same time returns locked_out. An error of the mail server or of the database
+    stops the run. The state stays, so the next run does the same work again and skips each message
+    that has rows. An error for one message does not stop the run (rule 9 of the module text). The run
+    then saves the state, and last_error names the error class.
     """
     counts = AlertRunResult()
     async with pool.connection() as conn:
@@ -524,7 +594,8 @@ async def run_alert_mail(
                 log.error("The alert parser run failed: %s", text)
                 await _set_state(conn, state=None, error=text)
                 return counts
-            await _set_state(conn, state=state, error=None)
+            # counts.error has a value when one message or more caused an error.
+            await _set_state(conn, state=state, error=counts.error)
             counts.state_saved = state is not None
         finally:
             # A broken connection released the lock already. Then this statement fails, and that is correct.
@@ -532,13 +603,15 @@ async def run_alert_mail(
                 await conn.execute("SELECT pg_advisory_unlock(%s, %s)", (LOCK_NS, LOCK_ID))
             except Exception:  # noqa: BLE001
                 log.warning("The advisory lock of the alert parser run was not released by a statement.")
-    if counts.messages or counts.skipped:
+    if counts.messages or counts.skipped or counts.message_errors:
         log.info(
-            "Alert parser run: %s messages, %s listings, %s matched, %s with no listing, %s skipped.",
+            "Alert parser run: %s messages, %s listings, %s matched, %s with no listing, %s skipped, "
+            "%s with an error.",
             counts.messages,
             counts.items,
             counts.matched,
             counts.parse_failed,
             counts.skipped,
+            counts.message_errors,
         )
     return counts

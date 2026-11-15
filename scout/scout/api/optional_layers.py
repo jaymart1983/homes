@@ -12,10 +12,13 @@ Rules:
   feature route returns 404. The stored features stay in the database.
 - A layer with no import yet (no core.ref_layer row) is not in the list.
 - A hidden feature never shows. Each response passes the output filter.
+- A layer of live values has an age limit (MAX_AGE). The feature route does not send a feature that no
+  run saw for longer than the limit. Thus an old value never shows as a current value.
 """
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
@@ -34,6 +37,14 @@ LAYERS: dict[str, tuple[str, str]] = {
     "crime_boise": ("crime", "opt-crime-boise"),
     "air_quality": ("air", "airnow"),
     "weather_forecast": ("weather", "nws-weather"),
+}
+#: Layer key -> age limit of a feature, counted from core.ref_feature.last_seen_at. None means no limit.
+#: Air quality: one run each hour. Weather: one run each 3 hours. A point that failed in 3 to 4 runs
+#: in sequence does not show. The crime layer holds reports of the last 90 days, so it has no limit.
+MAX_AGE: dict[str, timedelta | None] = {
+    "crime_boise": None,
+    "air_quality": timedelta(hours=3),
+    "weather_forecast": timedelta(hours=12),
 }
 MAX_FEATURES = 5000
 OFF_TEXT = "The layer is off or does not exist. The admin can turn on its provider on the Jobs page."
@@ -70,6 +81,7 @@ SELECT json_build_object(
     SELECT id, name, geom, properties
       FROM core.ref_feature
      WHERE layer_key = %(key)s AND hidden_at IS NULL
+       AND (%(max_age)s::interval IS NULL OR last_seen_at > now() - %(max_age)s::interval)
        AND (%(all)s OR geom && ST_MakeEnvelope(%(west)s, %(south)s, %(east)s, %(north)s, 4326)::geography)
      ORDER BY id DESC
      LIMIT %(limit)s
@@ -115,6 +127,7 @@ async def optional_layer_features(
                 "east": east,
                 "north": north,
                 "limit": MAX_FEATURES,
+                "max_age": MAX_AGE[key],
             },
         )
         row = await cur.fetchone()

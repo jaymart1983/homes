@@ -15,6 +15,7 @@ scout/ops/ci/egress.sh runs this folder on an empty postgis/postgis:16-3.6 serve
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
@@ -27,6 +28,7 @@ import psycopg
 import pytest
 from psycopg_pool import AsyncConnectionPool
 
+from scout.connectors import traffic511
 from scout.connectors.idaho511 import IDAHO_FEED, idaho_cache
 from scout.connectors.traffic511 import StatewideEventCache, TrafficFeed, events_near
 from scout.connectors.udot_events import UDOT_FEED, udot_cache
@@ -403,3 +405,164 @@ async def test_global_pause_gives_off(ai7: dict[str, str]) -> None:
         result = await cache.ensure_fresh()
     assert (result.outcome, result.reason, result.requests_made) == ("off", "global_pause", 0)
     assert recorder.requests == []
+
+
+# ---------------------------------------------------------------- review fixes (2026-11-15)
+
+
+def _event(ident: int, **changes: Any) -> dict[str, Any]:
+    """Return a valid closure near Salt Lake City with the given ID."""
+    record = dict(next(e for e in _fixture("ai7_udot_events.json") if e["ID"] == 9002))
+    record["ID"] = ident
+    record.update(changes)
+    return record
+
+
+async def test_nan_and_nul_values_do_not_stop_the_feed(ai7: dict[str, str]) -> None:
+    """json.loads accepts NaN. PostgreSQL refuses U+0000. The cache stores both records with clean values."""
+    body = json.dumps(
+        [
+            _event(9101),
+            _event(9102, PlannedEndDate=float("nan"), Reported=float("inf")),
+            _event(9103, Description="a\x00b", Comment="c\x00d", Restrictions={"W\x00": "x\x00y"}),
+            _event(9104),
+        ]
+    ).encode()
+    assert b"NaN" in body and b"\\u0000" in body
+    recorder = Recorder((200, body))
+    async with cache_for(ai7["worker"], UDOT_FEED, recorder) as (cache, _):
+        result = await cache.ensure_fresh()
+        again = await cache.ensure_fresh()
+    assert (result.outcome, result.items, result.rejects) == ("ok", 4, 0)
+    assert (again.outcome, again.requests_made) == ("cached", 0)
+    rows = _sql(
+        ai7,
+        """
+        SELECT external_id, description, ends_on, detail->>'comment' FROM core.activity_item
+         WHERE layer_key = 'udot_events' ORDER BY external_id
+        """,
+    )
+    assert [r[0] for r in rows] == ["9101", "9102", "9103", "9104"]
+    assert rows[1][2] is None
+    assert rows[2][1] == "ab" and rows[2][3] == "cd"
+
+
+async def test_one_record_that_the_database_refuses_is_a_reject(
+    ai7: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One bad record between two good records. The savepoint keeps the good records."""
+    # Without the clean step, U+0000 goes to the database. PostgreSQL refuses it.
+    monkeypatch.setattr(traffic511, "_clean_text", lambda text: text)
+    events = [_event(9201), _event(9202, Description="a\x00b"), _event(9203)]
+    recorder = Recorder((200, events))
+    async with cache_for(ai7["worker"], UDOT_FEED, recorder) as (cache, pool):
+        result = await cache.ensure_fresh()
+        again = await cache.ensure_fresh()
+        async with pool.connection() as conn:
+            near = await events_near(conn, "udot_events", *SLC, 1609)
+    assert (result.outcome, result.items, result.rejects, result.requests_made) == ("ok", 2, 1, 1)
+    assert (again.outcome, again.requests_made) == ("cached", 0)
+    assert sorted(r["external_id"] for r in near) == ["9201", "9203"]
+    run = _sql(ai7, "SELECT outcome, rows_created, rejects FROM jobs.run WHERE id = %s", result.run_id)
+    assert run == [("ok", 2, 1)]
+    assert len(recorder.requests) == 1
+
+
+async def test_a_mapping_fault_for_one_record_is_a_reject(
+    ai7: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = traffic511.map_event
+
+    def faulty(feed: TrafficFeed, record: Any, *, now: Any) -> Any:
+        if record.get("ID") == 9302:
+            raise ValueError("Invalid value NaN")
+        return real(feed, record, now=now)
+
+    monkeypatch.setattr(traffic511, "map_event", faulty)
+    recorder = Recorder((200, [_event(9301), _event(9302), _event(9303)]))
+    async with cache_for(ai7["worker"], UDOT_FEED, recorder) as (cache, _):
+        result = await cache.ensure_fresh()
+    assert (result.outcome, result.items, result.rejects) == ("ok", 2, 1)
+    raw = _sql(ai7, "SELECT parse_status, parse_error FROM raw.record WHERE external_id = 'udot_events:9302'")
+    assert raw == [("reject", "The mapping failed: ValueError.")]
+
+
+async def test_no_egress_client_gives_error_and_a_finished_run(ai7: dict[str, str]) -> None:
+    """EgressUnavailable is not a SendRefused error. The run still ends and the layer counts the failure."""
+    pool = AsyncConnectionPool(ai7["worker"], kwargs={"autocommit": True}, min_size=1, max_size=4, open=False)
+    await pool.open(wait=True, timeout=30)
+    try:
+        result = await udot_cache(pool, None, keys=StaticKeys(FAKE_KEY)).ensure_fresh()
+    finally:
+        await pool.close()
+    assert (result.outcome, result.reason, result.requests_made) == ("error", "EgressUnavailable", 0)
+    assert result.report_outcome == "error"
+    run = _sql(
+        ai7, "SELECT outcome, finished_at IS NOT NULL, error FROM jobs.run WHERE id = %s", result.run_id
+    )
+    assert run == [("error", True, "EgressUnavailable")]
+    layer = _sql(
+        ai7, "SELECT fail_streak, last_error_at IS NOT NULL FROM core.gis_layer WHERE key = 'udot_events'"
+    )
+    assert layer == [(1, True)]
+
+
+async def test_a_failure_of_the_final_write_gives_error_and_no_key(
+    ai7: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    async def boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f"https://example.invalid/?key={FAKE_KEY}")
+
+    monkeypatch.setattr(traffic511.StatewideEventCache, "_store", boom)
+    recorder = Recorder((200, [_event(9401)]))
+    async with cache_for(ai7["worker"], UDOT_FEED, recorder) as (cache, _):
+        result = await cache.ensure_fresh()
+    assert (result.outcome, result.reason, result.requests_made) == ("error", "RuntimeError", 1)
+    run = _sql(
+        ai7, "SELECT outcome, finished_at IS NOT NULL, error FROM jobs.run WHERE id = %s", result.run_id
+    )
+    assert run == [("error", True, "RuntimeError")]
+    assert _sql(ai7, "SELECT fail_streak FROM core.gis_layer WHERE key = 'udot_events'") == [(1,)]
+    assert FAKE_KEY not in caplog.text
+
+
+async def test_six_parallel_calls_send_one_request(ai7: dict[str, str]) -> None:
+    """Six callers on a pool of 6 connections: 1 request, no exception, no pool timeout."""
+    recorder = Recorder((200, _fixture("ai7_udot_events.json")))
+    async with cache_for(ai7["worker"], UDOT_FEED, recorder) as (cache, pool):
+        results = await asyncio.wait_for(
+            asyncio.gather(*(cache.ensure_fresh() for _ in range(6)), return_exceptions=True), 60
+        )
+        async with pool.connection() as conn:
+            cur = await conn.execute("SHOW lock_timeout")
+            assert await cur.fetchone() == ("0",)
+    assert all(isinstance(r, traffic511.CacheResult) for r in results), results
+    outcomes = sorted(r.outcome for r in results)
+    assert outcomes.count("ok") == 1
+    assert set(outcomes) <= {"ok", "cached", "gap"}
+    assert sum(r.requests_made for r in results) == 1
+    assert len(recorder.requests) == 1
+    assert _sql(ai7, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'") == [(0,)]
+
+
+async def test_a_refresh_in_another_process_gives_gap_and_no_exception(
+    ai7: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(traffic511, "FEED_LOCK_WAIT_S", 1.2)
+    monkeypatch.setattr(traffic511, "FEED_LOCK_POLL_S", 0.2)
+    recorder = Recorder((200, _fixture("ai7_udot_events.json")))
+    with psycopg.connect(ai7["worker"], autocommit=True) as other:
+        other.execute("SELECT pg_advisory_lock(%s, hashtext(%s))", (traffic511.FEED_LOCK_NS, "udot_events"))
+        async with cache_for(ai7["worker"], UDOT_FEED, recorder) as (cache, pool):
+            held = await cache.ensure_fresh()
+            other.execute(
+                "SELECT pg_advisory_unlock(%s, hashtext(%s))", (traffic511.FEED_LOCK_NS, "udot_events")
+            )
+            free = await cache.ensure_fresh()
+            assert pool.get_stats()["pool_available"] == pool.get_stats()["pool_size"]
+    assert (held.outcome, held.reason, held.requests_made) == ("gap", "refresh_in_progress", 0)
+    assert held.report_outcome == "budget"
+    assert (free.outcome, free.requests_made) == ("ok", 1)
+    assert len(recorder.requests) == 1

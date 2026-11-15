@@ -7,7 +7,8 @@ the parsers of scout.connectors.alert_mail_parsers expect:
 - "zillow": price first, then the numbers, then the address in one line. The link has <id>_zpid.
 - "realtor": street line, then city line, then price and numbers. The link has _M<5 digits>-<5 digits>.
 
-Each message has a tracking image, redirect links and a hidden preheader. No test opens a link.
+Each message has a tracking image, redirect links, a hidden preheader and a footer with the postal
+address of the portal company. No test opens a link.
 """
 
 from __future__ import annotations
@@ -21,6 +22,14 @@ SENDERS = {
     "zillow": "alerts@mail.zillow.com",
     "realtor": "homes@notifications.realtor.com",
 }
+# The postal address of the portal company, as a portal writes it in the footer of its mail.
+FOOTERS = {
+    "redfin": "Redfin, 1099 Stewart St, Suite 600, Seattle, WA 98101",
+    "zillow": "Zillow, Inc., 1301 Second Avenue, Floor 31, Seattle, WA 98101",
+    "realtor": "Move, Inc., 30700 Russell Ranch Rd, Westlake Village, CA 91362",
+}
+# A company address that no parser knows.
+UNKNOWN_FOOTER = "Portal Mail Inc., 500 Corporate Pkwy, Suite 100, Denver, CO 80202"
 PIXEL = '<img src="https://track.portal.invalid/open.gif?m=1" width="1" height="1" alt="">'
 
 STREETS = (
@@ -101,13 +110,19 @@ def _baths(value: float) -> str:
     return str(int(value)) if value == int(value) else str(value)
 
 
-def _wrap(preheader: str, body: str) -> str:
+def _wrap(preheader: str, body: str, footer: str = "", footer_first: bool = False) -> str:
+    """Return the full message. footer_first puts the company address before the Unsubscribe line."""
+    address = f"<p>{footer}</p>" if footer else ""
+    unsubscribe = (
+        "<p>You get this message because you saved a search. "
+        '<a href="https://click.portal.invalid/unsub?u=1">Unsubscribe</a></p>'
+    )
+    end = address + unsubscribe if footer_first else unsubscribe + address
     return (
         "<!doctype html><html><head><title>Alert</title><style>.x{color:red}</style></head><body>"
         f'<div style="display:none;max-height:0">{preheader}</div>'
         f"<table><tr><td>{body}</td></tr></table>"
-        f"{PIXEL}<p>You get this message because you saved a search. "
-        '<a href="https://click.portal.invalid/unsub?u=1">Unsubscribe</a></p></body></html>'
+        f"{PIXEL}{end}<p>Copyright 2026 Portal. All rights reserved.</p></body></html>"
     )
 
 
@@ -115,7 +130,9 @@ def _redirect(target: str) -> str:
     return "https://click.portal.invalid/r?u=" + quote(target, safe="")
 
 
-def redfin_html(homes: list[Home], label: str = "New Listing") -> str:
+def redfin_html(
+    homes: list[Home], label: str = "New Listing", footer: str = FOOTERS["redfin"], footer_first: bool = False
+) -> str:
     cards = []
     for h in homes:
         url = _redirect(f"https://www.redfin.com/{h.state}/{h.city.replace(' ', '-')}/{h.slug}/home/{h.ext}")
@@ -128,10 +145,12 @@ def redfin_html(homes: list[Home], label: str = "New Listing") -> str:
             f'<tr><td><a href="{url}">{h.line}</a></td></tr>'
             f'<tr><td><a href="{url}">View home</a></td></tr></table>'
         )
-    return _wrap("Homes that match your search", "".join(cards))
+    return _wrap("Homes that match your search", "".join(cards), footer, footer_first)
 
 
-def zillow_html(homes: list[Home], label: str = "New Listing") -> str:
+def zillow_html(
+    homes: list[Home], label: str = "New Listing", footer: str = FOOTERS["zillow"], footer_first: bool = False
+) -> str:
     cards = []
     for h in homes:
         url = _redirect(f"https://www.zillow.com/homedetails/{h.slug}/{h.ext}_zpid/")
@@ -142,10 +161,15 @@ def zillow_html(homes: list[Home], label: str = "New Listing") -> str:
             f"<div>{h.line}</div></a>"
             f"<div>{label}</div>{extra}</div>"
         )
-    return _wrap("New homes for you", "".join(cards))
+    return _wrap("New homes for you", "".join(cards), footer, footer_first)
 
 
-def realtor_html(homes: list[Home], label: str = "New Listing") -> str:
+def realtor_html(
+    homes: list[Home],
+    label: str = "New Listing",
+    footer: str = FOOTERS["realtor"],
+    footer_first: bool = False,
+) -> str:
     cards = []
     for h in homes:
         url = _redirect(f"https://www.realtor.com/realestateandhomes-detail/{h.slug}_M{h.ext}")
@@ -156,7 +180,7 @@ def realtor_html(homes: list[Home], label: str = "New Listing") -> str:
             f"<p>${h.price:,}</p>"
             f"<p>{h.beds} bed {_baths(h.baths)} bath {h.sqft:,} sqft</p></div>"
         )
-    return _wrap("Listings near you", "".join(cards))
+    return _wrap("Listings near you", "".join(cards), footer, footer_first)
 
 
 BUILDERS = {"redfin": redfin_html, "zillow": zillow_html, "realtor": realtor_html}
@@ -173,7 +197,10 @@ class Sample:
 
 
 def sample(portal: str, n: int) -> Sample:
-    """Return synthetic alert message number n of the portal. It holds 1 to 4 homes."""
+    """Return synthetic alert message number n of the portal. It holds 1 to 4 homes.
+
+    Each message has the company footer. In each second message, the footer is before the Unsubscribe line.
+    """
     count = 1 + n % 4
     homes = tuple(home(n * 5 + i, portal) for i in range(count))
     label = LABELS[n % len(LABELS)]
@@ -181,7 +208,7 @@ def sample(portal: str, n: int) -> Sample:
         portal=portal,
         sender=SENDERS[portal],
         subject=f"{label}: {count} home{'s' if count > 1 else ''} in {homes[0].city}",
-        html=BUILDERS[portal](list(homes), label),
+        html=BUILDERS[portal](list(homes), label, footer_first=n % 2 == 1),
         homes=homes,
         label=label,
     )

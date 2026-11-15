@@ -19,6 +19,7 @@
 		5C0E70012FF0000100A1B001 /* ScoutBridgeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0E70022FF0000100A1B001 /* ScoutBridgeViewController.swift */; };
 		5C0E70032FF0000100A1B001 /* ScoutShellPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0E70042FF0000100A1B001 /* ScoutShellPlugin.swift */; };
 		5C0E70052FF0000100A1B001 /* ScoutLinkPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0E70062FF0000100A1B001 /* ScoutLinkPolicy.swift */; };
+		5C0E70092FF0000100A1B001 /* ScoutNavigationProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0E70082FF0000100A1B001 /* ScoutNavigationProxy.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -36,6 +37,7 @@
 		5C0E70022FF0000100A1B001 /* ScoutBridgeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoutBridgeViewController.swift; sourceTree = "<group>"; };
 		5C0E70042FF0000100A1B001 /* ScoutShellPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoutShellPlugin.swift; sourceTree = "<group>"; };
 		5C0E70062FF0000100A1B001 /* ScoutLinkPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoutLinkPolicy.swift; sourceTree = "<group>"; };
+		5C0E70082FF0000100A1B001 /* ScoutNavigationProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoutNavigationProxy.swift; sourceTree = "<group>"; };
 		5C0E70072FF0000100A1B001 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -77,6 +79,7 @@
 				5C0E70022FF0000100A1B001 /* ScoutBridgeViewController.swift */,
 				5C0E70042FF0000100A1B001 /* ScoutShellPlugin.swift */,
 				5C0E70062FF0000100A1B001 /* ScoutLinkPolicy.swift */,
+				5C0E70082FF0000100A1B001 /* ScoutNavigationProxy.swift */,
 				5C0E70072FF0000100A1B001 /* App.entitlements */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
@@ -174,6 +177,7 @@
 				5C0E70012FF0000100A1B001 /* ScoutBridgeViewController.swift in Sources */,
 				5C0E70032FF0000100A1B001 /* ScoutShellPlugin.swift in Sources */,
 				5C0E70052FF0000100A1B001 /* ScoutLinkPolicy.swift in Sources */,
+				5C0E70092FF0000100A1B001 /* ScoutNavigationProxy.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

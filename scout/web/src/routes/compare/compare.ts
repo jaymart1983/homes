@@ -66,10 +66,11 @@ export interface MarketTrend {
 export interface HistoryPoint {
 	start: string;
 	end: string;
-	listing_new: number;
-	listing_active: number;
+	// Each value is null for a bucket that ends before the history start.
+	listing_new: number | null;
+	listing_active: number | null;
 	listing_avg_dom: number | null;
-	listing_removed: number;
+	listing_removed: number | null;
 }
 
 export interface ListingTrend {

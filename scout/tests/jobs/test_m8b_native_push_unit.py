@@ -195,7 +195,7 @@ def test_an_rsa_key_is_not_an_apns_key(rsa_key: rsa.RSAPrivateKey) -> None:
     ("status", "reason", "kind"),
     [
         (200, "", "sent"),
-        (400, "BadDeviceToken", "gone"),
+        (400, "BadDeviceToken", "refused"),
         (400, "DeviceTokenNotForTopic", "gone"),
         (400, "BadCollapseId", "refused"),
         (400, "", "refused"),
@@ -365,7 +365,7 @@ def test_an_ec_key_is_not_a_service_account_key(rsa_key: rsa.RSAPrivateKey) -> N
                     }
                 ],
             },
-            "gone",
+            "provider_auth",
         ),
         (
             404,
@@ -380,7 +380,21 @@ def test_an_ec_key_is_not_a_service_account_key(rsa_key: rsa.RSAPrivateKey) -> N
             },
             "gone",
         ),
-        (404, None, "gone"),
+        (404, None, "provider_auth"),
+        (404, {"status": "NOT_FOUND"}, "provider_auth"),
+        (
+            400,
+            {
+                "status": "INVALID_ARGUMENT",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError",
+                        "errorCode": "UNREGISTERED",
+                    }
+                ],
+            },
+            "gone",
+        ),
         (429, {"status": "RESOURCE_EXHAUSTED"}, "blocked"),
         (500, {"status": "INTERNAL"}, "retry"),
         (503, {"status": "UNAVAILABLE"}, "retry"),

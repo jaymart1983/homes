@@ -48,6 +48,7 @@ CLEAN_SQL = """
 DELETE FROM core.ref_feature WHERE layer_key = ANY (%(layers)s);
 DELETE FROM core.ref_layer WHERE key = ANY (%(layers)s);
 DELETE FROM jobs.google_place_lookup;
+DELETE FROM ops.notification WHERE kind = 'provider.disabled' AND refs ->> 'provider' = ANY (%(sources)s);
 DELETE FROM ops.audit_log WHERE route = ANY (%(sources)s);
 DELETE FROM raw.record WHERE source_id IN (SELECT id FROM core.source WHERE slug = ANY (%(sources)s));
 DELETE FROM core.place WHERE created_by = 'test:opt-layers';
@@ -274,6 +275,54 @@ def test_air_run_writes_monitors_and_stores_no_key(db: dict[str, str]) -> None:
     assert again.counters.rows_created == 0 and again.counters.rows_updated == 0
 
 
+def air_rows(count: int) -> list[dict[str, Any]]:
+    """Return one AirNow row for each of count monitors in the Utah box."""
+    return [
+        {
+            "Latitude": 40.5 + n * 0.01,
+            "Longitude": -111.9,
+            "UTC": "2026-11-15T14:00",
+            "Parameter": "PM2.5",
+            "AQI": 40 + n,
+            "SiteName": f"Monitor {n:02d}",
+            "AgencyName": "Test agency",
+            "IntlAQSCode": f"8404903530{n:02d}",
+        }
+        for n in range(count)
+    ]
+
+
+def test_air_run_with_fewer_monitors_removes_the_other_points(db: dict[str, str]) -> None:
+    """The layer shows live values. A complete run is the truth: the shrink guard must not keep old values."""
+    enable(db, "airnow")
+
+    def handler(count: int) -> Callable[[httpx.Request, int], httpx.Response]:
+        def answer(request: httpx.Request, n: int) -> httpx.Response:
+            utah = request.url.params["BBOX"].startswith("-112.3")
+            return httpx.Response(200, json=air_rows(count) if utah else [])
+
+        return answer
+
+    first = run(db, airnow.AirNowConnector(env={airnow.KEY_ENV: TEST_KEY}, now=NOW), Mock(handler(12)))
+    assert first.outcome == "ok" and first.complete_pull
+    assert one(db, "SELECT feature_count FROM core.ref_layer WHERE key = 'air_quality'") == 12
+
+    second = run(db, airnow.AirNowConnector(env={airnow.KEY_ENV: TEST_KEY}, now=NOW), Mock(handler(4)))
+    assert second.outcome == "ok" and second.complete_pull, second.error
+    rows = sql(db, "SELECT name FROM core.ref_feature WHERE layer_key = 'air_quality' ORDER BY name")
+    assert rows == [(f"Monitor {n:02d}",) for n in range(4)]
+    assert one(db, "SELECT feature_count FROM core.ref_layer WHERE key = 'air_quality'") == 4
+
+    # A run that is not complete (one box fails) removes nothing.
+    def one_box_fails(request: httpx.Request, n: int) -> httpx.Response:
+        utah = request.url.params["BBOX"].startswith("-112.3")
+        return httpx.Response(200, json=air_rows(1)) if utah else httpx.Response(500)
+
+    with pytest.raises(RunError):
+        run(db, airnow.AirNowConnector(env={airnow.KEY_ENV: TEST_KEY}, now=NOW), Mock(one_box_fails))
+    assert one(db, "SELECT count(*) FROM core.ref_feature WHERE layer_key = 'air_quality'") == 4
+
+
 def test_air_run_without_a_key_sends_no_request(db: dict[str, str]) -> None:
     enable(db, "airnow")
     mock = Mock(air_handler)
@@ -493,6 +542,126 @@ def test_google_response_with_other_fields_stops_the_run(db: dict[str, str], pla
     assert "field mask" in (info.value.result.error or "")
     assert len(mock.requests) == 1, "The run must stop at the first such response."
     assert one(db, "SELECT count(*) FROM core.place WHERE google_place_id IS NOT NULL") == 0
+    assert "rating" not in stored_text(db)
+    # The worker turned off the provider. The next run sends no request.
+    assert one(db, "SELECT enabled FROM jobs.provider WHERE key = 'google-place-ids'") is False
+    assert one(db, "SELECT count(*) FROM ops.notification WHERE kind = 'provider.disabled'") == 1
+    again = Mock(handler)
+    assert run(db, gpi.GooglePlaceIdConnector(env={gpi.KEY_ENV: TEST_KEY}), again).outcome == "blocked"
+    assert again.requests == []
+
+
+def google_ids(n: int) -> dict[str, Any]:
+    return {"places": [{"id": f"ChIJtestplace{n:06d}"}]}
+
+
+def lookups(db: dict[str, str]) -> dict[int, str]:
+    return dict(sql(db, "SELECT place_id, outcome FROM jobs.google_place_lookup"))
+
+
+@pytest.mark.parametrize("status", [500, 429, 401])
+def test_google_failure_after_a_good_answer_keeps_the_earlier_lookups(
+    db: dict[str, str], places: dict[str, int], status: int
+) -> None:
+    """Answer 3 is a failure. The lookups 1 and 2 stay, and the next run does not ask for them again."""
+    enable(db, "google-place-ids")
+    sql(db, "UPDATE core.place SET category = 'bar' WHERE id = %s", places["Broadway Centre Cinemas"])
+
+    def handler(request: httpx.Request, n: int) -> httpx.Response:
+        return httpx.Response(status) if n == 3 else httpx.Response(200, json=google_ids(n))
+
+    mock = Mock(handler)
+    result = run(db, gpi.GooglePlaceIdConnector(env={gpi.KEY_ENV: TEST_KEY}), mock)
+    assert result.outcome == "ok", result.error
+    assert len(mock.requests) == 3, "The request loop must stop at the failure."
+    first, second = places["Red Rock Tavern"], places["The Copper Onion"]
+    assert lookups(db) == {first: "match", second: "match"}
+    assert one(db, "SELECT count(*) FROM core.place WHERE google_place_id IS NOT NULL") == 2
+
+    sql(db, "UPDATE jobs.provider SET paused_until = NULL, block_count = 0 WHERE key = 'google-place-ids'")
+    asked: list[str] = []
+
+    def good(request: httpx.Request, n: int) -> httpx.Response:
+        asked.append(json.loads(request.content)["textQuery"].split(",")[0])
+        return httpx.Response(200, json=google_ids(10 + n))
+
+    again = run(db, gpi.GooglePlaceIdConnector(env={gpi.KEY_ENV: TEST_KEY}), Mock(good))
+    assert again.outcome == "ok"
+    assert sorted(asked) == ["Broadway Centre Cinemas", "Lehi Bistro"]
+
+
+def test_google_failure_at_the_first_answer_fails_the_run(db: dict[str, str], places: dict[str, int]) -> None:
+    enable(db, "google-place-ids")
+    mock = Mock(lambda request, n: httpx.Response(500))
+    with pytest.raises(RunError) as info:
+        run(db, gpi.GooglePlaceIdConnector(env={gpi.KEY_ENV: TEST_KEY}), mock)
+    assert "HTTP 500" in (info.value.result.error or "")
+    assert len(mock.requests) == 1 and lookups(db) == {}
+
+
+def test_google_bad_request_for_one_place_does_not_block_the_queue(
+    db: dict[str, str], places: dict[str, int]
+) -> None:
+    """A place that always gives HTTP 400 gets the outcome "error". The other places get their lookup."""
+    enable(db, "google-place-ids")
+
+    def handler(request: httpx.Request, n: int) -> httpx.Response:
+        name = json.loads(request.content)["textQuery"].split(",")[0]
+        return httpx.Response(400) if name == "Red Rock Tavern" else httpx.Response(200, json=google_ids(n))
+
+    mock = Mock(handler)
+    result = run(db, gpi.GooglePlaceIdConnector(env={gpi.KEY_ENV: TEST_KEY}), mock)
+    assert result.outcome == "ok", result.error
+    assert len(mock.requests) == 3
+    assert lookups(db) == {
+        places["Red Rock Tavern"]: "error",
+        places["The Copper Onion"]: "match",
+        places["Lehi Bistro"]: "match",
+    }
+    payloads = [r[0] for r in sql(db, "SELECT payload FROM raw.record ORDER BY id")]
+    assert all(set(p) == {"place_id", "outcome", "google_place_id"} for p in payloads)
+    # The next run does not ask again for the place with the error.
+    mock2 = Mock(handler)
+    assert run(db, gpi.GooglePlaceIdConnector(env={gpi.KEY_ENV: TEST_KEY}), mock2).outcome == "ok"
+    assert mock2.requests == []
+    # After ERROR_RETRY_DAYS the place gets a new lookup. The 365 days apply to the other outcomes.
+    sql(
+        db,
+        "UPDATE jobs.google_place_lookup SET looked_up_at = now() - make_interval(days => %s)",
+        gpi.ERROR_RETRY_DAYS + 1,
+    )
+    mock3 = Mock(handler)
+    run(db, gpi.GooglePlaceIdConnector(env={gpi.KEY_ENV: TEST_KEY}), mock3)
+    assert len(mock3.requests) == 1
+
+
+def test_google_bad_request_for_each_place_stops_the_run(db: dict[str, str], places: dict[str, int]) -> None:
+    """HTTP 400 for each place is the sign of a bad key. The run stops and writes no lookup."""
+    enable(db, "google-place-ids")
+    sql(db, "UPDATE core.place SET category = 'bar' WHERE created_by = 'test:opt-layers'")
+    mock = Mock(lambda request, n: httpx.Response(400))
+    with pytest.raises(RunError) as info:
+        run(db, gpi.GooglePlaceIdConnector(env={gpi.KEY_ENV: TEST_KEY}), mock)
+    assert "HTTP 400" in (info.value.result.error or "")
+    assert len(mock.requests) == gpi.MAX_ERROR_STREAK and lookups(db) == {}
+
+
+def test_google_field_mask_failure_after_a_good_answer(db: dict[str, str], places: dict[str, int]) -> None:
+    """The first lookup stays. The request loop stops and the worker turns off the provider."""
+    enable(db, "google-place-ids")
+
+    def handler(request: httpx.Request, n: int) -> httpx.Response:
+        if n == 1:
+            return httpx.Response(200, json=google_ids(n))
+        return httpx.Response(200, json={"places": [{"id": "ChIJredrocktavern001", "rating": 4.5}]})
+
+    mock = Mock(handler)
+    result = run(db, gpi.GooglePlaceIdConnector(env={gpi.KEY_ENV: TEST_KEY}), mock)
+    assert result.outcome == "ok", result.error
+    assert len(mock.requests) == 2, "The run must send no request after the field mask failure."
+    assert lookups(db) == {places["Red Rock Tavern"]: "match"}
+    assert one(db, "SELECT enabled FROM jobs.provider WHERE key = 'google-place-ids'") is False
+    assert "field mask" in one(db, "SELECT pause_reason FROM jobs.provider WHERE key = 'google-place-ids'")
     assert "rating" not in stored_text(db)
 
 

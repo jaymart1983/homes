@@ -54,6 +54,7 @@ Notes:
 
 - The service often returns HTTP 500 or 503 for one grid cell for a short time. That point then keeps its old
   forecast. The run log has a warning. The next run corrects it.
+- A point that got no new forecast for 12 hours does not show on the map. Thus an old forecast never shows as "Now".
 - The points and their grid cells are in `scout/data/optional_layers.yaml`. If a point returns HTTP 404 in each run,
   open `https://api.weather.gov/points/<lat>,<lon>` in a browser, read `gridId`, `gridX` and `gridY`, and ask an
   agent to change the file.
@@ -78,6 +79,9 @@ Notes:
 Notes:
 
 - AirNow data are preliminary and are not fully verified. The card shows this note in the tooltip of the source line.
+- A complete run is the truth. A monitor with no value in a complete run leaves the map. The shrink guard of the
+  other reference layers does not apply to this layer.
+- A monitor that no run saw for 3 hours does not show on the map. Thus an old AQI never shows as a current value.
 - The request form was written from the AirNow documentation. No agent sent a request, because no key existed.
   Step 5 is thus the first live test. A run error with the text `error object` means a wrong key or a wrong query.
 
@@ -137,9 +141,17 @@ First run (small test):
 
 Limits in the code (a setting can lower them only):
 
-- The field mask is always `places.id`. A response with another field stops the run.
+- The field mask is always `places.id`. A response with another field stops the requests of the run. The worker
+  then turns off the provider and writes a notification. Open the Google Cloud billing report. Turn on the provider
+  again only when the cost is 0 USD.
 - 100 requests for each run. 300 requests for each day.
 - One lookup for each place in 365 days. A place with no Google match does not cost a request each day.
+- A place that gives HTTP 400 gets the outcome `error`. It gets a new lookup after 30 days.
+- A failure after the first good answer (HTTP 5xx, 403, 429 and others) stops the requests of the run. The run ends
+  `ok` and keeps the lookups that were done. The run log has a warning with the cause. HTTP 403 or 429 also pauses
+  the provider.
+- Three places in sequence with HTTP 400 stop the requests. A wrong key gives HTTP 400 for each place: the run
+  then ends `error` and writes no lookup.
 - About 7,000 places need about 24 days for the first pass (estimate).
 
 ## Part 5: Utah DABS licence import (manual export)
@@ -159,7 +171,7 @@ file URL. Thus the import reads a file that you export.
    ```sh
    cd /mnt/user/appdata/scout/ops
    ./dc.sh run --rm -T -v /mnt/user/appdata/scout/import/dabs:/import:ro \
-     worker python -m scout.connectors.optional.utah_dabs /import/dabs.csv
+     worker python -m scout.connectors.optional.utah_dabs_import /import/dabs.csv
    ```
 
 7. Read the last log line. It must say `The DABS import ended ok` and `Requests: 0`.
@@ -176,6 +188,7 @@ file URL. Thus the import reads a file that you export.
    - `skipped`, `outside_area`: the row is not in Salt Lake County or Lehi.
    - `skipped`, `not_active`: the licence is expired, closed or revoked.
 9. Read 20 matched rows. Each licence must belong to the right place. Report each wrong match.
+10. Reload the map and open the card of a matched place. The card shows the line "Licence: ..." with the licence types.
 
 Errors:
 

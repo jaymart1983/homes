@@ -53,6 +53,21 @@ check(!ScoutLinkPolicy.isSafeAppPath("/mcp"), "mcp")
 check(!ScoutLinkPolicy.isSafeAppPath("/api?x=1"), "api with query")
 check(!ScoutLinkPolicy.isSafeAppPath("/" + String(repeating: "a", count: 2048)), "too long")
 
+// Error page after an HTTP answer (server stopped, network on).
+let host = "app.scoutguide.net"
+for status in [500, 502, 503, 504, 520, 523, 530, 599] {
+    check(ScoutLinkPolicy.showsErrorPage(isMainFrame: true, host: host, status: status), "status \(status) shows the error page")
+}
+for status in [0, 200, 204, 301, 304, 401, 403, 404, 429, 499, 600] {
+    check(!ScoutLinkPolicy.showsErrorPage(isMainFrame: true, host: host, status: status), "status \(status) keeps the page")
+}
+check(ScoutLinkPolicy.showsErrorPage(isMainFrame: true, host: "APP.scoutguide.net", status: 502), "upper case host")
+check(!ScoutLinkPolicy.showsErrorPage(isMainFrame: false, host: host, status: 502), "a sub-frame keeps the page")
+check(!ScoutLinkPolicy.showsErrorPage(isMainFrame: true, host: "www.example.org", status: 502), "an other host keeps the page")
+check(!ScoutLinkPolicy.showsErrorPage(isMainFrame: true, host: "app.scoutguide.net.evil.example", status: 502), "a look-alike host keeps the page")
+check(!ScoutLinkPolicy.showsErrorPage(isMainFrame: true, host: "localhost", status: 502), "the local error page keeps the page")
+check(!ScoutLinkPolicy.showsErrorPage(isMainFrame: true, host: nil, status: 502), "no host keeps the page")
+
 if failures > 0 {
     print("ScoutLinkPolicy: \(failures) check(s) failed.")
     exit(1)

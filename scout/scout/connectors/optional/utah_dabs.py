@@ -4,7 +4,10 @@ The Utah Department of Alcoholic Beverage Services publishes its licence list as
 report. It has no confirmed file URL. Thus the owner exports the report by hand as a CSV file and
 starts this import (scout/ops/runbooks/optional-layers.md):
 
-    python -m scout.connectors.optional.utah_dabs <file.csv>
+    python -m scout.connectors.optional.utah_dabs_import <file.csv>
+
+The command is in the module utah_dabs_import. That module registers nothing. This module registers the
+connector and the sink, so Python must not run it as a script.
 
 The import writes the licence type of each matched place to core.place.alcohol_licence.
 
@@ -36,8 +39,6 @@ Rules:
 
 from __future__ import annotations
 
-import argparse
-import asyncio
 import csv
 import hashlib
 import io
@@ -489,66 +490,3 @@ class UtahDabsSink:
 
 SINK = UtahDabsSink()
 register_sink("place", SINK, connector_key=KEY)
-
-
-# -- command line -----------------------------------------------------------------------------------------
-
-
-async def _amain(path: Path, allow_shrink: bool) -> int:
-    from psycopg_pool import AsyncConnectionPool
-
-    from scout.ingest.runner import RunError, execute_run
-    from scout.jobs.config import WorkerConfigError, load_worker_settings
-
-    try:
-        settings = load_worker_settings()
-    except WorkerConfigError as exc:
-        log.error("%s", exc)
-        return 2
-    pool = AsyncConnectionPool(
-        settings.conninfo("scout-dabs-import"),
-        min_size=1,
-        max_size=2,
-        kwargs={"autocommit": True},
-        open=False,
-    )
-    await pool.open(wait=True, timeout=60)
-    try:
-        result = await execute_run(
-            pool,
-            UtahDabsImport(path),
-            requested_by=ACTOR,
-            params={"allow_shrink": True} if allow_shrink else {},
-        )
-    except RunError as exc:
-        log.error("The DABS import ended with outcome %s: %s", exc.result.outcome, exc.result.error)
-        return 1
-    finally:
-        await pool.close()
-    if result.outcome != "ok":
-        log.error("The DABS import ended with outcome %s: %s", result.outcome, result.error)
-        return 1
-    log.info(
-        "The DABS import ended ok. Run %s. Licence rows %s, place changes %s, rejects %s. Requests: %s.",
-        result.run_id,
-        result.counters.records_seen,
-        result.counters.rows_updated,
-        result.counters.rejects,
-        result.requests_made,
-    )
-    return 0
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Import a Utah DABS licence export file (CSV). No request.")
-    parser.add_argument("file", type=Path, help="CSV export of the DABS licence report.")
-    parser.add_argument(
-        "--allow-shrink", action="store_true", help="Accept a file that matches far fewer places than before."
-    )
-    args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    return asyncio.run(_amain(args.file, args.allow_shrink))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

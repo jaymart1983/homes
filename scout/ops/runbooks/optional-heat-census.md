@@ -89,6 +89,8 @@ cells in the view. Thus the colors are relative to the view, not fixed prices.
    2024 ACS 5-year). The two values must be equal. If they are not equal, stop the schedule and report the values.
 7. Open More, then Compare. The group "people" shows the `acs_*` values (CMP-01 reads `core.area_metric`).
    The API route `GET /api/areas/{id}/demographics` also returns the values with period and source.
+   Read the period from this API route. Compare can show the first year only (`2020`) until the lead agent
+   assigns the period fix in `scout/scout/core/compare.py` (`_metric_period`, work package CMP-01).
 
 ### Errors
 

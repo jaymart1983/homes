@@ -132,6 +132,60 @@ def test_udot_mapping_rules() -> None:
         t.map_event(UDOT_FEED, {"EventType": "roadwork", "Latitude": 40.7, "Longitude": -111.9}, now=NOW)
 
 
+def _good_record(**changes: object) -> dict:
+    record = dict(_load("ai7_udot_events.json")[1])
+    record.update(changes)
+    return record
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "1e999"])
+def test_a_time_that_is_not_finite_gives_no_date(bad: str) -> None:
+    """Review finding 1: json.loads accepts NaN and Infinity. Such a time must not raise."""
+    record = _good_record()
+    record["PlannedEndDate"] = json.loads(bad)
+    record["StartDate"] = json.loads(bad)
+    record["Reported"] = json.loads(bad)
+    item = t.map_event(UDOT_FEED, record, now=NOW)
+    assert item.ends_on is None and item.starts_on is None
+    assert item.detail.get("reported") is None
+    json.dumps(item.detail, allow_nan=False)
+    json.dumps(t.allowlisted(UDOT_FEED, record), allow_nan=False)
+
+
+def test_a_point_that_is_not_finite_is_a_reject() -> None:
+    with pytest.raises(t.RejectEvent, match="no valid point"):
+        t.map_event(UDOT_FEED, _good_record(Latitude=float("nan"), EncodedPolyline=None), now=NOW)
+    with pytest.raises(t.RejectEvent, match="no valid point"):
+        t.map_event(UDOT_FEED, _good_record(Longitude=float("inf"), EncodedPolyline=None), now=NOW)
+
+
+def test_characters_that_postgresql_refuses_are_removed() -> None:
+    """Review finding 2: U+0000 and a lone surrogate are in no text value, detail value or raw value."""
+    record = _good_record(
+        ID="90\x0002",
+        Description="a\x00b",
+        Comment="c\x00d\ud800e",
+        Restrictions={"Wid\x00th": "1\x002", "Deep": ["x\x00", float("nan"), 3]},
+    )
+    item = t.map_event(UDOT_FEED, record, now=NOW)
+    assert item.external_id == "9002"
+    assert item.description == "ab"
+    assert item.detail["comment"] == "cd?e"
+    assert item.detail["restrictions"] == {"Width": "12", "Deep": ["x", None, 3]}
+    raw = t.allowlisted(UDOT_FEED, record)
+    text = json.dumps([raw, item.detail, item.title, item.status], allow_nan=False)
+    assert "\\u0000" not in text and "\\ud800" not in text
+    text.encode("utf-8")
+
+
+def test_sanitize_limits_the_depth() -> None:
+    deep: list = []
+    for _ in range(40):
+        deep = [deep]
+    json.dumps(t.sanitize(deep))
+    assert t.sanitize({"a": 1, "b": True, "c": None, "d": 1.5}) == {"a": 1, "b": True, "c": None, "d": 1.5}
+
+
 def test_allowlist_drops_unknown_and_dropped_fields() -> None:
     record = _load("ai7_udot_events.json")[0]
     assert "ContactPhone" in record

@@ -23,6 +23,13 @@ How a parser finds a listing:
 3. The parser reads the price and the numbers from the lines next to the address. The setting
    fields_side says where the portal writes them: before or after the address.
 4. The parser reads the property ID from the nearest link.
+5. The parser drops an address that is not a listing, for example the postal address of the portal in
+   the footer. Three rules find such an address:
+   a. The line list stops at the first footer line ("Unsubscribe", "All rights reserved") at or after
+      the first address.
+   b. The setting footer_addresses names the known postal addresses of the portal.
+   c. An address with no price, no number field and no property ID in its own link is not a listing.
+6. Each pattern for a number accepts only the ASCII digits 0 to 9.
 """
 
 from __future__ import annotations
@@ -54,7 +61,8 @@ PRICE_MIN = 10_000
 PRICE_MAX = 99_999_999
 
 EVENT_TYPES = ("new_listing", "price_change", "status_change", "open_house", "sold", "other")
-FAIL_REASONS = ("no_parser", "no_body", "no_listing_found", "bad_sender")
+# The parser gives the first four reasons. The connector gives "error" for a message that it cannot write.
+FAIL_REASONS = ("no_parser", "no_body", "no_listing_found", "bad_sender", "error")
 
 _BLOCK_TAGS = frozenset(
     "address article aside blockquote body center dd div dl dt footer form h1 h2 h3 h4 h5 h6 header hr li "
@@ -66,8 +74,12 @@ _HIDDEN_STYLE_RE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.
 _SPACE_RE = re.compile(r"\s+")
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
 
+# Each pattern below has the flag re.ASCII. Without it, \d also accepts a digit of another script, and
+# such a digit is not valid in the database (for example in the column postal_code).
+_FOOTER_RE = re.compile(r"\bunsubscribe\b|\ball\s+rights\s+reserved\b", re.I | re.ASCII)
 _PRICE_RE = re.compile(
-    r"\$\s?(?:(?P<full>\d{1,3}(?:,\d{3})+|\d{4,9})(?![\d,])(?!\s?[KkMm]\b)|(?P<short>\d{1,4}(?:\.\d{1,3})?)\s?(?P<unit>[KkMm])\b)"
+    r"\$\s?(?:(?P<full>\d{1,3}(?:,\d{3})+|\d{4,9})(?![\d,])(?!\s?[KkMm]\b)|(?P<short>\d{1,4}(?:\.\d{1,3})?)\s?(?P<unit>[KkMm])\b)",
+    re.ASCII,
 )
 # Words before an amount that is not the price of the home, for example "Price cut: $10,000".
 _NOT_PRICE_BEFORE_RE = re.compile(
@@ -76,20 +88,27 @@ _NOT_PRICE_BEFORE_RE = re.compile(
     re.I,
 )
 _NOT_PRICE_AFTER_RE = re.compile(r"^\s*(?:/\s*mo|per\s+mo|a\s+month|/\s*sq)", re.I)
-_BEDS_RE = re.compile(r"(?<![\d.,])(\d{1,2})\s*(?:beds?|bedrooms?|bds?|br)\b", re.I)
-_BATHS_RE = re.compile(r"(?<![\d,])(\d{1,2}(?:\.\d{1,2})?)\s*(?:baths?|bathrooms?|ba|bths?)\b", re.I)
-_SQFT_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:,\d{3})+|\d{3,6})\s*(?:sq\.?\s*ft\.?|sqft|square\s+feet)", re.I)
-_ANY_PRICE_RE = re.compile(r"\$\s?[\d,.]+\s?[KkMm]?\b")
+_BEDS_RE = re.compile(r"(?<![\d.,])(\d{1,2})\s*(?:beds?|bedrooms?|bds?|br)\b", re.I | re.ASCII)
+_BATHS_RE = re.compile(
+    r"(?<![\d,])(\d{1,2}(?:\.\d{1,2})?)\s*(?:baths?|bathrooms?|ba|bths?)\b", re.I | re.ASCII
+)
+_SQFT_RE = re.compile(
+    r"(?<![\d.])(\d{1,3}(?:,\d{3})+|\d{3,6})\s*(?:sq\.?\s*ft\.?|sqft|square\s+feet)", re.I | re.ASCII
+)
+_ANY_PRICE_RE = re.compile(r"\$\s?[\d,.]+\s?[KkMm]?\b", re.ASCII)
 
 _UNIT = r"(?:#\s*|(?:apt|unit|ste|suite|lot)\.?\s*#?\s*)[A-Za-z0-9-]{1,8}"
 _STREET = r"(?P<street>\d{1,6}[A-Za-z]?(?:\s+(?:#\s*)?[A-Za-z0-9.'/-]+){1,8}?)"
 _TAIL = r"(?P<city>[A-Za-z][A-Za-z .'-]{1,40}?),?\s+(?P<state>[A-Z]{2})\s+(?P<zip>\d{5})(?:-\d{4})?(?!\d)"
 _ONE_LINE_RE = re.compile(
-    r"(?<![\w$,.#])" + _STREET + r"(?:\s*,\s*(?P<unit>" + _UNIT + r"))?\s*,\s*" + _TAIL, re.I
+    r"(?<![\w$,.#])" + _STREET + r"(?:\s*,\s*(?P<unit>" + _UNIT + r"))?\s*,\s*" + _TAIL, re.I | re.ASCII
 )
-_STREET_LINE_RE = re.compile(r"^\W{0,3}" + _STREET + r"(?:\s*,\s*(?P<unit>" + _UNIT + r"))?\s*,?\s*$", re.I)
-_TAIL_LINE_RE = re.compile(r"^\W{0,3}" + _TAIL, re.I)
+_STREET_LINE_RE = re.compile(
+    r"^\W{0,3}" + _STREET + r"(?:\s*,\s*(?P<unit>" + _UNIT + r"))?\s*,?\s*$", re.I | re.ASCII
+)
+_TAIL_LINE_RE = re.compile(r"^\W{0,3}" + _TAIL, re.I | re.ASCII)
 _STATE_RE = re.compile(r"^[A-Z]{2}$")
+_HOUSE_NUMBER_RE = re.compile(r"[0-9]+")
 
 # The order matters: the first group with a match gives the type.
 _EVENT_WORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -410,6 +429,8 @@ class PortalParser:
     fields_side: where the portal writes the price and the numbers, "before" or "after" the address.
     label_side: where the portal writes the alert label, "before" or "after" the address.
     id_patterns: patterns for the property ID in a link address. Group 1 is the ID.
+    footer_addresses: the postal addresses of the portal, each as (house number, ZIP code). An address
+        with these two values is never a listing.
     """
 
     portal: str
@@ -419,6 +440,7 @@ class PortalParser:
     label_side: str
     id_patterns: tuple[re.Pattern[str], ...]
     id_prefix: str = ""
+    footer_addresses: tuple[tuple[str, str], ...] = ()
 
     @property
     def name(self) -> str:
@@ -473,6 +495,15 @@ class PortalParser:
         else:
             return ParseResult(self.portal, self.name, (), "no_body")
         found = find_addresses(lines)
+        if found:
+            # The footer starts at the first footer line at or after the first address. A footer line
+            # before the first address is a header link, and the parser ignores it.
+            cut = next(
+                (n for n in range(found[0].first, len(lines)) if _FOOTER_RE.search(lines[n].text)), None
+            )
+            if cut is not None:
+                lines = lines[:cut]
+                found = [here for here in found if here.last < cut]
         subject_type = classify(clean_text(message.subject))
         other_side = "after" if self.fields_side == "before" else "before"
         items: dict[tuple[str, str | None, str], AlertItem] = {}
@@ -493,6 +524,9 @@ class PortalParser:
                 *self._side(other_side, found, n, len(lines)),
             ]
             external_id = self._external_id(lines, own, near)
+            house = _HOUSE_NUMBER_RE.match(here.street)
+            if house and (house.group(), here.zip) in self.footer_addresses:
+                continue
             item = AlertItem(
                 street=here.street,
                 unit=here.unit,
@@ -507,6 +541,12 @@ class PortalParser:
                 external_scheme=self.portal if external_id else None,
                 external_id=external_id,
             )
+            # A listing has a price, a number field or a property ID in its own link. An address with
+            # none of these is not a listing. An ID from a link of a line near the address is no signal,
+            # because that link can be the link of the listing before.
+            fields_found = (item.price, item.beds, item.baths, item.sqft) != (None, None, None, None)
+            if not fields_found and not any(self.link_ids(lines[k]) for k in own):
+                continue
             key = (re.sub(r"[^a-z0-9]", "", item.street.lower()), item.unit, item.postal_code)
             old = items.get(key)
             if old is None:
@@ -534,6 +574,11 @@ def _merge(old: AlertItem, new: AlertItem) -> AlertItem:
     return replace(old, **changes) if changes else old
 
 
+# The footer addresses are the postal addresses that each portal writes in the footer of its mail:
+#   Redfin       1099 Stewart St, Suite 600, Seattle, WA 98101
+#   Zillow       1301 Second Avenue, Floor 31, Seattle, WA 98101
+#   Realtor.com  30700 Russell Ranch Rd, Westlake Village, CA 91362 and 3315 Scott Blvd, Santa Clara, CA 95054
+# The owner compares them with the real saved messages (runbook mail-alerts.md section 3).
 # The id forms are the forms of the public listing addresses of each portal:
 #   Redfin       .../home/<propertyId>
 #   Zillow       .../<zpid>_zpid/
@@ -544,7 +589,8 @@ REDFIN = PortalParser(
     version=1,
     fields_side="before",
     label_side="before",
-    id_patterns=(re.compile(r"/home/(\d{4,12})(?!\d)"),),
+    id_patterns=(re.compile(r"/home/(\d{4,12})(?!\d)", re.ASCII),),
+    footer_addresses=(("1099", "98101"),),
 )
 ZILLOW = PortalParser(
     portal="zillow",
@@ -552,7 +598,8 @@ ZILLOW = PortalParser(
     version=1,
     fields_side="before",
     label_side="after",
-    id_patterns=(re.compile(r"(?<!\d)(\d{5,12})_zpid"),),
+    id_patterns=(re.compile(r"(?<!\d)(\d{5,12})_zpid", re.ASCII),),
+    footer_addresses=(("1301", "98101"),),
 )
 REALTOR = PortalParser(
     portal="realtor",
@@ -560,8 +607,9 @@ REALTOR = PortalParser(
     version=1,
     fields_side="after",
     label_side="before",
-    id_patterns=(re.compile(r"_M(\d{5}-?\d{5})(?!\d)"),),
+    id_patterns=(re.compile(r"_M(\d{5}-?\d{5})(?!\d)", re.ASCII),),
     id_prefix="M",
+    footer_addresses=(("30700", "91362"), ("3315", "95054")),
 )
 PARSERS: tuple[PortalParser, ...] = (REDFIN, ZILLOW, REALTOR)
 
@@ -599,38 +647,80 @@ def message_from_eml(raw: bytes) -> AlertMessage:
     return AlertMessage(domain, clean_text(str(msg.get("Subject", ""))), part("html"), part("plain"))
 
 
-def evaluate(directory: Path, *, min_messages: int = 20, min_share: float = 0.95) -> tuple[bool, list[str]]:
+def evaluate(
+    directory: Path,
+    *,
+    min_messages: int = 20,
+    min_share: float = 0.95,
+    no_listing: Iterable[str] = (),
+) -> tuple[bool, list[str]]:
     """Count the parser result on each .eml file of a directory. Return (pass, report lines).
+
+    A portal line shows PASS only when each of these conditions is true:
+    1. The portal has min_messages alert messages or more.
+    2. The parser found one listing or more in each alert message.
+    3. min_share or more of the found listings have a price.
+    4. The parser found no listing in each file that no_listing names.
+
+    no_listing holds the names of the files that are not listing alerts, for example a market report.
+    These files are not alert messages in the count. The command cannot know the number of listings that
+    a message shows. Thus the report gives the listing count of each file, and the owner compares it
+    with the message.
 
     The report holds counts and file names only. It holds no text of a message.
     """
+    marked = set(no_listing)
+    seen: set[str] = set()
+    empty = {"messages": 0, "failed": 0, "listings": 0, "complete": 0, "marked": 0, "marked_bad": 0}
     stats: dict[str, dict[str, int]] = {}
-    failed_files: list[str] = []
+    file_lines: list[str] = []
     for path in sorted(directory.glob("*.eml")):
         result = parse_alert(message_from_eml(path.read_bytes()))
         portal = result.portal or "unknown"
-        row = stats.setdefault(portal, {"messages": 0, "failed": 0, "listings": 0, "complete": 0})
-        row["messages"] += 1
-        if result.fail_reason:
-            row["failed"] += 1
-            failed_files.append(f"{path.name}: {result.fail_reason}")
-        row["listings"] += len(result.items)
-        row["complete"] += sum(1 for item in result.items if item.price is not None)
+        row = stats.setdefault(portal, dict(empty))
+        count = len(result.items)
+        complete = sum(1 for item in result.items if item.price is not None)
+        note = ""
+        if path.name in marked:
+            seen.add(path.name)
+            row["marked"] += 1
+            if count:
+                row["marked_bad"] += 1
+                note = " (FAIL: the file is in --no-listing, but the parser found a listing)"
+            else:
+                note = " (not a listing alert)"
+        else:
+            row["messages"] += 1
+            row["listings"] += count
+            row["complete"] += complete
+            if result.fail_reason:
+                row["failed"] += 1
+                note = f" (FAIL: {result.fail_reason})"
+        file_lines.append(f"  {path.name}: {portal}, {count} listings, {complete} with a price{note}")
     lines: list[str] = []
     ok = bool(stats)
     for parser in PARSERS:
-        row = stats.get(parser.portal, {"messages": 0, "failed": 0, "listings": 0, "complete": 0})
+        row = stats.get(parser.portal, empty)
         share = row["complete"] / row["listings"] if row["listings"] else 0.0
-        good = row["messages"] >= min_messages and share >= min_share
+        good = (
+            row["messages"] >= min_messages
+            and share >= min_share
+            and row["failed"] == 0
+            and row["marked_bad"] == 0
+        )
         ok = ok and good
         lines.append(
             f"{parser.portal}: {row['messages']} messages, {row['failed']} with no listing, "
             f"{row['listings']} listings, {row['complete']} with address and price "
-            f"({share:.1%}) {'PASS' if good else 'FAIL'}"
+            f"({share:.1%}), {row['marked']} not a listing alert {'PASS' if good else 'FAIL'}"
         )
     if "unknown" in stats:
         lines.append(f"unknown sender: {stats['unknown']['messages']} messages (no parser)")
-    lines.extend(f"  no listing: {name}" for name in failed_files)
+    for name in sorted(marked - seen):
+        ok = False
+        lines.append(f"FAIL: --no-listing names {name}, but the directory has no file with this name.")
+    lines.append("Listing count of each file. Compare each count with the count that the message shows:")
+    lines.extend(file_lines)
     return ok, lines
 
 
@@ -643,11 +733,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     ev = sub.add_parser("eval", help="Parse each .eml file of a directory and print the counts.")
     ev.add_argument("directory", type=Path)
     ev.add_argument("--min-messages", type=int, default=20, help="Messages that each portal needs.")
+    ev.add_argument(
+        "--no-listing",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="Name of a file that is not a listing alert. Use the option one time for each file.",
+    )
     args = ap.parse_args(argv)
     if not args.directory.is_dir():
         print(f"Error: {args.directory} is not a directory.", file=sys.stderr)
         return 2
-    ok, lines = evaluate(args.directory, min_messages=args.min_messages)
+    ok, lines = evaluate(args.directory, min_messages=args.min_messages, no_listing=args.no_listing)
     for line in lines:
         print(line)
     return 0 if ok else 1

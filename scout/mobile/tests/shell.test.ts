@@ -34,6 +34,8 @@ function fakeWindow(o: FakeOptions = {}) {
 	const winListeners = new Map<string, Fn[]>();
 	const navigated: string[] = [];
 	const posts: { url: string; body: string }[] = [];
+	const deletes: string[] = [];
+	const pushCalls = { register: 0, unregister: 0 };
 	const events: { type: string; detail: unknown }[] = [];
 	const bodyChildren: unknown[] = [];
 	const loc = { origin: o.origin ?? 'https://app.scoutguide.net', pathname: o.path ?? '/', search: '', hash: o.hash ?? '' };
@@ -50,7 +52,8 @@ function fakeWindow(o: FakeOptions = {}) {
 		PushNotifications: {
 			checkPermissions: async () => ({ receive: 'granted' }),
 			requestPermissions: async () => ({ receive: 'granted' }),
-			register: async () => {},
+			register: async () => void pushCalls.register++,
+			unregister: async () => void pushCalls.unregister++,
 			addListener: addListener('Push')
 		},
 		ScoutShell: { addListener: addListener('ScoutShell') }
@@ -84,16 +87,27 @@ function fakeWindow(o: FakeOptions = {}) {
 			return true;
 		},
 		fetch: async (url: string, init: RequestInit) => {
+			if (init.method === 'DELETE') {
+				deletes.push(url);
+				return new Response(null, { status: 204 });
+			}
 			posts.push({ url, body: String(init.body) });
-			return new Response(null, { status: 201 });
+			return new Response(JSON.stringify({ subscription: { id: 7 } }), { status: 201 });
 		},
+		setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+		clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+		crypto: globalThis.crypto,
 		scoutShell: undefined as unknown
 	};
-	return { win, pluginListeners, navigated, posts, events, bodyChildren };
+	return { win, pluginListeners, navigated, posts, deletes, pushCalls, events, bodyChildren };
 }
 
 const TODAY_BUILD = new Date().toISOString().slice(0, 10).replaceAll('-', '') + '01';
 const flush = () => new Promise((r) => setImmediate(r));
+/** Wait until the check is true. The token upload waits for the SHA-256 of Web Crypto. */
+async function until(check: () => boolean): Promise<void> {
+	for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 5));
+}
 
 test('the shell does nothing outside the app origin or outside the native app', async () => {
 	const other = fakeWindow({ origin: 'capacitor://localhost' });
@@ -163,10 +177,32 @@ test('a push registration sends the token to the API', async () => {
 	const x = fakeWindow();
 	await startShell(x.win as never);
 	x.pluginListeners.get('Push:registration')?.({ value: 'ab'.repeat(32) });
-	await flush();
+	await until(() => x.posts.length > 0);
 	assert.equal(x.posts.length, 1);
 	assert.equal(x.posts[0]?.url, '/api/push/subscriptions');
 	assert.match(x.posts[0]?.body ?? '', /"platform":"ios"/);
+});
+
+test('disablePush removes the target before a logout, and the next resume registers again', async () => {
+	const x = fakeWindow();
+	await startShell(x.win as never);
+	const api = x.win.scoutShell as { disablePush(): Promise<string> };
+	assert.equal(x.pushCalls.register, 1, 'the start registers with the permission');
+	x.pluginListeners.get('Push:registration')?.({ value: 'ab'.repeat(32) });
+	await until(() => x.posts.length > 0);
+	assert.equal(await api.disablePush(), 'removed');
+	assert.deepEqual(x.deletes, ['/api/push/subscriptions/7']);
+	assert.equal(x.pushCalls.unregister, 1);
+	// The other person logs in. The resume sends no old token, and it registers again.
+	x.win.document.cookie = '__Host-scout_csrf=other';
+	x.pluginListeners.get('App:resume')?.(undefined);
+	await until(() => x.pushCalls.register > 1);
+	assert.equal(x.pushCalls.register, 2);
+	assert.equal(x.posts.length, 1, 'the token of before the logout does not go to the server again');
+	// The phone gives the token again. It goes to the server for the new session.
+	x.pluginListeners.get('Push:registration')?.({ value: 'ab'.repeat(32) });
+	await until(() => x.posts.length > 1);
+	assert.equal(x.posts.length, 2);
 });
 
 test('a build of day 60 shows the reminder bar', async () => {

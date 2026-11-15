@@ -66,8 +66,14 @@ class CarScreensTest {
         ItemCache.clear()
     }
 
+    /** A timer that never runs. The screen tests do not test the retry. */
+    private object NoTimer : RetryTimer {
+        override fun set(delayMs: Long, task: Runnable) = Unit
+        override fun cancel() = Unit
+    }
+
     private fun controller(code: String? = token): CarController =
-        CarController(Store(code), NearClient { _, _ -> answer() }, Memory(), { now }, direct, direct) {}
+        CarController(Store(code), NearClient { _, _ -> answer() }, Memory(), { now }, direct, direct, NoTimer) {}
 
     private fun nearby(c: CarController) =
         NearbyScreen(carContext, c, CarNotifier(carContext), CarLocationSource(carContext) { _, _ -> })

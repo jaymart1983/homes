@@ -37,12 +37,29 @@ export interface ShellApi {
 	enablePush(): Promise<ShellPushState>;
 	pushState(): Promise<ShellPushState>;
 	setBadge?(count: number): Promise<boolean>;
+	/** MOB-02: remove the push target of this phone and stop the registration. Call it before a logout. */
+	disablePush?(): Promise<string>;
 }
 
 /** Return the API of the phone shell, or null in a browser. */
 export function shellApi(): ShellApi | null {
 	const shell = (window as Window & { scoutShell?: ShellApi }).scoutShell;
 	return shell && typeof shell.enablePush === 'function' && typeof shell.pushState === 'function' ? shell : null;
+}
+
+/**
+ * Before a logout in the phone app: remove the push target of this phone (MOB-02).
+ * Without this step the phone shows the notifications of the person who logged out.
+ * The call needs the session, so it must run before POST /api/auth/logout. A failure does not stop the logout.
+ */
+export async function disableShellPush(timeoutMs = 9000): Promise<void> {
+	const shell = shellApi();
+	if (!shell || typeof shell.disablePush !== 'function') return;
+	try {
+		await Promise.race([shell.disablePush(), new Promise((resolve) => setTimeout(resolve, timeoutMs))]);
+	} catch {
+		// The logout continues. The next login on this phone moves the push target to that person.
+	}
 }
 
 const SYNC_KEY = 'scout.push.synced';

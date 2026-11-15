@@ -12,6 +12,7 @@ Rules:
 - The JSON part of the result goes through the MCP output filter, like each other read tool.
 - A hidden record gets no marker. The result names it in not_found, like a record that does not exist.
 - Two snapshots or fewer are drawn at the same time. One more call gets the answer "busy".
+  A cancelled call keeps its slot until its worker thread ends.
 - Each call writes one ops.mcp_call row.
 """
 
@@ -169,6 +170,65 @@ def _draw(path: Path, view: render.View, markers: list[render.Marker]) -> bytes:
         return render.render(archive, view, markers)
 
 
+class _Slot:
+    """One held slot of the snapshot limit. The slot goes back to the limit one time only.
+
+    A cancelled request cannot stop its worker thread. Thus the worker thread gives the slot back
+    when the draw ends. The request gives the slot back only if the thread did not start the draw.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._state = "held"  # held, drawing or free
+
+    def start_draw(self) -> bool:
+        """Mark the start of the draw. Return False if the request gave the slot back before."""
+        with self._lock:
+            if self._state != "held":
+                return False
+            self._state = "drawing"
+            return True
+
+    def end_draw(self) -> None:
+        """Give the slot back at the end of the draw. The worker thread calls this function."""
+        with self._lock:
+            self._state = "free"
+            _slots.release()
+
+    def release_if_not_started(self) -> None:
+        """Give the slot back if no thread started the draw. The request calls this function."""
+        with self._lock:
+            if self._state == "held":
+                self._state = "free"
+                _slots.release()
+
+
+def _draw_in_slot(slot: _Slot, path: Path, view: render.View, markers: list[render.Marker]) -> bytes:
+    """Draw the snapshot, then give the slot back. This function runs in a worker thread."""
+    if not slot.start_draw():
+        # The request was cancelled while this job was in the queue. No caller reads the result.
+        raise RuntimeError("The snapshot request was cancelled before the draw.")
+    try:
+        return _draw(path, view, markers)
+    finally:
+        slot.end_draw()
+
+
+async def _draw_limited(path: Path, view: render.View, markers: list[render.Marker]) -> bytes:
+    """Draw the snapshot in a worker thread. Refuse the call with "busy" if no slot is free.
+
+    The slot stays held until the worker thread ends, also when the request is cancelled.
+    """
+    if not _slots.acquire(blocking=False):
+        raise ToolInputError("busy", "Scout draws other maps at this time. Try again in a few seconds.")
+    slot = _Slot()
+    try:
+        return await asyncio.to_thread(_draw_in_slot, slot, path, view, markers)
+    finally:
+        # After a draw, the slot is free and this call does nothing.
+        slot.release_if_not_started()
+
+
 async def _area_box(conn: AsyncConnection, area_id: int) -> tuple[float, float, float, float]:
     cur = await conn.execute(
         """
@@ -269,10 +329,8 @@ async def get_map_snapshot(
                 "no_basemap",
                 "The Scout server has no basemap file, so it cannot draw a map. Give the map_url instead.",
             )
-        if not _slots.acquire(blocking=False):
-            raise ToolInputError("busy", "Scout draws other maps at this time. Try again in a few seconds.")
         try:
-            png = await asyncio.to_thread(_draw, path, view, markers)
+            png = await _draw_limited(path, view, markers)
         except render.RenderError as exc:
             log.warning("The snapshot renderer refused a view: %s", exc)
             raise ToolInputError(
@@ -282,8 +340,6 @@ async def get_map_snapshot(
             # The message of the exception has no path and no data value.
             log.error("The basemap file is not usable for a snapshot: %s", exc)
             raise RuntimeError("The basemap file is not usable.") from None
-        finally:
-            _slots.release()
         drawn.append(png)
 
         payload: dict[str, Any] = {

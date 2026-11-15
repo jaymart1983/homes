@@ -10,6 +10,9 @@ Checks:
 - A layer with no import (no core.ref_layer row) is not in the list.
 - An unknown layer key and a reference layer of another package return 404.
 - The routes need a session.
+- A live value layer (air quality, weather) does not send a feature that no run saw for longer than its
+  age limit. The crime layer has no age limit.
+- The place feature of /api/places.geojson sends the Google place ID and the DABS licence type.
 """
 
 from __future__ import annotations
@@ -218,3 +221,77 @@ def test_routes_need_a_session(app_and_client: tuple) -> None:
         assert client.get("/api/optional-layers/crime_boise/features.geojson").status_code == 401
     finally:
         app.dependency_overrides.update(saved)
+
+
+WEATHER_SQL = """
+INSERT INTO core.ref_layer (key, name, layer_group, source_id, attribution, map_style, imported_at,
+                            feature_count)
+SELECT 'weather_forecast', 'Weather', 'other', s.id, 'National Weather Service (NOAA)', '{}', now(), 2
+  FROM core.source s WHERE s.slug = 'nws-weather';
+INSERT INTO core.ref_feature (layer_key, external_id, name, geom, properties, source_id, created_by,
+                              updated_by, last_seen_at)
+SELECT 'weather_forecast', v.ext, v.name, ST_SetSRID(ST_MakePoint(v.lon, 40.7), 4326)::geography,
+       '{"label": "56°F"}', s.id, 'connector:test', 'connector:test', now() - v.age
+  FROM (VALUES ('new', 'Sandy', -111.86, interval '11 hours'),
+               ('old', 'Lehi', -111.85, interval '13 hours')) AS v(ext, name, lon, age)
+  JOIN core.source s ON s.slug = 'nws-weather';
+"""
+
+
+def names(client: TestClient, key: str, **params: str) -> list[str]:
+    r = client.get(f"/api/optional-layers/{key}/features.geojson", params=params)
+    assert r.status_code == 200, r.text
+    return sorted(f["properties"]["name"] for f in r.json()["features"])
+
+
+def test_old_values_of_a_live_layer_do_not_show(client: TestClient, switches: psycopg.Connection) -> None:
+    for key in PROVIDERS:
+        turn_on(switches, key)
+    try:
+        with switches.transaction():
+            switches.execute(WEATHER_SQL)  # type: ignore[arg-type]
+        # Weather: the limit is 12 hours. The point that no run saw for 13 hours is not in the response.
+        assert names(client, "weather_forecast") == ["Sandy"]
+        assert names(client, "weather_forecast", bbox="-112,40,-111,41") == ["Sandy"]
+        # Air quality: the limit is 3 hours.
+        assert names(client, "air_quality") == ["Hawthorne"]
+        switches.execute(
+            "UPDATE core.ref_feature SET last_seen_at = now() - interval '4 hours' "
+            "WHERE layer_key = 'air_quality'"
+        )
+        assert names(client, "air_quality") == []
+        # Crime: no limit. An old report stays.
+        switches.execute(
+            "UPDATE core.ref_feature SET last_seen_at = now() - interval '60 days' "
+            "WHERE layer_key = 'crime_boise'"
+        )
+        assert names(client, "crime_boise") == ["Assault Offenses", "Larceny/Theft Offenses"]
+    finally:
+        switches.execute("DELETE FROM core.ref_feature WHERE layer_key = 'weather_forecast'")
+        switches.execute("DELETE FROM core.ref_layer WHERE key = 'weather_forecast'")
+        switches.execute("UPDATE core.ref_feature SET last_seen_at = now()")
+
+
+def test_place_feature_has_the_place_id_and_the_licence(
+    client: TestClient, switches: psycopg.Connection
+) -> None:
+    switches.execute(
+        """
+        INSERT INTO core.place (category, name, geom, google_place_id, alcohol_licence, source_id,
+                                created_by, updated_by)
+        SELECT v.category, v.name, ST_SetSRID(ST_MakePoint(-111.89, 40.76), 4326)::geography, v.gid,
+               v.licence, s.id, 'test:opt-layers', 'test:opt-layers'
+          FROM (VALUES ('bar', 'Red Rock Tavern', 'ChIJredrocktavern001', 'Bar; Restaurant - Full Service'),
+                       ('coffee', 'Plain Cafe', NULL, NULL)) AS v(category, name, gid, licence)
+          JOIN core.source s ON s.slug = 'utah-dabs'
+        """
+    )
+    try:
+        features = client.get("/api/places.geojson").json()["features"]
+        props = {f["properties"]["name"]: f["properties"] for f in features}
+        assert props["Red Rock Tavern"]["google_place_id"] == "ChIJredrocktavern001"
+        assert props["Red Rock Tavern"]["alcohol_licence"] == "Bar; Restaurant - Full Service"
+        assert props["Plain Cafe"]["google_place_id"] is None
+        assert props["Plain Cafe"]["alcohol_licence"] is None
+    finally:
+        switches.execute("DELETE FROM core.place WHERE created_by = 'test:opt-layers'")

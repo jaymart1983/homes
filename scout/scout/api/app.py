@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import Request
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
@@ -71,6 +72,9 @@ from scout.web.security import SecurityHeadersMiddleware
 log = logging.getLogger("scout.app")
 
 INDEX_CACHE = "no-cache"
+# MOB-03: the local origins of the phone shells. Android uses https://localhost. iPhone uses capacitor://localhost.
+# The offline page of a shell (scout/mobile/src/offline.ts) reads GET /healthz from these origins.
+SHELL_ORIGINS = frozenset({"https://localhost", "capacitor://localhost"})
 IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
 
 
@@ -170,8 +174,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.router.routes.append(agent_endpoint.route())
 
     @app.get("/healthz", include_in_schema=False)
-    def healthz() -> dict[str, str]:
-        """Return a static status. This route reads no data."""
+    def healthz(request: Request, response: Response) -> dict[str, str]:
+        """Return a static status. This route reads no data.
+
+        MOB-03: the offline page of a phone shell reads this route with a CORS request.
+        Only the two shell origins get the header. The answer holds no data and uses no credentials.
+        """
+        response.headers["Vary"] = "Origin"
+        origin = request.headers.get("origin")
+        if origin in SHELL_ORIGINS:
+            response.headers["Access-Control-Allow-Origin"] = origin
         return {"status": "ok"}
 
     app.include_router(auth_routes.public_router)

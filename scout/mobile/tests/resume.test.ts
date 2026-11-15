@@ -2,7 +2,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { navigateInApp, type NavigateHost } from '../src/navigate.ts';
-import { OfflineController, RETRY_DELAYS_MS, RETURN_URL, fetchProbe, retryDelay, type OfflineDeps } from '../src/offline.ts';
+import {
+	BOUNCE_WINDOW_MS,
+	OfflineController,
+	RETRY_DELAYS_MS,
+	RETURN_URL,
+	fetchProbe,
+	retryDelay,
+	startAttempt,
+	type OfflineDeps
+} from '../src/offline.ts';
 import type { KeyValueStore } from '../src/push.ts';
 import { buildAgeDays, buildDate, expiryDate, reminderLevel, reminderText, takeReminderSlot } from '../src/reminder.ts';
 import { BackgroundClock, LAST_PATH_KEY, RESTORE_MAX_AGE_MS, isColdStart, pathToRestore, recordPath } from '../src/resume.ts';
@@ -197,21 +206,53 @@ test('offline page: a second check during a check does nothing', async () => {
 	assert.deepEqual(x.left, [RETURN_URL]);
 });
 
-test('fetchProbe: any answer is true, a network error or a timeout is false', async () => {
-	const ok = (async () => new Response(null)) as typeof fetch;
+test('fetchProbe: only an answer with a 2xx status is true', async () => {
+	const ok = (async () => new Response(null, { status: 200 })) as typeof fetch;
 	assert.equal(await fetchProbe(ok, 'https://app.scoutguide.net/healthz'), true);
+	for (const status of [401, 403, 404, 500, 502, 503, 523, 530]) {
+		const bad = (async () => new Response(null, { status })) as typeof fetch;
+		assert.equal(await fetchProbe(bad, 'https://app.scoutguide.net/healthz'), false, String(status));
+	}
+	// A "no-cors" request gives an opaque answer (type "opaque", status 0). The probe must not accept it.
+	const opaque = (async () => ({ ok: false, status: 0, type: 'opaque' })) as unknown as typeof fetch;
+	assert.equal(await fetchProbe(opaque, 'https://app.scoutguide.net/healthz'), false);
+	// The browser rejects a CORS request when the answer has no Access-Control-Allow-Origin header.
 	const fail = (async () => Promise.reject(new TypeError('Load failed'))) as typeof fetch;
 	assert.equal(await fetchProbe(fail, 'https://app.scoutguide.net/healthz'), false);
 	const hang = ((_u: string, init: RequestInit) =>
 		new Promise((_r, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted'))))) as unknown as typeof fetch;
 	assert.equal(await fetchProbe(hang, 'https://app.scoutguide.net/healthz', 20), false);
-	let mode: string | undefined;
-	const spy = (async (_u: string, init: RequestInit) => {
-		mode = init.mode;
+	let init: RequestInit = {};
+	const spy = (async (_u: string, i: RequestInit) => {
+		init = i;
 		return new Response(null);
 	}) as unknown as typeof fetch;
 	await fetchProbe(spy);
-	assert.equal(mode, 'no-cors');
+	assert.equal(init.mode, 'cors');
+	assert.equal(init.credentials, 'omit');
+	assert.equal(init.cache, 'no-store');
+	assert.equal(init.headers, undefined, 'no header that starts a preflight request');
+});
+
+test('offline page: a new load soon after a return keeps the back-off', async () => {
+	// The page left to the app, and the shell showed the page again (for example an HTTP 5xx of the app).
+	assert.equal(startAttempt({ attempt: 0, leftAt: 1000 }, 3000), 1);
+	assert.equal(startAttempt({ attempt: 3, leftAt: 1000 }, 3000), 4);
+	assert.equal(startAttempt({ attempt: 0, leftAt: 1000 }, 1000 + BOUNCE_WINDOW_MS), 0, 'an old return does not count');
+	assert.equal(startAttempt({ attempt: 0, leftAt: 5000 }, 3000), 0, 'a time in the future does not count');
+	assert.equal(startAttempt(null, 3000), 0);
+	for (const bad of [{}, { attempt: 'x', leftAt: 1 }, { attempt: -1, leftAt: 2999 }, { attempt: 1.5, leftAt: 2999 }, 'x', 7]) {
+		assert.equal(startAttempt(bad, 3000), 0, JSON.stringify(bad));
+	}
+	const left: unknown[] = [];
+	const x = offlineDeps([false, true]);
+	x.d.onLeave = (attempt) => void left.push(attempt);
+	const c = new OfflineController(x.d, 2);
+	c.start();
+	assert.equal(await fireNext(x.timers), 8000, 'the first wait uses the start attempt');
+	assert.equal(await fireNext(x.timers), 15000);
+	assert.deepEqual(x.left, [RETURN_URL]);
+	assert.deepEqual(left, [3], 'the page records the attempt count before it leaves');
 });
 
 // TestFlight reminder.
@@ -233,8 +274,15 @@ test('reminder levels: day 60 reminds, day 80 is urgent, day 90 is expired', () 
 	assert.equal(reminderLevel(buildAgeDays(b, day('2027-02-12'))), 'expired'); // day 90
 	assert.equal(reminderLevel(buildAgeDays('1', day('2027-02-12'))), 'none', 'no date in the build number');
 	assert.equal(expiryDate(b), '2027-02-12');
-	assert.match(reminderText('remind', b) ?? '', /stops on 2027-02-12/);
+	// The bar is short. The upload instruction is in the system alert of the worker and in the runbook.
+	assert.equal(reminderText('remind', b), 'Build stops on 2027-02-12');
+	assert.equal(reminderText('urgent', b), 'Build stops on 2027-02-12');
+	assert.equal(reminderText('expired', b), 'Build stopped on 2027-02-12');
+	for (const level of ['remind', 'urgent', 'expired'] as const) {
+		assert.doesNotMatch(reminderText(level, b) ?? '', /TestFlight|runbook|Upload/i, level);
+	}
 	assert.equal(reminderText('none', b), null);
+	assert.equal(reminderText('remind', 'no-date'), null);
 });
 
 test('the reminder shows one time each day', () => {

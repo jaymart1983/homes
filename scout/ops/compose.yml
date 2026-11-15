@@ -152,6 +152,9 @@ services:
     secrets:
       - realtyapi_key
       - anthropic_key
+      - agent_trigger_favorite
+      - agent_trigger_candidates
+      - agent_trigger_area
     tmpfs:
       - /tmp:size=256m,mode=1777
     read_only: true
@@ -220,6 +223,15 @@ secrets:
     file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/realtyapi_key
   anthropic_key:
     file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/anthropic_key
+  # Trigger tokens of the three cloud tasks (work packages AG-6 and OPT-RESEARCH). The worker reads a file at
+  # each fire. An empty file means "no token": the jobs of that task wait in the queue.
+  # deploy.sh and rollback.sh make an empty file for each absent token file (ensure_agent_trigger_files).
+  agent_trigger_favorite:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_favorite
+  agent_trigger_candidates:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_candidates
+  agent_trigger_area:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_area
 
 networks:
   # Fixed bridge names let scout/ops/capture.sh find the Scout bridges. A Linux bridge name has 15 characters or fewer.

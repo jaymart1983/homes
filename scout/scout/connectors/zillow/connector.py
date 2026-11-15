@@ -4,6 +4,7 @@
    - Schedule kind listings.zillow_sweep, one jobs.schedule row for each collection area.
    - The slices of the last run are in jobs.search_part (provider realtyapi-zillow, kind location).
    - Budget: GatedHttp -> BudgetedClient (L2, run credit limit) -> SharedBalanceGuard -> egress client (L3).
+     A run has exactly one BudgetedClient. In the worker it is the client of the run in RunBudgetEgress.
    - A sweep that read each slice in full marks the run complete. Only a complete run counts a miss.
 2. ZillowFileImport (key realtyapi-zillow-import): the import of the raw files of the first pull
    (.realtyapi-samples/zillow-2026-11-14/). The connector has no provider. It sends 0 requests.
@@ -54,6 +55,7 @@ from scout.ingest.connector import AreaRef, Candidate, Connector, RawItem, Rejec
 from scout.ingest.context import RunContext
 from scout.ingest.registry import register_connector
 from scout.ingest.runner import RunResult, execute_run
+from scout.jobs.run_budget import RunBudgetEgress, set_run_credit_limit
 
 log = logging.getLogger(__name__)
 
@@ -84,13 +86,28 @@ def _pool(ctx: RunContext) -> AsyncConnectionPool:
 
 
 def install_budget(ctx: RunContext, credit_limit: int) -> None:
-    """Put the budget layer (L2) and the shared balance guard under the gate of the run.
+    """Give the run its credit limit (L2) and the shared balance guard. Call it before the first request.
 
-    The generic run task of W-01 gives the egress client with no budget layer. This function adds it.
+    A run must have exactly one BudgetedClient. Two of them count each request 2 times, and the inner one
+    reads the balance header of the shared account.
+    1. Worker (the gate client is a RunBudgetEgress, L9b): the BudgetedClient of the run is in that client.
+       This function sets the credit limit of the run and puts the guard between RunBudgetEgress and its
+       egress client. The guard changes only the requests of the Zillow provider. It stays for later runs.
+    2. A plain egress client (tests, CLI): this function puts BudgetedClient -> SharedBalanceGuard above it.
     """
     gate = ctx.http
     inner = gate._client  # noqa: SLF001 - see the function text.
     if inner is None or isinstance(inner, BudgetedClient):
+        return
+    if isinstance(inner, RunBudgetEgress):
+        if ctx.run_id is not None:
+            set_run_credit_limit(ctx.run_id, credit_limit)
+        if not isinstance(inner._inner, SharedBalanceGuard):  # noqa: SLF001 - L9b has no public hook.
+            inner._inner = SharedBalanceGuard(  # noqa: SLF001
+                inner._inner,  # noqa: SLF001
+                _pool(ctx),
+                only_provider=PROVIDER_KEY,
+            )
         return
     gate._client = BudgetedClient(  # noqa: SLF001
         _pool(ctx), SharedBalanceGuard(inner, _pool(ctx)), run_credit_limit=credit_limit

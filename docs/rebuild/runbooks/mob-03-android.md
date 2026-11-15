@@ -12,6 +12,8 @@ This runbook gives the owner steps for the Android shell (`scout/mobile/android`
 | Check | Result |
 |---|---|
 | Unit tests of the link policy (`LinkPolicyTest`, 12 tests) | Pass |
+| Unit tests of the HTTP error rule and the old launch intent rule (`ShellRulesTest`, 7 tests) | Pass |
+| `GET /healthz` gives the CORS header only to the two shell origins (`scout/tests/mobile_android/test_healthz_cors.py`) | Pass |
 | Android lint (debug) | Pass, warnings only |
 | Debug APK build. Package `net.scoutguide.app`, target SDK 36 | Pass |
 | A release build stops without the signing file, and when the signing file is in the repository | Pass |
@@ -158,6 +160,11 @@ Do each test on the owner's phone and on the wife's phone. Write the results in 
    1. Turn on airplane mode.
    2. Close the app (swipe it away) and open it again. The page "offline" must show.
    3. Turn off airplane mode. Within 30 seconds, the app must open again without a tap.
+   4. Server down: on Unraid, stop the app container (`scout/ops/runbooks/deploy.md`). Keep the phone network on.
+   5. Close the app and open it again. The page "offline" must show.
+   6. Look at the page for 2 minutes. It must stay. It must not flash or load again and again.
+   7. Start the app container again. Within 60 seconds, the app must open again without a tap.
+   8. Open `https://app.scoutguide.net/l/0` in the app (a listing that does not exist, as an App Link). The "not found" page of the app must show, not the page "offline".
 8. Resume:
    1. Open a listing. Move the map.
    2. Open another app for 10 minutes.
@@ -165,7 +172,11 @@ Do each test on the owner's phone and on the wife's phone. Write the results in 
 9. Restart after Android stops the app:
    1. In Developer options, turn on "Don't keep activities".
    2. Open a listing. Press Home. Open Scout again.
-   3. The same listing must show. Turn "Don't keep activities" off again.
+   3. The same listing must show.
+   4. Old link: close the app (swipe it away). Tap an App Link to listing A (test 4). In the app, go to listing B.
+   5. Press Home. Open Scout again from the app icon. Listing B must show, not listing A.
+   6. Old push: close the app. Tap a test push for listing A (test 3). In the app, go to listing B. Press Home. Open Scout again. Listing B must show.
+   7. Turn "Don't keep activities" off again.
 10. Location: start "Drive with me". Allow the location for "While using the app". The 4 nearest listings must show.
 
 ## Step 7. FCM message format for the push hub
@@ -214,4 +225,5 @@ With USB debugging: `adb uninstall com.scout.app`. Then `adb shell pm list packa
 | A link opens Chrome, not the app | Step 5. Check `pm get-app-links`. Check that `assetlinks.json` has the app signing fingerprint from Play Console. |
 | No push arrives | Check that `google-services.json` was in `app/` at build time. Check that the token row exists in `ops.push_subscription`. Check the battery settings of the app (no "Restricted" mode). |
 | The build says "Release signing is not ready" | Step 1. Check the path and the four keys of the properties file. |
+| The page "offline" stays although Safari or Chrome can open the app | The app server must be the version with the CORS header on `/healthz`. Check: `curl -si -H 'Origin: https://localhost' https://app.scoutguide.net/healthz` must show `access-control-allow-origin: https://localhost`. If the header is missing, deploy the app. |
 | The app shows a white page | Connect the phone with USB. Open `chrome://inspect` on the Mac. Debug builds permit the inspector. |

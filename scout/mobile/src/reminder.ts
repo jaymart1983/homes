@@ -2,8 +2,11 @@
 //
 // A TestFlight build stops 90 days after the upload. The build number holds the build date in the form
 // YYYYMMDDNN (scripts/ios-build-number.mjs sets it). The shell compares that date with the current date.
-// From day 60 the shell shows a reminder bar in the app, one time each day.
-// The server can also see the build in the device label of the push subscription (push.ts).
+// From day 60 the shell shows a short reminder bar in the app, one time each day: "Build stops on <date>".
+// The bar reaches only the person who opens the iPhone app. The instruction for the owner is not in the bar.
+// The worker writes a system alert for the owner at day 60 and at day 80 (scout/scout/jobs/build_reminder.py).
+// The worker reads the build number from the device label of the push subscription (push.ts).
+// Keep REMIND_DAY, URGENT_DAY and EXPIRY_DAY the same as in that module.
 import type { KeyValueStore } from './push.ts';
 
 export const REMIND_DAY = 60;
@@ -47,15 +50,16 @@ export function expiryDate(build: unknown): string | null {
 	return new Date(date.getTime() + EXPIRY_DAY * DAY_MS).toISOString().slice(0, 10);
 }
 
+/** The text of the reminder bar. It is short. The upload steps are in the system alert and in the runbook. */
 export function reminderText(level: ReminderLevel, build: string): string | null {
 	const end = expiryDate(build);
+	if (!end) return null;
 	switch (level) {
 		case 'remind':
-			return `This iPhone build (${build}) stops on ${end}. Upload a new TestFlight build (runbook: mobile-ios.md).`;
 		case 'urgent':
-			return `This iPhone build (${build}) stops on ${end}. Upload a new TestFlight build now. The PWA continues to work.`;
+			return `Build stops on ${end}`;
 		case 'expired':
-			return `This iPhone build (${build}) is older than ${EXPIRY_DAY} days. Install the new build from TestFlight.`;
+			return `Build stopped on ${end}`;
 		default:
 			return null;
 	}

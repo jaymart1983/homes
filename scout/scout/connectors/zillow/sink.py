@@ -16,6 +16,13 @@ Steps for each Zillow row, inside the data transaction of the run:
    A listing with a Redfin id keeps the Redfin status and the Redfin columns.
 6. Store the state of the zpid in core.listing_zillow.
 
+Reprocess rule (same as work package L6, merge.py): a reprocess run is not a sighting. It reads the last
+raw record of each zpid, also of a zpid that left the Zillow search. Thus the sink uses the time and the
+run of the raw record (raw.record.last_seen_at and last_run_id) for each last_seen_at and last_run_id.
+It never moves these values back. A raw record that is not newer than the last status event of the
+listing changes no status and resets no miss_count. A listing that a reprocess run creates gets the time
+and the run of the raw record. Thus the reconcile step sets it off_market when the zpid left the search.
+
 Column rules (proposal-data-first.md section 3.6, step 4): skip a column in locked_fields. Skip a column
 whose field_source names a source with a better trust_rank. Each changed column writes an ops.audit_log row.
 
@@ -27,7 +34,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -63,6 +70,37 @@ UPDATE_COLUMNS = (
     "listing_office",
     "listing_kind",
 )
+
+
+# Event kinds that write the status of a listing.
+STATUS_EVENT_KINDS = ("listed", "status_change", "off_market", "relisted", "sold")
+
+
+_REPROCESS_MARK = "last_seen_at = %(seen_at)s, last_run_id = coalesce(%(run)s, last_run_id)"
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """The time and the run of one row.
+
+    is_sighting is False in a reprocess run. at is None for "now" (a sighting).
+    """
+
+    at: datetime | None
+    run_id: int | None
+    is_sighting: bool
+
+
+async def read_sighting(conn: AsyncConnection, ctx: RunContext, raw_id: int) -> Sighting:
+    """Return the sighting of the row. A reprocess run uses the time and the run of the raw record."""
+    if ctx.run_kind != "reprocess":
+        return Sighting(None, ctx.run_id, True)
+    cur = await conn.execute("SELECT last_seen_at, last_run_id FROM raw.record WHERE id = %s", (raw_id,))
+    found = await cur.fetchone()
+    if found is None:
+        # No raw record: the oldest time. The row moves no time and changes no status.
+        return Sighting(datetime.min.replace(tzinfo=UTC), None, False)
+    return Sighting(found[0], found[1], False)
 
 
 def _local_day(value: datetime | None) -> date | None:
@@ -178,6 +216,7 @@ class ZillowListingSink:
         self, conn: AsyncConnection, ctx: RunContext, candidate: Candidate, raw_id: int
     ) -> SinkResult:
         row = ZillowRow.from_data(candidate.data)
+        seen = await read_sighting(conn, ctx, raw_id)
         key = address_key(row.street_line, None, row.postal_code)
         area_id = await collection_area(conn, row.lat, row.lon) if row.has_point else None  # type: ignore[arg-type]
 
@@ -224,13 +263,13 @@ class ZillowListingSink:
         if listing_id is None:
             skip = self._skip_reason(row, area_id)
             if skip is None:
-                listing_id = await self._create(conn, ctx, row, raw_id)
+                listing_id = await self._create(conn, ctx, row, raw_id, seen)
                 method, created = "created", True
                 await self._link(conn, listing_id, row)
 
         updated = False
         if listing_id is not None and not created:
-            updated = await self._update_zillow_only(conn, ctx, listing_id, row, raw_id)
+            updated = await self._update_zillow_only(conn, ctx, listing_id, row, raw_id, seen)
         if listing_id is not None:
             await record_source_price(
                 conn,
@@ -240,8 +279,9 @@ class ZillowListingSink:
                 price_changed_at=row.price_changed_at,
                 listed_at=row.listed_at,
                 is_active=row.is_active,
-                run_id=ctx.run_id,
+                run_id=seen.run_id,
                 raw_record_id=raw_id,
+                seen_at=seen.at,
             )
             if await refresh_shown_price(
                 conn, listing_id, actor=ACTOR, run_id=ctx.run_id, raw_record_id=raw_id
@@ -252,16 +292,19 @@ class ZillowListingSink:
             """
             INSERT INTO core.listing_zillow AS z
                    (zpid, listing_id, area_id, match_method, match_distance_m, subtype, listing_status,
-                    marketing_status, price, skip_reason, last_run_id, raw_record_id)
+                    marketing_status, price, skip_reason, last_run_id, raw_record_id, last_seen_at)
             VALUES (%(zpid)s, %(listing)s, %(area)s, %(method)s, %(distance)s, %(subtype)s, %(lstatus)s,
-                    %(mstatus)s, %(price)s, %(skip)s, %(run)s, %(raw)s)
+                    %(mstatus)s, %(price)s, %(skip)s, %(run)s, %(raw)s,
+                    coalesce(%(seen_at)s::timestamptz, now()))
             ON CONFLICT (zpid) DO UPDATE
                SET listing_id = excluded.listing_id, area_id = excluded.area_id,
                    match_method = excluded.match_method, match_distance_m = excluded.match_distance_m,
                    subtype = excluded.subtype, listing_status = excluded.listing_status,
                    marketing_status = excluded.marketing_status, price = excluded.price,
-                   skip_reason = excluded.skip_reason, last_seen_at = now(),
-                   last_run_id = excluded.last_run_id, raw_record_id = excluded.raw_record_id
+                   skip_reason = excluded.skip_reason,
+                   last_seen_at = greatest(z.last_seen_at, excluded.last_seen_at),
+                   last_run_id = greatest(z.last_run_id, excluded.last_run_id),
+                   raw_record_id = excluded.raw_record_id
             """,
             {
                 "zpid": row.zpid,
@@ -274,8 +317,9 @@ class ZillowListingSink:
                 "mstatus": row.marketing_status,
                 "price": row.price,
                 "skip": skip,
-                "run": ctx.run_id,
+                "run": seen.run_id,
                 "raw": raw_id,
+                "seen_at": seen.at,
             },
         )
         return SinkResult(entity_id=listing_id, created=created, updated=updated)
@@ -357,7 +401,9 @@ class ZillowListingSink:
         log.info("A Zillow-only listing is now a Redfin listing. The sink set listing %s off_market.", old_id)
 
     @staticmethod
-    async def _create(conn: AsyncConnection, ctx: RunContext, row: ZillowRow, raw_id: int) -> int:
+    async def _create(
+        conn: AsyncConnection, ctx: RunContext, row: ZillowRow, raw_id: int, seen: Sighting
+    ) -> int:
         assert row.lat is not None and row.lon is not None
         city = await _area_of_kind(conn, ("city", "township"), row.lat, row.lon)
         zip_area = await _area_of_kind(conn, ("zip",), row.lat, row.lon)
@@ -384,13 +430,14 @@ class ZillowListingSink:
               zip_area_id,
               status, status_detail, list_price, list_date, beds, baths, sqft, lot_sqft, year_built,
               property_type, listing_office, listing_kind, photo_count, in_band,
-              source_id, last_run_id, created_by, updated_by, field_source)
+              source_id, last_run_id, last_seen_at, created_by, updated_by, field_source)
             VALUES (
               %(address_line)s, %(unit)s, %(city)s, %(state)s, %(postal_code)s, %(county)s, %(address_key)s,
               ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326)::geography, %(city_area)s, %(zip_area)s,
               %(status)s, %(status_detail)s, %(list_price)s, %(list_date)s, %(beds)s, %(baths)s, %(sqft)s,
               %(lot_sqft)s, %(year_built)s, %(property_type)s, %(listing_office)s, %(listing_kind)s,
-              %(photo_count)s, %(in_band)s, %(source)s, %(run)s, %(actor)s, %(actor)s, %(field_source)s)
+              %(photo_count)s, %(in_band)s, %(source)s, %(run)s, coalesce(%(seen_at)s::timestamptz, now()),
+              %(actor)s, %(actor)s, %(field_source)s)
             RETURNING id
             """,
             columns
@@ -402,7 +449,8 @@ class ZillowListingSink:
                 "zip_area": zip_area[0] if zip_area else None,
                 "in_band": in_band(row.price),
                 "source": ctx.source_id,
-                "run": ctx.run_id,
+                "run": seen.run_id,
+                "seen_at": seen.at,
                 "actor": ACTOR,
                 "field_source": Jsonb(field_source),
             },
@@ -425,14 +473,14 @@ class ZillowListingSink:
 
     @staticmethod
     async def _update_zillow_only(
-        conn: AsyncConnection, ctx: RunContext, listing_id: int, row: ZillowRow, raw_id: int
+        conn: AsyncConnection, ctx: RunContext, listing_id: int, row: ZillowRow, raw_id: int, seen: Sighting
     ) -> bool:
         """Update a listing with no Redfin id. Return True when a column or the status changed."""
         if await _has_redfin_id(conn, listing_id):
             return False
         cur = await conn.execute(
             f"""
-            SELECT status, field_source, locked_fields, {", ".join(UPDATE_COLUMNS)}
+            SELECT status, field_source, locked_fields, last_seen_at, {", ".join(UPDATE_COLUMNS)}
               FROM core.listing WHERE id = %s FOR UPDATE
             """,  # noqa: S608 - the column names are constants.
             (listing_id,),
@@ -440,7 +488,28 @@ class ZillowListingSink:
         current = await cur.fetchone()
         assert current is not None
         status, field_source, locked = current[0], dict(current[1] or {}), set(current[2] or [])
-        old = dict(zip(UPDATE_COLUMNS, current[3:], strict=True))
+        old = dict(zip(UPDATE_COLUMNS, current[4:], strict=True))
+        # The sighting columns of this write. A sighting sets the time to now and resets miss_count.
+        # A reprocess run moves the time only forward. It resets miss_count only for a raw record that
+        # is newer than the last sighting and newer than the last status event of the listing.
+        status_open = True
+        if seen.is_sighting:
+            mark = "last_seen_at = now(), last_run_id = %(run)s, miss_count = 0"
+        else:
+            assert seen.at is not None
+            status_at = await _scalar(
+                conn,
+                "SELECT max(at) FROM core.listing_event WHERE listing_id = %s AND kind = ANY(%s)",
+                (listing_id, list(STATUS_EVENT_KINDS)),
+            )
+            status_open = status_at is None or seen.at > status_at
+            if current[3] is not None and seen.at <= current[3]:
+                mark = ""
+            elif status_open:
+                mark = f"{_REPROCESS_MARK}, miss_count = 0"
+            else:
+                mark = _REPROCESS_MARK
+        mark_params = {"run": seen.run_id, "seen_at": seen.at, "id": listing_id}
         cur = await conn.execute("SELECT id, trust_rank FROM core.source")
         ranks = {int(r[0]): int(r[1]) for r in await cur.fetchall()}
         own_rank = ranks.get(ctx.source_id, 50)
@@ -456,17 +525,17 @@ class ZillowListingSink:
             changes[name] = value
 
         new_status = status
-        if "status" not in locked:
+        if "status" not in locked and status_open:
             if not row.is_active and status != "off_market":
                 new_status = "off_market"
             elif row.is_active and status in ("off_market", "unknown"):
                 new_status = "active"
         if not changes and new_status == status:
-            await conn.execute(
-                "UPDATE core.listing SET last_seen_at = now(), last_run_id = %s, miss_count = 0"
-                " WHERE id = %s",
-                (ctx.run_id, listing_id),
-            )
+            if mark:
+                await conn.execute(
+                    f"UPDATE core.listing SET {mark} WHERE id = %(id)s",  # noqa: S608 - mark is a constant.
+                    mark_params,
+                )
             return False
 
         assignments = [f"{name} = %({name})s" for name in changes]
@@ -481,11 +550,11 @@ class ZillowListingSink:
             f"""
             UPDATE core.listing
                SET {", ".join(assignments)}, field_source = field_source || %(sources)s,
-                   last_seen_at = now(), last_run_id = %(run)s, miss_count = 0,
+                   {mark + "," if mark else ""}
                    updated_at = now(), updated_by = %(actor)s
              WHERE id = %(id)s
-            """,  # noqa: S608 - the column names come from UPDATE_COLUMNS.
-            params | {"sources": Jsonb(sources), "run": ctx.run_id, "actor": ACTOR, "id": listing_id},
+            """,  # noqa: S608 - the column names come from UPDATE_COLUMNS. mark is a constant.
+            params | mark_params | {"sources": Jsonb(sources), "actor": ACTOR},
         )
         for name, value in changes.items():
             await _audit(conn, listing_id, name, old.get(name), value, "update")

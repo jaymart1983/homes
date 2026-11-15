@@ -36,6 +36,15 @@ enum ScoutLinkPolicy {
         return .openExternal
     }
 
+    /// Tell if the shell replaces the page with the local error page after an HTTP answer.
+    /// - Only a main-frame answer of the app host counts. An image, an API call or a mail frame does not change the page.
+    /// - A status below 500 (for example 401, 403 or 404) is an answer of the app. The server page stays.
+    /// - A status of 500 or more means that the app server or the tunnel does not work.
+    /// The Android shell uses the same rule (ShellRules.showsErrorPage).
+    static func showsErrorPage(isMainFrame: Bool, host: String?, status: Int, appHost: String = ScoutLinkPolicy.appHost) -> Bool {
+        return isMainFrame && host?.lowercased() == appHost.lowercased() && status >= 500 && status <= 599
+    }
+
     /// Return the path, query and fragment of a URL on the app origin, or nil.
     static func appPath(of url: URL) -> String? {
         guard url.scheme?.lowercased() == "https", url.host?.lowercased() == appHost, url.port == nil,

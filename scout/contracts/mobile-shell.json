@@ -19,6 +19,7 @@
       "version": "Native version text, for example 1.0.",
       "enablePush()": "Promise of 'granted', 'denied', 'prompt' or 'unavailable'. Call it only from a tap of the person. It asks for the permission and registers with APNs or FCM.",
       "pushState()": "Promise of the same values. It never shows a prompt.",
+      "disablePush()": "Promise of 'removed', 'local-only' or 'unavailable'. The web app calls it before POST /api/auth/logout (scout/web/src/lib/push/push.ts, disableShellPush). The shell sends DELETE /api/push/subscriptions/{id} for the target of this phone, removes its local record and stops the registration with APNs or FCM. The call never rejects. It ends in 8 seconds or less.",
       "setBadge(count)": "M8b. Promise of true or false. Set the number on the app icon to the count of unread Inbox threads (a whole number from 0 to 9999). The count 0 also removes the delivered mail notifications. The shell also sets the badge at each start and resume from GET /api/mail/mailboxes."
     },
     "window.__scoutNavigate": {
@@ -42,8 +43,15 @@
         "endpoint": "native device token. APNs: 64 to 200 hexadecimal characters. FCM: 32 to 1024 characters of A-Z, a-z, 0-9, '_', ':', '.', '-'. The server refuses each other form with 422.",
         "device_label": "text, 120 characters or fewer, for example 'iPhone app 1.0 (2026111401)'"
       },
-      "answers": { "200 or 201": "stored (insert or update on endpoint)", "401 or 403": "no session. The shell tries again at the next resume." },
+      "answers": { "200 or 201": "stored (insert or update on endpoint). The body is { subscription: { id, ... } }. The shell keeps the id for the DELETE request.", "401 or 403": "no session. The shell tries again at the next resume." },
+      "when": "At each registration (start, resume, enablePush). The shell skips the request only when the token, the session marker and the device label are the same as at the last upload, less than 7 days ago. The session marker is a SHA-256 of the CSRF cookie value, so a login of the other person sends the token again and the target moves to that person.",
+      "device_label_use": "MOB-02: the worker reads the build date from the iPhone label form 'iPhone app <version> (YYYYMMDDNN)' (scout/scout/jobs/build_reminder.py). Do not change the form without a change of that module.",
       "table": "ops.push_subscription (platform 'ios' or 'android', endpoint = token, p256dh and auth_secret null)"
+    },
+    "DELETE /api/push/subscriptions/{id}": {
+      "owner": "push hub package (MOB-01)",
+      "headers": { "X-CSRF-Token": "value of the __Host-scout_csrf cookie" },
+      "use": "window.scoutShell.disablePush() removes the target of this phone before a logout. A 204 or a 404 means that no target remains for the caller."
     },
     "GET /api/mail/mailboxes": {
       "owner": "mail API (M5a)",
@@ -58,13 +66,18 @@
   },
   "deep_links": {
     "forms": ["/l/<listing id>", "/p/<place id>", "/e/<event id>", "/a/<area slug>", "/n/<note id>", "/s/<submission id>", "/map?c=<lat>,<lon>,<zoom>&layers=<list>&sel=<type>:<id>"],
-    "aasa_template": "scout/mobile/ios/apple-app-site-association.json",
-    "aasa_route": "GET /.well-known/apple-app-site-association (DL-01, scout/scout/api/wellknown.py). Content-Type application/json. No redirect. Replace APPLE_TEAM_ID with the 10-character Team ID from the setting SCOUT_APPLE_TEAM_ID.",
+    "aasa_route": "GET /.well-known/apple-app-site-association (DL-01, scout/scout/api/wellknown.py). Content-Type application/json. No redirect. The route reads only the setting SCOUT_IOS_APP_IDS, a comma list of <Team ID>.net.scoutguide.app. With no valid value the document lists no app. LINK_PATTERNS in wellknown.py is the source of truth for the paths. The shell holds no copy of the document.",
     "assetlinks_route": "GET /.well-known/assetlinks.json (DL-01, MOB-03 gives the certificate SHA-256)."
+  },
+  "build_reminder": {
+    "bar": "iPhone shell, from day 60 of the build, one time each day: 'Build stops on <date>' (scout/mobile/src/reminder.ts). No instruction text.",
+    "system_alert": "The worker writes one ops.notification row for the admins (user_id null, kind mobile.ios_build_age, link /settings) at day 60, day 80 and day 90 of the newest build on an enabled iPhone push target (scout/scout/jobs/build_reminder.py). refs holds { build, level }.",
+    "limit": "The worker sees a build only after the phone sent a device token. A phone with no push permission sends none."
   },
   "offline_page": {
     "path": "scout/mobile/www/offline.html (server.errorPath)",
-    "probe": "GET https://app.scoutguide.net/healthz with mode no-cors",
+    "shown_when": "The main-frame load fails at the network level, or the app host answers the main frame with an HTTP status of 500 or more (iPhone: ScoutNavigationProxy.swift, Android: ShellRules.showsErrorPage). A status below 500 keeps the server page.",
+    "probe": "GET https://app.scoutguide.net/healthz with mode cors, no credentials and no extra header. Only a 2xx answer counts. The route sends Access-Control-Allow-Origin for the shell origins capacitor://localhost (iPhone) and https://localhost (Android) only (scout/scout/api/app.py, SHELL_ORIGINS). A Cloudflare error page has no such header, so the probe fails.",
     "return_url": "https://app.scoutguide.net/#shell-restore. The shell script removes the hash and opens the last view."
   }
 }

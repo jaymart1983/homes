@@ -112,14 +112,20 @@ async def record_source_price(
     is_active: bool,
     run_id: int | None,
     raw_record_id: int | None,
+    seen_at: datetime | None = None,
 ) -> None:
-    """Write the price of one source. A changed price sets price_observed_at to now."""
+    """Write the price of one source. A changed price sets price_observed_at to now.
+
+    seen_at is the time of the sighting. None means now. A reprocess run gives the time of the raw record.
+    last_seen_at and last_run_id never move back.
+    """
     await conn.execute(
         """
         INSERT INTO core.listing_source_price AS p
                (listing_id, source_id, price, price_changed_at, listed_at, is_active, last_run_id,
-                raw_record_id)
-        VALUES (%(listing)s, %(source)s, %(price)s, %(changed)s, %(listed)s, %(active)s, %(run)s, %(raw)s)
+                raw_record_id, last_seen_at)
+        VALUES (%(listing)s, %(source)s, %(price)s, %(changed)s, %(listed)s, %(active)s, %(run)s, %(raw)s,
+                coalesce(%(seen)s::timestamptz, now()))
         ON CONFLICT (listing_id, source_id) DO UPDATE
            SET price_observed_at = CASE WHEN p.price IS DISTINCT FROM excluded.price THEN now()
                                         ELSE p.price_observed_at END,
@@ -127,8 +133,8 @@ async def record_source_price(
                price_changed_at = excluded.price_changed_at,
                listed_at        = excluded.listed_at,
                is_active        = excluded.is_active,
-               last_seen_at     = now(),
-               last_run_id      = excluded.last_run_id,
+               last_seen_at     = greatest(p.last_seen_at, excluded.last_seen_at),
+               last_run_id      = greatest(p.last_run_id, excluded.last_run_id),
                raw_record_id    = coalesce(excluded.raw_record_id, p.raw_record_id)
         """,
         {
@@ -140,6 +146,7 @@ async def record_source_price(
             "active": is_active,
             "run": run_id,
             "raw": raw_record_id,
+            "seen": seen_at,
         },
     )
 

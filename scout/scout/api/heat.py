@@ -9,6 +9,10 @@ Rules:
   not a builder plan, with a known price.
 - The server puts the listings in square cells in Web Mercator meters. The cell size follows the zoom.
   A cell needs MIN_COUNT listings or more. A cell with fewer listings is not in the result.
+- The server counts full cells. It moves each edge of the view outward to the cell grid before the query.
+  Thus a cell at the edge of the view has the same count and median as in the middle of the view.
+- A view below MIN_ZOOM, or a view that is MAX_VIEW_LON_DEG wide or wider, gets no cells and no error.
+  PostGIS cannot make a geography box of that width.
 - Each cell has the median of the measure, the count and t: the position of the median between the
   5th and the 95th percentile of the cell medians in the view (0 to 1). The map colors the cells by t.
 - With the switch off, the data route returns 404 and reads no listing.
@@ -39,6 +43,14 @@ CELL_PX = 40
 MAX_CELLS = 4000
 MIN_ZOOM = 6.0
 MAX_ZOOM = 17.0
+# A view of this width in degrees of longitude, or wider, gets no cells.
+MAX_VIEW_LON_DEG = 180.0
+# The index filter uses a box that is this much larger than the cells on each side (about 1 km).
+# The edges of a geography box are great-circle arcs. The margin is larger than the bend of a short arc.
+SEARCH_PAD_DEG = 0.01
+# The largest distance in degrees between two points on an edge of the search box.
+SEARCH_SEGMENT_DEG = 0.5
+MAX_SEARCH_LAT = 89.0
 EARTH_RADIUS_M = 6378137.0
 WORLD_M = 2 * math.pi * EARTH_RADIUS_M
 OFF_TEXT = f"The price heat layer is off. The admin can turn it on with the setting {SETTING_KEY}."
@@ -46,7 +58,7 @@ OFF_TEXT = f"The price heat layer is off. The admin can turn it on with the sett
 HeatMeasure = Literal["price", "ppsf"]
 
 _CELLS_SQL = """
-WITH pts AS (
+WITH near AS (
   SELECT ST_Transform(l.geom::geometry, 3857) AS g,
          CASE WHEN %(measure)s = 'price' THEN l.list_price::float8
               WHEN l.sqft >= %(min_sqft)s THEN l.list_price::float8 / l.sqft END AS v
@@ -56,14 +68,21 @@ WITH pts AS (
      AND l.in_band
      AND NOT l.is_builder_plan
      AND l.list_price IS NOT NULL
-     AND l.geom && ST_MakeEnvelope(%(west)s, %(south)s, %(east)s, %(north)s, 4326)::geography
+     AND l.geom && ST_Segmentize(
+           ST_MakeEnvelope(%(west)s, %(south)s, %(east)s, %(north)s, 4326), %(segment)s
+         )::geography
+),
+pts AS (
+  SELECT floor(ST_X(g) / %(cell)s)::bigint AS cx, floor(ST_Y(g) / %(cell)s)::bigint AS cy, v FROM near
 )
-SELECT floor(ST_X(g) / %(cell)s)::bigint AS cx,
-       floor(ST_Y(g) / %(cell)s)::bigint AS cy,
+SELECT cx,
+       cy,
        count(*) AS n,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY v) AS median
   FROM pts
  WHERE v IS NOT NULL
+   AND cx >= %(cx0)s AND cx < %(cx1)s
+   AND cy >= %(cy0)s AND cy < %(cy1)s
  GROUP BY 1, 2
 HAVING count(*) >= %(min_count)s
  ORDER BY 1, 2
@@ -108,6 +127,39 @@ def cell_size_m(zoom: float, bbox: tuple[float, float, float, float]) -> float:
     if area / (cell * cell) > MAX_CELLS:
         cell = math.sqrt(area / MAX_CELLS)
     return cell
+
+
+def view_too_wide(zoom: float, bbox: tuple[float, float, float, float]) -> bool:
+    """Return true when the view gets no cells: the zoom is below MIN_ZOOM or the view is too wide."""
+    return zoom < MIN_ZOOM or bbox[2] - bbox[0] >= MAX_VIEW_LON_DEG
+
+
+def cell_range(bbox: tuple[float, float, float, float], cell: float) -> tuple[int, int, int, int]:
+    """Return the cells that touch the view as cx0, cy0, cx1, cy1. The values cx1 and cy1 are not included.
+
+    Each edge of the view moves outward to the cell grid. The result has one cell or more on each axis.
+    """
+    west, south, east, north = bbox
+    cx0 = math.floor(mercator_x(west) / cell)
+    cy0 = math.floor(mercator_y(south) / cell)
+    cx1 = max(math.ceil(mercator_x(east) / cell), cx0 + 1)
+    cy1 = max(math.ceil(mercator_y(north) / cell), cy0 + 1)
+    return cx0, cy0, cx1, cy1
+
+
+def search_box(cells: tuple[int, int, int, int], cell: float) -> tuple[float, float, float, float] | None:
+    """Return the west, south, east, north box for the index filter. It contains each cell of the range.
+
+    Return None when the box is MAX_VIEW_LON_DEG wide or wider.
+    """
+    cx0, cy0, cx1, cy1 = cells
+    west = max(lon_of(cx0 * cell) - SEARCH_PAD_DEG, -180.0)
+    east = min(lon_of(cx1 * cell) + SEARCH_PAD_DEG, 180.0)
+    south = max(lat_of(cy0 * cell) - SEARCH_PAD_DEG, -MAX_SEARCH_LAT)
+    north = min(lat_of(cy1 * cell) + SEARCH_PAD_DEG, MAX_SEARCH_LAT)
+    if east - west >= MAX_VIEW_LON_DEG:
+        return None
+    return west, south, east, north
 
 
 def percentile(sorted_values: list[float], q: float) -> float:
@@ -206,22 +258,32 @@ async def heat_cells(
     box = _bbox(bbox)
     assert box is not None
     cell = cell_size_m(zoom, box)
+    cells = cell_range(box, cell)
+    search = None if view_too_wide(zoom, box) else search_box(cells, cell)
+    rows: list[tuple[int, int, int, float]] = []
     async with get_pools(request).app.connection() as conn:
         if not await heat_enabled(conn):
             raise HTTPException(status.HTTP_404_NOT_FOUND, OFF_TEXT)
-        cur = await conn.execute(
-            _CELLS_SQL,
-            {
-                "measure": measure,
-                "min_sqft": MIN_SQFT,
-                "west": box[0],
-                "south": box[1],
-                "east": box[2],
-                "north": box[3],
-                "cell": cell,
-                "min_count": MIN_COUNT,
-                "limit": MAX_CELLS * 2,
-            },
-        )
-        rows = await cur.fetchall()
+        # A view that is too wide gets no cells. The query does not run.
+        if search is not None:
+            cur = await conn.execute(
+                _CELLS_SQL,
+                {
+                    "measure": measure,
+                    "min_sqft": MIN_SQFT,
+                    "west": search[0],
+                    "south": search[1],
+                    "east": search[2],
+                    "north": search[3],
+                    "segment": SEARCH_SEGMENT_DEG,
+                    "cell": cell,
+                    "cx0": cells[0],
+                    "cy0": cells[1],
+                    "cx1": cells[2],
+                    "cy1": cells[3],
+                    "min_count": MIN_COUNT,
+                    "limit": MAX_CELLS * 2,
+                },
+            )
+            rows = await cur.fetchall()
     return etag_response(request, build_collection(rows, cell, measure), GEOJSON_MEDIA_TYPE)

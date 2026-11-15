@@ -1,7 +1,8 @@
 // Tests of the iPhone project files and the Capacitor configuration (MOB-02). No Xcode is necessary.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -57,24 +58,69 @@ test('the local pages exist and load no outside script', () => {
 	assert.match(read('www/index.html'), /offline\.html/);
 });
 
-test('the AASA file covers each deep link form and excludes the API', () => {
-	const aasa = JSON.parse(read('ios/apple-app-site-association.json')) as {
-		applinks: { details: { appIDs: string[]; components: { '/': string; exclude?: boolean }[] }[] };
-	};
-	const detail = aasa.applinks.details[0];
-	assert.ok(detail);
-	assert.deepEqual(detail.appIDs, [`APPLE_TEAM_ID.${APP_ID}`]);
-	const included = detail.components.filter((c) => !c.exclude).map((c) => c['/']);
-	const excluded = detail.components.filter((c) => c.exclude).map((c) => c['/']);
+test('the universal link document of the server covers each deep link form', () => {
+	// The route of DL-01 (scout/scout/api/wellknown.py) is the only source of the AASA document.
+	// The shell has no copy. The owner sets the app ID with SCOUT_IOS_APP_IDS.
+	const py = readFileSync(join(root, '..', 'scout', 'api', 'wellknown.py'), 'utf8');
+	const m = /^LINK_PATTERNS = \(([^)]*)\)/m.exec(py);
+	assert.ok(m, 'wellknown.py has LINK_PATTERNS');
+	const patterns = [...(m[1] ?? '').matchAll(/"([^"]+)"/g)].map((x) => x[1] ?? '');
+	assert.ok(patterns.length > 0);
 	for (const f of DEEP_LINK_FORMS) {
 		const prefix = f.form.split('<')[0] ?? '';
-		const covered = included.some((p) => (p.endsWith('*') ? prefix.startsWith(p.slice(0, -1)) : p === prefix));
-		assert.ok(covered, `AASA covers ${f.form}`);
+		const covered = patterns.some((p) => (p.endsWith('*') ? prefix.startsWith(p.slice(0, -1)) : p === prefix));
+		assert.ok(covered, `LINK_PATTERNS covers ${f.form}`);
 	}
-	assert.ok(excluded.includes('/api/*'));
-	// Exclusions must come first. iOS uses the first component that matches.
-	const firstInclude = detail.components.findIndex((c) => !c.exclude);
-	assert.ok(detail.components.slice(firstInclude).every((c) => !c.exclude));
+	// The document includes no path that the shell refuses to open as a view.
+	for (const p of patterns) {
+		assert.doesNotMatch(p, /^\/(api|mcp|oauth|auth|\.well-known|healthz|img|tiles)(\/|\*|$)/, p);
+		const covered = DEEP_LINK_FORMS.some((f) => {
+			const prefix = f.form.split('<')[0] ?? '';
+			return p.endsWith('*') ? prefix === p.slice(0, -1) : prefix === p;
+		});
+		assert.ok(covered, `the shell opens ${p}`);
+	}
+	assert.match(py, /^IOS_ENV = "SCOUT_IOS_APP_IDS"$/m);
+	assert.throws(() => read('ios/apple-app-site-association.json'), 'the shell keeps no unused AASA copy');
+});
+
+test('the owner documents name the setting that the server reads', () => {
+	const runbook = readFileSync(join(root, '..', 'ops', 'runbooks', 'mobile-ios.md'), 'utf8');
+	const contract = readFileSync(join(root, '..', 'contracts', 'mobile-shell.json'), 'utf8');
+	for (const [name, text] of [['mobile-ios.md', runbook], ['mobile-shell.json', contract]] as const) {
+		assert.doesNotMatch(text, /SCOUT_APPLE_TEAM_ID/, `${name} names no setting that the server does not read`);
+		assert.match(text, /SCOUT_IOS_APP_IDS/, name);
+	}
+	assert.match(runbook, new RegExp(`SCOUT_IOS_APP_IDS=<Team ID>\\.${APP_ID.replaceAll('.', '\\.')}`));
+});
+
+test('the Swift test script fails in CI when swiftc is missing', () => {
+	// Review finding: the script gave exit code 0 on a CI runner with no swiftc, so the job passed with no test.
+	const bin = mkdtempSync(join(tmpdir(), 'scout-noswift-'));
+	try {
+		// A PATH with dirname only: no swiftc and no docker.
+		symlinkSync('/usr/bin/dirname', join(bin, 'dirname'));
+		const run = (env: Record<string, string>) => {
+			try {
+				execFileSync('/bin/bash', [join(root, 'tests/swift/run.sh')], { env: { PATH: bin, ...env }, stdio: 'pipe' });
+				return { code: 0, err: '' };
+			} catch (e) {
+				const x = e as { status: number; stderr: Buffer };
+				return { code: x.status, err: String(x.stderr) };
+			}
+		};
+		const ci = run({ CI: 'true' });
+		assert.equal(ci.code, 1);
+		assert.match(ci.err, /FAILED: swiftc is not installed/);
+		assert.equal(run({ SCOUT_SWIFT_REQUIRED: '1' }).code, 1);
+		assert.equal(run({ CI: 'true', SCOUT_SWIFT_IMAGE: 'swift:x' }).code, 1, 'an image without Docker also fails');
+		assert.equal(run({}).code, 0, 'a local run without swiftc is a skip');
+	} finally {
+		rmSync(bin, { recursive: true, force: true });
+	}
+	const ci = readFileSync(join(root, '..', 'ops', 'ci', 'mobile.sh'), 'utf8');
+	assert.match(ci, /^SWIFT_IMAGE="swift:\d+\.\d+\.\d+-noble@sha256:[0-9a-f]{64}"$/m, 'the CI image has a digest pin');
+	assert.match(ci, /CI:-\}" == "true" \]\]; then\n  export SCOUT_SWIFT_IMAGE=/);
 });
 
 test('entitlements: APNs and the universal link domain', () => {
@@ -94,7 +140,7 @@ test('Info.plist: name, location text, export compliance, build number from the 
 
 test('Xcode project: Scout sources, entitlements, bundle id and a dated build number', () => {
 	const pbx = read('ios/App/App.xcodeproj/project.pbxproj');
-	for (const f of ['ScoutBridgeViewController.swift', 'ScoutShellPlugin.swift', 'ScoutLinkPolicy.swift']) {
+	for (const f of ['ScoutBridgeViewController.swift', 'ScoutShellPlugin.swift', 'ScoutLinkPolicy.swift', 'ScoutNavigationProxy.swift']) {
 		assert.match(pbx, new RegExp(`${f} in Sources \\*/,`), `${f} is in the Sources phase`);
 	}
 	assert.equal(pbx.match(/CODE_SIGN_ENTITLEMENTS = App\/App\.entitlements;/g)?.length, 2);
@@ -112,6 +158,14 @@ test('the storyboard and the scene delegate use ScoutBridgeViewController', () =
 	assert.match(read(`${IOS}/AppDelegate.swift`), /capacitorDidFailToRegisterForRemoteNotifications/);
 	assert.match(read(`${IOS}/ScoutBridgeViewController.swift`), /forResource: "scout-shell", withExtension: "js", subdirectory: "public"/);
 	assert.match(read(`${IOS}/ScoutBridgeViewController.swift`), /registerPluginInstance\(ScoutShellPlugin\(\)\)/);
+	// HTTP 5xx of the app server: the proxy stands before the Capacitor delegate and the controller keeps it.
+	const vc = read(`${IOS}/ScoutBridgeViewController.swift`);
+	assert.match(vc, /private var navigationProxy: ScoutNavigationProxy\?/);
+	assert.match(vc, /ScoutNavigationProxy\(inner: capacitorDelegate, errorURL: errorURL\)/);
+	assert.match(vc, /navigationProxy = proxy\n\s*webView\.navigationDelegate = proxy/);
+	const proxy = read(`${IOS}/ScoutNavigationProxy.swift`);
+	assert.match(proxy, /ScoutLinkPolicy\.showsErrorPage\(isMainFrame: navigationResponse\.isForMainFrame/);
+	assert.doesNotMatch(proxy, /^import (UIKit|Capacitor)/m, 'the proxy compiles on a Mac without Xcode');
 });
 
 test('ios-build-number: the date form and the order', () => {

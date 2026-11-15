@@ -320,6 +320,58 @@ def test_shared_balance_guard_removes_the_balance_header() -> None:
     assert zclient.BALANCE_HEADER == "x-credits-remaining"
 
 
+def test_shared_balance_guard_passes_each_other_provider_with_no_change() -> None:
+    class Response:
+        status_code = 200
+        headers = {"x-credits-remaining": "15000"}
+
+    response = Response()
+    rebased: list[str] = []
+
+    class Inner:
+        async def request(self, *a: Any, **k: Any) -> Any:
+            return response
+
+    class Guard(SharedBalanceGuard):
+        async def rebase_siblings(self, provider_key: str) -> None:
+            rebased.append(provider_key)
+
+    guard = Guard(Inner(), pool=object(), only_provider="realtyapi-zillow")  # type: ignore[arg-type]
+    other = asyncio.run(guard.request("GET", "https://x.invalid/", provider_key="realtyapi-redfin", run_id=1))
+    assert other is response and rebased == []
+    own = asyncio.run(guard.request("GET", "https://x.invalid/", provider_key="realtyapi-zillow", run_id=1))
+    assert "x-credits-remaining" not in own.headers and rebased == ["realtyapi-zillow"]
+
+
+def test_install_budget_adds_no_second_budget_layer_to_the_worker_client() -> None:
+    from types import SimpleNamespace
+
+    from scout.connectors.zillow.connector import install_budget
+    from scout.egress.budget import BudgetedClient
+    from scout.jobs import run_budget
+
+    run_budget.clear_run_limits()
+    pool, plain = object(), object()
+    worker = run_budget.RunBudgetEgress(pool, plain)  # type: ignore[arg-type]
+    gate = SimpleNamespace(_client=worker, _pool=pool)
+    install_budget(SimpleNamespace(http=gate, run_id=7), 12)  # type: ignore[arg-type]
+    install_budget(SimpleNamespace(http=gate, run_id=8), 20)  # type: ignore[arg-type]
+    # The gate still holds the worker client. The guard is below it, one time only.
+    assert gate._client is worker
+    assert isinstance(worker._inner, SharedBalanceGuard) and worker._inner.inner is plain
+    assert worker._inner.only_provider == "realtyapi-zillow"
+    assert run_budget.run_credit_limit(7) == 12 and run_budget.run_credit_limit(8) == 20
+    client = worker.run_client(7)
+    assert client._inner is worker._inner and client._run_credit_limit == 12
+
+    # A plain egress client (tests, CLI) gets the budget layer and the guard above it.
+    gate = SimpleNamespace(_client=plain, _pool=pool)
+    install_budget(SimpleNamespace(http=gate, run_id=9), 5)  # type: ignore[arg-type]
+    assert isinstance(gate._client, BudgetedClient) and isinstance(gate._client._inner, SharedBalanceGuard)
+    assert gate._client._inner.only_provider is None
+    run_budget.clear_run_limits()
+
+
 def test_shared_balance_guard_rebases_siblings_only_after_http_200() -> None:
     class Inner:
         def __init__(self, status: int) -> None:

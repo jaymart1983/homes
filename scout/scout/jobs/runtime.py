@@ -7,6 +7,7 @@ The process runs these parts at the same time:
 3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, agent queue tick (AG-6),
    journal tick (JRN-01), key state (L12: each hour, the state of the RealtyAPI key file for the Jobs page),
    alert step (L8: the push of alerts, and each hour the ledger checks E-5 and E-6), push step (MOB-01),
+   one time each day the iPhone build age (MOB-02: a system alert at day 60, 80 and 90 of the build),
    one time each day the removal of old finished queue jobs, and last the photo keep step (L10b). The first
    step runs before the queues start. It does not include the push step and the photo keep step.
 4. Only when the mail ingest is on (work package M3, scout.jobs.mail): a Procrastinate worker on the queue
@@ -37,6 +38,7 @@ from scout.ingest.connector import QUEUE_DEFAULT, QUEUE_INTERACTIVE
 from scout.ingest.gate import EgressClient
 from scout.jobs.agents_fire import agents_tick
 from scout.jobs.alerts import AlertTick
+from scout.jobs.build_reminder import BuildReminderTick
 from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
 from scout.jobs.journal import journal_tick
@@ -102,6 +104,8 @@ class RuntimeOptions:
     run_alerts: bool = True
     # Work package L12: write the state of the RealtyAPI key file to jobs.provider at start and each hour.
     run_key_state: bool = True
+    # Work package MOB-02: one time each day, write a system alert when the iPhone build is 60 days old.
+    run_build_reminder: bool = True
     # Work package MOB-01: queue and send Web Push messages for saved searches in each maintenance step.
     run_push: bool = True
     # Work package L10b: R2 copies of kept photos. The step runs last and ends after 40 s at most.
@@ -144,6 +148,7 @@ class WorkerRuntime:
         self._push: PushTick | None = None
         self._alerts = AlertTick()
         self._key_state = KeyStateTick()
+        self._build_reminder = BuildReminderTick()
 
     async def _maintenance_step(self, *, initial: bool = False) -> None:
         """Run one maintenance step.
@@ -168,6 +173,8 @@ class WorkerRuntime:
             steps.append(("journal", partial(journal_tick, pool, app)))
         if self.options.run_key_state:
             steps.append(("key state", partial(self._key_state, pool)))
+        if self.options.run_build_reminder:
+            steps.append(("iPhone build age", partial(self._build_reminder, pool)))
         if self.options.run_alerts:
             # Before the push step, so that the push step sends the new alert messages at once.
             steps.append(("alerts", partial(self._alerts, pool)))

@@ -226,6 +226,59 @@ def test_price_per_square_foot_skips_small_homes(client: TestClient, switch: psy
     assert fc["legend"]["unit"] == "USD per square foot"
 
 
+def test_wide_view_gives_no_cells_and_no_error(client: TestClient, switch: psycopg.Connection) -> None:
+    # The web app sends this box for a far zoom-out. PostGIS refuses a geography box of this size.
+    world = "-180,-85,180,85"
+    assert client.get("/api/heat.geojson", params={"bbox": world, "zoom": 2}).status_code == 404
+    switch.execute("UPDATE ops.setting SET value = 'true' WHERE key = %s", (heat.SETTING_KEY,))
+    for params in (
+        {"bbox": world, "zoom": 2},
+        {"bbox": world, "zoom": 13},
+        {"bbox": "-180,-90,180,90", "zoom": 0},
+        {"bbox": "-170,10,20,70", "zoom": 9},
+        {"bbox": BBOX, "zoom": 5},
+    ):
+        r = client.get("/api/heat.geojson", params=params)
+        assert r.status_code == 200, params
+        fc = r.json()
+        assert fc["features"] == [], params
+        assert fc["legend"]["measure"] == "price" and fc["legend"]["min_count"] == heat.MIN_COUNT
+
+
+def test_large_view_below_the_width_limit_has_cells(client: TestClient, switch: psycopg.Connection) -> None:
+    switch.execute("UPDATE ops.setting SET value = 'true' WHERE key = %s", (heat.SETTING_KEY,))
+    for bbox in ("-170,-80,0,80", "-150,20,-60,60", "-125,25,-95,50"):
+        r = client.get("/api/heat.geojson", params={"bbox": bbox, "zoom": 6})
+        assert r.status_code == 200, bbox
+        counts = [f["properties"]["count"] for f in r.json()["features"]]
+        # Group A (5) and group B (2) are in one large cell or in two cells. Group A is always there.
+        assert sum(counts) in (5, 7), bbox
+
+
+def test_cell_at_the_view_edge_is_complete(client: TestClient, switch: psycopg.Connection) -> None:
+    switch.execute("UPDATE ops.setting SET value = 'true' WHERE key = %s", (heat.SETTING_KEY,))
+    full = client.get("/api/heat.geojson", params={"bbox": BBOX, "zoom": 13}).json()
+    (want,) = full["features"]
+    # Each edge cuts through group A (longitude -111.89999 to -111.89995, latitude 40.7).
+    # Only homes 4 and 5, or only homes 1 and 2, are inside the first two boxes.
+    for bbox in (
+        "-111.899965,40.6,-111.8,40.8",
+        "-112.0,40.6,-111.899975,40.8",
+        "-112.0,40.7000001,-111.8,40.8",
+        "-112.0,40.6,-111.8,40.6999999",
+        "-111.899975,40.7000001,-111.899965,40.7000002",
+    ):
+        fc = client.get("/api/heat.geojson", params={"bbox": bbox, "zoom": 13}).json()
+        assert len(fc["features"]) == 1, bbox
+        got = fc["features"][0]
+        assert got["id"] == want["id"], bbox
+        assert got["properties"] == want["properties"], bbox
+        assert got["geometry"] == want["geometry"], bbox
+    # A view that does not touch the cell of group A has no cell.
+    away = client.get("/api/heat.geojson", params={"bbox": "-111.7,40.6,-111.6,40.65", "zoom": 13}).json()
+    assert away["features"] == []
+
+
 def test_bad_parameters(client: TestClient, switch: psycopg.Connection) -> None:
     switch.execute("UPDATE ops.setting SET value = 'true' WHERE key = %s", (heat.SETTING_KEY,))
     assert client.get("/api/heat.geojson", params={"bbox": "1,2,3"}).status_code == 400

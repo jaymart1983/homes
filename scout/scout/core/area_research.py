@@ -15,8 +15,9 @@ Rules:
    start_agent_job refuses the task area.
 2. Only a person in the Scout app starts a job. No tool on /mcp starts one (owner MCP decision of 2026-11-14).
 3. One open area research job at a time (the unique index agent_job_open_ux of AG-1).
-4. A person can queue REQUESTS_PER_USER_DAY requests each local day. The worker fires WEEKLY_FIRES area
-   jobs each week or fewer. The next job waits until the next Monday 00:00 local time.
+4. A person can queue REQUESTS_PER_USER_DAY requests each local day. The worker starts WEEKLY_FIRES cloud
+   sessions for area jobs each week or fewer. Each fire of a job counts, also a second fire after a
+   repair. The next fire waits until the next Monday 00:00 local time.
 5. The fire payload holds only job:<id>. The question never goes into the payload.
 6. The question is data for the agent. It cannot name a listing portal host.
 7. The report has no photo and no listing data. Each note item refers to one web item or more of the
@@ -57,7 +58,8 @@ QUESTION_MIN_CHARS = 10
 QUESTION_MAX_CHARS = 1000
 # Requests of one person each local day. Design value.
 REQUESTS_PER_USER_DAY = 3
-# Area research fires each week. The override agents.caps.area_weekly can lower the value. Design value.
+# Area research fires (cloud sessions) each week. Each fire of a job counts.
+# The override agents.caps.area_weekly can lower the value. Design value.
 WEEKLY_FIRES = 3
 # Area reports each local day for the agent user. Design value.
 REPORTS_PER_DAY = 5
@@ -143,14 +145,30 @@ async def read_weekly_limit(conn: AsyncConnection) -> int:
     return weekly_limit(await _setting(conn, CAPS_KEY))
 
 
-async def fires_this_week(conn: AsyncConnection, week_start: datetime, *, not_job: int | None = None) -> int:
-    """Return the count of area research jobs that the worker fired since week_start."""
+async def fires_this_week(conn: AsyncConnection, week_start: datetime) -> int:
+    """Return the count of cloud sessions that the worker started for area research jobs since week_start.
+
+    The count is a count of fires, not of jobs. Each fire starts one cloud session, and each session
+    uses the Claude plan limit. The table has no row for each fire. The count comes from these facts:
+    - Each repair (a missed claim or an ended lease) follows one fire and adds 1 to attempts.
+    - A job that is fired, claimed or done has one more fire than attempts.
+    - A failed job below the attempt limit ended in a run without a report: one more fire than attempts.
+      A refused fire request of a second fire gives the same row. The count is then 1 too high.
+      The error is on the safe side.
+    - A job without fired_at had no fire.
+    A job counts for the week of its last fire. Its earlier fires count for the same week.
+    """
     cur = await conn.execute(
         """
-        SELECT count(*) FROM jobs.agent_job
-         WHERE kind = %s AND fired_at >= %s AND id <> coalesce(%s::bigint, 0)
+        SELECT coalesce(sum(
+                   attempts
+                   + CASE WHEN state IN ('fired', 'claimed', 'done') THEN 1
+                          WHEN state = 'failed' AND attempts < %s THEN 1
+                          ELSE 0 END), 0)
+          FROM jobs.agent_job
+         WHERE kind = %s AND fired_at >= %s
         """,
-        (KIND, week_start, not_job),
+        (agents_fire.MAX_ATTEMPTS, KIND, week_start),
     )
     row = await cur.fetchone()
     return int(row[0]) if row else 0

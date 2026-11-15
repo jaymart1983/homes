@@ -10,6 +10,10 @@ Checks:
 5. The price of each source is kept. The newer price is shown.
 6. The import of the first-pull files sends 0 requests (also with the global pause on).
 7. Zillow-only listings that two complete sweeps miss become off_market.
+8. The sweep through the egress client of the worker (RunBudgetEgress) has one budget layer: 1 credit and
+   1 counted request for each request, and no vendor balance for the Zillow provider.
+9. A reprocess run is not a sighting. It moves no last_seen_at and no last_run_id, and it does not set a
+   listing back to active.
 
 Requests go to an httpx.MockTransport. No test sends a request to the network.
 """
@@ -31,6 +35,8 @@ import pytest
 from psycopg_pool import AsyncConnectionPool
 
 from scout.connectors.zillow import SCHEDULE_KIND, ZillowSweep, run_file_import
+from scout.connectors.zillow import connector as zconnector
+from scout.connectors.zillow.client import SharedBalanceGuard
 from scout.connectors.zillow.connector import RedfinNotLoaded
 from scout.connectors.zillow.reconcile import reconcile_zillow_only
 from scout.connectors.zillow.sink import ListingSinkRouter
@@ -38,6 +44,7 @@ from scout.egress.http import EgressHttpClient
 from scout.ingest.connector import Candidate
 from scout.ingest.runner import RunError, RunResult, execute_run
 from scout.ingest.sinks import SinkResult
+from scout.jobs import run_budget
 from tests.zillow.fixtures import M_LAT, SLC_LAT, SLC_LON, make_page, make_property, ms
 
 FAKE_KEY = "fake-key-z01-" + "3c9d1a"
@@ -564,6 +571,242 @@ async def test_the_budget_stops_the_sweep(db: dict[str, str], key: str) -> None:
     result = await sweep_once(db, market(), seen)
     assert result.outcome == "budget" and len(seen) == 1
     assert q(db["dsn"], "SELECT count(*) FROM core.listing_zillow") == [(0,)]
+
+
+# ---------------------------------------------------------------- worker egress client (review fix)
+
+
+def account_handler(
+    rows: list[dict[str, Any]], seen: list[httpx.Request], account: dict[str, int]
+) -> Callable:
+    """Return a handler with the balance of the shared account. Each request costs 1 credit."""
+    inner = handler_for(rows, seen)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        response = inner(request)
+        account["value"] -= 1
+        response.headers["x-credits-remaining"] = str(account["value"])
+        return response
+
+    return handle
+
+
+def set_redfin_balance(dsn: str, balance: int) -> None:
+    """Store a vendor balance for the Redfin provider, as a Redfin response does."""
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO jobs.provider_usage (provider_key, day, vendor_balance, vendor_balance_at)
+            VALUES ('realtyapi-redfin', current_date, %s, clock_timestamp())
+            ON CONFLICT (provider_key, day) DO UPDATE
+               SET vendor_balance = excluded.vendor_balance, vendor_balance_at = excluded.vendor_balance_at
+            """,
+            (balance,),
+        )
+
+
+def zillow_usage(dsn: str) -> list[tuple]:
+    return q(
+        dsn,
+        "SELECT requests, credits, vendor_balance FROM jobs.provider_usage "
+        "WHERE provider_key = 'realtyapi-zillow'",
+    )
+
+
+async def test_the_worker_egress_client_counts_each_request_one_time(db: dict[str, str], key: str) -> None:
+    """Two sweeps through RunBudgetEgress. Redfin uses 300 credits of the same account between them."""
+    seed_redfin(db["dsn"])
+    enable(db["dsn"])
+    run_budget.clear_run_limits()
+    account = {"value": 15_000}
+    set_redfin_balance(db["dsn"], account["value"])
+    seen: list[httpx.Request] = []
+    area = area_id(db["dsn"])
+    async with worker_pool(db["worker"]) as pool:
+        plain = EgressHttpClient(
+            pool, transport=httpx.MockTransport(account_handler(market(), seen, account))
+        )
+        egress = run_budget.RunBudgetEgress(pool, plain, container="worker")
+        try:
+            first = await execute_run(pool, ZillowSweep(), area_id=area, egress=egress)
+            assert first.outcome == "ok" and first.complete_pull
+            assert first.requests_made == 3 and len(seen) == 3
+            # One budget layer: the client of the run in RunBudgetEgress. The guard is below it.
+            assert isinstance(egress._inner, SharedBalanceGuard) and egress._inner.inner is plain
+            assert run_budget.run_credit_limit(first.run_id) == zconnector.FIRST_SWEEP_CREDITS
+            assert egress.run_client(first.run_id).run_credits == 3
+            assert zillow_usage(db["dsn"]) == [(3, 3, None)]
+            assert q(
+                db["dsn"],
+                "SELECT vendor_balance FROM jobs.provider_usage WHERE provider_key = 'realtyapi-redfin'",
+            ) == [(14_997,)]
+
+            # One day of Redfin requests: the account balance and the stored Redfin balance drop by 300.
+            account["value"] -= 300
+            set_redfin_balance(db["dsn"], account["value"])
+            second = await execute_run(pool, ZillowSweep(), area_id=area, egress=egress)
+            assert second.outcome == "ok" and second.complete_pull
+            # The stored slices merge to the full band again (few rows), so the sweep sends 3 requests again.
+            assert second.requests_made == 3 and len(seen) == 6
+            # The guard is not added a second time.
+            assert egress._inner.inner is plain
+            assert run_budget.run_credit_limit(second.run_id) is not None
+        finally:
+            await egress.aclose()
+    # Credits = requests. The Redfin credits are not in the Zillow counter. No Zillow vendor balance.
+    assert zillow_usage(db["dsn"]) == [(6, 6, None)]
+    assert q(db["dsn"], "SELECT enabled FROM jobs.provider WHERE key = 'realtyapi-zillow'") == [(True,)]
+    assert q(
+        db["dsn"],
+        "SELECT count(*) FROM jobs.request_log WHERE provider_key = 'realtyapi-zillow' AND outcome = 'ok'",
+    ) == [(6,)]
+    # The stored Redfin balance drops by 1 for each HTTP 200 of Zillow.
+    assert q(
+        db["dsn"],
+        "SELECT vendor_balance FROM jobs.provider_usage WHERE provider_key = 'realtyapi-redfin'",
+    ) == [(14_694,)]
+    assert account["value"] == 14_694
+
+
+async def test_the_run_credit_limit_applies_in_the_worker_egress_client(
+    db: dict[str, str], key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_redfin(db["dsn"])
+    enable(db["dsn"])
+    run_budget.clear_run_limits()
+    monkeypatch.setattr(zconnector, "FIRST_SWEEP_CREDITS", 2)
+    seen: list[httpx.Request] = []
+    async with worker_pool(db["worker"]) as pool:
+        plain = EgressHttpClient(pool, transport=httpx.MockTransport(handler_for(market(), seen)))
+        egress = run_budget.RunBudgetEgress(pool, plain, container="worker")
+        try:
+            # The sweep needs 3 requests. The limit of 2 credits stops the third request.
+            try:
+                result = await execute_run(pool, ZillowSweep(), area_id=area_id(db["dsn"]), egress=egress)
+            except RunError:
+                result = None
+        finally:
+            await egress.aclose()
+    assert len(seen) == 2
+    assert result is None or not result.complete_pull
+    assert zillow_usage(db["dsn"]) == [(2, 2, None)]
+
+
+# ---------------------------------------------------------------- reprocess (review fix)
+
+
+def sighting_state(dsn: str) -> dict[str, list[tuple]]:
+    """Return each sighting value and each status that a reprocess run must not change."""
+    return {
+        "listing": q(
+            dsn,
+            "SELECT l.id, l.status, l.miss_count, l.last_run_id, l.last_seen_at, l.list_price "
+            "FROM core.listing l WHERE EXISTS (SELECT 1 FROM core.listing_external_id e "
+            "WHERE e.listing_id = l.id AND e.scheme = 'zillow') ORDER BY l.id",
+        ),
+        "zillow": q(
+            dsn,
+            "SELECT zpid, listing_id, last_run_id, last_seen_at, skip_reason FROM core.listing_zillow "
+            "ORDER BY zpid",
+        ),
+        "price": q(
+            dsn,
+            "SELECT listing_id, source_id, price, is_active, last_run_id, last_seen_at, price_observed_at "
+            "FROM core.listing_source_price ORDER BY 1, 2",
+        ),
+        "event": q(dsn, "SELECT id, listing_id, kind, run_id FROM core.listing_event ORDER BY id"),
+    }
+
+
+async def test_a_reprocess_run_is_not_a_sighting(db: dict[str, str], key: str) -> None:
+    seed_redfin(db["dsn"])
+    enable(db["dsn"])
+    await sweep_once(db, market(), [])
+    # The FSBO row is missing from two complete sweeps. The reconcile step sets off_market.
+    await sweep_once(db, market(fsbo=False), [])
+    last = await sweep_once(db, market(fsbo=False), [])
+    async with worker_pool(db["worker"]) as pool:
+        async with pool.connection() as conn, conn.transaction():
+            src = (
+                await (
+                    await conn.execute("SELECT id FROM core.source WHERE slug = 'realtyapi-zillow'")
+                ).fetchone()
+            )[0]  # type: ignore[index]
+            first = await reconcile_zillow_only(conn, area_id=area_id(db["dsn"]), source_id=src)
+        assert first.set_off_market == 1
+        before = sighting_state(db["dsn"])
+        fsbo = (
+            "SELECT l.id FROM core.listing l JOIN core.listing_zillow z ON z.listing_id = l.id "
+            "WHERE z.zpid = '900000104'"
+        )
+        fsbo_id = q(db["dsn"], fsbo)[0][0]
+        fsbo_row = [r for r in before["listing"] if r[0] == fsbo_id][0]
+        assert fsbo_row[1:3] == ("off_market", 2)
+
+        seen: list[httpx.Request] = []
+        egress = EgressHttpClient(pool, transport=httpx.MockTransport(handler_for(market(), seen)))
+        try:
+            result = await execute_run(pool, ZillowSweep(), reprocess=True, egress=egress)
+        finally:
+            await egress.aclose()
+        assert result.outcome == "ok" and seen == []
+        # The reprocess run read the raw record of each zpid, also of the zpid that left the search.
+        assert result.counters.records_seen == len(market())
+
+        after = sighting_state(db["dsn"])
+        # No relisted event, no status change, no changed last_seen_at, last_run_id or miss_count.
+        assert after["event"] == before["event"]
+        assert after["listing"] == before["listing"]
+        assert after["zillow"] == before["zillow"]
+        assert after["price"] == before["price"]
+        assert not [r for r in after["zillow"] if r[2] == result.run_id]
+        assert max(r[2] for r in after["zillow"]) == last.run_id
+
+        # The reconcile step has no new work. The listing gets no second off_market event.
+        async with pool.connection() as conn, conn.transaction():
+            again = await reconcile_zillow_only(conn, area_id=area_id(db["dsn"]), source_id=src)
+        assert again.set_off_market == 0 and again.missed_once == 0
+    assert q(
+        db["dsn"],
+        "SELECT kind FROM core.listing_event WHERE listing_id = %s ORDER BY id",
+        fsbo_id,
+    ) == [("listed",), ("off_market",)]
+
+
+async def test_a_reprocess_run_applies_a_raw_record_that_is_newer_than_the_status(
+    db: dict[str, str], key: str
+) -> None:
+    """A raw record that is newer than the last status event still changes the status (lost data step)."""
+    seed_redfin(db["dsn"])
+    enable(db["dsn"])
+    await sweep_once(db, market(), [])
+    lid = q(db["dsn"], "SELECT listing_id FROM core.listing_zillow WHERE zpid = '900000106'")[0][0]
+    # The state of a pull run that stored the raw records and stopped before the data step: the listing
+    # has an older status and an older sighting than the raw record.
+    with psycopg.connect(db["dsn"], autocommit=True) as conn:
+        conn.execute(
+            "UPDATE core.listing SET status = 'off_market', miss_count = 2,"
+            " last_seen_at = now() - interval '3 days' WHERE id = %s",
+            (lid,),
+        )
+        conn.execute(
+            "UPDATE core.listing_event SET at = now() - interval '3 days' WHERE listing_id = %s", (lid,)
+        )
+    raw_run = q(
+        db["dsn"],
+        "SELECT r.last_run_id FROM raw.record r JOIN core.listing_zillow z ON z.raw_record_id = r.id "
+        "WHERE z.zpid = '900000106'",
+    )[0][0]
+    async with worker_pool(db["worker"]) as pool:
+        result = await execute_run(pool, ZillowSweep(), reprocess=True, egress=None)
+    assert result.outcome == "ok"
+    assert q(db["dsn"], "SELECT status, miss_count, last_run_id FROM core.listing WHERE id = %s", lid) == [
+        ("active", 0, raw_run)
+    ]
+    assert q(db["dsn"], "SELECT kind FROM core.listing_event WHERE listing_id = %s ORDER BY id", lid) == [
+        ("listed",),
+        ("relisted",),
+    ]
 
 
 async def test_a_disabled_provider_sends_nothing(db: dict[str, str], key: str) -> None:

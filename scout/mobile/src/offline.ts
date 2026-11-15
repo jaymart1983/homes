@@ -10,6 +10,8 @@ export const RETURN_URL = `${APP_ORIGIN}/${RESTORE_HASH}`;
 /** Wait times between checks, in milliseconds. The last value repeats. */
 export const RETRY_DELAYS_MS: readonly number[] = [2000, 4000, 8000, 15000, 30000];
 export const PROBE_TIMEOUT_MS = 8000;
+/** A new load of this page in this time after a return to the app continues the back-off. */
+export const BOUNCE_WINDOW_MS = 120000;
 
 export function retryDelay(attempt: number): number {
 	const i = Math.max(0, Math.min(attempt, RETRY_DELAYS_MS.length - 1));
@@ -26,6 +28,23 @@ export interface OfflineDeps {
 	isVisible(): boolean;
 	isOnline(): boolean;
 	status(text: string): void;
+	/** Record the attempt count immediately before the page opens the app again. Optional. */
+	onLeave?(attempt: number): void;
+}
+
+/**
+ * Give the first attempt number of a new page load.
+ * `record` is the value that onLeave stored: { attempt, leftAt }. It can be damaged, so check each field.
+ * If the page left to the app a short time ago and shows again, the app did not load. Continue the back-off.
+ */
+export function startAttempt(record: unknown, now: number): number {
+	if (typeof record !== 'object' || record === null) return 0;
+	const { attempt, leftAt } = record as { attempt?: unknown; leftAt?: unknown };
+	if (typeof attempt !== 'number' || !Number.isInteger(attempt) || attempt < 0) return 0;
+	if (typeof leftAt !== 'number' || !Number.isFinite(leftAt)) return 0;
+	const age = now - leftAt;
+	if (age < 0 || age >= BOUNCE_WINDOW_MS) return 0;
+	return Math.min(attempt + 1, RETRY_DELAYS_MS.length);
 }
 
 export class OfflineController {
@@ -35,8 +54,9 @@ export class OfflineController {
 	private done = false;
 	private readonly deps: OfflineDeps;
 
-	constructor(deps: OfflineDeps) {
+	constructor(deps: OfflineDeps, firstAttempt = 0) {
 		this.deps = deps;
+		this.attempt = firstAttempt;
 	}
 
 	start(): void {
@@ -59,6 +79,7 @@ export class OfflineController {
 		if (ok) {
 			this.done = true;
 			this.deps.status('The server answered. The app opens again.');
+			this.deps.onLeave?.(this.attempt);
 			this.deps.leave(RETURN_URL);
 			return true;
 		}
@@ -94,13 +115,18 @@ export class OfflineController {
 	}
 }
 
-/** A probe with fetch. "no-cors" gives an opaque answer. Any answer means that the network and the server work. */
+/**
+ * A probe with fetch. Only an answer of the app server with a 2xx status is true.
+ * The request uses CORS. GET /healthz permits the local origins of the shells (scout/scout/api/app.py).
+ * An error page of Cloudflare (502, 523, 530, a 403 challenge) has no CORS header, so fetch rejects.
+ * The request has no header and no credentials, so the browser sends no preflight request.
+ */
 export async function fetchProbe(fetchFn: typeof fetch, url = PROBE_URL, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
 	const ctrl = new AbortController();
 	const t = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
-		await fetchFn(`${url}?t=${Date.now()}`, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
-		return true;
+		const res = await fetchFn(`${url}?t=${Date.now()}`, { mode: 'cors', credentials: 'omit', cache: 'no-store', signal: ctrl.signal });
+		return res.ok === true;
 	} catch {
 		return false;
 	} finally {

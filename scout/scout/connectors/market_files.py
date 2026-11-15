@@ -575,6 +575,15 @@ RETURNING id, (xmax = 0) AS created
 """  # noqa: S608 - the column lists are constants. Values are bound.
 
 
+# Set the app statistics of one month to NULL. Only a row that has a value changes.
+_CLEAR_SQL = f"""
+UPDATE core.market_stat
+   SET {", ".join(k + " = NULL" for k in compare.APP_STAT_COLUMNS)}, run_id = %(run_id)s, loaded_at = now()
+ WHERE source_id = %(source_id)s AND period_kind = 'month' AND period_start = %(period_start)s
+   AND num_nonnulls({", ".join(compare.APP_STAT_COLUMNS)}) > 0
+"""  # noqa: S608 - the column lists are constants. Values are bound.
+
+
 async def upsert_stat(
     conn: AsyncConnection,
     *,
@@ -651,6 +660,16 @@ class MarketStatSink:
     async def _app_stats(self, conn: AsyncConnection, ctx: RunContext, data: Mapping[str, Any]) -> SinkResult:
         start = date.fromisoformat(data["period_start"])
         end = date.fromisoformat(data["period_end"])
+        first_day = await compare.history_start(conn)
+        if first_day is None or end < first_day:
+            # Scout has no listing data for this month. A count of 0 would read as a real market value.
+            # The sink writes no row. It sets the values of a row from an older run to NULL.
+            cur = await conn.execute(
+                _CLEAR_SQL, {"source_id": ctx.source_id, "period_start": start, "run_id": ctx.run_id}
+            )
+            ctx.counters.rows_updated += cur.rowcount
+            log.info("The month %s is before the listing history. The sink writes no statistics.", start)
+            return SinkResult(entity_id=None)
         ids = await stat_area_ids(conn)
         stats = await compare.app_stats(conn, ids, start, end)
         first: SinkResult | None = None

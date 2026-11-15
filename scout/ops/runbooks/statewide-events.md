@@ -61,6 +61,19 @@ UPDATE jobs.provider SET enabled = true, updated_at = now() WHERE key IN ('udot-
 
 ## 5. Check the result
 
+Status on 2026-11-15: the area report does not use the feed yet. The report job
+(`scout/scout/jobs/area_report.py`, work package AI-4) has no handler for the query mode `statewide_cache`.
+Each report thus shows the layers `udot_events` and `idaho511_events` with the outcome `off` and the text
+"No handler is installed for this layer and the requested parts." No request goes to the two hosts.
+Sections 1 to 4 of this runbook are safe to do now, but they have no effect on a report.
+Do the check below only after the lead agent adds the handler. The handler must do these steps:
+
+- Call `udot_cache(...).ensure_fresh()` or `idaho_cache(...).ensure_fresh()`.
+- Write `CacheResult.report_outcome` to `core.listing_report_layer.outcome`.
+- Link the rows of `events_near()` with `core.listing_item_link`.
+
+The check:
+
 1. Request one area report for a Salt Lake City listing.
 2. Run this SQL:
 
@@ -73,6 +86,8 @@ SELECT key, last_ok_at, last_error_at, fail_streak FROM core.gis_layer
 
 3. Expected: one row with outcome `ok` and status 200. `last_ok_at` is set. A second report within 15 minutes adds no row.
 4. If the status is 401, the key is not valid. Check the key file.
+   A `jobs.run` row with the outcome `error` and an error text such as `EgressUnavailable` or `PoolTimeout`
+   shows a failure in the worker. The text is the type name of the error only.
 5. If the status is 403 or 429, the worker pauses the provider. After 3 blocks in sequence, it disables the provider
    and sends a notice. Do not turn it on again before you know the cause.
 

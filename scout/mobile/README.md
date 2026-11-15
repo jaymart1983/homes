@@ -15,14 +15,16 @@ The shell is a thin native app. It loads the web app from `https://app.scoutguid
 | Part | File | What it does |
 |---|---|---|
 | Config | `capacitor.config.ts` | `server.url` = app origin, `server.errorPath` = `offline.html`, user agent mark `ScoutShell/1` |
-| Error page | `www/offline.html`, `src/offline.ts` | Shows when the app origin does not load. Checks `/healthz` with back-off (2, 4, 8, 15, 30 s), on the `online` event and on return to the foreground. Then opens the app again. |
+| Error page | `www/offline.html`, `src/offline.ts` | Shows when the app origin does not load. Checks `/healthz` with a CORS request and back-off (2, 4, 8, 15, 30 s), on the `online` event and on return to the foreground. Only a 2xx answer of the app server counts. Then opens the app again. Deploy the app server with the `/healthz` CORS header before you install a shell with this page. |
 | Shell script | `src/shell.ts` (built to `www/scout-shell.js`) | The iPhone shell adds it to each app page (`WKUserScript`). It connects the native plugins to the web app. |
+| HTTP 5xx | `ios/App/App/ScoutNavigationProxy.swift`, `ScoutLinkPolicy.showsErrorPage` | When the app host answers the main frame with a status of 500 or more (server or tunnel down, network on), the shell shows the error page. Android: `ShellRules.showsErrorPage`. |
 | Links | `src/links.ts`, `ios/App/App/ScoutLinkPolicy.swift` | Same rules on both sides. Links to other hosts open in Safari. Mail frame links to the app open the view in the main frame. |
-| Push | `src/push.ts`, `ios/App/App/AppDelegate.swift` | APNs registration. The token goes to `POST /api/push/subscriptions`. A tap opens `data.link`. |
+| Universal links | `scout/scout/api/wellknown.py` (DL-01) | The server makes the AASA document from the setting `SCOUT_IOS_APP_IDS`. `LINK_PATTERNS` there is the source of truth. The shell holds no copy. A test compares it with `DEEP_LINK_FORMS`. |
+| Push | `src/push.ts`, `ios/App/App/AppDelegate.swift` | APNs registration. The token goes to `POST /api/push/subscriptions`. A tap opens `data.link`. The shell sends the token again when an other person logs in. `window.scoutShell.disablePush()` removes the target before a logout. |
 | Mail push and badge (M8b) | `src/push.ts`, `ios/App/App/ScoutShellPlugin.swift` (`setBadge`), `android/.../MailPush.java`, `scout/scout/jobs/push_native.py` | The worker sends APNs and FCM messages with the count of unread Inbox threads. The shell sets the badge at each start and resume. The count 0 removes the mail notifications. Owner steps: `scout/ops/runbooks/native-push.md`. |
 | Resume | `src/resume.ts` | Event `scout:resume`. After iOS stops the app, the next start opens the last view (12 hours or less). |
-| Reminder | `src/reminder.ts`, `scripts/ios-build-number.mjs` | Build number `YYYYMMDDNN`. From day 60 the app shows a reminder bar one time each day. |
-| Native glue | `ios/App/App/ScoutBridgeViewController.swift`, `ScoutShellPlugin.swift` | Adds the shell script and the link policy plugin. |
+| Reminder | `src/reminder.ts`, `scripts/ios-build-number.mjs`, `scout/scout/jobs/build_reminder.py` | Build number `YYYYMMDDNN`. From day 60 the app shows the bar "Build stops on <date>" one time each day. The worker writes a system alert for the admins at day 60, 80 and 90. It reads the build from the device label of the push target. |
+| Native glue | `ios/App/App/ScoutBridgeViewController.swift`, `ScoutShellPlugin.swift` | Adds the shell script, the link policy plugin and the navigation proxy. |
 
 The interfaces with the web app and the API are in `scout/contracts/mobile-shell.json`.
 
@@ -34,7 +36,8 @@ The interfaces with the web app and the API are in `scout/contracts/mobile-shell
 | `npm run build:shell` | Build `www/scout-shell.js` and `www/offline.js`. |
 | `npm run typecheck` | TypeScript check. |
 | `npm test` | Shell tests (node --test). No network. |
-| `tests/swift/run.sh` | Swift link policy tests with `swiftc`. Xcode is not necessary. |
+| `tests/swift/run.sh` | Swift link policy tests with `swiftc`. Xcode is not necessary. With `CI=true` the script fails when it cannot run the tests. With `SCOUT_SWIFT_IMAGE` it runs them in that Docker image. |
+| `tests/swift/run-webkit.sh` | Mac only: tests the navigation proxy with a real `WKWebView` and a local test server on 127.0.0.1 (port `MOBILE_TEST_PORT`, default 56101). |
 | `npm run sync:ios` | Build the scripts, then copy `www/` and the plugins into `ios/`. Run it before each Xcode build. |
 | `node scripts/ios-build-number.mjs` | Set the build number to today (`YYYYMMDDNN`). Run it before each TestFlight archive. |
 | `scout/ops/ci/mobile.sh` | The CI job. It runs all checks above. |

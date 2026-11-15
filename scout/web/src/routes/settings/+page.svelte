@@ -7,6 +7,7 @@
 	import TotpEnroll from '../../lib/components/TotpEnroll.svelte';
 	import { date } from '../../lib/format';
 	import PushSettings from '../../lib/push/PushSettings.svelte';
+	import { disableShellPush } from '../../lib/push/push';
 	import { getBasemapPref, setBasemapPref, type BasemapPref, type ThemePref } from '../../lib/prefs';
 	import { session } from '../../lib/session.svelte';
 	import { theme } from '../../lib/theme.svelte';
@@ -69,6 +70,8 @@
 
 	async function logout() {
 		try {
+			// MOB-02: in the phone app, remove the push target of this phone while the session exists.
+			await disableShellPush();
 			await api('/api/auth/logout', { method: 'POST' });
 		} finally {
 			session.signedOut();
