@@ -1,0 +1,195 @@
+"""MCP-00 unit tests with no database: metadata, the 401 challenge, client rules and PKCE."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from scout.api.app import create_app
+from scout.api.config import Settings
+from scout.auth import oauth_config as cfg
+from scout.auth.oauth_routes import authorization_server_metadata, parse_scope, protected_resource_metadata
+from scout.auth.oauth_store import OAuthClient, pkce_matches, redirect_match
+from scout.mcp import server as mcp_server
+from tests.app.conftest import ORIGIN
+
+GOOGLE_URI = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1234567890-testserver"
+
+
+@pytest.fixture(scope="module")
+def client(settings_module: Settings):
+    with TestClient(create_app(settings_module), base_url=ORIGIN) as c:
+        yield c
+
+
+@pytest.fixture(scope="module")
+def settings_module() -> Settings:
+    from scout.api.config import load_settings
+    from tests.app.conftest import make_env
+
+    # Port 9 (discard) on loopback: no database listens there. The pools retry in the background.
+    return load_settings(make_env(SCOUT_DB_HOST="127.0.0.1", SCOUT_DB_PORT="9"))
+
+
+def _client(**overrides) -> OAuthClient:
+    values = dict(
+        id=1,
+        client_id="scout-gemini-abc",
+        client_kind="gemini",
+        client_name="Gemini (test)",
+        redirect_uris=(),
+        token_auth_method="client_secret_post",
+        rotate_refresh=False,
+        disabled=False,
+        bind_prefix=cfg.GOOGLE_REDIRECT_PREFIX,
+        bind_open=True,
+    )
+    values.update(overrides)
+    return OAuthClient(**values)
+
+
+def test_mcp_without_token_gives_401_with_resource_metadata(client: TestClient) -> None:
+    for method in ("POST", "GET", "HEAD"):
+        r = client.request(method, "/mcp", follow_redirects=False)
+        assert r.status_code == 401, (method, r.status_code)
+        header = r.headers["www-authenticate"]
+        assert header.startswith("Bearer ")
+        assert f'resource_metadata="{ORIGIN}/.well-known/oauth-protected-resource/mcp"' in header
+        assert "error=" not in header
+
+
+def test_mcp_with_bad_token_gives_invalid_token(client: TestClient) -> None:
+    # A token with a wrong prefix fails before any database read.
+    r = client.post("/mcp", headers={"Authorization": "Bearer not-a-scout-token"}, follow_redirects=False)
+    assert r.status_code == 401
+    assert 'error="invalid_token"' in r.headers["www-authenticate"]
+
+
+def test_mcp_path_has_no_redirect(client: TestClient) -> None:
+    r = client.post("/mcp", follow_redirects=False)
+    assert r.status_code not in (301, 302, 303, 307, 308)
+
+
+def test_well_known_documents(client: TestClient) -> None:
+    for path in ("/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"):
+        r = client.get(path)
+        assert r.status_code == 200, path
+        doc = r.json()
+        assert doc["resource"] == f"{ORIGIN}/mcp"
+        assert doc["authorization_servers"] == [ORIGIN]
+    r = client.get("/.well-known/oauth-authorization-server")
+    assert r.status_code == 200
+    doc = r.json()
+    assert doc["issuer"] == ORIGIN
+    assert doc["authorization_endpoint"] == f"{ORIGIN}/authorize"
+    assert doc["token_endpoint"] == f"{ORIGIN}/token"
+    assert doc["code_challenge_methods_supported"] == ["S256"]
+    assert "none" in doc["token_endpoint_auth_methods_supported"]
+    assert doc["client_id_metadata_document_supported"] is True
+    assert doc["authorization_response_iss_parameter_supported"] is True
+    assert doc["response_types_supported"] == ["code"]
+    # /register is closed. The metadata must not point a client to it.
+    assert "registration_endpoint" not in doc
+
+
+def test_cors_only_on_metadata_and_token(client: TestClient) -> None:
+    for path in (
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/token",
+    ):
+        r = client.options(path, headers={"Origin": "http://localhost:6274"})
+        assert r.status_code == 204, path
+        assert r.headers["access-control-allow-origin"] == "*"
+        assert "MCP-Protocol-Version" in r.headers["access-control-allow-headers"]
+    assert client.get("/.well-known/oauth-authorization-server").headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-origin" not in client.post("/mcp").headers
+
+
+def test_metadata_functions_use_the_origin() -> None:
+    prm = protected_resource_metadata("https://app.scoutguide.net")
+    assert prm["resource"] == "https://app.scoutguide.net/mcp"
+    asm = authorization_server_metadata("https://app.scoutguide.net")
+    assert asm["issuer"] == "https://app.scoutguide.net"
+
+
+def test_pkce_rfc7636_example() -> None:
+    verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    assert pkce_matches(verifier, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    assert not pkce_matches(verifier + "x", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+
+
+def test_google_redirect_rule() -> None:
+    assert cfg.is_google_redirect(GOOGLE_URI)
+    assert cfg.is_google_redirect("https://oauth-redirect.googleusercontent.com/a/some-app")
+    assert not cfg.is_google_redirect("https://oauth-redirect.googleusercontent.com/x/abc")
+    assert not cfg.is_google_redirect("https://oauth-redirect.googleusercontent.com.evil.example/r/abc")
+    assert not cfg.is_google_redirect("https://oauth-redirect-sandbox.googleusercontent.com/r/abc")
+    assert not cfg.is_google_redirect(GOOGLE_URI + "?x=1")
+    assert not cfg.is_google_redirect("http://oauth-redirect.googleusercontent.com/r/abc")
+
+
+def test_redirect_match_exact_and_bind() -> None:
+    bound = _client(redirect_uris=(GOOGLE_URI,), bind_prefix=None, bind_open=False)
+    assert redirect_match(bound, GOOGLE_URI) == "exact"
+    # No prefix match after the bind.
+    assert redirect_match(bound, GOOGLE_URI + "x") is None
+    pending = _client()
+    assert redirect_match(pending, GOOGLE_URI) == "bind"
+    assert redirect_match(pending, "https://evil.example/r/x") is None
+    assert redirect_match(pending, "https://oauth-redirect.googleusercontent.com/x/abc") is None
+    closed = _client(bind_open=False)
+    assert redirect_match(closed, GOOGLE_URI) is None
+
+
+def test_client_kind_never_from_name() -> None:
+    assert cfg.client_kind_for_redirect(GOOGLE_URI) == "gemini"
+    assert cfg.client_kind_for_redirect("https://claude.ai/api/mcp/auth_callback") == "claude"
+    assert cfg.client_kind_for_redirect("http://localhost:6274/oauth/callback") == "mcp_other"
+
+
+def test_redirect_uri_rules() -> None:
+    assert cfg.redirect_uri_problem("https://example.org/cb") is None
+    assert cfg.redirect_uri_problem("http://localhost:6274/oauth/callback") is None
+    assert cfg.redirect_uri_problem("http://example.org/cb") is not None
+    assert cfg.redirect_uri_problem("https://example.org/cb#x") is not None
+    assert cfg.redirect_uri_problem("https://user:pw@example.org/cb") is not None
+
+
+def test_parse_scope() -> None:
+    assert parse_scope(None) == ()
+    assert parse_scope("scout:read offline_access") == ("scout:read",)
+    assert parse_scope("scout:read scout:write mail:read") == cfg.ALL_SCOPES
+    assert parse_scope("scout:admin") is None
+
+
+def test_resource_normalize() -> None:
+    assert cfg.normalize_resource("https://app.scoutguide.net/mcp/") == "https://app.scoutguide.net/mcp"
+    assert cfg.normalize_resource("https://app.scoutguide.net/mcp") == "https://app.scoutguide.net/mcp"
+
+
+def test_tool_list_and_annotations() -> None:
+    server = mcp_server.build_server()
+    tools = asyncio.run(server.list_tools())
+    assert [t.name for t in tools] == ["get_overview"]
+    tool = tools[0]
+    assert tool.annotations is not None
+    wire = tool.annotations.model_dump(by_alias=True, exclude_none=True)
+    assert wire["readOnlyHint"] is True
+    assert wire["openWorldHint"] is False
+    assert wire["destructiveHint"] is False
+    assert tool.title
+    assert tool.description and tool.description.startswith("Use when:")
+    assert "Do not use when:" in tool.description and "Returns:" in tool.description
+
+
+def test_instructions_are_short() -> None:
+    assert len(mcp_server.INSTRUCTIONS) < 2000
+
+
+def test_host_check_settings() -> None:
+    sec = mcp_server.transport_security("https://app.scoutguide.net")
+    assert sec.enable_dns_rebinding_protection is True
+    assert sec.allowed_hosts == ["app.scoutguide.net"]

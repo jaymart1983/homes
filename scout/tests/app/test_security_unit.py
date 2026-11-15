@@ -25,6 +25,23 @@ PACKAGE_DIR = Path(__file__).resolve().parents[2] / "scout"
 
 # The only routes that answer with no session. The login route checks the Origin header and the rate limit.
 PUBLIC_ROUTES = {("GET", "/healthz"), ("POST", "/api/auth/login")}
+# MCP-00: the OAuth routes answer with no session. The approval asks for the password and TOTP.
+# /token checks the client and the code or the refresh token. /register is closed (403).
+# /mcp is not an APIRoute. It needs a Bearer token (tests/app/test_mcp00_unit.py).
+PUBLIC_ROUTES |= {
+    ("GET", "/.well-known/oauth-protected-resource"),
+    ("GET", "/.well-known/oauth-protected-resource/mcp"),
+    ("GET", "/.well-known/oauth-authorization-server"),
+    ("GET", "/authorize"),
+    ("POST", "/authorize"),
+    ("POST", "/token"),
+    *{(m, "/register") for m in ("GET", "POST", "PUT", "DELETE")},
+    # CORS preflight answers for the metadata documents and /token.
+    ("OPTIONS", "/.well-known/oauth-protected-resource"),
+    ("OPTIONS", "/.well-known/oauth-protected-resource/mcp"),
+    ("OPTIONS", "/.well-known/oauth-authorization-server"),
+    ("OPTIONS", "/token"),
+}
 
 
 # Start refusal ----------------------------------------------------------------------------------
