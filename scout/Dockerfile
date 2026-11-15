@@ -44,6 +44,9 @@ COPY --from=web /src/web/build /opt/scout/web
 COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 COPY --from=dbmate /usr/local/bin/dbmate /usr/local/bin/dbmate
 COPY db/migrations /opt/scout/db/migrations
+# P0-05: the area seed and the legacy import SQL for the cutover runbook (scout/ops/runbooks/db-cutover.md).
+COPY db/seeds /opt/scout/db/seeds
+COPY db/migrate_legacy /opt/scout/db/migrate_legacy
 COPY ops /opt/scout/ops
 USER scout:scout
 EXPOSE 8000

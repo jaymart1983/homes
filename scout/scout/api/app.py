@@ -23,6 +23,7 @@ from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.auth import routes as auth_routes
 from scout.explorer import routes as explorer_routes
+from scout.web import tiles
 from scout.web.security import SecurityHeadersMiddleware
 
 log = logging.getLogger("scout.app")
@@ -82,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_routes.user_router)
     app.include_router(read.router)
     app.include_router(explorer_routes.router)
+    app.include_router(tiles.router)
 
     web_dir = Path(settings.web_dir if settings else os.environ.get("SCOUT_WEB_DIR", "/opt/scout/web"))
     if web_dir.is_dir() and (web_dir / "index.html").is_file():

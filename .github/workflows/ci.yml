@@ -50,6 +50,27 @@ jobs:
           cache-dependency-path: scout/web/package-lock.json
       - run: scout/ops/ci/web.sh
 
+  web-e2e:
+    # P0-07: map under the E-7 policy, basemap fallback, WebGL recovery, E-9, 390-pixel layout.
+    # Playwright installs into scout/web/e2e/node_modules only (E-3 keeps it out of the lock files).
+    name: Web browser tests (map, fallback basemap, E-7, E-9)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: scout/web/package-lock.json
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: cd scout/web && npm ci --no-audit --no-fund && cd .. && uv sync --locked
+      - run: scout/web/e2e/run.sh
+
   app-db:
     name: App tests on postgis 16-3.6 (auth, CSRF, explorer, read API)
     runs-on: ubuntu-24.04
@@ -79,6 +100,10 @@ jobs:
         run: scout/ops/ci/migrations.sh
         env:
           CI_TAG: main-${{ github.run_id }}
+      - name: Legacy import SQL on a fixture copy of the old tables (P0-05)
+        run: scout/db/tests/p0_05_legacy_import_test.sh
+        env:
+          CI_TAG: p0-05-${{ github.run_id }}
 
   secrets:
     name: gitleaks

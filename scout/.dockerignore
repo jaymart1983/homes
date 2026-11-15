@@ -15,4 +15,7 @@ ops/tests/
 ops/cloudflare/
 db/*
 !db/migrations/
+# P0-05: the cutover runbook copies the area seed and the legacy import SQL from the image.
+!db/seeds/
+!db/migrate_legacy/
 mobile/
