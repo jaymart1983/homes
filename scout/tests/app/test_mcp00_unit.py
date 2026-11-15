@@ -173,8 +173,7 @@ def test_resource_normalize() -> None:
 def test_tool_list_and_annotations() -> None:
     server = mcp_server.build_server()
     tools = asyncio.run(server.list_tools())
-    assert [t.name for t in tools] == ["get_overview"]
-    tool = tools[0]
+    tool = next(t for t in tools if t.name == "get_overview")
     assert tool.annotations is not None
     wire = tool.annotations.model_dump(by_alias=True, exclude_none=True)
     assert wire["readOnlyHint"] is True

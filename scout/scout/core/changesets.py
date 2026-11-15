@@ -64,6 +64,9 @@ SOURCE_COLUMN = "field_source"
 META_COLUMNS = frozenset({LOCK_COLUMN, SOURCE_COLUMN})
 # Bookkeeping columns. A change sets them with no audit row.
 _BOOK_COLUMNS = frozenset({"updated_at", "updated_by"})
+# Tables with no hidden_at column that hide a row with a status value: table -> (column, value, actor column).
+# An undo of an inserted row sets this value (SUB-01: a note that the submission parser wrote).
+STATUS_HIDE: dict[str, tuple[str, str, str]] = {"core.scouting_note": ("status", "archived", "archived_by")}
 # Columns that the caller cannot set with update(). Provenance columns change only through this module.
 PROTECTED_COLUMNS = frozenset(
     {
@@ -768,6 +771,18 @@ async def undo(
                 notes.append((fld, cur_row.get(fld), a["old_value"]))
             elif action == "insert":
                 cols = meta.hide_columns
+                status_hide = STATUS_HIDE.get(qname)
+                if not cols and status_hide is not None:
+                    # SUB-01: this table hides a row with a status value. The undo archives the row.
+                    col, value, by_col = status_hide
+                    if cur_row.get(col) != value:
+                        new_vals = {col: value, by_col: actor}
+                        writes.update(new_vals)
+                        notes.append((None, {col: cur_row.get(col)}, {col: value}))
+                    if writes:
+                        cur_row.update(writes)
+                        plans.append((meta, key, a["row_id"], writes, notes))
+                    continue
                 if not cols:
                     conflicts.append(
                         {"table": qname, "row_id": a["row_id"], "field": None, "reason": "cannot_hide"}

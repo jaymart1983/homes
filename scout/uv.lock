@@ -1012,6 +1012,7 @@ name = "scout"
 version = "2.0.0.dev0"
 source = { editable = "." }
 dependencies = [
+    { name = "anthropic" },
     { name = "argon2-cffi" },
     { name = "cryptography" },
     { name = "fastapi" },
@@ -1025,7 +1026,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "anthropic" },
     { name = "boto3" },
     { name = "pytest" },
     { name = "pywebpush" },
@@ -1034,6 +1034,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anthropic", specifier = "==2.3.0" },
     { name = "argon2-cffi", specifier = "==25.1.0" },
     { name = "cryptography", specifier = "==50.0.2" },
     { name = "fastapi", specifier = "==0.162.0" },
@@ -1047,7 +1048,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "anthropic", specifier = "==2.3.0" },
     { name = "boto3", specifier = "==1.43.123" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "pywebpush", specifier = "==2.5.0" },
