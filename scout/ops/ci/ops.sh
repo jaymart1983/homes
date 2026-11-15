@@ -159,7 +159,7 @@ for name, svc in all_cfg["services"].items():
         errors.append(f"S5: only the worker may mount file secrets. {name} mounts {svc['secrets']}.")
     # Compose reads the env file into "environment". The keys must be the keys of the own template only.
     own = {"db": "db", "app": "app", "migrate": "migrate", "worker": "worker", "mail": "mail"}[name]
-    extra = {"app": {"SCOUT_TILES_DIR"}}.get(name, set())
+    extra = {"app": {"SCOUT_TILES_DIR"}, "mail": {"STALWART_HEALTHCHECK_URL", "STALWART_PUBLIC_URL"}}.get(name, set())
     got = set(svc.get("environment") or {})
     if got != keys(own) | extra:
         errors.append(f"S5: service {name} must get the keys of {own}.env.example only. Got {sorted(got)}.")

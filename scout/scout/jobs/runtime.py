@@ -9,6 +9,8 @@ The process runs these parts at the same time:
    the push of alerts, and each hour the ledger checks E-5 and E-6), push step (MOB-01), one time each
    day the removal of old finished queue jobs, and last the photo keep step (L10b). The first step runs
    before the queues start. It does not include the push step and the photo keep step.
+4. Only when the mail ingest is on (work package M3, scout.jobs.mail): a Procrastinate worker on the queue
+   "mail" with one slot, and a timer that queues one ingest job each 30 seconds.
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
 cancels them. A cancelled run ends with outcome "error". It keeps its raw records and no canonical row.
@@ -37,6 +39,8 @@ from scout.jobs.alerts import AlertTick
 from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
 from scout.jobs.key_state import KeyStateTick
+from scout.jobs.mail import INTERVAL_S as MAIL_INTERVAL_S
+from scout.jobs.mail import MAIL_DEPS_KEY, MAIL_QUEUE, MailIngestDeps, load_deps, mail_timer
 from scout.jobs.photo_keep import keep_tick
 from scout.jobs.push import PushTick
 from scout.jobs.queue import BlueprintFactory, make_app
@@ -95,6 +99,11 @@ class RuntimeOptions:
     run_push: bool = True
     # Work package L10b: R2 copies of kept photos. The step runs last and ends after 40 s at most.
     run_photo_keep: bool = True
+    # Work package M3: the mail ingest job on its own queue "mail" with one slot, each 30 s.
+    # It runs only when SCOUT_MAIL_INGEST is on (scout.jobs.mail). Tests give mail_ingest directly.
+    run_mail_ingest: bool = True
+    mail_ingest: MailIngestDeps | None = None
+    mail_interval_s: float = MAIL_INTERVAL_S
     blueprints: Sequence[BlueprintFactory] = ()
     connector_modules: Iterable[str] = field(default_factory=lambda: CONNECTOR_MODULES)
 
@@ -177,7 +186,9 @@ class WorkerRuntime:
             await asyncio.sleep(max(0.0, next_at - time.monotonic()))
             await self._maintenance_step()
 
-    def _worker(self, name: str, queue: str, concurrency: int, deps: WorkerDeps) -> Worker:
+    def _worker(
+        self, name: str, queue: str, concurrency: int, deps: WorkerDeps, mail: MailIngestDeps | None = None
+    ) -> Worker:
         assert self.app is not None
         return Worker(
             self.app,
@@ -186,7 +197,7 @@ class WorkerRuntime:
             concurrency=concurrency,
             fetch_job_polling_interval=self.options.fetch_poll_s,
             shutdown_graceful_timeout=self.options.shutdown_grace_s,
-            additional_context={DEPS_KEY: deps},
+            additional_context={DEPS_KEY: deps} if mail is None else {DEPS_KEY: deps, MAIL_DEPS_KEY: mail},
             install_signal_handlers=False,
         )
 
@@ -214,12 +225,26 @@ class WorkerRuntime:
                     self._worker("interactive", QUEUE_INTERACTIVE, INTERACTIVE_CONCURRENCY, deps),
                     self._worker("default", QUEUE_DEFAULT, self.options.default_concurrency, deps),
                 ]
+                # Work package M3: one more queue worker and a timer, only when the mail ingest is on.
+                mail = self.options.mail_ingest
+                if mail is None and self.options.run_mail_ingest:
+                    mail = load_deps(self.egress)
+                if mail is not None:
+                    workers.append(self._worker("mail", MAIL_QUEUE, 1, deps, mail))
                 # The first maintenance step runs before the queues start: recovery, heartbeat, scheduler.
                 # It skips the push step and the photo keep step. The maintenance loop runs them later.
                 await self._maintenance_step(initial=True)
                 tasks = [asyncio.create_task(w.run(), name=f"queue {w.worker_name}") for w in workers]
                 maintenance = asyncio.create_task(self._maintenance_loop(), name="maintenance")
                 stopper = asyncio.create_task(stop.wait(), name="stop")
+                timers = [maintenance]
+                if mail is not None:
+                    timers.append(
+                        asyncio.create_task(
+                            mail_timer(self.app, interval_s=self.options.mail_interval_s), name="mail timer"
+                        )
+                    )
+                    log.info("The mail ingest job is on: queue %s with 1 slot.", MAIL_QUEUE)
                 log.info(
                     "The worker %s started: queue %s with %s slot, queue %s with %s slots.",
                     self.ident.instance,
@@ -229,9 +254,7 @@ class WorkerRuntime:
                     self.options.default_concurrency,
                 )
                 self.ready.set()
-                done, _ = await asyncio.wait(
-                    [*tasks, maintenance, stopper], return_when=asyncio.FIRST_COMPLETED
-                )
+                done, _ = await asyncio.wait([*tasks, *timers, stopper], return_when=asyncio.FIRST_COMPLETED)
                 failed = [t for t in done if t is not stopper and not t.cancelled() and t.exception()]
                 for t in failed:
                     log.error("The part %s of the worker stopped: %r", t.get_name(), t.exception())
@@ -243,7 +266,7 @@ class WorkerRuntime:
                 for w in workers:
                     w.stop()
                 await asyncio.gather(*tasks, return_exceptions=True)
-                for t in (maintenance, stopper):
+                for t in (*timers, stopper):
                     t.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await t
