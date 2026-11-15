@@ -59,8 +59,11 @@ async def store_raw(
     run_id: int,
     item: RawItem,
     expires_at: datetime | None = None,
+    seen_at: datetime | None = None,
 ) -> StoredRaw:
     """Write one raw item with the hash rules.
+
+    seen_at: the sighting time of the run. None uses now() of the transaction of conn.
 
     A new or changed row gets parse_status 'skipped' with NOT_PARSED_TEXT. Call set_parse_result() later.
     A row with the same hash keeps its parse result.
@@ -77,8 +80,8 @@ async def store_raw(
     row = await cur.fetchone()
     if row is not None and bytes(row[1]) == digest:
         await conn.execute(
-            "UPDATE raw.record SET last_seen_at = now(), last_run_id = %s WHERE id = %s",
-            (run_id, row[0]),
+            "UPDATE raw.record SET last_seen_at = coalesce(%s, now()), last_run_id = %s WHERE id = %s",
+            (seen_at, run_id, row[0]),
         )
         return StoredRaw(id=row[0], created=False, changed=False)
     if row is not None:
@@ -86,8 +89,9 @@ async def store_raw(
     cur = await conn.execute(
         """
         INSERT INTO raw.record (source_id, external_id, content_hash, payload, payload_text, source_url,
-                                first_run_id, last_run_id, expires_at, parse_status, parse_error)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'skipped', %s)
+                                first_run_id, last_run_id, expires_at, parse_status, parse_error,
+                                first_seen_at, last_seen_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'skipped', %s, coalesce(%s, now()), coalesce(%s, now()))
         RETURNING id
         """,
         (
@@ -101,6 +105,8 @@ async def store_raw(
             run_id,
             expires_at,
             NOT_PARSED_TEXT,
+            seen_at,
+            seen_at,
         ),
     )
     new = await cur.fetchone()

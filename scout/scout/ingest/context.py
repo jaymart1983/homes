@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from scout.ingest.connector import AreaRef
@@ -41,6 +42,9 @@ class RunContext:
     #: Counts of the committed raw pages only. jobs.run gets them when the data transaction rolls back.
     raw_counts: RunCounters = field(default_factory=RunCounters)
     complete_pull: bool = False
+    #: Sighting time of the run: now() of the data transaction. The raw writes of a pull run use it too.
+    #: Thus raw.record.last_seen_at and core.listing.last_seen_at of one run have the same value.
+    seen_at: datetime | None = None
     log: logging.Logger = field(default_factory=lambda: logging.getLogger("scout.ingest.run"))
 
     def mark_complete(self) -> None:
