@@ -194,6 +194,22 @@ jobs:
         env:
           CI_TAG: place-status-${{ github.run_id }}
 
+  parcel-points:
+    # AI-9: residential parcel points (paged import, request limits, shrink guard, Lehi units, Ada files).
+    name: Parcel point tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/parcel-points.sh
+        env:
+          CI_TAG: parcel-points-${{ github.run_id }}
+
   events:
     # EVT-01: Ticketmaster, NowPlayingUtah, geocode cache, dedupe, daily limit, stop rule, purge.
     name: Event connector tests on postgis 16-3.6

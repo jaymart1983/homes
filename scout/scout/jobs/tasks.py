@@ -108,6 +108,11 @@ def build_blueprint() -> procrastinate.Blueprint:
         ),
     )(connector_run)
     bp.task(name="connector.reprocess", pass_context=True)(connector_reprocess)
+    # Work package AI-4: the area report task (queue "interactive"). The import is here, because
+    # scout.jobs.area_report reads the worker dependencies of this module.
+    from scout.jobs.area_report import register_tasks
+
+    register_tasks(bp)
     return bp
 
 
