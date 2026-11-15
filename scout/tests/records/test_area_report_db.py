@@ -892,6 +892,10 @@ def test_report_in_the_queue_interactive_starts_within_5_s_while_long_jobs_run(d
         )
         return {s: int(n) for s, n in rows}
 
+    def reports_ended() -> bool:
+        c = counts(AREA_REPORT_TASK)
+        return c.get("succeeded", 0) >= 1 and not c.get("todo", 0) and not c.get("doing", 0)
+
     async def wait_until(check: Callable[[], bool], timeout: float = 30.0) -> None:
         deadline = time.monotonic() + timeout
         while not check():
@@ -924,7 +928,9 @@ def test_report_in_the_queue_interactive_starts_within_5_s_while_long_jobs_run(d
             await wait_until(lambda: counts("test0:long_job").get("doing", 0) == 2)
             job_id = await defer_area_report(runtime.app, report_id)
             again = await defer_area_report(runtime.app, report_id)
-            await wait_until(lambda: counts(AREA_REPORT_TASK).get("succeeded", 0) == 1)
+            # The first job can end before the second defer. Then the second job also runs and does nothing.
+            # So the test waits for each report job to end, with one success or more.
+            await wait_until(reports_ended)
             assert counts("test0:long_job") == {"doing": 2, "todo": 1}
             return job_id, again
         finally:
