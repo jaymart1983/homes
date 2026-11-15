@@ -92,7 +92,10 @@ run_compose() {
 
   log "C1: without a profile, compose has no worker. With COMPOSE_PROFILES=worker, it has the worker."
   [[ "$(dc config --services | sort | tr '\n' ' ')" == "app db " ]] || fail "C1: the default services are not db and app."
-  COMPOSE_PROFILES=worker dc config --services | grep -qx worker || fail "C1: the profile worker has no worker service."
+  # Keep the full output first. With pipefail, "grep -q" can stop early and cause SIGPIPE in compose.
+  local services
+  services="$(COMPOSE_PROFILES=worker dc config --services)" || fail "C1: compose config failed with the profile worker."
+  grep -qx worker <<<"$services" || fail "C1: the profile worker has no worker service."
   worker_profile_on && fail "C1: worker_profile_on is true with no COMPOSE_PROFILES."
   COMPOSE_PROFILES="mail, worker" worker_profile_on || fail "C1: worker_profile_on does not find the worker profile."
 
