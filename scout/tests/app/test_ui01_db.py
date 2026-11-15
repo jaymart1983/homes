@@ -36,7 +36,8 @@ PHOTO = "https://ssl.cdn-redfin.com/photo/48/bigphoto/001/91000001_0.jpg"
 
 # Area A covers x -111.95 to -111.85. Area B covers x -111.75 to -111.65. Both cover y 40.6 to 40.8.
 SEED = """
-INSERT INTO core.source (slug, name, kind) VALUES ('realtyapi-redfin', 'RealtyAPI Redfin (test)', 'api');
+INSERT INTO core.source (slug, name, kind) VALUES ('realtyapi-redfin', 'RealtyAPI Redfin (test)', 'api')
+  ON CONFLICT (slug) DO NOTHING;
 INSERT INTO auth.app_user (username, display_name, role)
 VALUES ('anna', 'Anna', 'admin'), ('ben', 'Ben', 'member');
 INSERT INTO core.area (slug, name, kind, region, geom, source_id, created_by, updated_by)
