@@ -1,0 +1,5 @@
+# False positives of the gitleaks rule generic-api-key. Each line names one finding by its fingerprint.
+# Do not add a real secret here. Remove the secret from the history instead.
+# The value 'l3-anthropic' is a provider key name in jobs.provider. It is not a secret.
+5e1384ae326a55018552d2d6f5914e90a08d0ece:scout/tests/egress/test_egress_db.py:generic-api-key:74
+5e1384ae326a55018552d2d6f5914e90a08d0ece:scout/tests/egress/test_egress_db.py:generic-api-key:568
