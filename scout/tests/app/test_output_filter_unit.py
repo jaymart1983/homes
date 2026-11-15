@@ -317,7 +317,10 @@ def test_mcp_result_removes_portal_image_urls_in_rows() -> None:
 def test_mcp_check_refuses_a_result_that_still_holds_a_portal_host() -> None:
     with pytest.raises(mcp_filter.OutputFilterError):
         mcp_filter.check_clean({"x": "photos.zillowstatic.com"})
-    mcp_filter.check_clean({"x": REDFIN_PAGE})
+    # MCP-02: no portal URL in any MCP result, also no portal page URL. The filter replaces it.
+    with pytest.raises(mcp_filter.OutputFilterError):
+        mcp_filter.check_clean({"x": REDFIN_PAGE})
+    assert mcp_filter.filter_result({"x": REDFIN_PAGE}) == {"x": mcp_filter.PORTAL_OMITTED}
 
 
 def test_mcp_photo_limit_matches_the_plan() -> None:

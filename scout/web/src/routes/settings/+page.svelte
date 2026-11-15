@@ -1,6 +1,7 @@
 <!-- Settings: account, authenticator (TOTP), sessions, devices and push (MOB-01), theme, basemap. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { api, errorText } from '../../lib/api';
 	import TotpEnroll from '../../lib/components/TotpEnroll.svelte';
 	import { date } from '../../lib/format';
@@ -137,6 +138,12 @@
 	</section>
 
 	<PushSettings />
+
+	<section class="card" aria-labelledby="ai-h">
+		<h2 id="ai-h">AI connections</h2>
+		<p class="muted small">Claude and Gemini apps that can use Scout with your account. Revoke an app here.</p>
+		<a href={resolve('/settings/ai')}>Open AI connections</a>
+	</section>
 
 	<section class="card" aria-labelledby="theme-h">
 		<h2 id="theme-h">Theme</h2>

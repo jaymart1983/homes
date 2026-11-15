@@ -46,6 +46,10 @@ SECURITY_HEADERS: dict[str, str] = {
     "Permissions-Policy": "camera=(), microphone=(), payment=(), usb=(), geolocation=(self)",
 }
 
+# A route can set its own value for these headers. The middleware then keeps the route value.
+# Only the OAuth pages of /authorize use this (COOP unsafe-none for a client popup, MCP-00).
+ROUTE_MAY_SET = frozenset({"cross-origin-opener-policy"})
+
 
 # The second origin content.scoutguide.net serves attachment blobs only (subsystem-mail.md 9.3, layer 4).
 # The sandbox policy gives each response an opaque origin with no script, no form and no plugin.
@@ -131,6 +135,8 @@ class SecurityHeadersMiddleware:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 for name, value in SECURITY_HEADERS.items():
+                    if name.lower() in ROUTE_MAY_SET and name in headers:
+                        continue
                     headers[name] = value
                 if is_api and "cache-control" not in headers:
                     headers["Cache-Control"] = "no-store"

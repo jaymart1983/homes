@@ -126,6 +126,38 @@ jobs:
         env:
           CI_TAG: worker-${{ github.run_id }}
 
+  plan-db:
+    # CH-0: Scouting plan notes service, context function and triggers.
+    name: Scouting plan tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/plan-db-tests.sh
+        env:
+          CI_TAG: plan-${{ github.run_id }}
+
+  submissions-db:
+    # SUB-01: send_to_scout, the parser job with a mock Claude API, the item handlers, the caps and undo.
+    name: Submission tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/submissions-db-tests.sh
+        env:
+          CI_TAG: sub-${{ github.run_id }}
+
   egress:
     # L2: provider budget and counter, parallel reservations, credit correction, E-11.
     name: Egress tests on postgis 16-3.6 (budget, E-11)
@@ -249,7 +281,7 @@ jobs:
   image:
     name: Image build, no-browser image check (E-3), publish to GHCR
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [python, web, app-db, worker, egress, migrations, secrets, audit, no-browser-source, ops, mail]
+    needs: [python, web, app-db, worker, plan-db, submissions-db, egress, migrations, secrets, audit, no-browser-source, ops, mail]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # P0-08a: the job publishes the image to the private GitHub registry. Only this job can write packages.

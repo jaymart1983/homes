@@ -28,6 +28,28 @@ PUBLIC_ROUTES = {("GET", "/healthz"), ("POST", "/api/auth/login")}
 # M6: the attachment route of the content origin. Its credential is a signed token, not a session.
 # The app host never serves it (404). tests/app/test_m6_content_db.py has the token checks.
 CONTENT_ROUTES = {("GET", "/content/{token}")}
+# MCP-00: the OAuth routes answer with no session. The approval asks for the password and TOTP.
+# /token checks the client and the code or the refresh token. /register is closed (403).
+# /mcp is not an APIRoute. It needs a Bearer token (tests/app/test_mcp00_unit.py).
+PUBLIC_ROUTES |= {
+    ("GET", "/.well-known/oauth-protected-resource"),
+    ("GET", "/.well-known/oauth-protected-resource/mcp"),
+    ("GET", "/.well-known/oauth-authorization-server"),
+    ("GET", "/authorize"),
+    ("POST", "/authorize"),
+    ("POST", "/token"),
+    *{(m, "/register") for m in ("GET", "POST", "PUT", "DELETE")},
+    # CORS preflight answers for the metadata documents and /token.
+    ("OPTIONS", "/.well-known/oauth-protected-resource"),
+    ("OPTIONS", "/.well-known/oauth-protected-resource/mcp"),
+    ("OPTIONS", "/.well-known/oauth-authorization-server"),
+    ("OPTIONS", "/token"),
+    # MCP-01: /register opens only inside a short admin window. Its CORS preflight has no data.
+    ("OPTIONS", "/register"),
+    # DL-01: the two app-link documents of the phone shells. They hold no personal data.
+    ("GET", "/.well-known/apple-app-site-association"),
+    ("GET", "/.well-known/assetlinks.json"),
+}
 
 
 # Start refusal ----------------------------------------------------------------------------------
