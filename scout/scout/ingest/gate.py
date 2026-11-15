@@ -137,7 +137,7 @@ class GatedHttp:
                     raise
                 # The request left, but no response arrived. It counts as a request of the run.
                 await self._count_request()
-                delay = await guard.on_network_error(exc, attempt)
+                delay = await guard.on_network_error(exc, attempt, method=method, url=url)
                 if delay is None:
                     raise
                 await _errors.sleep(delay)

@@ -6,9 +6,11 @@ Checks:
 - The listing part of the forecast is the run rate of the month: credits / day of month x days of month.
 - The plan range of PLAN.md section 5 (2,190 to 3,080 credits) includes the floodInfo cap.
 - The forecast cost uses the month spend formula of the budget module.
-- The purchase need and the balance runway.
+- The purchase need and the balance runway. The purchase need is cut to the monthly credit cap and
+  applies to billing mode "credits" only.
 - The enable switch refuses a provider with budget settings that the code refuses, and a RealtyAPI
-  provider in billing mode "free" (that mode has no monthly credit cap).
+  provider in billing mode "free" (that mode has no monthly credit cap). The budget engine holds the
+  free-mode rule. The switch also refuses a RealtyAPI provider with no daily credit limit.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from decimal import Decimal
 
 import pytest
 
-from scout.egress.budget import BudgetSettings
+from scout.egress.budget import BudgetSettings, ProviderSettingsInvalid, compute_limits
 from scout.jobs import usage
 
 
@@ -130,10 +132,44 @@ def test_forecast_spend_uses_the_month_spend_formula() -> None:
     assert usage.forecast_spend_usd(free, 500) == Decimal("0")
 
 
+def need(
+    forecast: int,
+    month: int,
+    balance: int | None,
+    cap: int | None = 10_000,
+    mode: str = "credits",
+) -> int | None:
+    return usage.purchase_need(
+        forecast_credits=forecast,
+        credits_month=month,
+        vendor_balance=balance,
+        monthly_credit_cap=cap,
+        billing_mode=mode,
+    )
+
+
 def test_purchase_need() -> None:
-    assert usage.purchase_need(remaining_credits=2_000, vendor_balance=1_500) == 500
-    assert usage.purchase_need(remaining_credits=2_000, vendor_balance=3_000) == 0
-    assert usage.purchase_need(remaining_credits=2_000, vendor_balance=None) is None
+    assert need(2_900, 900, 1_500) == 500
+    assert need(2_900, 900, 3_000) == 0
+    assert need(2_900, 900, None) is None
+
+
+def test_purchase_need_is_cut_to_the_monthly_credit_cap() -> None:
+    # First load: 3,000 credits on day 2 of a 31-day month gives a forecast of about 46,700 credits.
+    f = usage.forecast_month(
+        credits_month=3_000, flood_info_used=0, day_of_month=2, days_in_month=31, include_flood_info=True
+    )
+    assert f.credits > 40_000
+    # The budget refuses each credit above the cap of 10,000 (50 USD at 0.005 USD).
+    assert need(f.credits, 3_000, 1_000) == 6_000
+    assert need(f.credits, 3_000, 7_000) == 0
+    # No cap known (settings refused): the forecast applies.
+    assert need(5_000, 1_000, 1_000, cap=None) == 3_000
+
+
+def test_purchase_need_gives_no_advice_outside_credits_mode() -> None:
+    assert need(2_900, 900, 100, mode="pro") is None
+    assert need(2_900, 900, 100, mode="free") is None
 
 
 def test_runway_days() -> None:
@@ -154,23 +190,64 @@ def test_enable_is_refused_for_a_realtyapi_provider_in_free_mode() -> None:
     assert reason is not None and "billing mode" in reason
 
 
+def test_free_mode_refusal_is_in_the_budget_engine() -> None:
+    # The worker uses compute_limits() in reserve() and check_provider_start(). The rule must be there,
+    # so an enable with SQL cannot pass it.
+    with pytest.raises(ProviderSettingsInvalid) as info:
+        compute_limits(BudgetSettings(key="realtyapi-redfin", daily_credit_limit=300))
+    assert "billing mode is free" in info.value.reason
+
+
 def test_enable_is_refused_for_a_price_below_the_floor() -> None:
     reason = usage.enable_refusal(
-        BudgetSettings(key="realtyapi-redfin", billing_mode="credits", credit_price_usd=Decimal("0.001"))
+        BudgetSettings(
+            key="realtyapi-redfin",
+            billing_mode="credits",
+            credit_price_usd=Decimal("0.001"),
+            daily_credit_limit=300,
+        )
     )
     assert reason is not None and "floor" in reason
 
 
 def test_enable_is_refused_for_pro_mode_with_no_plan_values() -> None:
-    reason = usage.enable_refusal(BudgetSettings(key="realtyapi-redfin", billing_mode="pro"))
+    reason = usage.enable_refusal(
+        BudgetSettings(key="realtyapi-redfin", billing_mode="pro", daily_credit_limit=300)
+    )
     assert reason is not None
+
+
+def test_enable_is_refused_for_a_paid_provider_with_no_daily_limit() -> None:
+    for settings in (
+        BudgetSettings(key="realtyapi-redfin", billing_mode="credits", credit_price_usd=Decimal("0.005")),
+        BudgetSettings(
+            key="realtyapi-redfin",
+            billing_mode="pro",
+            plan_fee_usd=Decimal("49"),
+            plan_included=20_000,
+            overage_price_usd=Decimal("0.004"),
+            first_load_daily_credit_limit=1_500,
+            budget_phase="first_load",
+        ),
+    ):
+        reason = usage.enable_refusal(settings)
+        assert reason is not None and "daily credit limit" in reason
 
 
 def test_enable_is_permitted_for_valid_settings() -> None:
     assert (
         usage.enable_refusal(
-            BudgetSettings(key="realtyapi-redfin", billing_mode="credits", credit_price_usd=Decimal("0.005"))
+            BudgetSettings(
+                key="realtyapi-redfin",
+                billing_mode="credits",
+                credit_price_usd=Decimal("0.005"),
+                daily_credit_limit=300,
+                first_load_daily_credit_limit=1_500,
+                budget_phase="first_load",
+                alert_target_credits=4_000,
+            )
         )
         is None
     )
+    # A free provider needs no daily limit.
     assert usage.enable_refusal(BudgetSettings(key="web-push")) is None

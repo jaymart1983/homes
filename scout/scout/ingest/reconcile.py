@@ -17,15 +17,21 @@ Rules for each collection area of the run (design section 6.5):
    The area check needs a baseline for each part. A part with no last_rows (new, or reset by the owner)
    gives the area no baseline for this run. An area with a missing part has no comparable count.
 3. The unique row count of the area must equal the sum of the part counts minus the duplicates between
-   tiles. A row that failed the schema check of the page makes this difference (count_mismatch).
+   tiles. The ids of a part are the ids of the valid rows and the ids of the rows that failed the schema
+   check of the page (PartRead.reject_ids). Only a reject with no property id makes this difference
+   (count_mismatch). A reject with a property id keeps the area complete (design 8.3, rule 5, permits
+   up to 2 percent rejects). A warning alert (listings.row_rejects) gives the reject count.
 4. Duplicate rows inside one part (for example between page 1 and page 2) make the area incomplete
    (repeated_rows). An area with zero unique rows is never complete (no_rows).
 5. Only a complete area counts a miss. A miss is counted only for a listing of the same source and the
    same area: a listing with an id of the scheme of the connector (for example redfin) whose point is inside
    the area polygon, with a status other than off_market or sold.
-6. A listing is seen when the listing sink saw it in this run (last_run_id), or when a raw record of one of
-   its ids was seen in this run. A row that normalize() skipped (for example out_of_band) or rejected
-   is thus seen and counts no miss.
+6. A listing is seen when the listing sink saw it in this run (last_run_id), when a raw record of one of
+   its ids was seen in this run, or when its id is a reject id of the run. A row that normalize() skipped
+   (for example out_of_band or outside_area) or rejected is thus seen and counts no miss.
+   Each sighting resets miss_count to 0 (design 4.3), also when the listing sink did not see the row.
+   The reconcile does this reset for each run, before it counts a miss. Thus the miss limit counts
+   only misses in sequence (design 6.5, rule 5).
 7. At the miss limit (setting listing_miss_limit, 2 or 3, default 2), the status becomes off_market and one
    off_market event is written. The status does not change on a hidden row, on a row with a locked status,
    or on a status that a source with a better trust rank wrote. Such a row is "held". It changes when the
@@ -99,6 +105,7 @@ REASONS = (
 KIND_COUNT_CHANGE = "listings.count_change"
 KIND_PART_FULL = "listings.part_full"
 KIND_COUNT_MISMATCH = "listings.count_mismatch"
+KIND_ROW_REJECTS = "listings.row_rejects"
 
 
 # ------------------------------------------------------------------------------------------ pure rules
@@ -109,8 +116,10 @@ class PartRead:
     """The result of one search part in one run. It holds ids and counts, no listing value.
 
     source_rows is the count of rows that the source returned on all pages of the part, with the rows
-    that failed the schema check. property_ids holds the ids of the valid rows in source order.
-    An id can repeat.
+    that failed the schema check. property_ids holds the ids of the rows in source order. An id can repeat.
+    reject_ids holds the property ids of the rows that failed the schema check of the page.
+    property_ids can also hold these ids. check_area() then counts each reject id one time only.
+    A reject with no property id is in source_rows only.
     """
 
     part_id: int
@@ -119,6 +128,14 @@ class PartRead:
     property_ids: tuple[str, ...]
     full: bool = False
     pages: int = 1
+    reject_ids: tuple[str, ...] = ()
+
+    def row_ids(self) -> tuple[str, ...]:
+        """Return the ids of each row with an id: property_ids, then each reject id not in property_ids."""
+        if not self.reject_ids:
+            return self.property_ids
+        known = set(self.property_ids)
+        return self.property_ids + tuple(rid for rid in self.reject_ids if rid not in known)
 
 
 @dataclass(frozen=True)
@@ -148,6 +165,8 @@ class AreaCheck:
     changed_parts: tuple[int, ...]
     full_parts: tuple[int, ...]
     part_rows: Mapping[int, int]
+    #: The count of rows with a property id that failed the schema check of the page.
+    reject_rows: int = 0
 
     @property
     def complete(self) -> bool:
@@ -189,21 +208,25 @@ def check_area(
     if full_parts:
         reasons.append(REASON_PART_FULL)
 
-    repeated = sum(len(r.property_ids) - len(set(r.property_ids)) for r in mine.values())
+    # The ids of the valid rows and of the rejects with a property id (rule 3).
+    row_ids = {pid: r.row_ids() for pid, r in mine.items()}
+    repeated = sum(len(ids) - len(set(ids)) for ids in row_ids.values())
     if repeated:
         reasons.append(REASON_REPEATED_ROWS)
 
     union: set[str] = set()
     per_part_unique = 0
-    for r in mine.values():
-        part_ids = set(r.property_ids)
+    for ids in row_ids.values():
+        part_ids = set(ids)
         per_part_unique += len(part_ids)
         union |= part_ids
     unique = len(union)
     between = per_part_unique - unique
     source_rows = sum(r.source_rows for r in mine.values())
+    # Only a row with no property id makes this difference. A reject with an id is in the union.
     if unique != source_rows - between - repeated:
         reasons.append(REASON_COUNT_MISMATCH)
+    reject_rows = len({rid for r in mine.values() for rid in r.reject_ids})
 
     changed = tuple(
         sorted(
@@ -245,6 +268,7 @@ def check_area(
         changed_parts=changed,
         full_parts=full_parts,
         part_rows={pid: r.source_rows for pid, r in sorted(mine.items())},
+        reject_rows=reject_rows,
     )
 
 
@@ -296,6 +320,8 @@ class ReconcileResult:
     run_id: int
     miss_limit: int
     areas: list[AreaOutcome] = field(default_factory=list)
+    #: The count of listings with a miss_count reset to 0 by the reconcile (rule 6).
+    reset: int = 0
 
     @property
     def complete(self) -> bool:
@@ -341,11 +367,54 @@ async def _previous_unique(conn: AsyncConnection, source_id: int, area_id: int, 
     return None if row is None else int(row[0])
 
 
+async def _reset_seen(
+    conn: AsyncConnection, ctx: RunContext, *, id_scheme: str, raw_prefix: str, reject_ids: Sequence[str]
+) -> int:
+    """Set miss_count to 0 on each listing that the run saw but the listing sink did not see (rule 6).
+
+    The listing sink resets miss_count only for a row that reaches it. A row that normalize() skipped or
+    rejected, or a row that failed the schema check of the page, does not reach it. Design 4.3 resets
+    miss_count on each sighting. Return the count of listings with a reset.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE core.listing l
+           SET miss_count = 0
+         WHERE l.miss_count > 0
+           AND l.status NOT IN ('off_market', 'sold')
+           AND l.last_run_id IS DISTINCT FROM %(run)s
+           AND EXISTS (SELECT 1
+                         FROM core.listing_external_id x
+                        WHERE x.listing_id = l.id AND x.scheme = %(scheme)s
+                          AND (x.external_id = ANY(%(rejects)s::text[])
+                               OR EXISTS (SELECT 1 FROM raw.record r
+                                           WHERE r.source_id = %(source)s AND r.is_current
+                                             AND r.external_id = %(prefix)s || x.external_id
+                                             AND r.last_run_id = %(run)s)))
+        """,
+        {
+            "run": ctx.run_id,
+            "scheme": id_scheme,
+            "source": ctx.source_id,
+            "prefix": raw_prefix,
+            "rejects": list(reject_ids),
+        },
+    )
+    return max(cur.rowcount, 0)
+
+
 async def _count_misses(
-    conn: AsyncConnection, ctx: RunContext, area_id: int, *, id_scheme: str, raw_prefix: str
+    conn: AsyncConnection,
+    ctx: RunContext,
+    area_id: int,
+    *,
+    id_scheme: str,
+    raw_prefix: str,
+    reject_ids: Sequence[str],
 ) -> list[tuple[int, int]]:
     """Add one miss to each listing of the area that the run did not see (rules 5 and 6).
 
+    A listing with a reject id of the run (a row that failed the schema check of the page) gets no miss.
     Return (listing id, new miss count) for each listing with a miss.
     """
     cur = await conn.execute(
@@ -364,6 +433,9 @@ async def _count_misses(
                              JOIN raw.record r ON r.source_id = %(source)s AND r.is_current
                                               AND r.external_id = %(prefix)s || x.external_id
                             WHERE x.listing_id = l.id AND x.scheme = %(scheme)s AND r.last_run_id = %(run)s)
+           AND NOT EXISTS (SELECT 1 FROM core.listing_external_id x
+                            WHERE x.listing_id = l.id AND x.scheme = %(scheme)s
+                              AND x.external_id = ANY(%(rejects)s::text[]))
         RETURNING l.id, l.miss_count
         """,
         {
@@ -373,6 +445,7 @@ async def _count_misses(
             "scheme": id_scheme,
             "source": ctx.source_id,
             "prefix": raw_prefix,
+            "rejects": list(reject_ids),
         },
     )
     return [(int(r[0]), int(r[1])) for r in await cur.fetchall()]
@@ -593,7 +666,19 @@ async def _alerts(
             f"Listing counts of {outcome.name} do not agree",
             f"Run {ctx.run_id}: the source returned {c.source_rows} rows. "
             f"The run kept {c.unique_rows} unique rows, with {c.duplicate_rows} duplicates between parts "
-            f"and {c.repeated_rows} repeated rows inside a part. The run counts no miss for this area. "
+            f"and {c.repeated_rows} repeated rows inside a part. "
+            f"{c.reject_rows} rows with a property id failed the schema check. "
+            f"The run counts no miss for this area. Follow the runbook {RUNBOOK}.",
+            refs,
+        )
+    elif c.reject_rows:
+        await _notify(
+            conn,
+            KIND_ROW_REJECTS,
+            "warning",
+            f"Listing rows of {outcome.name} failed the schema check",
+            f"Run {ctx.run_id}: {c.reject_rows} of {c.source_rows} rows failed the schema check. "
+            "The run counts no miss for these listings. The rows do not make the area incomplete. "
             f"Follow the runbook {RUNBOOK}.",
             refs,
         )
@@ -618,8 +703,13 @@ async def reconcile_run(
     if ctx.provider_key is None:
         raise ValueError("The reconcile needs a provider key. The search parts belong to a provider.")
     all_reads = list(reads)
+    reject_ids = sorted({rid for r in all_reads for rid in r.reject_ids})
     limit = await read_miss_limit(conn)
     result = ReconcileResult(run_id=ctx.run_id, miss_limit=limit)
+    # Rule 6: reset the misses of each listing that the run saw. Do this before an area counts a miss.
+    result.reset = await _reset_seen(
+        conn, ctx, id_scheme=id_scheme, raw_prefix=raw_prefix, reject_ids=reject_ids
+    )
 
     for area_id in sorted(set(area_ids)):
         cur = await conn.execute("SELECT slug, name FROM core.area WHERE id = %s", (area_id,))
@@ -632,7 +722,9 @@ async def reconcile_run(
         outcome = AreaOutcome(check=check, slug=str(area_row[0]), name=str(area_row[1]))
 
         if check.complete:
-            misses = await _count_misses(conn, ctx, area_id, id_scheme=id_scheme, raw_prefix=raw_prefix)
+            misses = await _count_misses(
+                conn, ctx, area_id, id_scheme=id_scheme, raw_prefix=raw_prefix, reject_ids=reject_ids
+            )
             outcome.misses = len(misses)
             at_limit = [lid for lid, count in misses if count >= limit]
             await _set_off_market(
@@ -649,10 +741,11 @@ async def reconcile_run(
 
         if check.complete:
             log.info(
-                "Run %s, area %s: complete. %s unique rows, %s misses, %s off market, %s held.",
+                "Run %s, area %s: complete. %s unique rows, %s rejects, %s misses, %s off market, %s held.",
                 ctx.run_id,
                 outcome.slug,
                 check.unique_rows,
+                check.reject_rows,
                 outcome.misses,
                 outcome.off_market,
                 outcome.held,
@@ -665,5 +758,11 @@ async def reconcile_run(
                 ", ".join(check.reasons),
             )
 
+    if result.reset:
+        log.info(
+            "Run %s: the run saw %s listings with a miss. Their miss count is now 0.",
+            ctx.run_id,
+            result.reset,
+        )
     ctx.complete_pull = ctx.complete_pull and result.complete
     return result

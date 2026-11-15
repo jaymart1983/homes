@@ -423,6 +423,70 @@ async def test_an_address_match_links_a_row_with_no_id(l6: dict[str, Any]) -> No
     ]
 
 
+def point(dsn: str, lid: int) -> tuple[float, float]:
+    rows = q(dsn, "SELECT ST_X(geom::geometry), ST_Y(geom::geometry) FROM core.listing WHERE id = %s", lid)
+    return (float(rows[0][0]), float(rows[0][1]))
+
+
+# About 600 m to the east of MIDVALE. The point stays in the collection area.
+FAR = (MIDVALE[0] + 0.007, MIDVALE[1])
+
+
+async def test_an_approximate_point_keeps_the_stored_point(l6: dict[str, Any]) -> None:
+    await run(l6["worker"], home())
+    lid = listing_id(l6["dsn"])
+    before = row(l6["dsn"], lid)
+    await run(l6["worker"], home(at=FAR, centroid_level=5, price="395000"))
+    after = row(l6["dsn"], lid)
+    assert point(l6["dsn"], lid) == pytest.approx(MIDVALE, abs=1e-9)
+    assert (after["city_area_id"], after["zip_area_id"]) == (before["city_area_id"], before["zip_area_id"])
+    assert after["list_price"] == 395000
+    fields = {f for _, f in audit(l6["dsn"], lid)}
+    assert "geom" not in fields and "list_price" in fields
+
+
+async def test_an_approximate_point_matches_a_row_with_no_id_by_key(l6: dict[str, Any]) -> None:
+    with psycopg.connect(l6["dsn"], autocommit=True) as conn:
+        legacy = conn.execute("SELECT id FROM core.source WHERE slug = 'legacy-zillow'").fetchone()
+        assert legacy is not None
+        found = conn.execute(
+            """
+            INSERT INTO core.listing (address_line, address_key, geom, status, source_id,
+                                      created_by, updated_by)
+            VALUES ('101 Example Way', '101 example way||84999',
+                    ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, 'unknown', %s, 'l6-test', 'l6-test')
+            RETURNING id
+            """,
+            (*MIDVALE, legacy[0]),
+        ).fetchone()
+        assert found is not None
+    await run(l6["worker"], home(at=FAR, centroid_level=5))
+    assert listing_id(l6["dsn"]) == found[0]
+    assert q(l6["dsn"], "SELECT count(*) FROM core.listing WHERE address_key = '101 example way||84999'") == [
+        (1,)
+    ]
+    assert point(l6["dsn"], found[0]) == pytest.approx(MIDVALE, abs=1e-9)
+
+
+async def test_an_exact_point_far_away_does_not_match_a_row_with_no_id(l6: dict[str, Any]) -> None:
+    with psycopg.connect(l6["dsn"], autocommit=True) as conn:
+        legacy = conn.execute("SELECT id FROM core.source WHERE slug = 'legacy-zillow'").fetchone()
+        assert legacy is not None
+        found = conn.execute(
+            """
+            INSERT INTO core.listing (address_line, address_key, geom, status, source_id,
+                                      created_by, updated_by)
+            VALUES ('101 Example Way', '101 example way||84999',
+                    ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, 'unknown', %s, 'l6-test', 'l6-test')
+            RETURNING id
+            """,
+            (*MIDVALE, legacy[0]),
+        ).fetchone()
+        assert found is not None
+    await run(l6["worker"], home(at=FAR))
+    assert listing_id(l6["dsn"]) != found[0]
+
+
 async def test_a_reprocess_run_writes_no_event_and_keeps_the_last_sighting(l6: dict[str, Any]) -> None:
     await run(l6["worker"], home(photos=[photo(0)]))
     lid = listing_id(l6["dsn"])

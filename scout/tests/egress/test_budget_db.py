@@ -16,7 +16,7 @@ Each test connects as scout_worker. No test sends a network request.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -528,3 +528,215 @@ async def test_budgeted_client_run_credit_limit(db: dict[str, str], superuser: p
         await pool.close()
     assert inner.calls == 4
     assert client.run_credits == 4
+
+
+# ---------------------------------------------------------------- review fixes: a paid provider needs billing
+
+
+async def test_realtyapi_provider_in_free_mode_is_refused_by_reserve(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    key = "realtyapi-redfin"
+    set_provider(superuser, key, billing_mode="free", credit_price_usd=None, monthly_cap_usd=None)
+    with pytest.raises(ProviderSettingsInvalid) as info:
+        await reserve(db, key, host="redfin.realtyapi.io")
+    assert "billing mode is free" in info.value.reason
+    row = superuser.execute(
+        "SELECT requests, credits, refused FROM jobs.provider_usage WHERE provider_key = %s", (key,)
+    ).fetchone()
+    assert row == (0, 0, 1)
+    assert (
+        one(superuser, "SELECT count(*) FROM ops.notification WHERE kind = 'provider.budget_settings'") == 1
+    )
+
+
+# ---------------------------------------------------------------- review fixes: vendor balance guard (pro)
+
+
+async def settle_at(db: dict[str, str], r: budget.Reservation, remaining: int) -> budget.Settlement:
+    async with await wconn(db) as conn:
+        return await budget.settle(conn, r, credits_remaining=remaining)
+
+
+async def test_pro_mode_stored_vendor_balance_of_1000_refuses_the_next_reservation(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    pro_mode(superuser)
+    await settle_at(db, await reserve(db), 1_000)
+    exc = await refused(db)
+    assert exc.limit == "code_ceiling"
+    assert "1000" in exc.reason
+    assert month_credits(superuser) == 1
+
+
+async def test_pro_mode_vendor_balance_above_the_margin_permits_the_reservation(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    pro_mode(superuser)
+    await settle_at(db, await reserve(db), 1_001)
+    r = await reserve(db)
+    await settle_at(db, r, 1_000)
+    assert (await refused(db)).limit == "code_ceiling"
+
+
+async def test_pro_mode_guard_counts_open_reservations(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    pro_mode(superuser)
+    await settle_at(db, await reserve(db), 1_005)
+    for _ in range(5):
+        await reserve(db)  # These requests wait for a response.
+    assert (await refused(db)).limit == "code_ceiling"
+
+
+async def test_pro_mode_guard_ignores_a_balance_older_than_the_maximum_age(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    # After a plan renewal no request leaves, so no new balance arrives.
+    # An old balance must not block the provider forever.
+    pro_mode(superuser)
+    await settle_at(db, await reserve(db), 900)
+    assert (await refused(db)).limit == "code_ceiling"
+    superuser.execute(
+        "UPDATE jobs.provider_usage SET vendor_balance_at = now() - %s WHERE vendor_balance_at IS NOT NULL",
+        (budget.VENDOR_BALANCE_MAX_AGE + timedelta(minutes=5),),
+    )
+    await reserve(db)
+
+
+async def test_pro_mode_guard_ignores_a_balance_of_an_earlier_billing_period(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    pro_mode(superuser)
+    set_provider(superuser, billing_cycle_day=14)
+    await settle_at(db, await reserve(db, at=datetime(2026, 11, 13, 12, 0, tzinfo=DENVER)), 900)
+    assert (await refused(db, at=datetime(2026, 11, 13, 13, 0, tzinfo=DENVER))).limit == "code_ceiling"
+    # 14 November starts a new plan cycle. The balance of 13 November is from the old cycle.
+    await reserve(db, at=datetime(2026, 11, 14, 0, 30, tzinfo=DENVER))
+
+
+async def test_a_plan_renewal_raises_the_stored_balance(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    pro_mode(superuser)
+    await settle_at(db, await reserve(db), 900)
+    assert (await refused(db)).limit == "code_ceiling"
+    superuser.execute(
+        "UPDATE jobs.provider_usage SET vendor_balance_at = now() - %s WHERE vendor_balance_at IS NOT NULL",
+        (budget.VENDOR_BALANCE_MAX_AGE + timedelta(minutes=5),),
+    )
+    s = await settle_at(db, await reserve(db), 20_000)
+    assert s.credits_used == 1 and s.vendor_balance == 20_000
+    await reserve(db)
+    async with await wconn(db) as conn:
+        assert (await budget.read_usage(conn, PROVIDER, at=NOON)).vendor_balance == 20_000
+
+
+# ---------------------------------------------------------------- review fixes: billing period
+
+
+async def test_billing_cycle_day_sets_the_month_window(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    credits_mode(superuser, "0.01", cap="0.05")  # 5 credits
+    set_provider(superuser, billing_cycle_day=14)
+    preload(superuser, 4, day="2026-11-13")  # The cycle before 14 November.
+    for _ in range(5):
+        await reserve(db)
+    assert (await refused(db)).limit == "monthly_cap"
+    # 1 December is in the same cycle. The calendar month does not reset the count.
+    assert (await refused(db, at=datetime(2026, 12, 1, 0, 30, tzinfo=DENVER))).limit == "monthly_cap"
+    await reserve(db, at=datetime(2026, 12, 14, 0, 30, tzinfo=DENVER))
+    async with await wconn(db) as conn:
+        usage = await budget.read_usage(conn, PROVIDER, at=NOON)
+    assert (str(usage.period_start), str(usage.period_end)) == ("2026-11-14", "2026-12-14")
+    assert usage.credits_month == 5
+
+
+# ---------------------------------------------------------------- review fixes: open and failed requests
+
+
+async def test_overlapping_settlements_in_reverse_order(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    credits_mode(superuser, "0.005")
+    await settle_at(db, await reserve(db), 100)
+    a = await reserve(db)
+    b = await reserve(db)
+    # The vendor charged A (balance 99) and then B (balance 98). B settles first.
+    sb = await settle_at(db, b, 98)
+    sa = await settle_at(db, a, 99)
+    assert (sb.credits_used, sb.correction) == (1, 0)
+    assert (sa.credits_used, sa.correction) == (1, 0)
+    sc = await settle_at(db, await reserve(db), 97)
+    assert (sc.credits_used, sc.correction) == (1, 0)
+    assert month_credits(superuser) == 4
+    async with await wconn(db) as conn:
+        assert (await budget.read_usage(conn, PROVIDER, at=NOON)).vendor_balance == 97
+    assert one(superuser, "SELECT count(*) FROM jobs.provider_reservation") == 0
+
+
+async def test_overlap_does_not_hide_a_request_that_costs_more(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    credits_mode(superuser, "0.005")
+    await settle_at(db, await reserve(db), 100)
+    a = await reserve(db)
+    b = await reserve(db)
+    # B used 2 credits (balance 98) while A waited. The vendor charged A after that (balance 97).
+    await settle_at(db, b, 98)
+    sa = await settle_at(db, a, 97)
+    assert sa.correction == 1
+    assert month_credits(superuser) == 4  # 1 + 2 + 1: the vendor balance fell by 4 in all.
+
+
+async def run_row(superuser: psycopg.Connection) -> int:
+    return int(
+        one(superuser, "INSERT INTO jobs.run (kind, requested_by) VALUES ('pull', 'test') RETURNING id")
+    )
+
+
+async def test_timeouts_then_a_response_give_no_correction_and_no_stop(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    credits_mode(superuser, "0.005")
+    run_id = await run_row(superuser)
+    inner = Recorder(fakes.FakeResponse(200, headers={"x-credits-remaining": "100"}))
+    pool = fakes.worker_pool(db["worker"])
+    await pool.open(wait=True)
+    try:
+        client = BudgetedClient(pool, inner)
+        url = f"https://{HOST}/x"
+        await client.request("GET", url, provider_key=PROVIDER, run_id=run_id)
+        # Three timeouts. The vendor charged each one (design 8.2 retries a timeout 3 times).
+        inner.error = TimeoutError("Test timeout.")
+        for _ in range(3):
+            with pytest.raises(TimeoutError):
+                await client.request("GET", url, provider_key=PROVIDER, run_id=run_id)
+        inner.error = None
+        inner.response = fakes.FakeResponse(200, headers={"x-credits-remaining": "96"})
+        await client.request("GET", url, provider_key=PROVIDER, run_id=run_id)
+    finally:
+        await pool.close()
+    assert client.balance_difference.get(run_id, 0) == 0
+    assert client.run_credits == 5
+    assert month_credits(superuser) == 5
+    assert (
+        one(superuser, "SELECT credit_corrections FROM jobs.provider_usage WHERE provider_key = %s", PROVIDER)
+        == 0
+    )
+    assert one(superuser, "SELECT count(*) FROM jobs.provider_reservation") == 0
+    assert one(superuser, "SELECT pause_reason IS NULL FROM jobs.provider WHERE key = %s", PROVIDER)
+
+
+async def test_one_timeout_then_a_balance_drop_of_2_gives_correction_0(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    credits_mode(superuser, "0.005")
+    await settle_at(db, await reserve(db), 100)
+    lost = await reserve(db)
+    async with await wconn(db) as conn:
+        await budget.abandon(conn, lost)
+    s = await settle_at(db, await reserve(db), 98)
+    assert (s.credits_used, s.correction) == (1, 0)
+    assert month_credits(superuser) == 3

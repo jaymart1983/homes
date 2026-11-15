@@ -8,6 +8,8 @@ Resolve (proposal section 3.6, step 3):
 1. The external id of the candidate (core.listing_external_id, for example scheme redfin).
 2. Else the same address_key and a distance of 30 m or less, on a listing with no id of the same
    scheme. A listing with another id of the scheme is another property of the portal.
+   If the candidate point is approximate (location_approximate), the match uses only the address_key,
+   and only a key with a ZIP. The approximate point can be far from the home.
 3. Else a new listing.
 
 Merge (step 4), for each column group of the candidate:
@@ -17,6 +19,8 @@ Merge (step 4), for each column group of the candidate:
    follow the source to null. A null price means that the source hides the price now.
 4. A row with no street line does not replace a stored street address.
 5. in_band follows the price that the row keeps.
+6. An approximate point (location_approximate) does not replace a stored point. The group geom,
+   city_area_id and zip_area_id keeps its stored values. Only a new listing uses an approximate point.
 
 History (step 5) writes core.listing_event rows only for these changes (subsystem-listings.md 4.6, rule 5):
 - listed: a new listing.
@@ -193,6 +197,29 @@ def group_blocked(
     return False
 
 
+def location_approximate(data: Mapping[str, Any]) -> bool:
+    """Return True if the connector marks the candidate point as approximate."""
+    return data.get("location_approximate") is True
+
+
+def address_match_plan(data: Mapping[str, Any]) -> str | None:
+    """Return how to match a candidate with no known id to a stored listing (resolve step 2).
+
+    - "near": the same address_key and a distance of ADDRESS_MATCH_M or less.
+    - "key": the same address_key at any distance. Use it only for an approximate point.
+    - None: no address match.
+    """
+    key = str(data.get("address_key") or "")
+    if not key or key.startswith(NO_STREET_KEY_PREFIX):
+        return None
+    if not location_approximate(data):
+        return "near"
+    # The key is "street|unit|zip". A key with no ZIP is too wide without a distance limit.
+    if not key.rsplit("|", 1)[-1]:
+        return None
+    return "key"
+
+
 def plan_merge(
     stored: Mapping[str, Any],
     data: Mapping[str, Any],
@@ -200,7 +227,7 @@ def plan_merge(
     ranks: Mapping[int, int],
     my_rank: int,
 ) -> dict[str, tuple[Any, Any]]:
-    """Return the columns to write as {column: (old value, new value)}. Apply merge rules 1 to 4.
+    """Return the columns to write as {column: (old value, new value)}. Apply merge rules 1 to 4 and 6.
 
     The result holds only columns whose value changes. in_band is not in the result (see final_in_band).
     """
@@ -220,6 +247,13 @@ def plan_merge(
                 and not old_key.startswith(NO_STREET_KEY_PREFIX)
             ):
                 continue  # Rule 4: a hidden street line does not replace a stored street address.
+        if (
+            head == "geom"
+            and location_approximate(data)
+            and stored.get("lon") is not None
+            and stored.get("lat") is not None
+        ):
+            continue  # Rule 6: an approximate point does not replace a stored point.
         if len(group) == 1:
             new = candidate_value(data, head)
             if new is None and head not in CLEARS_ON_NULL:
@@ -419,22 +453,32 @@ class ListingSink:
     # -- resolve
 
     async def _address_match(self, conn: AsyncConnection, data: Mapping[str, Any], scheme: str) -> int | None:
-        key = str(data["address_key"])
-        if key.startswith(NO_STREET_KEY_PREFIX):
+        plan = address_match_plan(data)
+        if plan is None:
             return None
+        key = str(data["address_key"])
         lon, lat = _point(data)
+        # An approximate point matches on the key alone. The order by distance still picks one row.
         cur = await conn.execute(
             """
             SELECT l.id FROM core.listing l
              WHERE l.address_key = %(key)s
-               AND ST_DWithin(l.geom, ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326)::geography, %(m)s)
+               AND (%(any_distance)s
+                    OR ST_DWithin(l.geom, ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326)::geography, %(m)s))
                AND NOT EXISTS (SELECT 1 FROM core.listing_external_id x
                                 WHERE x.listing_id = l.id AND x.scheme = %(scheme)s)
              ORDER BY ST_Distance(l.geom, ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326)::geography), l.id
              LIMIT 1
                FOR UPDATE OF l
             """,
-            {"key": key, "lon": lon, "lat": lat, "m": ADDRESS_MATCH_M, "scheme": scheme},
+            {
+                "key": key,
+                "any_distance": plan == "key",
+                "lon": lon,
+                "lat": lat,
+                "m": ADDRESS_MATCH_M,
+                "scheme": scheme,
+            },
         )
         row = await cur.fetchone()
         return None if row is None else int(row[0])

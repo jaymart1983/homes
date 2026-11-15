@@ -14,7 +14,7 @@ Background (`docs/rebuild/design/subsystem-listings.md` sections 8.1, 8.2 and 8.
 | 402 | Stop: the provider is disabled. Alert "no credits". No retry. |
 | 400, 404 | No retry. The parameters go to `jobs.provider_event`. The run skips the part. The fifth such response stops the run. |
 | 429 | Wait for `Retry-After` (300 s at most). Retry 2 times. Then pause the provider for 1 hour (or the longer `Retry-After`, 7 days at most). |
-| 500, 502, 503, 504, timeout | Retry 3 times, after 10 s, 60 s and 300 s. |
+| 500, 502, 503, 504, timeout | Retry 3 times, after 10 s, 60 s and 300 s. A request that fails after its retries writes a `failure` event (`request_server`, `request_network` or `request_other`) and an alert at once. The run stops. |
 | 5 failures in sequence, or more than 20 percent failures in a run of 10 requests or more | Pause the provider until 00:00 (America/Denver). Alert. |
 | 3 pauses in 7 days | Disable the provider. Alert. |
 | 200 with zero rows for a part that had rows | Counts as a failure. No listing changes. |
@@ -22,15 +22,27 @@ Background (`docs/rebuild/design/subsystem-listings.md` sections 8.1, 8.2 and 8.
 
 - A pause ends by itself. A stop or a disable stays until the owner enables the provider again.
   The pause count starts again after each stop or disable.
+- How the failure rules count:
+  - Sequence rule: each failed attempt (429, 5xx, timeout, network error) and each failure that the
+    connector reports (zero rows, schema failure) adds 1 to `jobs.provider.failure_seq`. The count continues
+    from run to run. A 2xx response, a pause and a stop set it to 0. Example: a run makes 4 attempts and
+    stops (count 4). The first failed attempt of the next run is the fifth failure, so the provider pauses.
+  - Share rule: only a request that ends with no 2xx response after its retries is a failure.
+    A request that a retry recovers is not a failure. The rule counts the requests of one run.
 - The pause is in Postgres (`jobs.provider.paused_until`). It survives a worker restart (check E-12).
 - Each hour the worker reads the ledger (`jobs.request_log`) of the last 24 hours:
   - E-5: a row to a listing portal or a portal image host whose request left the worker
     disables all providers at once and writes the alert "A request to a listing portal left the worker".
+    Exception: the Web Push provider (`web-push`, egress class `push`) stays enabled, so the push of this
+    alert can leave. Its allowlist holds only the Web Push hosts. If the portal row is a row of the Web Push
+    provider, the worker disables it too.
     A refused row (`denied`, `budget`, `paused`) writes a warning only.
   - E-6: a row whose host is not in the host list of its provider row writes the alert
     "A request went to a host outside the provider host lists".
 - Each alert and warning goes to the in-app list and, as a Web Push, to each admin user.
-  When all providers are disabled (E-5), the Web Push provider is disabled too. Then the alert is in the app only.
+  The E-5 alert also gets its push (see the exception above).
+  The owner has not confirmed this exception yet. PLAN.md says "disable all providers".
+  To disable the Web Push provider too after an E-5 alert, turn off its switch on the Jobs page.
 
 The examples use the superuser `scout`. Use the name in `SCOUT_DB_SUPERUSER` if it is different.
 
@@ -79,23 +91,27 @@ or a second user (for example a manual test with the same key) uses the key.
 2. A pause with reason `rate_limit` means that RealtyAPI limits the rate. Keep the gap of 2 s or more
    (`jobs.provider.min_gap_ms`).
 3. A pause with reason `failures_sequence` or `failures_share` means that RealtyAPI fails often.
-   Check the RealtyAPI status page.
+   Check the RealtyAPI status page. A `failure` row with reason `request_server` or `request_network`
+   shows a request that failed after its retries. Read the count of failures in sequence:
+   `select key, failure_seq from jobs.provider`.
 4. Fix the cause. Then enable the provider again (step 6).
 
 ## 6. Enable a provider again
 
-The Jobs page (work package L12) will have a switch. Until then, use SQL:
+Use the switch on the Jobs page (More > Jobs, runbook `jobs-page.md` section 4). Do not use SQL.
 
-```sh
-./dc.sh exec -T db psql -X -U scout -d scoutguide -c \
-  "update jobs.provider set enabled = true, paused_until = null, pause_reason = null,
-          block_count = 0, updated_at = now()
-    where key = 'realtyapi-redfin'"
-```
+1. Open More > Jobs as an admin user.
+2. Turn on the switch of the provider.
+3. The switch clears the pause and the block count. It writes one row in `ops.audit_log`.
+4. If the page shows a reason and the switch stays off, correct the setting first (`jobs-page.md` section 4.1).
+
+The switch refuses settings that the budget module refuses, for example a RealtyAPI provider in billing
+mode `free`. The worker refuses each request of such a provider too, also after an enable with SQL.
 
 ## 7. Alert E-5: a request to a listing portal left the worker
 
-This alert means that the home IP may have sent a request to a listing portal. All providers are disabled.
+This alert means that the home IP may have sent a request to a listing portal. All providers are disabled,
+except the Web Push provider (see the exception at the top of this runbook).
 
 1. Do not enable a provider yet.
 2. Read the ledger report. The command reads only. It changes no provider:

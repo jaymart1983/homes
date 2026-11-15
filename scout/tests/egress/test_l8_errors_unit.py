@@ -104,24 +104,70 @@ def test_a_success_ends_the_sequence() -> None:
     assert run(state, e.SERVER, 0).action == e.RETRY
 
 
-def test_more_than_20_percent_failures_in_a_run_pause_the_provider() -> None:
+def test_more_than_20_percent_failed_requests_in_a_run_pause_the_provider() -> None:
     state = e.RunErrorState()
-    # 8 successes and 2 failures: 20 percent. That is not more than 20 percent.
+    # 8 successes and 2 failed requests: 20 percent. That is not more than 20 percent.
     for _ in range(8):
         run(state, e.OK)
     run(state, e.SERVER, 3)
     run(state, e.OK)
     assert run(state, e.SERVER, 3).action == e.RETURN
-    assert state.attempts == 11 and state.failures == 2
-    # The third failure in 12 attempts is 25 percent.
+    assert state.requests == 11 and state.failures == 2
+    # The third failed request in 12 requests is 25 percent.
     decision = run(state, e.SERVER, 3)
     assert (decision.action, decision.reason_code) == (e.PAUSE, "failures_share")
 
 
-def test_the_share_rule_needs_ten_attempts() -> None:
+def test_retries_that_recover_do_not_count_for_the_share_rule() -> None:
+    """Review finding: the share rule counts requests, not attempts."""
+    state = e.RunErrorState()
+    # Request 1: 500, 500, then 200. The request succeeds.
+    assert run(state, e.SERVER, 0).action == e.RETRY
+    assert run(state, e.SERVER, 1).action == e.RETRY
+    assert run(state, e.OK, 2).action == e.RETURN
+    # Requests 2 to 9 succeed at once.
+    for _ in range(8):
+        run(state, e.OK)
+    # Request 10: one 500 (3 failed attempts in 12 attempts), then 200.
+    decision = run(state, e.SERVER, 0)
+    assert (decision.action, decision.delay_s) == (e.RETRY, 10)
+    assert run(state, e.OK, 1).action == e.RETURN
+    assert (state.attempts, state.failed_attempts) == (13, 3)
+    assert (state.requests, state.failures) == (10, 0)
+    assert state.failure_rule_hit(P) is None
+
+
+def test_the_share_rule_needs_ten_requests() -> None:
     state = e.RunErrorState()
     run(state, e.OK)
-    assert run(state, e.SERVER, 3).action == e.RETURN  # 50 percent of 2 attempts: no pause.
+    assert run(state, e.SERVER, 3).action == e.RETURN  # 50 percent of 2 requests: no pause.
+    # Many failed attempts of one request do not count as requests.
+    state = e.RunErrorState()
+    for _ in range(9):
+        run(state, e.OK)
+    for attempt in range(3):
+        assert run(state, e.RATE_LIMIT if attempt == 0 else e.SERVER, attempt).action == e.RETRY
+    assert state.requests == 9
+
+
+def test_the_stored_sequence_count_continues_in_the_next_run() -> None:
+    """Review finding: the sequence count of Postgres continues from run to run."""
+    # Run 1: one request fails after 4 attempts. The stored count is 4 after it.
+    first = e.RunErrorState()
+    for attempt in range(4):
+        decision = e.decide(P, first, e.SERVER, attempt=attempt, in_sequence=attempt + 1)
+    assert decision.action == e.RETURN and decision.reason_code == e.SERVER
+    # Run 2 has a new state. The fifth failure in sequence comes from the stored count 5.
+    second = e.RunErrorState()
+    decision = e.decide(P, second, e.SERVER, attempt=0, in_sequence=5)
+    assert (decision.action, decision.pause, decision.reason_code) == (e.PAUSE, None, "failures_sequence")
+    assert second.in_sequence == 5
+
+
+def test_a_success_sets_the_stored_count_to_zero_in_the_state() -> None:
+    state = e.RunErrorState(in_sequence=4)
+    e.decide(P, state, e.OK, attempt=0, in_sequence=0)
+    assert state.in_sequence == 0
 
 
 def test_400_and_404_do_not_retry_and_stop_the_run_at_five() -> None:

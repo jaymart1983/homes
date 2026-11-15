@@ -585,6 +585,78 @@ def test_a_duplicate_property_id_gives_one_row(areas: r.AreaIndex) -> None:
     assert conn.stats.part_rows == {1: 3, 2: 2}
 
 
+def bad_home(pid: str) -> dict[str, Any]:
+    """Return one homeData object that fails the schema check: it has no coordinates."""
+    home = make_home(pid)
+    del home["addressInfo"]["centroid"]
+    return home
+
+
+def check_slco(conn: r.RealtyApiRedfinConnector, areas: r.AreaIndex) -> Any:
+    from scout.ingest import reconcile as rc
+
+    slco = area_id(areas, "ut-salt-lake-county")
+    enabled = [rc.PartBaseline(p.id, p.label, None) for p in conn.planned_parts]
+    return rc.check_area(slco, enabled, conn.stats.part_reads.values(), previous_unique=None)
+
+
+def test_a_schema_reject_on_the_page_keeps_a_raw_record_and_counts_no_mismatch(
+    areas: r.AreaIndex,
+) -> None:
+    # 1 bad row in 100 (1 percent, below the 2 percent limit of the page).
+    slco = area_id(areas, "ut-salt-lake-county")
+    homes = [make_home(f"99000{n:04d}") for n in range(100)]
+    homes[37] = bad_home("990000037")
+    plan = [SearchPart(1, r.PROVIDER_KEY, slco, "polygon", {"polygon": RING}, label="t01")]
+    conn = fetch_connector(areas, plan)
+    items = fetch_all(conn, FakeCtx(FakeHttp([page(*homes)])))
+
+    assert len(items) == 100 and conn.stats.reject_rows == 1 and conn.stats.unique_rows == 100
+    bad = items[37]
+    assert bad.external_id == "redfin:990000037" and bad.payload == homes[37] and bad.hash_basis is None
+    with pytest.raises(RejectRecord):
+        conn.normalize(bad)
+    read = conn.stats.part_reads[1]
+    assert read.source_rows == 100 and len(read.property_ids) == 100
+    assert read.property_ids[37] == "990000037"
+    check = check_slco(conn, areas)
+    assert check.complete and (check.source_rows, check.unique_rows) == (100, 100)
+
+
+def test_a_schema_reject_with_no_property_id_makes_count_mismatch(areas: r.AreaIndex) -> None:
+    from scout.ingest import reconcile as rc
+
+    slco = area_id(areas, "ut-salt-lake-county")
+    homes = [make_home(f"99000{n:04d}") for n in range(100)]
+    homes[5] = bad_home("990000005")
+    del homes[5]["propertyId"]
+    plan = [SearchPart(1, r.PROVIDER_KEY, slco, "polygon", {"polygon": RING}, label="t01")]
+    conn = fetch_connector(areas, plan)
+    items = fetch_all(conn, FakeCtx(FakeHttp([page(*homes)])))
+
+    assert len(items) == 99 and conn.stats.reject_rows == 1
+    assert check_slco(conn, areas).reasons == (rc.REASON_COUNT_MISMATCH,)
+
+
+def test_a_valid_row_replaces_an_earlier_reject_of_the_same_property(areas: r.AreaIndex) -> None:
+    good = make_home("990000641")
+    others = [make_home(f"99000{n:04d}") for n in range(700, 760)]
+    http = FakeHttp([page(bad_home("990000641"), *others), page(good)])
+    conn = fetch_connector(areas, parts(1, 1))
+    items = fetch_all(conn, FakeCtx(http))
+    mine = [i for i in items if i.external_id == "redfin:990000641"]
+    assert len(mine) == 2 and mine[0].hash_basis is None and mine[1].payload == good
+    assert conn.normalize(mine[1])[0].entity_type == "listing"
+    assert conn.stats.unique_rows == 61 and conn.stats.duplicates == 1
+
+    # A reject after a valid row of the same property gives no raw item.
+    http = FakeHttp([page(good), page(bad_home("990000641"), *others)])
+    conn = fetch_connector(areas, parts(1, 1))
+    items = fetch_all(conn, FakeCtx(http))
+    assert [i.external_id for i in items].count("redfin:990000641") == 1
+    assert conn.stats.duplicates == 1
+
+
 def test_the_raw_payload_is_the_home_data_object(areas: r.AreaIndex) -> None:
     home = make_home("990000604")
     items = fetch_all(fetch_connector(areas, parts(1)), FakeCtx(FakeHttp([page(home)])))

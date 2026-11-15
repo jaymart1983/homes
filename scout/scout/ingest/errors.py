@@ -21,11 +21,17 @@ Rules of the listing API policy (design section 8.2):
 | 200 with zero rows for a part that had rows | The connector calls note_failure(). It counts as a failure. |
 
 Counts:
-- A failure is one attempt with a rate limit, server, network, timeout or other error status, or one
-  failure that the connector reports (an empty part, a schema failure).
+- Sequence rule: a failure is one attempt with a rate limit, server, network, timeout or other error
+  status, or one failure that the connector reports (an empty part, a schema failure).
+  The count is in Postgres (jobs.provider.failure_seq, migration 0151_l8_failure_seq.sql). It continues
+  from run to run, because a run stops at the first request that fails after its retries.
+  A 2xx response, a pause and a stop set the count to 0.
+- Share rule: a failure is one request that ends with no 2xx response after its retries, or one failure
+  that the connector reports. A failed attempt that a retry recovers is not a failure of this rule.
+  The share rule counts the requests of one run. It needs 10 requests or more in the run.
+- A request that ends with no 2xx response after its retries writes a "failure" event and an alert.
 - A 400 or 404 response is not a failure of the provider. The run parameters cause it.
   It has its own limit of 5 for each run.
-- The share rule needs 10 attempts or more in the run. A run with fewer attempts uses the sequence rule only.
 - The pause count starts again after each stop or disable of the provider. Thus the provider that the
   owner enables again gets 3 new pauses.
 
@@ -42,7 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -115,7 +121,8 @@ class ErrorPolicy:
     bad_request_run_limit: int = 5
     failures_in_sequence: int = 5
     failure_share: float = 0.20
-    failure_share_min_attempts: int = 10
+    #: The share rule needs this count of finished requests in the run.
+    failure_share_min_requests: int = 10
     pauses_to_disable: int = 3
     pause_window: timedelta = timedelta(days=7)
 
@@ -211,37 +218,63 @@ def retry_after_seconds(headers: Mapping[str, str]) -> float | None:
 
 @dataclass
 class RunErrorState:
-    """Counts of one run for the failure rules."""
+    """Counts of one run for the failure rules.
+
+    attempts and failed_attempts count each send. Only the logs and the event details use them.
+    requests and failures count each finished request. The share rule uses them.
+    in_sequence is the sequence count. RunGuard copies it from Postgres (jobs.provider.failure_seq).
+    """
 
     attempts: int = 0
+    failed_attempts: int = 0
+    requests: int = 0
     failures: int = 0
     in_sequence: int = 0
     bad_requests: int = 0
 
-    def record(self, category: str) -> None:
-        """Count one attempt with its category."""
+    def record(self, category: str, *, in_sequence: int | None = None) -> None:
+        """Count one attempt with its category.
+
+        in_sequence: the stored sequence count after this attempt. None counts in memory only.
+        """
         self.attempts += 1
         if category == OK:
             self.in_sequence = 0
         elif category == BAD_REQUEST:
             self.bad_requests += 1
         elif category in FAILURE_CATEGORIES:
-            self.failures += 1
+            self.failed_attempts += 1
             self.in_sequence += 1
+        if in_sequence is not None:
+            self.in_sequence = in_sequence
 
-    def record_reported_failure(self) -> None:
-        """Count one failure that the connector reports. The attempt was counted already."""
+    def end_request(self, *, failed: bool) -> None:
+        """Count one finished request. failed: the request ended with no 2xx response after its retries."""
+        self.requests += 1
+        if failed:
+            self.failures += 1
+
+    def record_reported_failure(self, *, in_sequence: int | None = None) -> None:
+        """Count one failure that the connector reports. The request was counted already as a success."""
         self.failures += 1
-        self.in_sequence += 1
+        self.in_sequence = self.in_sequence + 1 if in_sequence is None else in_sequence
+
+    def sequence_rule_hit(self, policy: ErrorPolicy) -> bool:
+        """Return True when the failures in sequence start a pause."""
+        return self.in_sequence >= policy.failures_in_sequence
+
+    def share_rule_hit(self, policy: ErrorPolicy) -> bool:
+        """Return True when more than the failure share of the finished requests of the run failed."""
+        return (
+            self.requests >= policy.failure_share_min_requests
+            and self.failures > policy.failure_share * self.requests
+        )
 
     def failure_rule_hit(self, policy: ErrorPolicy) -> str | None:
         """Return "sequence" or "share" when a failure rule starts a pause, else None."""
-        if self.in_sequence >= policy.failures_in_sequence:
+        if self.sequence_rule_hit(policy):
             return "sequence"
-        if (
-            self.attempts >= policy.failure_share_min_attempts
-            and self.failures > policy.failure_share * self.attempts
-        ):
+        if self.share_rule_hit(policy):
             return "share"
         return None
 
@@ -271,25 +304,30 @@ def decide(
     *,
     attempt: int,
     retry_after_s: float | None = None,
+    in_sequence: int | None = None,
 ) -> Decision:
     """Count one attempt and return the action of design section 8.2.
 
     attempt is 0 for the first send of a request, 1 for the first retry, and so on.
+    in_sequence is the stored sequence count after this attempt (jobs.provider.failure_seq).
+    None counts the sequence in the memory of the run only (unit tests).
+    A RETURN decision with a failure category means: the request ended with no 2xx response.
     """
-    state.record(category)
+    state.record(category, in_sequence=in_sequence)
     if category == AUTH:
         return Decision(STOP, reason_code="auth")
     if category == NO_CREDITS:
         return Decision(STOP, reason_code="no_credits")
     if category == BAD_REQUEST:
+        state.end_request(failed=False)
         if state.bad_requests >= policy.bad_request_run_limit:
             return Decision(STOP_RUN, reason_code="bad_request_limit")
         return Decision(RETURN, reason_code="bad_request")
     if category == OK:
+        state.end_request(failed=False)
         return Decision(RETURN)
-    rule = state.failure_rule_hit(policy)
-    if rule is not None:
-        return Decision(PAUSE, reason_code=f"failures_{rule}", pause=None)
+    if state.sequence_rule_hit(policy):
+        return Decision(PAUSE, reason_code="failures_sequence", pause=None)
     if category == RATE_LIMIT:
         wait = retry_after_s if retry_after_s is not None else policy.rate_limit_default_wait_s
         if attempt < policy.rate_limit_retries and wait <= policy.max_inline_wait_s:
@@ -299,7 +337,10 @@ def decide(
         delays = policy.server_retry_delays_s
         if attempt < len(delays):
             return Decision(RETRY, reason_code=category, delay_s=delays[attempt])
-        return Decision(RETURN, reason_code=category)
+    # The request ends with no 2xx response. Only now does it count for the share rule.
+    state.end_request(failed=True)
+    if state.share_rule_hit(policy):
+        return Decision(PAUSE, reason_code="failures_share", pause=None)
     return Decision(RETURN, reason_code=category)
 
 
@@ -369,6 +410,27 @@ async def _event(
     row = await cur.fetchone()
     assert row is not None
     return int(row[0])
+
+
+async def count_failure(conn: AsyncConnection, provider_key: str) -> int:
+    """Add 1 to the stored failure sequence of the provider. Return the new count.
+
+    The caller runs this step in its own transaction, never in the run transaction.
+    A provider with no row returns 0.
+    """
+    cur = await conn.execute(
+        "UPDATE jobs.provider SET failure_seq = failure_seq + 1 WHERE key = %s RETURNING failure_seq",
+        (provider_key,),
+    )
+    row = await cur.fetchone()
+    return int(row[0]) if row is not None else 0
+
+
+async def reset_failure_seq(conn: AsyncConnection, provider_key: str) -> None:
+    """Set the stored failure sequence of the provider to 0 after a 2xx response."""
+    await conn.execute(
+        "UPDATE jobs.provider SET failure_seq = 0 WHERE key = %s AND failure_seq <> 0", (provider_key,)
+    )
 
 
 async def alert(
@@ -467,7 +529,7 @@ async def stop_provider(
         await conn.execute(
             """
             UPDATE jobs.provider
-               SET enabled = false, pause_reason = %s, updated_at = now()
+               SET enabled = false, pause_reason = %s, failure_seq = 0, updated_at = now()
              WHERE key = %s
             """,
             (reason[:500], provider_key),
@@ -517,6 +579,7 @@ async def pause_provider(
 
     pause None means "until the next day" (00:00 in America/Denver).
     The pause count includes each pause in the window after the last stop or disable of the provider.
+    The pause sets the stored failure sequence to 0. The provider thus gets 5 new failures after the pause.
     The function commits its own transaction.
     """
     async with conn.transaction():
@@ -537,7 +600,7 @@ async def pause_provider(
             """
             UPDATE jobs.provider
                SET paused_until = greatest(coalesce(paused_until, now()), %(until)s),
-                   pause_reason = %(reason)s, updated_at = now()
+                   pause_reason = %(reason)s, failure_seq = 0, updated_at = now()
              WHERE key = %(key)s
             RETURNING paused_until
             """,
@@ -622,9 +685,24 @@ async def pause_provider(
     return PauseResult(paused_until=paused_until, disabled=disabled, pauses_in_window=pauses, reason=reason)
 
 
-async def disable_all_providers(conn: AsyncConnection, reason_code: str, reason: str) -> list[str]:
+#: Egress classes that disable_all_providers() keeps enabled. A Web Push provider sends the alert of the
+#: action itself. Its allowlist holds only the Web Push hosts, so it cannot send a request to a portal host.
+ALERT_EGRESS_CLASSES = ("push",)
+
+
+async def disable_all_providers(
+    conn: AsyncConnection,
+    reason_code: str,
+    reason: str,
+    *,
+    keep_classes: tuple[str, ...] = ALERT_EGRESS_CLASSES,
+    always: Collection[str] = (),
+) -> list[str]:
     """Disable each enabled provider (check E-5). Return the keys of the providers that this call disabled.
 
+    keep_classes: providers of these egress classes stay enabled, so the push of the alert can leave.
+    always: provider keys to disable also when their class is in keep_classes, for example the provider
+    of the ledger row that caused the action.
     The function also writes one "disable" event with no provider. That event marks the time of the action.
     The function commits its own transaction.
     """
@@ -632,13 +710,15 @@ async def disable_all_providers(conn: AsyncConnection, reason_code: str, reason:
         cur = await conn.execute(
             """
             UPDATE jobs.provider SET enabled = false, pause_reason = %s, updated_at = now()
-             WHERE enabled
+             WHERE enabled AND (egress_class <> ALL(%s) OR key = ANY(%s))
             RETURNING key
             """,
-            (reason[:500],),
+            (reason[:500], list(keep_classes), sorted(str(k) for k in always)),
         )
         keys = sorted(str(r[0]) for r in await cur.fetchall())
-        await _event(conn, None, "disable", reason_code, detail={"providers": keys})
+        await _event(
+            conn, None, "disable", reason_code, detail={"providers": keys, "kept_classes": list(keep_classes)}
+        )
         for key in keys:
             await _event(conn, key, "disable", reason_code)
     if keys:
@@ -659,6 +739,29 @@ class RunGuard:
     policy: ErrorPolicy
     state: RunErrorState = field(default_factory=RunErrorState)
 
+    def _counts(self) -> dict[str, int]:
+        return {
+            "attempts": self.state.attempts,
+            "failed_attempts": self.state.failed_attempts,
+            "requests": self.state.requests,
+            "failures": self.state.failures,
+            "in_sequence": self.state.in_sequence,
+        }
+
+    async def _sequence(self, category: str) -> int | None:
+        """Write the stored failure sequence for one attempt. Return the new count, or None for no change.
+
+        Each step commits its own transaction. A rollback of the run data thus keeps the count.
+        """
+        if category in FAILURE_CATEGORIES:
+            async with self.pool.connection() as conn, conn.transaction():
+                return await count_failure(conn, self.provider_key)
+        if category == OK:
+            async with self.pool.connection() as conn:
+                await reset_failure_seq(conn, self.provider_key)
+            return 0
+        return None
+
     async def _pause(self, decision: Decision, status_code: int | None) -> SendRefused:
         async with self.pool.connection() as conn:
             result = await pause_provider(
@@ -669,11 +772,7 @@ class RunGuard:
                 pause=decision.pause,
                 run_id=self.run_id,
                 status_code=status_code,
-                detail={
-                    "attempts": self.state.attempts,
-                    "failures": self.state.failures,
-                    "in_sequence": self.state.in_sequence,
-                },
+                detail=self._counts(),
             )
         if result.disabled:
             return ProviderStopped(self.provider_key, result.reason, "pause_limit")
@@ -702,6 +801,7 @@ class RunGuard:
             category,
             attempt=attempt,
             retry_after_s=retry_after_seconds(headers),
+            in_sequence=await self._sequence(category),
         )
         if decision.action == STOP:
             async with self.pool.connection() as conn:
@@ -724,14 +824,20 @@ class RunGuard:
                 decision.delay_s,
             )
             return decision.delay_s
+        if category in FAILURE_CATEGORIES:
+            await self._record_failed_request(category, status_code, attempt, method, url)
         return None
 
-    async def on_network_error(self, exc: BaseException, attempt: int) -> float | None:
+    async def on_network_error(
+        self, exc: BaseException, attempt: int, *, method: str = "", url: str = ""
+    ) -> float | None:
         """Apply the rules to a timeout or a network error. Return the wait before a retry, or None.
 
         None means: raise the error again. Raise ProviderErrorPause or ProviderStopped at a failure rule.
         """
-        decision = decide(self.policy, self.state, NETWORK, attempt=attempt)
+        decision = decide(
+            self.policy, self.state, NETWORK, attempt=attempt, in_sequence=await self._sequence(NETWORK)
+        )
         if decision.action == PAUSE:
             raise await self._pause(decision, None)
         if decision.action == RETRY:
@@ -743,15 +849,66 @@ class RunGuard:
                 decision.delay_s,
             )
             return decision.delay_s
+        await self._record_failed_request(NETWORK, None, attempt, method, url)
         return None
+
+    async def _record_failed_request(
+        self, category: str, status_code: int | None, attempt: int, method: str, url: str
+    ) -> None:
+        """Write a "failure" event and an alert for a request that ended with no 2xx response.
+
+        The connector stops the run after such a request (design section 8.4: error stop, alert at once).
+        One run writes one alert at most. The sequence rule continues in the next run.
+        """
+        reason_code = f"request_{category}"
+        detail: dict[str, Any] = {
+            "method": method,
+            "path": url_path(url) if url else "",
+            "attempts": attempt + 1,
+        }
+        detail.update({f"run_{k}": v for k, v in self._counts().items()})
+        async with self.pool.connection() as conn, conn.transaction():
+            await _event(
+                conn,
+                self.provider_key,
+                "failure",
+                reason_code,
+                run_id=self.run_id,
+                status_code=status_code,
+                detail=detail,
+            )
+            what = f"HTTP {status_code}" if status_code is not None else "a timeout or a network error"
+            limit = self.policy.failures_in_sequence
+            run = self.run_id if self.run_id is not None else "-"
+            # The refs hold no event id, so "once" writes one alert for each run.
+            await alert(
+                conn,
+                "provider.request_failed",
+                "alert",
+                f"Provider {self.provider_key}: a request failed after {attempt + 1} attempts",
+                f"A request of the provider {self.provider_key} in run {run} ended with {what} "
+                f"after {attempt + 1} attempts. The run stops at this error. "
+                f"Failures in sequence: {self.state.in_sequence} of {limit}. "
+                f"At {limit} the provider pauses until the next day. Runbook: {RUNBOOK}.",
+                {"provider": self.provider_key, "run_id": self.run_id, "reason": "request_failed"},
+                once=self.run_id is not None,
+            )
+        log.error(
+            "A request of the provider %s ended with %s after %s attempts (run %s, %s failures in sequence).",
+            self.provider_key,
+            reason_code,
+            attempt + 1,
+            self.run_id,
+            self.state.in_sequence,
+        )
 
     async def note_failure(self, reason_code: str, detail: Mapping[str, Any] | None = None) -> None:
         """Count one failure that the connector found in a valid response, for example an empty part.
 
         A schema failure also writes an alert at once. Raise ProviderErrorPause at a failure rule.
         """
-        self.state.record_reported_failure()
         async with self.pool.connection() as conn, conn.transaction():
+            self.state.record_reported_failure(in_sequence=await count_failure(conn, self.provider_key))
             event_id = await _event(
                 conn, self.provider_key, "failure", reason_code, run_id=self.run_id, detail=detail
             )

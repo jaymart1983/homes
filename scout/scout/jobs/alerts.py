@@ -13,6 +13,8 @@ The worker runs AlertTick in its maintenance loop, one time each minute:
    - E-5 (P3): a ledger row to a listing portal or a portal image host with an outcome that shows that the
      request left (sent, ok, http_error, network_error, timeout) disables all providers and writes an
      alert at once. Refused rows (denied, budget, paused) write a warning.
+     Exception: a provider of egress class push stays enabled, so the push of the E-5 alert can leave.
+     Its allowlist holds only the Web Push hosts. It is disabled too when the portal row is its own row.
    - E-6 (P4): each host of a request that left must be in the host list of its provider row.
      An unknown host writes an alert at once.
 3. balance_runway() (each hour): a vendor balance that covers less than 7 days of use writes a warning.
@@ -225,10 +227,13 @@ async def ledger_check(pool: AsyncConnectionPool, *, window: timedelta = LEDGER_
         new_left = [i for i in report.portal_left if datetime.fromisoformat(i.last_at) > act_since]
         if new_left:
             rows = sum(i.rows for i in new_left)
+            # The Web Push provider stays enabled, so the push of this alert can leave. Its allowlist holds
+            # only the Web Push hosts. A Web Push provider with a portal row is disabled too.
             report.disabled = await errors.disable_all_providers(
                 conn,
                 "portal_sent",
                 "Disabled: the ledger shows a request to a listing portal (check E-5).",
+                always={i.provider_key for i in new_left if i.provider_key is not None},
             )
             await errors.alert(
                 conn,
@@ -236,7 +241,8 @@ async def ledger_check(pool: AsyncConnectionPool, *, window: timedelta = LEDGER_
                 "alert",
                 "A request to a listing portal left the worker",
                 f"The ledger shows {rows} requests to a listing portal or a portal image host with an "
-                "outcome that shows that the request left. The worker disabled all providers. "
+                "outcome that shows that the request left. The worker disabled all providers except "
+                "the Web Push provider, which sends this alert. "
                 f"Do not enable a provider before you find the cause. Runbook: {errors.RUNBOOK}.",
                 {"check": "E-5", "day": day, "rows": rows},
             )

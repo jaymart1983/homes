@@ -14,9 +14,14 @@ The worker imports this module at start (scout.jobs.runtime.CONNECTOR_MODULES). 
 3. listings.sold_ada has no kind and no row. Test T5 (subsystem-listings.md section 5.6) decides if the job
    exists. T5 has no result yet.
 
-A disabled provider starts no job: each listing job uses the provider realtyapi-redfin. The scheduler
-checks the provider before it queues a job (scout.jobs.scheduler, rule 2). The run checks it again
-before the first request (scout.ingest.runner, rule 2).
+A disabled provider starts no job. The scheduler checks the provider before it queues a job
+(scout.jobs.scheduler, rule 2). The run checks it again before the first request
+(scout.ingest.runner, rule 2).
+The providers of the jobs:
+1. listings.refresh and listings.details use the paid provider realtyapi-redfin.
+2. listings.openapi_watch uses the free provider openapi-realtyapi (OPENAPI_PROVIDER_KEY). Thus an error of
+   the OpenAPI GET pauses or stops only that provider. The paid jobs do not stop. The OpenAPI run is also not
+   a run of realtyapi-redfin for the detail job (realtyapi_redfin_detail.listing_run_open).
 
 Refresh end step (design section 6.3, job listings.refresh, "Queue details for new listings"):
 the refresh job uses ListingsRefreshConnector. It is the search connector with the same key, source and
@@ -34,7 +39,9 @@ provider, and these additions:
 
 OpenAPI watch (design section 6.3, job listings.openapi_watch):
 1. One GET of https://redfin.realtyapi.io/openapi.json through ctx.http (scout.egress). It sends no key.
-   The file costs no credit. scout.jobs.run_budget thus counts no credit for it.
+   The file costs no credit. The provider openapi-realtyapi has billing mode free and no L8 error policy:
+   the W-01 block rule applies to it. The budget counts its requests in its own counter rows, not in the
+   counter of realtyapi-redfin.
 2. The file is one raw item. The raw store keeps a new raw.record row only when the content hash changed.
 3. A changed file writes one alert to ops.notification. The first file of the source writes no alert.
 """
@@ -83,6 +90,9 @@ JOB_OPENAPI_WATCH = "listings.openapi_watch"
 JOB_SOLD_ADA = "listings.sold_ada"
 
 OPENAPI_CONNECTOR_KEY = "realtyapi-openapi-watch"
+#: The free provider of the OpenAPI watch (migration 0170). It is not realtyapi-redfin. Its key must not start
+#: with "realtyapi-": the budget sees each such key as a paid provider (scout.egress.budget.PAID_PREFIX).
+OPENAPI_PROVIDER_KEY = "openapi-realtyapi"
 OPENAPI_SOURCE_SLUG = "realtyapi-openapi"
 OPENAPI_URL = "https://redfin.realtyapi.io/openapi.json"
 OPENAPI_EXTERNAL_ID = "redfin:openapi.json"
@@ -113,7 +123,9 @@ LISTING_JOBS: tuple[ListingJob, ...] = (
         {"local_time": REFRESH_LOCAL_TIME, "time_zone": REFRESH_TIME_ZONE},
     ),
     ListingJob(JOB_DETAILS, DETAIL_CONNECTOR_KEY, timedelta(hours=1)),
-    ListingJob(JOB_OPENAPI_WATCH, OPENAPI_CONNECTOR_KEY, timedelta(days=7)),
+    ListingJob(
+        JOB_OPENAPI_WATCH, OPENAPI_CONNECTOR_KEY, timedelta(days=7), provider_key=OPENAPI_PROVIDER_KEY
+    ),
 )
 
 
@@ -249,11 +261,15 @@ class OpenApiWatchError(RuntimeError):
 
 
 class OpenApiWatchConnector(Connector):
-    """Weekly check of the RealtyAPI OpenAPI file (job listings.openapi_watch). It costs no credit."""
+    """Weekly check of the RealtyAPI OpenAPI file (job listings.openapi_watch). It costs no credit.
+
+    The provider is openapi-realtyapi, not realtyapi-redfin. An error of this GET thus never pauses or stops
+    the paid provider.
+    """
 
     key: ClassVar[str] = OPENAPI_CONNECTOR_KEY
     source_slug: ClassVar[str] = OPENAPI_SOURCE_SLUG
-    provider_key: ClassVar[str | None] = PROVIDER_KEY
+    provider_key: ClassVar[str | None] = OPENAPI_PROVIDER_KEY
     run_kind: ClassVar[str] = "pull"
     max_duration_s: ClassVar[float] = 300.0
 

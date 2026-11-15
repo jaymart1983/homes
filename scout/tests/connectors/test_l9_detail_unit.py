@@ -16,7 +16,7 @@ import copy
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -196,6 +196,60 @@ def test_history_events_are_not_duplicated() -> None:
     assert len(d.new_history(rows, [("listed", listed_at + timedelta(days=3), 401000)])) == 2
 
 
+def history_row(kind: str, day: datetime, price: int | None) -> d.HistoryRow:
+    status = {"listed": "active", "relisted": "active", "off_market": "off_market", "sold": "sold"}[kind]
+    return d.HistoryRow(kind, day, price, status, kind.title(), None)
+
+
+def test_a_late_first_sighting_of_the_search_sink_is_the_listed_event() -> None:
+    """Review finding of L9: the search sink writes "listed" at the first sighting, 30 days late."""
+    rows = d.detail_data(details()).history
+    listed_at = datetime(2025, 11, 1, tzinfo=UTC)
+    seen_at = listed_at + timedelta(days=30)
+    # The price changed before the first sighting. The sighting still is the same "listed" event.
+    sink = [("listed", seen_at, 389000)]
+    assert [r.kind for r in d.new_history(rows, sink, sightings=[seen_at])] == ["sold"]
+    # The same stored event with no sighting (for example from the detail history) does not hide the row.
+    assert [r.kind for r in d.new_history(rows, sink)] == ["sold", "listed"]
+
+
+def test_a_sighting_matches_the_last_listing_period_only() -> None:
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = (
+        history_row("listed", t0, 400000),
+        history_row("off_market", t0 + timedelta(days=60), None),
+        history_row("relisted", t0 + timedelta(days=150), 380000),
+    )
+    # A sighting after the relist is the "relisted" event.
+    assert d.sighting_matches(rows, [t0 + timedelta(days=180)]) == {2}
+    # A sighting in the first period is the "listed" event.
+    assert d.sighting_matches(rows, [t0 + timedelta(days=45)]) == {0}
+    # A sighting after the end of a period and before the relist matches no event.
+    assert d.sighting_matches(rows, [t0 + timedelta(days=90)]) == set()
+    # Two sightings: one for each period.
+    assert d.sighting_matches(rows, [t0 + timedelta(days=45), t0 + timedelta(days=180)]) == {0, 2}
+    kinds = [r.kind for r in d.new_history(rows, [], sightings=[t0 + timedelta(days=180)])]
+    assert kinds == ["listed", "off_market"]
+
+
+# ------------------------------------------------------------------------------------------ clean payload
+
+
+def test_clean_payload_removes_each_nul_character() -> None:
+    """Review finding of L9: Postgres refuses U+0000 in jsonb and in text."""
+    payload = {
+        "aboveTheFold": {"mainHouseInfo": {"marketingRemarks": [{"marketingRemark": "Nice\x00 home\x00"}]}},
+        "key\x00": ["a\x00b", 3, None, True, {"x": "\ud800y"}],
+    }
+    clean = d.clean_payload(payload)
+    remark = clean["aboveTheFold"]["mainHouseInfo"]["marketingRemarks"][0]["marketingRemark"]
+    assert remark == "Nice home"
+    assert clean["key"] == ["ab", 3, None, True, {"x": "?y"}]
+    assert "\\u0000" not in json.dumps(clean)
+    # The input stays the same.
+    assert payload["key\x00"][0] == "a\x00b"
+
+
 # ------------------------------------------------------------------------------------------ run size
 
 
@@ -219,7 +273,39 @@ def test_the_run_size_stops_at_the_monthly_cap() -> None:
     assert size == 50
 
 
-@pytest.mark.parametrize("value", [0, -1, 1501, "10", 2.5, True])
+def test_the_month_room_keeps_the_search_runs_of_the_other_days() -> None:
+    """Review finding of L9: the detail queue must not use the credits of the later search runs."""
+    # Near the end of the month: today and 2 more days in November.
+    reserve = d.month_search_reserve(26, date(2026, 11, 28), date(2026, 12, 1))
+    assert reserve == 52
+    size = d.run_size(
+        max_details=200,
+        daily_limit=1500,
+        credits_today=0,
+        monthly_cap=10_000,
+        credits_month=9_900,
+        search_reserve=26,
+        month_reserve=reserve,
+    )
+    assert size == 48
+    # At the start of the month, the reserve covers 29 later days.
+    assert d.month_search_reserve(26, date(2026, 11, 1), date(2026, 12, 1)) == 26 * 29
+    # On the last day of the period, the daily room holds the only search run that is left.
+    assert d.month_search_reserve(26, date(2026, 11, 30), date(2026, 12, 1)) == 0
+    # A large first-load queue cannot use the whole cap: the reserve stays free.
+    full = d.run_size(
+        max_details=1000,
+        daily_limit=None,
+        credits_today=0,
+        monthly_cap=10_000,
+        credits_month=9_500,
+        search_reserve=26,
+        month_reserve=754,
+    )
+    assert full == 0
+
+
+@pytest.mark.parametrize("value", [0, -1, 1001, 1501, "10", 2.5, True])
 def test_a_bad_max_details_parameter_is_refused(value: Any) -> None:
     with pytest.raises(ValueError, match="max_details"):
         d.max_details_param({"max_details": value})
@@ -227,7 +313,13 @@ def test_a_bad_max_details_parameter_is_refused(value: Any) -> None:
 
 def test_the_default_run_limit() -> None:
     assert d.max_details_param({}) == d.DEFAULT_MAX_DETAILS
-    assert d.max_details_param({"max_details": 1500}) == 1500
+    assert d.max_details_param({"max_details": d.MAX_DETAILS_LIMIT}) == d.MAX_DETAILS_LIMIT
+
+
+def test_the_largest_run_ends_inside_the_run_time_share() -> None:
+    """Review finding of L9: a run of MAX_DETAILS_LIMIT details ends before the time limit of the run."""
+    limit = d.RealtyApiRedfinDetailConnector.max_duration_s * d.RUN_TIME_SHARE
+    assert d.MAX_DETAILS_LIMIT * d.EXPECTED_DETAIL_S <= limit
 
 
 # ------------------------------------------------------------------------------------------ fetch rules
@@ -329,6 +421,27 @@ def test_a_stop_keeps_the_listing_queued(answer: Any, reason: str) -> None:
     assert len(http.calls) == 1
     assert conn.stats.stop_reason == reason
     assert conn._errors == [] and conn._fetched == []
+
+
+def test_the_run_time_limit_stops_the_queue_and_keeps_the_received_details() -> None:
+    """Review finding of L9: fetch() stops before the run timeout, so finish() keeps the details."""
+    now = [0.0]
+    conn = d.RealtyApiRedfinDetailConnector(api_key=ApiKey(FAKE_KEY), clock=lambda: now[0])
+    conn._tasks = [task(1), task(2)]
+    conn._started = 0.0
+    http = FakeHttp([body_for("990000001", "880000001"), body_for("990000002", "880000002")])
+    ctx = FakeCtx(http)
+    limit = conn.max_duration_s * d.RUN_TIME_SHARE
+
+    async def go() -> None:
+        await conn.fetch(ctx, task(1))  # type: ignore[arg-type]
+        now[0] = limit + 1
+        await conn.fetch(ctx, task(2))  # type: ignore[arg-type]
+
+    run(go())
+    assert len(http.calls) == 1
+    assert conn.stats.stop_reason == "run_time"
+    assert [t.listing_id for t, _, _ in conn._fetched] == [1]
 
 
 def test_a_404_marks_the_listing_and_the_queue_continues() -> None:

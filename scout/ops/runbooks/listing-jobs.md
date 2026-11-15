@@ -14,8 +14,14 @@ Background (`docs/rebuild/design/subsystem-listings.md` sections 5.2, 5.5 and 6.
 | `listings.openapi_watch` | `realtyapi-openapi-watch` | Each week | 0 (the file needs no key and no credit) |
 
 - Each row is off after install (`enabled = false`, `next_due_at` null).
-- Each job uses the provider `realtyapi-redfin`. A disabled or paused provider starts no job.
-  The global pause (`egress.global_pause`) also starts no job.
+- `listings.refresh` and `listings.details` use the paid provider `realtyapi-redfin`.
+- `listings.openapi_watch` uses the free provider `openapi-realtyapi`. This provider can only get
+  `https://redfin.realtyapi.io/openapi.json` (host and path allowlist). It has billing mode `free`.
+  It is off after install.
+  An error of the OpenAPI request pauses only `openapi-realtyapi`. The refresh and the detail job do not stop.
+  Its requests count in its own `jobs.provider_usage` rows, not in the counter of `realtyapi-redfin`.
+- A disabled or paused provider starts no job of that provider.
+  The global pause (`egress.global_pause`) starts no job.
 - `listings.sold_ada` does not exist. Test T5 (design section 5.6) decides if it exists. T5 has no result yet.
 - Each run gets the budget of `scout.egress.budget`: the monthly cap, the 50 USD code ceiling and the daily
   limit. A search run also stops after "number of parts x 1.5, plus 2" credits (outcome `error`).
@@ -35,10 +41,11 @@ cd /mnt/user/appdata/scout/ops
     where kind like 'listings.%' order by kind"
 ./dc.sh exec -T db psql -X -U scout -d scoutguide -c \
   "select key, enabled, paused_until, billing_mode, monthly_cap_usd from jobs.provider
-    where key = 'realtyapi-redfin'"
+    where key in ('realtyapi-redfin', 'openapi-realtyapi') order by key"
 ```
 
-The first query must show 3 rows. If a row is missing, the migration did not run. Run `deploy.sh` again.
+The first query must show 3 rows. The second query must show 2 rows. If a row is missing, the migration did not run.
+Run `deploy.sh` again.
 
 ## 2. Preconditions
 
@@ -53,11 +60,19 @@ Do all of these steps before step 3:
 
 ## 3. Turn on the jobs
 
-Turn on the rows in this order. The refresh row gets its first time at the next 04:30 in Denver.
-A row with no `next_due_at` starts at the next scheduler tick (within one minute).
+Do these steps in this order:
+
+1. Turn on the free provider `openapi-realtyapi`. The Jobs page can do this, or use this command.
+   The command does not change `realtyapi-redfin`.
+2. Turn on the schedule rows. The refresh row gets its first time at the next 04:30 in Denver.
+   A row with no `next_due_at` starts at the next scheduler tick (within one minute).
 
 ```sh
 cd /mnt/user/appdata/scout/ops
+./dc.sh exec -T db psql -X -U scout -d scoutguide -c \
+  "update jobs.provider set enabled = true, paused_until = null, pause_reason = null, block_count = 0,
+          updated_at = now()
+    where key = 'openapi-realtyapi'"
 ./dc.sh exec -T db psql -X -U scout -d scoutguide -c \
   "update jobs.schedule set enabled = true, updated_at = now(),
           next_due_at = (date_trunc('day', now() at time zone 'America/Denver')
@@ -82,7 +97,8 @@ outcome `ok` for the source `realtyapi-openapi`:
 
 ## 4. Turn off the jobs
 
-To stop all listing requests at once, disable the provider on the Jobs page, or turn on the global pause.
+To stop all listing requests at once, disable the providers `realtyapi-redfin` and `openapi-realtyapi` on the
+Jobs page, or turn on the global pause. A disabled `realtyapi-redfin` does not stop the OpenAPI watch.
 To turn off one job:
 
 ```sh
@@ -92,6 +108,9 @@ To turn off one job:
 
 A job that is in the queue already still starts. It then finds the provider state and sends no request
 when the provider is disabled or paused.
+
+If the Jobs page shows `openapi-realtyapi` as paused or disabled (for example after HTTP 403 or 429 on the OpenAPI
+file), the paid jobs still run. Find the cause later. Then turn the provider on again with step 3, item 1.
 
 ## 5. The alert "The RealtyAPI OpenAPI file changed"
 

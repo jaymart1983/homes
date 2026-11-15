@@ -16,7 +16,20 @@ Rules:
    - Price floors: credit_price_usd 0.005 USD or more, overage_price_usd 0.004 USD or more.
    - plan_included: 20,000 or less.
    A setting below a floor stops the provider (ProviderSettingsInvalid). A wrong price cannot raise the cap.
-6. Day and month are calendar values in America/Denver time.
+   A provider with the key prefix PAID_PREFIX uses paid credits. Billing mode free stops it, because
+   that mode has no monthly credit cap.
+6. The day is a calendar day in America/Denver time. The month window of the monthly limits is the billing
+   period: it starts on jobs.provider.billing_cycle_day. With no cycle day, it is the calendar month.
+7. PRO mode also has a vendor balance guard: the last stored vendor balance of the period, minus the
+   credits of open requests, must keep PRO_MARGIN_CREDITS after the request. The guard uses a balance only
+   for VENDOR_BALANCE_MAX_AGE, so a plan renewal cannot block the provider for longer than that.
+   The guard assumes that x-credits-remaining shows the included plan credits that remain (owner check).
+8. Each reservation has a row in jobs.provider_reservation until settle() or release() removes it.
+   abandon() marks the row of a request that ended with an error after it possibly left.
+   settle() uses these rows to split a vendor balance drop (split_balance_drop()):
+   the credits of failed requests and overlapping requests do not count 2 times.
+   settle() never stores a higher balance than the stored balance, unless the rise is more than
+   PRO_MARGIN_CREDITS (a plan renewal or a purchase). A smaller rise comes from an older response.
 
 Use a separate connection for each call, not the connection of the run transaction.
 A rollback of the run data must not remove a reservation, a ledger row or an alert.
@@ -29,11 +42,12 @@ A sum of more than scout.ingest.errors.BALANCE_DIFF_LIMIT (2) credits stops the 
 
 from __future__ import annotations
 
+import calendar
 import logging
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -62,6 +76,14 @@ MAX_MANUAL_REFRESHES_PER_DAY = 2
 ALERT_LEVELS = (50, 80, 95)
 BUDGET_TIMEZONE = "America/Denver"
 CREDITS_HEADER = "x-credits-remaining"
+#: A provider key with this prefix uses paid RealtyAPI credits. Billing mode free is refused for it.
+PAID_PREFIX = "realtyapi-"
+#: The PRO vendor balance guard uses a stored balance for this time only (rule 7).
+VENDOR_BALANCE_MAX_AGE = timedelta(hours=24)
+#: An open reservation with no settlement after this time counts as a failed request.
+OPEN_RESERVATION_MAX_AGE = timedelta(minutes=15)
+#: settle() deletes reservation rows older than this time.
+RESERVATION_KEEP = timedelta(days=1)
 
 BILLING_MODES = frozenset({"free", "credits", "pro"})
 BUDGET_PHASES = frozenset({"first_load", "steady"})
@@ -112,6 +134,7 @@ class BudgetSettings:
     first_load_daily_credit_limit: int | None = None
     budget_phase: str = "steady"
     alert_target_credits: int | None = None
+    billing_cycle_day: int | None = None
 
 
 @dataclass(frozen=True)
@@ -137,6 +160,7 @@ class Reservation:
     day: date
     credits: int
     run_id: int | None
+    id: int | None = None  # Row of jobs.provider_reservation.
 
 
 @dataclass(frozen=True)
@@ -154,7 +178,9 @@ class UsageSnapshot:
 
     provider_key: str
     day: date
-    month: date
+    month: date  # First day of the calendar month.
+    period_start: date  # First day of the billing period. The *_month counters count from this day.
+    period_end: date  # First day of the next billing period.
     requests_today: int
     credits_today: int
     refused_today: int
@@ -176,6 +202,63 @@ def _invalid(key: str, text: str) -> ProviderSettingsInvalid:
     return ProviderSettingsInvalid(key, f"The budget settings of the provider {key} are not valid: {text}")
 
 
+def needs_billing(provider_key: str) -> bool:
+    """Return True for a provider that uses paid credits and thus needs billing mode credits or pro."""
+    return provider_key.startswith(PAID_PREFIX)
+
+
+def billing_period(day: date, cycle_day: int | None) -> tuple[date, date]:
+    """Return the first day of the billing period of the day and the first day of the next period.
+
+    cycle_day None means the calendar month. A cycle day past the month end means the last day of the month.
+    """
+    if cycle_day is not None and not 1 <= cycle_day <= 31:
+        raise ValueError("The billing cycle day must be 1 to 31.")
+    first = cycle_day or 1
+
+    def start_in(year: int, month: int) -> date:
+        return date(year, month, min(first, calendar.monthrange(year, month)[1]))
+
+    def shift(year: int, month: int, by: int) -> tuple[int, int]:
+        index = year * 12 + month - 1 + by
+        return index // 12, index % 12 + 1
+
+    start = start_in(day.year, day.month)
+    if day < start:
+        start = start_in(*shift(day.year, day.month, -1))
+    return start, start_in(*shift(start.year, start.month, 1))
+
+
+def vendor_balance_refusal(key: str, balance: int | None, *, open_credits: int, needed: int) -> str | None:
+    """Return the refusal reason of the PRO vendor balance guard (rule 7), or None.
+
+    balance is the last stored vendor balance of the period. open_credits are the credits of requests that
+    the balance does not show yet.
+    """
+    if balance is None or balance - open_credits - needed >= PRO_MARGIN_CREDITS:
+        return None
+    return (
+        f"The vendor balance of the provider {key} is {balance} credits, and {open_credits} credits of other "
+        f"requests are not in it yet. The plan must keep {PRO_MARGIN_CREDITS} credits, so no overage occurs. "
+        "The request did not leave."
+    )
+
+
+def split_balance_drop(drop: int, reserved: int, *, own_seen: int, absorbable: int) -> tuple[int, int]:
+    """Split a vendor balance drop. Return (credits of this request, credits of other requests).
+
+    drop is the change from the stored balance to the balance of this response. own_seen are the credits that
+    an earlier settlement took for this request. That was wrong, because this response shows a new drop.
+    absorbable are the credits of open and failed requests that no balance showed yet.
+    A drop above the reservation goes first to those requests, and only the rest to this request.
+    """
+    total = drop + own_seen
+    if total <= reserved:
+        return total, 0
+    absorbed = min(total - reserved, absorbable)
+    return total - absorbed, absorbed
+
+
 def compute_limits(s: BudgetSettings) -> Limits:
     """Return the limits of the provider.
 
@@ -183,6 +266,15 @@ def compute_limits(s: BudgetSettings) -> Limits:
     """
     if s.billing_mode not in BILLING_MODES:
         raise _invalid(s.key, f"the billing mode {s.billing_mode!r} is not known.")
+    if needs_billing(s.key) and s.billing_mode == "free":
+        raise _invalid(
+            s.key,
+            "the provider uses paid credits, but its billing mode is free. "
+            "Billing mode free has no monthly credit cap. "
+            "Set billing mode credits or pro with the measured prices first (owner action O1).",
+        )
+    if s.billing_cycle_day is not None and not 1 <= s.billing_cycle_day <= 31:
+        raise _invalid(s.key, "billing_cycle_day must be 1 to 31.")
     if s.budget_phase not in BUDGET_PHASES:
         raise _invalid(s.key, f"the budget phase {s.budget_phase!r} is not known.")
     if not 1 <= s.credits_per_request <= MAX_CREDITS_PER_REQUEST:
@@ -315,6 +407,7 @@ _SETTINGS_SQL = """
 SELECT key, billing_mode, credit_price_usd, credits_per_request, plan_fee_usd, plan_included,
        overage_price_usd, monthly_cap_usd, cost_per_request_usd, daily_request_budget, monthly_request_limit,
        daily_credit_limit, first_load_daily_credit_limit, budget_phase, alert_target_credits,
+       billing_cycle_day,
        (coalesce(%(at)s::timestamptz, now()) AT TIME ZONE %(tz)s)::date AS today
   FROM jobs.provider
  WHERE key = %(key)s
@@ -335,7 +428,19 @@ async def _read_settings(
     return BudgetSettings(**row), today
 
 
-async def _read_usage(conn: AsyncConnection, key: str, day: date) -> _Usage:
+def _period(settings: BudgetSettings, day: date) -> tuple[date, date]:
+    """Return the billing period of the day.
+
+    A bad cycle day gives the calendar month here. compute_limits() refuses the setting.
+    """
+    cycle_day = settings.billing_cycle_day
+    if cycle_day is not None and not 1 <= cycle_day <= 31:
+        cycle_day = None
+    return billing_period(day, cycle_day)
+
+
+async def _read_usage(conn: AsyncConnection, key: str, day: date, period: tuple[date, date]) -> _Usage:
+    """Return the counters of the day and of the billing period."""
     cur = await conn.execute(
         """
         SELECT coalesce(sum(requests) FILTER (WHERE day = %(day)s), 0),
@@ -343,13 +448,33 @@ async def _read_usage(conn: AsyncConnection, key: str, day: date) -> _Usage:
                coalesce(sum(requests), 0),
                coalesce(sum(credits), 0)
           FROM jobs.provider_usage
-         WHERE provider_key = %(key)s AND month = %(month)s
+         WHERE provider_key = %(key)s AND day >= %(start)s AND day < %(end)s
         """,
-        {"key": key, "day": day, "month": day.replace(day=1)},
+        {"key": key, "day": day, "start": period[0], "end": period[1]},
     )
     row = await cur.fetchone()
     assert row is not None
     return _Usage(*(int(v) for v in row))
+
+
+async def _read_vendor_room(
+    conn: AsyncConnection, key: str, period: tuple[date, date]
+) -> tuple[int | None, int]:
+    """Return the last fresh vendor balance of the period and the credits of the open reservations."""
+    cur = await conn.execute(
+        """
+        SELECT (SELECT vendor_balance FROM jobs.provider_usage
+                 WHERE provider_key = %(key)s AND vendor_balance_at IS NOT NULL
+                   AND day >= %(start)s AND day < %(end)s AND vendor_balance_at > now() - %(age)s
+                 ORDER BY vendor_balance_at DESC LIMIT 1),
+               (SELECT coalesce(sum(credits - seen_credits), 0) FROM jobs.provider_reservation
+                 WHERE provider_key = %(key)s)
+        """,
+        {"key": key, "start": period[0], "end": period[1], "age": VENDOR_BALANCE_MAX_AGE},
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row[0], int(row[1])
 
 
 async def _notify_once(
@@ -396,13 +521,13 @@ async def _record_refusal(
 
 
 async def _usage_alerts(
-    conn: AsyncConnection, key: str, limits: Limits, day: date, credits_month: int
+    conn: AsyncConnection, key: str, limits: Limits, period_start: date, credits_month: int
 ) -> None:
-    """Write the usage alerts at 50, 80 and 95 percent of the monthly target. Each level once a month."""
+    """Write the usage alerts at 50, 80 and 95 percent of the monthly target. Each level once a period."""
     target = limits.alert_target_credits
     if not target:
         return
-    month = day.replace(day=1).isoformat()
+    month = period_start.isoformat()
     for level in ALERT_LEVELS:
         if credits_month * 100 >= target * level:
             await _notify_once(
@@ -445,6 +570,7 @@ async def reserve(
     if credits is not None and credits < 1:
         raise ValueError("A reservation needs one credit or more.")
     error: SendRefused | None = None
+    reservation_id: int | None = None
     async with conn.transaction():
         found = await _read_settings(conn, provider_key, at, lock=True)
         if found is None:
@@ -469,14 +595,20 @@ async def reserve(
             error = exc
         else:
             needed = credits if credits is not None else limits.credits_per_request
-            usage = await _read_usage(conn, provider_key, day)
+            billing = _period(settings, day)
+            usage = await _read_usage(conn, provider_key, day, billing)
             refusal = _refusal(provider_key, limits, usage, needed)
+            if refusal is None and settings.billing_mode == "pro":
+                balance, open_credits = await _read_vendor_room(conn, provider_key, billing)
+                text = vendor_balance_refusal(provider_key, balance, open_credits=open_credits, needed=needed)
+                if text is not None:
+                    refusal = "code_ceiling", text
             if refusal is not None:
                 name, reason = refusal
                 await _record_refusal(
                     conn, provider_key, day, run_id=run_id, host=host, method=method, container=container
                 )
-                period = day.replace(day=1) if name in MONTHLY_LIMITS else day
+                period = billing[0] if name in MONTHLY_LIMITS else day
                 await _notify_once(
                     conn,
                     "provider.budget",
@@ -499,11 +631,19 @@ async def reserve(
                     """,
                     {"key": provider_key, "day": day, "n": needed, "price": _credit_price(settings)},
                 )
-                await _usage_alerts(conn, provider_key, limits, day, usage.credits_month + needed)
+                cur = await conn.execute(
+                    "INSERT INTO jobs.provider_reservation (provider_key, credits) VALUES (%s, %s)"
+                    " RETURNING id",
+                    (provider_key, needed),
+                )
+                row = await cur.fetchone()
+                assert row is not None
+                reservation_id = int(row[0])
+                await _usage_alerts(conn, provider_key, limits, billing[0], usage.credits_month + needed)
     if error is not None:
         log.warning("Budget refusal: %s", error.reason)
         raise error
-    return Reservation(provider_key=provider_key, day=day, credits=needed, run_id=run_id)
+    return Reservation(provider_key=provider_key, day=day, credits=needed, run_id=run_id, id=reservation_id)
 
 
 async def _change_day(conn: AsyncConnection, r: Reservation, delta_credits: int, delta_requests: int) -> None:
@@ -533,20 +673,34 @@ async def settle(
     """Correct the counter after the response. Return the credits that the request used.
 
     credits_used, when given, is the real use. Else the function calculates the use from the last stored
-    vendor balance and credits_remaining. With no earlier balance, or a balance that rose (a plan renewal),
-    the reservation stays as the use.
+    vendor balance and credits_remaining (rule 8):
+    - No earlier balance: the reservation stays as the use. The balance is stored.
+    - A lower or equal balance: split_balance_drop() splits the drop between this request and the open and
+      failed requests. The balance is stored.
+    - A rise of more than PRO_MARGIN_CREDITS (a plan renewal or a purchase): the reservation stays as the use.
+      The balance is stored.
+    - A smaller rise: an overlapping request stored a newer balance first. The reservation stays as the use.
+      The balance is not stored.
     """
     if credits_used is not None and credits_used < 0:
         raise ValueError("credits_used must not be negative.")
+    key = reservation.provider_key
     async with conn.transaction():
-        found = await _read_settings(conn, reservation.provider_key, None, lock=True)
+        found = await _read_settings(conn, key, None, lock=True)
         if found is None:
-            raise ProviderSettingsInvalid(
-                reservation.provider_key,
-                f"The provider {reservation.provider_key} does not exist in jobs.provider.",
-            )
+            raise ProviderSettingsInvalid(key, f"The provider {key} does not exist in jobs.provider.")
         settings, _ = found
+        own_seen = 0
+        if reservation.id is not None:
+            cur = await conn.execute(
+                "DELETE FROM jobs.provider_reservation WHERE id = %s AND provider_key = %s"
+                " RETURNING seen_credits",
+                (reservation.id, key),
+            )
+            row = await cur.fetchone()
+            own_seen = int(row[0]) if row is not None else 0
         actual = reservation.credits
+        store_balance = False
         if credits_used is not None:
             actual = credits_used
         elif credits_remaining is not None:
@@ -556,15 +710,41 @@ async def settle(
                  WHERE provider_key = %s AND vendor_balance_at IS NOT NULL
                  ORDER BY vendor_balance_at DESC LIMIT 1
                 """,
-                (reservation.provider_key,),
+                (key,),
             )
             row = await cur.fetchone()
-            if row is not None and row[0] >= credits_remaining:
-                actual = int(row[0]) - credits_remaining
+            last = None if row is None else int(row[0])
+            if last is None:
+                store_balance = True
+            elif credits_remaining <= last:
+                store_balance = True
+                actual = await _split_drop(conn, key, last - credits_remaining, reservation.credits, own_seen)
+            elif credits_remaining - last > PRO_MARGIN_CREDITS:
+                store_balance = True
+                # A new plan cycle or a purchase. The failed requests belong to the old balance.
+                await conn.execute(
+                    """
+                    DELETE FROM jobs.provider_reservation
+                     WHERE provider_key = %s AND (failed_at IS NOT NULL OR reserved_at < now() - %s)
+                    """,
+                    (key, OPEN_RESERVATION_MAX_AGE),
+                )
+            else:
+                log.info(
+                    "The provider %s response shows the balance %s. The stored balance %s is newer. "
+                    "The counter keeps the reservation.",
+                    key,
+                    credits_remaining,
+                    last,
+                )
+        await conn.execute(
+            "DELETE FROM jobs.provider_reservation WHERE provider_key = %s AND reserved_at < now() - %s",
+            (key, RESERVATION_KEEP),
+        )
         delta = actual - reservation.credits
         if delta:
             await _change_day(conn, reservation, delta, 0)
-        if credits_remaining is not None:
+        if store_balance:
             await conn.execute(
                 """
                 UPDATE jobs.provider_usage SET vendor_balance = %s, vendor_balance_at = clock_timestamp()
@@ -588,13 +768,68 @@ async def settle(
     return Settlement(credits_used=actual, correction=delta, vendor_balance=credits_remaining)
 
 
+async def _split_drop(conn: AsyncConnection, key: str, drop: int, reserved: int, own_seen: int) -> int:
+    """Split a balance drop with the open reservations (rule 8). Return the credits of this request.
+
+    The caller holds the provider row lock and already deleted the row of this request.
+    Failed requests, and open requests older than OPEN_RESERVATION_MAX_AGE, take their part first.
+    Their charges are now in the balance, so the function deletes their rows.
+    Open requests then take their part as seen_credits.
+    """
+    cur = await conn.execute(
+        """
+        SELECT id, credits - seen_credits, (failed_at IS NOT NULL OR reserved_at < now() - %s) AS done
+          FROM jobs.provider_reservation
+         WHERE provider_key = %s
+         ORDER BY done DESC, reserved_at, id
+        """,
+        (OPEN_RESERVATION_MAX_AGE, key),
+    )
+    rows = [(int(r[0]), int(r[1]), bool(r[2])) for r in await cur.fetchall()]
+    actual, absorbed = split_balance_drop(
+        drop, reserved, own_seen=own_seen, absorbable=sum(free for _, free, _ in rows)
+    )
+    for row_id, free, done in rows:
+        if absorbed <= 0:
+            break
+        take = min(free, absorbed)
+        absorbed -= take
+        if not done and take:
+            await conn.execute(
+                "UPDATE jobs.provider_reservation SET seen_credits = seen_credits + %s WHERE id = %s",
+                (take, row_id),
+            )
+    done_ids = [row_id for row_id, _, done in rows if done]
+    if done_ids:
+        await conn.execute("DELETE FROM jobs.provider_reservation WHERE id = ANY(%s)", (done_ids,))
+    return actual
+
+
 async def release(conn: AsyncConnection, reservation: Reservation) -> None:
     """Return the credits of a request that did not leave the process."""
     async with conn.transaction():
         await conn.execute(
             "SELECT 1 FROM jobs.provider WHERE key = %s FOR NO KEY UPDATE", (reservation.provider_key,)
         )
+        if reservation.id is not None:
+            await conn.execute("DELETE FROM jobs.provider_reservation WHERE id = %s", (reservation.id,))
         await _change_day(conn, reservation, -reservation.credits, -1)
+
+
+async def abandon(conn: AsyncConnection, reservation: Reservation) -> None:
+    """Mark the reservation of a request that ended with an error after it possibly left.
+
+    The counter keeps the credits (safe side). The next settlement with a vendor balance takes the charge of
+    this request, if any, from the balance drop. The charge thus does not count 2 times.
+    """
+    if reservation.id is None:
+        return
+    async with conn.transaction():
+        await conn.execute(
+            "UPDATE jobs.provider_reservation SET failed_at = clock_timestamp()"
+            " WHERE id = %s AND failed_at IS NULL",
+            (reservation.id,),
+        )
 
 
 async def claim_manual_refresh(
@@ -668,14 +903,15 @@ async def check_provider_start(conn: AsyncConnection, provider_key: str) -> Limi
 async def read_usage(
     conn: AsyncConnection, provider_key: str, *, at: datetime | None = None
 ) -> UsageSnapshot:
-    """Return the counters and the limits of the provider for today and this month."""
+    """Return the counters and the limits of the provider for today and this billing period."""
     found = await _read_settings(conn, provider_key, at, lock=False)
     if found is None:
         raise ProviderSettingsInvalid(
             provider_key, f"The provider {provider_key} does not exist in jobs.provider."
         )
     settings, day = found
-    usage = await _read_usage(conn, provider_key, day)
+    billing = _period(settings, day)
+    usage = await _read_usage(conn, provider_key, day, billing)
     cur = await conn.execute(
         """
         SELECT coalesce((SELECT refused FROM jobs.provider_usage
@@ -701,6 +937,8 @@ async def read_usage(
         provider_key=provider_key,
         day=day,
         month=day.replace(day=1),
+        period_start=billing[0],
+        period_end=billing[1],
         requests_today=usage.requests_day,
         credits_today=usage.credits_day,
         refused_today=int(row[0]),
@@ -779,7 +1017,21 @@ class BudgetedClient:
             async with self._pool.connection() as conn:
                 await release(conn, reservation)
             raise
-        # Each other error can occur after the request left. The reservation stays (safe side).
+        except Exception:
+            # The error can occur after the request left, for example a timeout. The reservation stays
+            # (safe side) and counts for the run. abandon() marks it, so the next settlement does not
+            # count its charge 2 times.
+            self.run_credits += reservation.credits
+            try:
+                async with self._pool.connection() as conn:
+                    await abandon(conn, reservation)
+            except Exception:  # noqa: BLE001 - the request error is the error to raise. The mark is extra.
+                log.warning(
+                    "The budget module could not mark the reservation %s of the provider %s as failed.",
+                    reservation.id,
+                    provider_key,
+                )
+            raise
         async with self._pool.connection() as conn:
             settlement = await settle(
                 conn, reservation, credits_remaining=parse_credits_remaining(response.headers)

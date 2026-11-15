@@ -394,10 +394,16 @@ def detail_filter_sql(flt: DetailFilter, alias: str = "l") -> sql.Composable:
 
 
 def filter_set_sql(settings: KeepSettings | None, alias: str = "l") -> sql.Composable:
-    """Return the SQL condition of the photo filter set. It is false when the filter set is off."""
+    """Return the SQL condition of the photo filter set. It is false when the filter set is off.
+
+    The filter set contains current listings only. A listing with the status off_market or sold stays in
+    core.listing but leaves the filter set. The detail job uses the same status rule.
+    """
     if settings is None or not settings.filter_set:
         return sql.SQL("false")
-    parts: list[sql.Composable] = []
+    parts: list[sql.Composable] = [
+        sql.SQL("{} NOT IN ('off_market', 'sold')").format(sql.Identifier(alias, "status"))
+    ]
     for column, low, high in _RANGES:
         for name, op in ((low, ">="), (high, "<=")):
             value = getattr(settings, name)

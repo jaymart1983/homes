@@ -9,6 +9,8 @@ Other checks of this package:
 - A refresh queues the new listings for details, makes the detail job due and keeps the 04:30 Denver time.
 - The worker egress client applies the budget to each run, with the credit limit of the search run.
 - The OpenAPI watch costs no credit, sends no key and writes one alert when the file changes.
+- The OpenAPI watch uses its own free provider. An error of its GET never pauses or stops realtyapi-redfin,
+  and an open OpenAPI run is not a listing run for the detail job (review finding of L9b).
 
 Each run goes through the real framework and the real egress chain with httpx.MockTransport.
 No test sends a request to the network. Each run connects as scout_worker.
@@ -32,6 +34,8 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from scout.connectors.realtyapi_redfin_client import PROVIDER_KEY, SOURCE_SLUG, ApiKey
+from scout.connectors.realtyapi_redfin_detail import listing_run_open
+from scout.egress.allowlist import EgressDenied
 from scout.egress.budget import RunCreditLimitExceeded
 from scout.egress.http import EgressHttpClient
 from scout.ingest import merge, sinks
@@ -50,13 +54,14 @@ FAKE_KEY = "fake-realtyapi-key-L9bdb-" + "3c7e91a0"
 DENVER = ZoneInfo("America/Denver")
 RING = [[-112.0, 40.55], [-111.75, 40.55], [-111.75, 40.65], [-112.0, 40.65], [-112.0, 40.55]]
 OPENAPI = {"openapi": "3.1.0", "info": {"title": "Redfin", "version": "1"}, "paths": {"/detailsbyid": {}}}
+OPENAPI_PROVIDER = jobs.OPENAPI_PROVIDER_KEY
 
 L9B_SQL = f"""
 DELETE FROM jobs.egress_host;
 DELETE FROM ops.setting WHERE key = 'listings.detail_filter';
 UPDATE ops.setting SET value = 'false', updated_by = 'l9b-test' WHERE key = 'egress.global_pause';
 UPDATE jobs.provider SET enabled = true, min_gap_ms = 0, paused_until = NULL, pause_reason = NULL
- WHERE key = '{PROVIDER_KEY}';
+ WHERE key IN ('{PROVIDER_KEY}', '{OPENAPI_PROVIDER}');
 UPDATE jobs.search_part SET enabled = false WHERE provider_key = '{PROVIDER_KEY}';
 """
 
@@ -168,8 +173,8 @@ def openapi_handler(spec: dict[str, Any]) -> Callable[[httpx.Request], httpx.Res
     return handler
 
 
-def new_run(dsn: str) -> int:
-    source = one(dsn, "SELECT id FROM core.source WHERE slug = %s", SOURCE_SLUG)
+def new_run(dsn: str, slug: str = SOURCE_SLUG) -> int:
+    source = one(dsn, "SELECT id FROM core.source WHERE slug = %s", slug)
     return int(
         one(
             dsn,
@@ -178,6 +183,25 @@ def new_run(dsn: str) -> int:
             source,
         )
     )
+
+
+def provider_state(dsn: str, key: str) -> tuple[Any, ...]:
+    rows = q(
+        dsn, "SELECT enabled, paused_until IS NOT NULL, block_count FROM jobs.provider WHERE key = %s", key
+    )
+    assert len(rows) == 1
+    return rows[0]
+
+
+def usage(dsn: str, key: str) -> tuple[int, int]:
+    """Return (requests, credits) of the provider in jobs.provider_usage."""
+    rows = q(
+        dsn,
+        "SELECT coalesce(sum(requests), 0), coalesce(sum(credits), 0) FROM jobs.provider_usage "
+        "WHERE provider_key = %s",
+        key,
+    )
+    return int(rows[0][0]), int(rows[0][1])
 
 
 def schedule(dsn: str) -> dict[str, dict[str, Any]]:
@@ -198,7 +222,7 @@ def test_the_listing_jobs_exist_in_jobs_schedule_and_are_off_at_install(l9b: dic
         row = rows[job.kind]
         assert row["enabled"] is False
         assert row["next_due_at"] is None and row["last_run_at"] is None
-        assert row["provider_key"] == PROVIDER_KEY and row["area_id"] is None
+        assert row["provider_key"] == job.provider_key and row["area_id"] is None
         assert row["run_interval"] == job.run_interval
         assert row["params"] == dict(job.params)
     source = q(
@@ -206,7 +230,40 @@ def test_the_listing_jobs_exist_in_jobs_schedule_and_are_off_at_install(l9b: dic
         "SELECT kind, provider_key, storage_rule FROM core.source WHERE slug = %s",
         jobs.OPENAPI_SOURCE_SLUG,
     )
-    assert source == [("api", PROVIDER_KEY, "store")]
+    assert source == [("api", OPENAPI_PROVIDER, "store")]
+    assert rows["listings.openapi_watch"]["provider_key"] == OPENAPI_PROVIDER
+    assert (
+        rows["listings.refresh"]["provider_key"] == rows["listings.details"]["provider_key"] == PROVIDER_KEY
+    )
+
+
+def test_the_openapi_provider_is_free_and_off_at_install(l9b: dict[str, Any]) -> None:
+    """Apply the up part to a database with no L9b rows. Then read the provider row. Roll back at the end."""
+    with psycopg.connect(l9b["dsn"]) as conn:
+        conn.execute("DELETE FROM jobs.schedule WHERE provider_key = %s", (OPENAPI_PROVIDER,))
+        conn.execute("DELETE FROM core.source WHERE slug = %s", (jobs.OPENAPI_SOURCE_SLUG,))
+        conn.execute("DELETE FROM jobs.provider WHERE key = %s", (OPENAPI_PROVIDER,))
+        conn.execute(_up_part())  # type: ignore[arg-type]
+        row = conn.execute(
+            """
+            SELECT enabled, billing_mode, egress_class, hosts, path_prefixes, credit_price_usd,
+                   monthly_cap_usd, cost_per_request_usd, paused_until
+              FROM jobs.provider WHERE key = %s
+            """,
+            (OPENAPI_PROVIDER,),
+        ).fetchone()
+        conn.rollback()
+    assert row == (
+        False,
+        "free",
+        "licensed_api",
+        ["redfin.realtyapi.io"],
+        ["/openapi.json"],
+        None,
+        None,
+        0,
+        None,
+    )
 
 
 def test_the_migration_is_idempotent_and_keeps_owner_changes(l9b: dict[str, Any]) -> None:
@@ -235,9 +292,10 @@ async def _tick(worker_dsn: str) -> Any:
 
 async def test_a_disabled_provider_starts_no_job(l9b: dict[str, Any]) -> None:
     dsn = l9b["dsn"]
+    keys = (PROVIDER_KEY, OPENAPI_PROVIDER)
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute("UPDATE jobs.schedule SET enabled = true, next_due_at = NULL")
-        conn.execute("UPDATE jobs.provider SET enabled = false WHERE key = %s", (PROVIDER_KEY,))
+        conn.execute("UPDATE jobs.provider SET enabled = false WHERE key = ANY(%s)", (list(keys),))
     ids = {kind: row["id"] for kind, row in schedule(dsn).items()}
 
     tick = await _tick(l9b["worker"])
@@ -257,13 +315,37 @@ async def test_a_disabled_provider_starts_no_job(l9b: dict[str, Any]) -> None:
     assert one(dsn, "SELECT count(*) FROM jobs.request_log") == 0
     assert one(dsn, "SELECT count(*) FROM raw.record") == 0
 
-    # Control: with the provider on, the same tick queues one job for each row.
+    # Control: with the providers on, the same tick queues one job for each row.
     with psycopg.connect(dsn, autocommit=True) as conn:
-        conn.execute("UPDATE jobs.provider SET enabled = true WHERE key = %s", (PROVIDER_KEY,))
+        conn.execute("UPDATE jobs.provider SET enabled = true WHERE key = ANY(%s)", (list(keys),))
     tick = await _tick(l9b["worker"])
     assert sorted(tick.queued) == sorted(ids.values())
     tasks = q(dsn, "SELECT args->>'connector' FROM jobs.procrastinate_jobs ORDER BY id")
     assert sorted(t[0] for t in tasks) == sorted(job.connector for job in jobs.LISTING_JOBS)
+
+
+async def test_each_provider_gates_only_its_own_jobs(l9b: dict[str, Any]) -> None:
+    """The paid jobs and the OpenAPI watch have separate providers. One provider off stops only its jobs."""
+    dsn = l9b["dsn"]
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("UPDATE jobs.schedule SET enabled = true, next_due_at = NULL")
+        conn.execute("UPDATE jobs.provider SET enabled = false WHERE key = %s", (PROVIDER_KEY,))
+    ids = {kind: row["id"] for kind, row in schedule(dsn).items()}
+    tick = await _tick(l9b["worker"])
+    assert tick.queued == [ids["listings.openapi_watch"]]
+    assert tick.skipped == {
+        ids["listings.refresh"]: "ProviderDisabled",
+        ids["listings.details"]: "ProviderDisabled",
+    }
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("DELETE FROM jobs.procrastinate_jobs")
+        conn.execute("UPDATE jobs.schedule SET next_due_at = NULL, last_run_at = NULL")
+        conn.execute("UPDATE jobs.provider SET enabled = true WHERE key = %s", (PROVIDER_KEY,))
+        conn.execute("UPDATE jobs.provider SET enabled = false WHERE key = %s", (OPENAPI_PROVIDER,))
+    tick = await _tick(l9b["worker"])
+    assert sorted(tick.queued) == sorted([ids["listings.refresh"], ids["listings.details"]])
+    assert tick.skipped == {ids["listings.openapi_watch"]: "ProviderDisabled"}
 
 
 async def test_the_rows_of_the_install_start_no_job(l9b: dict[str, Any]) -> None:
@@ -416,17 +498,43 @@ async def test_the_budget_refuses_a_run_request_at_the_cap(l9b: dict[str, Any]) 
     assert q(dsn, "SELECT outcome FROM jobs.request_log WHERE run_id = %s", run_id) == [("budget",)]
 
 
-async def test_requests_outside_a_run_and_the_free_file_count_no_credit(l9b: dict[str, Any]) -> None:
+async def test_the_openapi_file_counts_only_in_its_own_provider(l9b: dict[str, Any]) -> None:
+    """The run budget has no free-request exception. The free provider counts its own requests.
+
+    The counter of realtyapi-redfin counts no request of the OpenAPI file.
+    """
     dsn = l9b["dsn"]
-    run_id = new_run(dsn)
+    run_id = new_run(dsn, jobs.OPENAPI_SOURCE_SLUG)
     mock = Recorder(lambda request: httpx.Response(200, json=OPENAPI))
     async with worker_chain(l9b["worker"], mock) as (_pool, egress):
-        await egress.request("GET", jobs.OPENAPI_URL, provider_key=PROVIDER_KEY, run_id=run_id)
-        await egress.request("GET", jobs.OPENAPI_URL, provider_key=PROVIDER_KEY, run_id=None)
+        await egress.request("GET", jobs.OPENAPI_URL, provider_key=OPENAPI_PROVIDER, run_id=run_id)
+        # A free provider is not paid. The money guard lets a request with no run id pass.
+        await egress.request("GET", jobs.OPENAPI_URL, provider_key=OPENAPI_PROVIDER, run_id=None)
     assert len(mock.requests) == 2
-    assert one(dsn, "SELECT count(*) FROM jobs.provider_usage") == 0
+    assert usage(dsn, OPENAPI_PROVIDER)[0] == 1
+    assert one(dsn, "SELECT coalesce(sum(cost_usd), 0) FROM jobs.provider_usage") == 0
+    assert usage(dsn, PROVIDER_KEY) == (0, 0)
     # The egress client writes a ledger row for each request.
-    assert one(dsn, "SELECT count(*) FROM jobs.request_log WHERE outcome = 'ok'") == 2
+    assert q(dsn, "SELECT provider_key, outcome FROM jobs.request_log ORDER BY id") == [
+        (OPENAPI_PROVIDER, "ok"),
+        (OPENAPI_PROVIDER, "ok"),
+    ]
+
+
+async def test_the_openapi_provider_allows_only_the_openapi_file(l9b: dict[str, Any]) -> None:
+    """The path prefix of the free provider refuses each paid endpoint. No credit can leave through it."""
+    dsn = l9b["dsn"]
+    run_id = new_run(dsn, jobs.OPENAPI_SOURCE_SLUG)
+    mock = Recorder(lambda request: httpx.Response(200, json={}))
+    async with worker_chain(l9b["worker"], mock) as (_pool, egress):
+        for url in (
+            "https://redfin.realtyapi.io/search/bylocation",
+            "https://redfin.realtyapi.io/detailsbyid",
+            "https://realtor.realtyapi.io/openapi.json",
+        ):
+            with pytest.raises(EgressDenied):
+                await egress.request("GET", url, provider_key=OPENAPI_PROVIDER, run_id=run_id)
+    assert mock.requests == []
 
 
 # ------------------------------------------------------------------------------------------ OpenAPI watch
@@ -455,6 +563,49 @@ async def test_the_openapi_watch_alerts_only_on_a_change(l9b: dict[str, Any]) ->
         dsn, "SELECT kind, severity, link FROM ops.notification WHERE kind = %s", jobs.OPENAPI_ALERT_KIND
     )
     assert notes == [(jobs.OPENAPI_ALERT_KIND, "alert", "/jobs")]
-    # The file costs no credit. The counter counts none.
-    assert one(dsn, "SELECT count(*) FROM jobs.provider_usage") == 0
-    assert one(dsn, "SELECT count(*) FROM jobs.request_log WHERE host = 'redfin.realtyapi.io'") == 3
+    # The file costs no credit. The counter of realtyapi-redfin counts no request of the watch.
+    assert usage(dsn, PROVIDER_KEY) == (0, 0)
+    assert usage(dsn, OPENAPI_PROVIDER)[0] == 3
+    assert q(
+        dsn,
+        "SELECT provider_key, count(*) FROM jobs.request_log WHERE host = 'redfin.realtyapi.io' GROUP BY 1",
+    ) == [(OPENAPI_PROVIDER, 3)]
+
+
+@pytest.mark.parametrize(("status", "openapi_paused"), [(401, False), (403, True), (429, True), (503, False)])
+async def test_an_openapi_error_never_stops_the_paid_provider(
+    l9b: dict[str, Any], status: int, openapi_paused: bool
+) -> None:
+    """Review finding of L9b: an error of the free GET must not pause or stop realtyapi-redfin.
+
+    The W-01 block rule pauses only the provider openapi-realtyapi at HTTP 403 or 429.
+    """
+    dsn = l9b["dsn"]
+    # Other tests can leave provider events. The test counts only the new events.
+    events_sql = "SELECT count(*) FROM jobs.provider_event WHERE provider_key = %s"
+    events_before = one(dsn, events_sql, PROVIDER_KEY)
+    mock = Recorder(lambda request: httpx.Response(status, json={"message": "no"}))
+    async with worker_chain(l9b["worker"], mock) as (pool, egress):
+        try:
+            result = await execute_run(pool, jobs.OpenApiWatchConnector(), egress=egress)
+            outcome = result.outcome
+        except RunError:
+            outcome = "error"
+    assert outcome != "ok"
+    assert len(mock.requests) == 1
+    assert provider_state(dsn, PROVIDER_KEY) == (True, False, 0)
+    assert provider_state(dsn, OPENAPI_PROVIDER) == (True, openapi_paused, 1 if openapi_paused else 0)
+    assert one(dsn, events_sql, PROVIDER_KEY) == events_before
+    assert usage(dsn, PROVIDER_KEY) == (0, 0)
+
+
+async def test_an_open_openapi_run_is_not_a_listing_run(l9b: dict[str, Any]) -> None:
+    """The detail job waits for an open run of realtyapi-redfin. An open OpenAPI run does not count."""
+    dsn = l9b["dsn"]
+    detail_run = new_run(dsn)
+    new_run(dsn, jobs.OPENAPI_SOURCE_SLUG)
+    async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+        assert await listing_run_open(conn, detail_run) is False
+    new_run(dsn)
+    async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+        assert await listing_run_open(conn, detail_run) is True

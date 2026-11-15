@@ -9,6 +9,10 @@ Checks:
   the cost in USD, the vendor balance with the runway and the key presence (last 4 characters only).
 - An old key state shows as "not reported". The response holds no event detail.
 - The enable switch: a member gets 403. A RealtyAPI provider in billing mode free gets 409 and stays off.
+  A RealtyAPI provider with no daily credit limit gets 409.
+- A RealtyAPI provider in billing mode free that was enabled with SQL: check_provider_start() and reserve()
+  refuse it, and no credit is counted.
+- The purchase advice is cut to the monthly credit cap. Billing mode pro shows no purchase advice.
   Valid settings: the provider goes on, the pause and the block count go away, and one audit row is written.
   Off: the provider goes off with a reason, and one audit row is written.
 - No route writes a ledger row (the page sends no request).
@@ -16,6 +20,7 @@ Checks:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import secrets
 from collections.abc import Iterator
@@ -24,13 +29,15 @@ from datetime import date, timedelta
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from psycopg import sql
+from psycopg import AsyncConnection, sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from scout.api.app import create_app
 from scout.api.config import load_settings
 from scout.auth.deps import check_change, require_any_session, require_user
 from scout.auth.sessions import SessionInfo
+from scout.egress import budget
+from scout.egress.budget import ProviderSettingsInvalid
 from scout.jobs import usage
 from tests.app.conftest import ORIGIN, ROLE_PASSWORD, apply_migrations, make_env
 
@@ -120,12 +127,15 @@ def client(l12_db: str, who: Who) -> Iterator[TestClient]:
 
 @pytest.fixture
 def db(l12_db: str, who: Who) -> Iterator[psycopg.Connection]:
-    """Reset the provider rows, the counter, the runs, the events and the audit rows."""
+    """Reset the provider rows, the counter, the runs, the ledger, the events and the audit rows."""
     who.role = "admin"
     with psycopg.connect(l12_db, autocommit=True) as conn:
         conn.execute("DELETE FROM jobs.provider_usage")
         conn.execute("DELETE FROM jobs.provider_event")
         conn.execute("DELETE FROM jobs.run")
+        conn.execute("DELETE FROM jobs.request_log")
+        conn.execute("DELETE FROM jobs.provider_reservation")
+        conn.execute("DELETE FROM ops.notification WHERE kind LIKE 'provider.budget%'")
         conn.execute("DELETE FROM ops.audit_log WHERE table_name = 'jobs.provider'")
         conn.execute(
             """
@@ -133,6 +143,8 @@ def db(l12_db: str, who: Who) -> Iterator[psycopg.Connection]:
                SET enabled = false, paused_until = NULL, pause_reason = NULL, block_count = 0,
                    billing_mode = 'free', credit_price_usd = NULL, plan_fee_usd = NULL, plan_included = NULL,
                    overage_price_usd = NULL, monthly_cap_usd = NULL,
+                   daily_credit_limit = NULL, first_load_daily_credit_limit = NULL, budget_phase = 'steady',
+                   alert_target_credits = NULL,
                    key_state = NULL, key_last4 = NULL, key_checked_at = NULL
             """
         )
@@ -145,10 +157,16 @@ def denver_today(conn: psycopg.Connection) -> date:
     return row[0]
 
 
-def set_credits_mode(conn: psycopg.Connection, price: str = "0.005") -> None:
+def set_credits_mode(conn: psycopg.Connection, price: str = "0.005", *, daily: int | None = 300) -> None:
+    """Set credits mode with the limits of runbook jobs-page.md section 4.1."""
     conn.execute(
-        "UPDATE jobs.provider SET billing_mode = 'credits', credit_price_usd = %s WHERE key = %s",
-        (price, PROVIDER),
+        """
+        UPDATE jobs.provider
+           SET billing_mode = 'credits', credit_price_usd = %s, daily_credit_limit = %s,
+               first_load_daily_credit_limit = 1500, budget_phase = 'first_load', alert_target_credits = 4000
+         WHERE key = %s
+        """,
+        (price, daily, PROVIDER),
     )
 
 
@@ -237,7 +255,7 @@ def test_usage_panel_values(client: TestClient, db: psycopg.Connection, who: Who
     b = p["balance"]
     assert b["credits"] == BALANCE
     assert b["runway_days"] == pytest.approx(BALANCE / SAMPLE_CREDITS, abs=0.1)
-    assert b["purchase_need"] == max(0, f["remaining_credits"] - BALANCE)
+    assert b["purchase_need"] == max(0, min(f["credits"], 10_000) - u["credits_month"] - BALANCE)
 
     assert p["key_file"] == {
         "state": "present",
@@ -260,6 +278,42 @@ def test_free_mode_shows_the_enable_refusal(client: TestClient, db: psycopg.Conn
     p = provider(client.get("/api/jobs/usage").json())
     assert p["billing"]["mode"] == "free"
     assert "billing mode is free" in p["enable_refusal"]
+
+
+def test_pro_mode_shows_no_purchase_advice(client: TestClient, db: psycopg.Connection) -> None:
+    db.execute(
+        """
+        UPDATE jobs.provider
+           SET billing_mode = 'pro', plan_fee_usd = 49, plan_included = 20000, overage_price_usd = 0.004,
+               daily_credit_limit = 300
+         WHERE key = %s
+        """,
+        (PROVIDER,),
+    )
+    seed_usage(db)
+    p = provider(client.get("/api/jobs/usage").json())
+    assert p["billing"]["mode"] == "pro"
+    assert p["balance"]["credits"] == BALANCE
+    assert p["balance"]["purchase_need"] is None
+
+
+def test_purchase_need_is_cut_to_the_cap(client: TestClient, db: psycopg.Connection) -> None:
+    set_credits_mode(db)
+    today = denver_today(db)
+    # A first-load day: 9,000 credits today. The forecast passes the cap of 10,000 credits on most days.
+    db.execute(
+        """
+        INSERT INTO jobs.provider_usage (provider_key, day, requests, credits, vendor_balance,
+                                         vendor_balance_at)
+        VALUES (%s, %s, 9000, 9000, 200, now())
+        """,
+        (PROVIDER, today),
+    )
+    p = provider(client.get("/api/jobs/usage").json())
+    f, u = p["forecast"], p["usage"]
+    assert u["monthly_credit_cap"] == 10_000
+    assert p["balance"]["purchase_need"] == max(0, min(f["credits"], 10_000) - u["credits_month"] - 200)
+    assert p["balance"]["purchase_need"] <= 10_000 - u["credits_month"]
 
 
 def test_old_key_state_shows_not_reported(client: TestClient, db: psycopg.Connection) -> None:
@@ -335,6 +389,41 @@ def test_free_mode_realtyapi_is_refused(client: TestClient, db: psycopg.Connecti
     assert r.status_code == 409
     assert "billing mode" in r.json()["detail"]
     assert enabled(db)[0] is False and audit_rows(db) == []
+
+
+def test_paid_provider_with_no_daily_limit_is_refused(client: TestClient, db: psycopg.Connection) -> None:
+    set_credits_mode(db, daily=None)
+    r = client.post(f"/api/jobs/providers/{PROVIDER}/enabled", json={"enabled": True})
+    assert r.status_code == 409
+    assert "daily credit limit" in r.json()["detail"]
+    assert enabled(db)[0] is False and audit_rows(db) == []
+
+
+def test_sql_enable_in_free_mode_is_refused_by_the_worker_budget(
+    client: TestClient, db: psycopg.Connection, l12_db: str
+) -> None:
+    """An enable with SQL passes the switch. The budget engine must still refuse each request."""
+    db.execute("UPDATE jobs.provider SET enabled = true WHERE key = %s", (PROVIDER,))
+
+    async def attempt() -> tuple[str, str]:
+        async with await AsyncConnection.connect(l12_db, autocommit=True) as conn:
+            with pytest.raises(ProviderSettingsInvalid) as start:
+                await budget.check_provider_start(conn, PROVIDER)
+            with pytest.raises(ProviderSettingsInvalid) as info:
+                await budget.reserve(conn, PROVIDER, host="redfin.realtyapi.io")
+        return start.value.reason, info.value.reason
+
+    start_reason, reserve_reason = asyncio.run(attempt())
+    assert "billing mode is free" in start_reason
+    assert "billing mode is free" in reserve_reason
+    row = db.execute(
+        "SELECT requests, credits, refused FROM jobs.provider_usage WHERE provider_key = %s", (PROVIDER,)
+    ).fetchone()
+    assert row == (0, 0, 1)
+    sent = db.execute(
+        "SELECT count(*) FROM jobs.request_log WHERE provider_key = %s AND outcome <> 'budget'", (PROVIDER,)
+    ).fetchone()
+    assert sent is not None and sent[0] == 0
 
 
 def test_price_below_the_floor_is_refused(client: TestClient, db: psycopg.Connection) -> None:

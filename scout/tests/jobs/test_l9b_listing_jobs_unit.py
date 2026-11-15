@@ -6,8 +6,10 @@ Checks:
 - The refresh job runs the search connector with the end step of L9b (same connector key).
 - The daily refresh time stays at 04:30 America/Denver, also after a daylight saving change.
 - The OpenAPI watch sends one GET with no key and keeps the file as one raw item.
-- The worker egress client of a run applies the budget. A request outside a run and the free OpenAPI
-  request skip the budget.
+- The OpenAPI watch uses its own free provider openapi-realtyapi, not the paid provider realtyapi-redfin.
+  No L8 error policy applies to it.
+- The worker egress client of a run applies the budget to each request, also to the OpenAPI file.
+  A request outside a run skips the budget.
 """
 
 from __future__ import annotations
@@ -22,7 +24,9 @@ import pytest
 
 from scout.connectors import realtyapi_redfin as r
 from scout.connectors import realtyapi_redfin_detail as d
+from scout.egress.budget import PAID_PREFIX, needs_billing
 from scout.ingest.connector import RawItem
+from scout.ingest.errors import policy_for
 from scout.ingest.registry import get_connector
 from scout.jobs import listings as jobs
 from scout.jobs import run_budget
@@ -58,10 +62,28 @@ def test_sold_ada_has_no_schedule_kind_before_t5() -> None:
     assert jobs.JOB_SOLD_ADA not in {job.kind for job in jobs.LISTING_JOBS}
 
 
-def test_each_listing_job_uses_the_realtyapi_provider() -> None:
+def test_each_listing_job_uses_the_provider_of_its_schedule_row() -> None:
+    expected = {
+        "listings.refresh": "realtyapi-redfin",
+        "listings.details": "realtyapi-redfin",
+        "listings.openapi_watch": "openapi-realtyapi",
+    }
+    assert {job.kind: job.provider_key for job in jobs.LISTING_JOBS} == expected
     for job in jobs.LISTING_JOBS:
-        assert job.provider_key == "realtyapi-redfin"
-        assert get_connector(job.connector).provider_key == "realtyapi-redfin"
+        assert get_connector(job.connector).provider_key == job.provider_key, job.kind
+
+
+def test_the_openapi_provider_is_free_and_has_no_error_policy() -> None:
+    """An error of the OpenAPI GET must not pause or stop the paid provider (review finding of L9b)."""
+    key = jobs.OPENAPI_PROVIDER_KEY
+    assert key == "openapi-realtyapi"
+    assert key != "realtyapi-redfin"
+    # The budget sees each key with the paid prefix as a paid provider. Billing mode free then fails.
+    assert not key.startswith(PAID_PREFIX)
+    assert needs_billing(key) is False
+    # No L8 error policy: the W-01 block rule applies, and only to this provider.
+    assert policy_for(key) is None
+    assert policy_for("realtyapi-redfin") is not None
 
 
 def test_the_job_intervals_follow_the_design() -> None:
@@ -163,7 +185,7 @@ def test_the_openapi_watch_is_registered() -> None:
     assert isinstance(conn, jobs.OpenApiWatchConnector)
     assert (conn.source_slug, conn.provider_key, conn.run_kind) == (
         "realtyapi-openapi",
-        "realtyapi-redfin",
+        "openapi-realtyapi",
         "pull",
     )
 
@@ -212,24 +234,45 @@ def test_a_bad_openapi_response_stops_the_run(response: FakeResponse) -> None:
 # ------------------------------------------------------------------------------------------ run budget
 
 
-@pytest.mark.parametrize(
-    ("method", "url", "provider", "free"),
-    [
-        ("GET", "https://redfin.realtyapi.io/openapi.json", "realtyapi-redfin", True),
-        ("get", "https://redfin.realtyapi.io/openapi.json", "realtyapi-redfin", True),
-        ("GET", "https://REDFIN.realtyapi.io/openapi.json", "realtyapi-redfin", True),
-        ("GET", "https://redfin.realtyapi.io/openapi.json?x=1", "realtyapi-redfin", False),
-        ("POST", "https://redfin.realtyapi.io/openapi.json", "realtyapi-redfin", False),
-        ("GET", "http://redfin.realtyapi.io/openapi.json", "realtyapi-redfin", False),
-        ("GET", "https://redfin.realtyapi.io/detailsbyid", "realtyapi-redfin", False),
-        ("GET", "https://redfin.realtyapi.io/openapi.json/", "realtyapi-redfin", False),
-        ("GET", "https://redfin.realtyapi.io:8443/openapi.json", "realtyapi-redfin", False),
-        ("GET", "https://redfin.realtyapi.io/openapi.json", "other-provider", False),
-        ("GET", "https://realtor.realtyapi.io/openapi.json", "realtyapi-redfin", False),
-    ],
-)
-def test_only_the_openapi_file_is_a_free_request(method: str, url: str, provider: str, free: bool) -> None:
-    assert run_budget.is_free_request(method, url, provider) is free
+class FakeInner:
+    """The egress client behind the budget layer. It keeps each call."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str, int | None]] = []
+
+    async def request(
+        self, method: str, url: str, *, provider_key: str, run_id: int | None, **kwargs: Any
+    ) -> str:
+        self.calls.append((method, url, provider_key, run_id))
+        return "inner"
+
+
+class FakeRunClient:
+    """The BudgetedClient of one run. It keeps each call."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str, int | None]] = []
+
+    async def request(
+        self, method: str, url: str, *, provider_key: str, run_id: int | None, **kwargs: Any
+    ) -> str:
+        self.calls.append((method, url, provider_key, run_id))
+        return "budget"
+
+
+@pytest.mark.parametrize("provider", ["openapi-realtyapi", "realtyapi-redfin"])
+def test_the_run_budget_has_no_free_request_exception(provider: str) -> None:
+    """Each request with a run id goes through the budget of the run, also the OpenAPI file."""
+    assert not hasattr(run_budget, "FREE_REQUESTS")
+    assert not hasattr(run_budget, "is_free_request")
+    inner = FakeInner()
+    run_client = FakeRunClient()
+    egress = run_budget.RunBudgetEgress(None, inner)  # type: ignore[arg-type]
+    egress.run_client = lambda run_id: run_client  # type: ignore[method-assign,assignment,return-value]
+    result = asyncio.run(egress.request("GET", jobs.OPENAPI_URL, provider_key=provider, run_id=11))
+    assert result == "budget"
+    assert run_client.calls == [("GET", jobs.OPENAPI_URL, provider, 11)]
+    assert inner.calls == []
 
 
 def test_the_run_limit_table_keeps_a_bounded_size() -> None:

@@ -165,6 +165,23 @@ def test_the_filter_set_gets_keep_urls_for_the_large_photos_only(client: TestCli
     assert client.get("/api/listings/5/photos").json()["keep"] is None
 
 
+def test_an_off_market_listing_leaves_the_filter_set(client: TestClient, su) -> None:
+    """Review finding: a closed listing in the filter values gets view URLs. A favorite keeps its copy."""
+    su.execute("UPDATE ops.setting SET value = %s WHERE key = 'photos.keep'", (json.dumps(OWNER_FILTER),))
+    try:
+        for status in ("off_market", "sold"):
+            su.execute("UPDATE core.listing SET status = %s WHERE id = 2", (status,))
+            body = client.get("/api/listings/2/photos").json()
+            assert body["keep"] is None
+            assert {p for _s, _z, p in purposes(body)} == {"view"}
+        favorite(su, 2)
+        body = client.get("/api/listings/2/photos").json()
+        assert body["keep"] == "favorite"
+        assert {p for _s, _z, p in purposes(body)} == {"keep"}
+    finally:
+        su.execute("UPDATE core.listing SET status = 'active' WHERE id = 2")
+
+
 def test_a_candidate_row_gets_keep_urls(client: TestClient, su) -> None:
     su.execute(
         """

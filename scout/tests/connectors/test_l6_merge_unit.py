@@ -220,6 +220,38 @@ def test_a_hidden_street_line_keeps_the_stored_address() -> None:
     assert m.plan_merge(_stored(), data, ranks=RANKS, my_rank=50) == {}
 
 
+def test_an_approximate_point_does_not_replace_a_stored_point() -> None:
+    # The stored point may be exact (a legacy row or an earlier exact sighting).
+    data = _data(
+        lon=MIDVALE[0] + 0.01, lat=MIDVALE[1] + 0.01, city_area_id=6, zip_area_id=7, location_approximate=True
+    )
+    data["list_price"] = 395000
+    changes = m.plan_merge(_stored(), data, ranks=RANKS, my_rank=50)
+    assert changes == {"list_price": (401000, 395000)}
+
+
+def test_an_exact_point_replaces_a_stored_point() -> None:
+    data = _data(lon=MIDVALE[0] + 0.01, lat=MIDVALE[1], city_area_id=6, location_approximate=False)
+    changes = m.plan_merge(_stored(), data, ranks=RANKS, my_rank=50)
+    assert changes["geom"] == (MIDVALE, (MIDVALE[0] + 0.01, MIDVALE[1]))
+    assert changes["city_area_id"] == (5, 6)
+
+
+@pytest.mark.parametrize(
+    ("over", "plan"),
+    [
+        ({}, "near"),
+        ({"location_approximate": False}, "near"),
+        ({"location_approximate": True}, "key"),
+        ({"location_approximate": True, "address_key": "101 example way||"}, None),
+        ({"address_key": "no-street|redfin:990600001"}, None),
+        ({"address_key": "no-street|redfin:990600001", "location_approximate": True}, None),
+    ],
+)
+def test_the_address_match_plan_follows_the_point_and_the_key(over: dict[str, Any], plan: str | None) -> None:
+    assert m.address_match_plan(_data(**over)) == plan
+
+
 def test_in_band_follows_the_price_that_the_row_keeps() -> None:
     stored = _stored(locked_fields=["list_price"], list_price=1_300_000, in_band=False)
     data = _data(list_price=500_000, in_band=True)

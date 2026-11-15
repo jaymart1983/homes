@@ -13,8 +13,10 @@ Rules:
 - Each route needs a full session. The change route needs the admin role, the CSRF token and the app Origin.
 - No route sends a request. The routes read the counters of the budget module (scout.egress.budget).
 - The app has no key file. The worker writes the key state to jobs.provider (scout.jobs.key_state).
-- The enable switch refuses settings that the budget module refuses, and a RealtyAPI provider in billing mode
-  free. Enable clears the pause and the block count, as the runbook provider-stops.md (step 6) does.
+- The enable switch refuses settings that the budget module refuses (for example a RealtyAPI provider in
+  billing mode free), and a RealtyAPI provider with no daily credit limit.
+  Enable clears the pause and the block count, as the runbook provider-stops.md (step 6) does.
+- The purchase advice applies to billing mode credits only. It is cut to the monthly credit cap.
   Each change writes one ops.audit_log row.
 - The responses hold no event detail (path or query text) and no full key.
 """
@@ -238,7 +240,11 @@ async def _provider_entry(
                 sample_days=usage.RUNWAY_SAMPLE_DAYS,
             ),
             "purchase_need": usage.purchase_need(
-                remaining_credits=forecast.remaining_credits, vendor_balance=snap.vendor_balance
+                forecast_credits=forecast.credits,
+                credits_month=snap.credits_month,
+                vendor_balance=snap.vendor_balance,
+                monthly_credit_cap=snap.monthly_credit_cap,
+                billing_mode=settings.billing_mode,
             ),
         },
         "key_file": _key_info(row),

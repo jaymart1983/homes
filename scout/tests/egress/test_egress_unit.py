@@ -12,6 +12,7 @@ import pytest
 
 from scout.egress import http as egress_http
 from scout.egress.allowlist import EgressDenied
+from scout.egress.budget import BudgetExceeded
 from scout.egress.deny import (
     DENIED_DOMAINS,
     EGRESS_DENIED_DOMAINS,
@@ -21,12 +22,16 @@ from scout.egress.deny import (
 from scout.egress.http import (
     EgressHttpClient,
     ProviderRule,
+    RawResult,
     _Refusal,
     check_rule,
+    check_run,
     check_url,
+    is_free_request,
     path_allowed,
     path_is_clean,
 )
+from scout.egress.sdk import MAX_SDK_TIMEOUT_S, SyncEgress, async_transport, requests_session, sdk_timeout
 
 # The 8 domains of subsystem-listings.md section 6.4.
 DESIGN_DOMAINS = (
@@ -235,3 +240,113 @@ async def test_client_refuses_before_dns_with_no_database(monkeypatch: pytest.Mo
 def test_method_and_container_values() -> None:
     with pytest.raises(ValueError, match="container"):
         EgressHttpClient(None, container="other")  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- money guard (check 11)
+
+
+def test_paid_provider_needs_a_run_id() -> None:
+    search = httpx.URL("https://redfin.realtyapi.io/search/bylocation?location=x")
+    with pytest.raises(_Refusal) as caught:
+        check_run("realtyapi-redfin", True, search, "GET", None)
+    assert caught.value.outcome == "budget"
+    assert isinstance(caught.value.error, BudgetExceeded) and caught.value.error.limit == "no_run"
+    check_run("realtyapi-redfin", True, search, "GET", 7)
+    # A provider with no billing settings sends with no run id.
+    check_run("l3-unit", False, httpx.URL("https://neutral.l3.invalid/x"), "GET", None)
+
+
+def test_only_the_exact_openapi_file_is_free() -> None:
+    free = httpx.URL("https://redfin.realtyapi.io/openapi.json")
+    assert is_free_request("GET", free, "realtyapi-redfin")
+    check_run("realtyapi-redfin", True, free, "GET", None)
+    for method, url, key in (
+        ("POST", "https://redfin.realtyapi.io/openapi.json", "realtyapi-redfin"),
+        ("GET", "https://redfin.realtyapi.io/openapi.json?x=1", "realtyapi-redfin"),
+        ("GET", "https://redfin.realtyapi.io/openapi.json/", "realtyapi-redfin"),
+        ("GET", "https://redfin.realtyapi.io:8443/openapi.json", "realtyapi-redfin"),
+        ("GET", "https://realtor.realtyapi.io/openapi.json", "realtyapi-redfin"),
+        ("GET", "https://redfin.realtyapi.io/openapi.json", "realtyapi-realtor"),
+    ):
+        assert not is_free_request(method, httpx.URL(url), key), (method, url, key)
+        with pytest.raises(_Refusal):
+            check_run(key, True, httpx.URL(url), method, None)
+
+
+# ---------------------------------------------------------------- SDK timeouts
+
+
+def test_sdk_timeout_values() -> None:
+    assert sdk_timeout(45) == 45.0
+    assert sdk_timeout({"connect": 5.0, "read": 45.0, "write": 5.0, "pool": 5.0}) == 45.0
+    assert sdk_timeout((3.05, 27)) == 27.0
+    assert sdk_timeout(None) is None
+    assert sdk_timeout({"connect": None, "read": None}) is None
+    assert sdk_timeout(True) is None
+    assert sdk_timeout(0) is None
+    assert sdk_timeout(10**6) == MAX_SDK_TIMEOUT_S
+
+
+class _Recorder:
+    """A fake ExchangeClient. It records the timeout of each exchange and returns HTTP 200."""
+
+    def __init__(self) -> None:
+        self.timeouts: list[float | None] = []
+
+    async def exchange(self, method: str, url: str, **kwargs: object) -> RawResult:
+        self.timeouts.append(kwargs.get("timeout_s"))  # type: ignore[arg-type]
+        return RawResult(200, [("content-type", "application/json")], b"{}", "HTTP/1.1")
+
+
+async def test_async_transport_passes_the_sdk_timeout() -> None:
+    recorder = _Recorder()
+    transport = async_transport(recorder, provider_key="l3-unit")  # type: ignore[arg-type]
+    async with httpx.AsyncClient(transport=transport, timeout=45.0) as client:
+        await client.get("https://neutral.l3.invalid/a")
+        await client.get("https://neutral.l3.invalid/b", timeout=httpx.Timeout(5.0, read=600.0))
+    assert recorder.timeouts == [45.0, 600.0]
+
+
+async def test_anthropic_sdk_timeout_reaches_the_egress_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    import anthropic
+    import httpx2
+
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+    class MessageRecorder(_Recorder):
+        async def exchange(self, method: str, url: str, **kwargs: object) -> RawResult:
+            self.timeouts.append(kwargs.get("timeout_s"))  # type: ignore[arg-type]
+            body = (
+                b'{"id":"msg_l3","type":"message","role":"assistant","model":"claude-l3-test",'
+                b'"content":[{"type":"text","text":"pong"}],"stop_reason":"end_turn","stop_sequence":null,'
+                b'"usage":{"input_tokens":3,"output_tokens":1}}'
+            )
+            return RawResult(200, [("content-type", "application/json")], body, "HTTP/1.1")
+
+    recorder = MessageRecorder()
+    transport = async_transport(recorder, provider_key="l3-unit", module=httpx2)  # type: ignore[arg-type]
+    sdk = anthropic.AsyncAnthropic(
+        api_key="fake-key-l3-unit",
+        base_url="https://api.l3.invalid",
+        max_retries=0,
+        timeout=45.0,
+        http_client=httpx2.AsyncClient(transport=transport),
+    )
+    try:
+        await sdk.messages.create(
+            model="claude-l3-test", max_tokens=5, messages=[{"role": "user", "content": "x"}]
+        )
+    finally:
+        await sdk.close()
+    assert recorder.timeouts == [45.0]
+
+
+async def test_requests_adapter_passes_the_timeout_tuple() -> None:
+    import asyncio
+
+    recorder = _Recorder()
+    session = requests_session(SyncEgress(recorder), provider_key="l3-unit")  # type: ignore[arg-type]
+    await asyncio.to_thread(session.get, "https://neutral.l3.invalid/x", timeout=(3.05, 27))
+    await asyncio.to_thread(session.get, "https://neutral.l3.invalid/y")
+    assert recorder.timeouts == [27.0, None]

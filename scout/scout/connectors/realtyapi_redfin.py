@@ -34,6 +34,9 @@ Rules of normalize():
 5. The address key uses the formula of the legacy import (db/migrate_legacy/listings.sql).
 
 A skip and a reject keep the raw record (parse_status "skipped" or "reject" with the reason).
+A row that fails the schema check of the page (at most 2 percent of the page) also gets a raw record
+when it has a propertyId. normalize() rejects it again, so a reprocess after a model fix can read it.
+Its propertyId counts in the part read of the reconcile, so the area count agrees with the source count.
 The listing sink of work package L6 (scout.ingest.merge) writes the candidate to core.listing,
 core.listing_external_id, core.listing_photo and core.listing_event. This module imports the sink.
 finish() reconciles the run after the last item (work package L7, scout.ingest.reconcile): it checks
@@ -67,6 +70,8 @@ from scout.connectors.models_redfin import (
     DISPLAY_HIDDEN,
     HomeData,
     RedfinSchemaError,
+    RowReject,
+    SearchRow,
     SearchSchemaFailure,
     amount_to_int,
     parse_row,
@@ -585,6 +590,8 @@ class RunStats:
     full_parts: set[int] = field(default_factory=set)
     parts_done: int = 0
     rejects_on_pages: int = 0
+    #: Rows that failed the schema check of the page. Each one with a propertyId gets a raw record.
+    reject_rows: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
     warnings: Counter[str] = field(default_factory=Counter)
     #: One read for each part: ids and counts for the reconcile of work package L7.
@@ -595,6 +602,18 @@ class RunStats:
     #: Parts with zero rows that had rows in the last complete run (work package L8).
     #: Each counts as a failure.
     empty_parts: set[int] = field(default_factory=set)
+
+
+def _source_order(rows: Sequence[SearchRow], rejects: Sequence[RowReject]) -> Iterable[SearchRow | RowReject]:
+    """Return the valid rows and the reject rows of one page in the order of searchResults.
+
+    parse_search() puts each element of searchResults in rows or in rejects. A reject keeps its index.
+    """
+    at = {r.index: r for r in rejects}
+    valid = iter(rows)
+    for index in range(len(rows) + len(rejects)):
+        reject = at.get(index)
+        yield reject if reject is not None else next(valid)
 
 
 async def _note_failure(ctx: RunContext, reason_code: str, detail: Mapping[str, Any]) -> None:
@@ -631,6 +650,8 @@ class RealtyApiRedfinConnector(Connector):
         self._planned = 0
         self.planned_parts: list[SearchPart] = []
         self._seen: set[str] = set()
+        #: The propertyIds of the run that have only a raw item of a reject row.
+        self._rejected: set[str] = set()
         self.stats = RunStats()
         #: The reconcile result of the last pull run (work package L7). None before finish().
         self.reconcile: reconcile.ReconcileResult | None = None
@@ -663,6 +684,7 @@ class RealtyApiRedfinConnector(Connector):
         row = await cur.fetchone()
         self._now = row[0] if row else datetime.now(UTC)
         self._seen = set()
+        self._rejected = set()
         self._planned = 0
         self.planned_parts = []
         self.stats = RunStats()
@@ -707,6 +729,8 @@ class RealtyApiRedfinConnector(Connector):
         rows = 0
         source_rows = 0
         part_ids: list[str] = []
+        # The ids of the schema rejects of the part. The reconcile (L7) counts no miss for them.
+        reject_ids: list[str] = []
         pages = 0
         for page_no in range(1, MAX_PAGES + 1):
             try:
@@ -741,22 +765,18 @@ class RealtyApiRedfinConnector(Connector):
             for code, count in result.warnings.items():
                 self.stats.warnings[f"page:{code}"] += count
             rows += len(result.rows)
-            for row in result.rows:
-                self.stats.rows += 1
-                pid = row.home.property_id
-                part_ids.append(pid)
-                if pid in self._seen:
-                    self.stats.duplicates += 1
-                    continue
-                self._seen.add(pid)
-                self.stats.unique_rows += 1
-                items.append(
-                    RawItem(
-                        external_id=row.external_id,
-                        payload=dict(row.payload),
-                        hash_basis=hash_basis(row.home),
-                    )
-                )
+            for entry in _source_order(result.rows, result.rejects):
+                if isinstance(entry, RowReject):
+                    item = self._reject_item(entry)
+                    # Only a row with a raw record counts as seen. A row with no id makes count_mismatch (L7).
+                    if entry.property_id is not None and entry.payload is not None:
+                        part_ids.append(entry.property_id)
+                        reject_ids.append(entry.property_id)
+                else:
+                    item = self._row_item(entry)
+                    part_ids.append(entry.home.property_id)
+                if item is not None:
+                    items.append(item)
             if not is_full(result.row_count, result.next_page):
                 break
             self.stats.full_parts.add(part.id)
@@ -768,6 +788,7 @@ class RealtyApiRedfinConnector(Connector):
             property_ids=tuple(part_ids),
             full=part.id in self.stats.full_parts,
             pages=pages,
+            reject_ids=tuple(reject_ids),
         )
         self.stats.parts_done += 1
         if part.id in self.stats.full_parts:
@@ -820,6 +841,48 @@ class RealtyApiRedfinConnector(Connector):
         )
 
     # -- helpers
+
+    def _row_item(self, row: SearchRow) -> RawItem | None:
+        """Return the raw item of one valid row. Return None for a duplicate propertyId of the run.
+
+        A valid row replaces an earlier reject of the same propertyId. The runner then stores a new
+        raw record version, and normalize() reads the valid row.
+        """
+        self.stats.rows += 1
+        pid = row.home.property_id
+        if pid in self._seen and pid not in self._rejected:
+            self.stats.duplicates += 1
+            return None
+        if pid in self._rejected:
+            self._rejected.discard(pid)
+            self.stats.duplicates += 1
+        else:
+            self._seen.add(pid)
+            self.stats.unique_rows += 1
+        return RawItem(
+            external_id=row.external_id, payload=dict(row.payload), hash_basis=hash_basis(row.home)
+        )
+
+    def _reject_item(self, reject: RowReject) -> RawItem | None:
+        """Return the raw item of one row that failed the schema check of the page.
+
+        The runner stores the row as a raw record. normalize() then raises RejectRecord, and the
+        record gets parse_status "reject". A reprocess after a model fix can read the row again.
+        A row with no valid propertyId or no homeData object gives no raw item.
+        Return None for a propertyId that the run already saw.
+        """
+        self.stats.reject_rows += 1
+        pid = reject.property_id
+        if pid is None or reject.payload is None:
+            return None
+        if pid in self._seen:
+            self.stats.duplicates += 1
+            return None
+        self._seen.add(pid)
+        self._rejected.add(pid)
+        self.stats.unique_rows += 1
+        # The model did not read the row, so no hash basis exists. The hash uses the full payload.
+        return RawItem(external_id=f"{ID_SCHEME}:{pid}", payload=dict(reject.payload))
 
     def _key(self) -> ApiKey:
         if self._api_key is None:

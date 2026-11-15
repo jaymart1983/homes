@@ -19,6 +19,7 @@ The tests run only when SCOUT_TEST_PG_URL is set (scout/ops/ci/egress.sh).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -63,6 +64,7 @@ from tests.egress.test_l7_reconcile_db import (  # noqa: F401 - l7 is a fixture.
     q,
     run_areas,
 )
+from tests.jobs import fakes
 
 SCOUT_DIR = Path(__file__).resolve().parents[2]
 FIXTURES = SCOUT_DIR / "tests" / "fixtures" / "redfin_synthetic"
@@ -76,7 +78,7 @@ DELETE FROM ops.outbox;
 DELETE FROM ops.push_subscription;
 UPDATE ops.setting SET value = 'false', updated_by = 'l8-test' WHERE key = 'egress.global_pause';
 UPDATE jobs.provider SET enabled = true, min_gap_ms = 0, paused_until = NULL, pause_reason = NULL,
-       block_count = 0
+       block_count = 0, failure_seq = 0
  WHERE key = '{PROVIDER_KEY}';
 """
 
@@ -179,6 +181,10 @@ def provider(dsn: str, key: str = PROVIDER_KEY) -> dict[str, Any]:
         row = cur.fetchone()
     assert row is not None
     return row
+
+
+def failure_seq(dsn: str, key: str = PROVIDER_KEY) -> int:
+    return int(q(dsn, "SELECT failure_seq FROM jobs.provider WHERE key = %s", key)[0][0])
 
 
 def events(dsn: str) -> list[dict[str, Any]]:
@@ -308,13 +314,25 @@ async def test_500_retries_three_times_with_longer_waits(l8: dict[str, str], sle
     assert len(script.requests) == 4 and sleeps == [10, 60, 300]
     state = provider(l8["dsn"])
     assert state["enabled"] is True and state["paused"] is not True
-    assert events(l8["dsn"]) == [] and notes(l8["dsn"]) == []
+    # The request used all its retries: a "failure" event and an alert at once (design section 8.4).
+    ev = events(l8["dsn"])
+    assert [(e["kind"], e["reason_code"], e["status_code"]) for e in ev] == [
+        ("failure", "request_server", 500)
+    ]
+    assert ev[0]["detail"]["attempts"] == 4 and ev[0]["detail"]["path"] == "/search/bypolygon"
+    found = [n for n in notes(l8["dsn"]) if n["kind"] == "provider.request_failed"]
+    assert len(found) == 1 and found[0]["severity"] == "alert" and "4 attempts" in found[0]["body"]
+    # The sequence count is in Postgres. The next run continues from 4.
+    assert failure_seq(l8["dsn"]) == 4
 
+    # Retries that recover. The test starts a new sequence, else the first 503 is the fifth failure.
+    ex(l8["dsn"], "UPDATE jobs.provider SET failure_seq = 0 WHERE key = %s", PROVIDER_KEY)
     sleeps.clear()
     script = Script([(503, {}), (502, {}), ok()])
     async with gate(l8["worker"], script) as (_, client):
         result = await client.search(part())
     assert len(result.rows) == 12 and sleeps == [10, 60]
+    assert failure_seq(l8["dsn"]) == 0
 
 
 async def test_a_timeout_is_retried_like_a_server_error(l8: dict[str, str], sleeps: list[float]) -> None:
@@ -351,11 +369,75 @@ async def test_five_failures_in_sequence_pause_the_provider_until_the_next_day(
     )[0][0]
     assert state["enabled"] is True and state["paused_until"] == next_day
     ev = events(l8["dsn"])
-    assert [(e["kind"], e["reason_code"]) for e in ev] == [("pause", "failures_sequence")]
-    assert ev[0]["detail"]["in_sequence"] == 5
+    assert [(e["kind"], e["reason_code"]) for e in ev] == [
+        ("failure", "request_server"),
+        ("pause", "failures_sequence"),
+    ]
+    assert ev[1]["detail"]["in_sequence"] == 5
     paused = [n for n in notes(l8["dsn"]) if n["kind"] == "provider.paused"]
     assert len(paused) == 1 and paused[0]["severity"] == "alert"
     assert probe(l8["worker"]) == "ProviderPaused"
+    # The pause starts a new sequence. The next day gets 5 new failures.
+    assert failure_seq(l8["dsn"]) == 0
+
+
+async def test_five_failures_in_sequence_over_two_runs_pause_the_provider_until_the_next_day(
+    l7: dict[str, Any],  # noqa: F811
+    sleeps: list[float],
+) -> None:
+    """Review finding: a run stops at the first request that fails after its retries (4 attempts).
+
+    The sequence count must thus continue in the next run. Each run has a new GatedHttp and a new guard.
+    """
+    dsn = l7["dsn"]
+    ex(dsn, "DELETE FROM jobs.provider_event")
+    ex(dsn, "UPDATE jobs.provider SET failure_seq = 0 WHERE key = %s", PROVIDER_KEY)
+    add_parts(l7, "a")
+    requests: list[httpx.Request] = []
+
+    def always_500(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(500, json={"message": "x"})
+
+    async def one_run() -> Any:
+        async with run_chain(l7["worker"], always_500) as (pool, budgeted):
+            return await execute_run(
+                pool, r.RealtyApiRedfinConnector(api_key=ApiKey(FAKE_KEY)), egress=budgeted
+            )
+
+    # Run 1: 4 attempts, then the run ends with outcome "error". The owner gets an alert at once.
+    with pytest.raises(RunError) as info:
+        await one_run()
+    first = info.value.result
+    assert first.outcome == "error" and len(requests) == 4 and sleeps == [10, 60, 300]
+    assert failure_seq(dsn) == 4 and provider(dsn)["paused"] is not True
+    ev = events(dsn)
+    assert [(e["kind"], e["reason_code"], e["run_id"]) for e in ev] == [
+        ("failure", "request_server", first.run_id)
+    ]
+    found = [n for n in notes(dsn) if n["kind"] == "provider.request_failed"]
+    assert len(found) == 1 and found[0]["severity"] == "alert"
+    assert found[0]["refs"]["run_id"] == first.run_id
+
+    # Run 2: the first attempt is the fifth failure in sequence. The provider pauses until the next day.
+    second = await one_run()
+    assert second.outcome == "blocked" and len(requests) == 5
+    next_day = q(
+        dsn,
+        "SELECT (date_trunc('day', now() AT TIME ZONE 'America/Denver') + interval '1 day') "
+        "AT TIME ZONE 'America/Denver'",
+    )[0][0]
+    state = provider(dsn)
+    assert state["enabled"] is True and state["paused_until"] == next_day
+    ev = events(dsn)
+    assert [(e["kind"], e["reason_code"], e["run_id"]) for e in ev] == [
+        ("failure", "request_server", first.run_id),
+        ("pause", "failures_sequence", second.run_id),
+    ]
+    assert ev[1]["detail"]["in_sequence"] == 5
+    paused = [n for n in notes(dsn) if n["kind"] == "provider.paused"]
+    assert len(paused) == 1 and paused[0]["severity"] == "alert"
+    assert probe(l7["worker"]) == "ProviderPaused"
 
 
 async def test_400_records_the_parameters_with_no_retry_and_the_fifth_stops_the_run(
@@ -474,6 +556,61 @@ async def test_a_balance_difference_of_2_credits_does_not_stop(
         for _ in range(4):
             await client.search(part())
     assert provider(l8["dsn"])["enabled"] is True and events(l8["dsn"]) == []
+
+
+class Held:
+    """Egress double for the balance rule. Each request takes the next balance. A held request waits."""
+
+    def __init__(self, balances: Sequence[int], hold: int | None = None) -> None:
+        self.balances = list(balances)
+        self.calls = 0
+        self.hold = hold
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def request(
+        self, method: str, url: str, *, provider_key: str, run_id: int | None, **kw: Any
+    ) -> fakes.FakeResponse:
+        call = self.calls
+        self.calls += 1
+        if call == self.hold:
+            self.started.set()
+            await self.release.wait()
+        return fakes.FakeResponse(200, headers={"x-credits-remaining": str(self.balances[call])})
+
+
+async def test_two_overlapping_runs_that_settle_out_of_order_do_not_stop_the_provider(
+    l8: dict[str, str], sleeps: list[float]
+) -> None:
+    """Review finding: an older response must not raise the stored vendor balance.
+
+    The stored balance is 1000. Request A (balance 999) leaves first. Request B (balance 998) of a second
+    run settles first. Then A settles, then request C (balance 997). The vendor used 3 credits.
+    """
+    url = "https://redfin.realtyapi.io/search/bypolygon"
+    pool = await pool_of(l8["worker"])
+    run_a = Held([1000, 999, 997], hold=1)
+    run_b = Held([998])
+    client_a, client_b = BudgetedClient(pool, run_a), BudgetedClient(pool, run_b)
+    try:
+        await client_a.request("GET", url, provider_key=PROVIDER_KEY, run_id=None)
+        task_a = asyncio.create_task(client_a.request("GET", url, provider_key=PROVIDER_KEY, run_id=None))
+        await asyncio.wait_for(run_a.started.wait(), 10)
+        await client_b.request("GET", url, provider_key=PROVIDER_KEY, run_id=None)
+        run_a.release.set()
+        await asyncio.wait_for(task_a, 10)
+        await client_a.request("GET", url, provider_key=PROVIDER_KEY, run_id=None)
+    finally:
+        await pool.close()
+    assert provider(l8["dsn"])["enabled"] is True and events(l8["dsn"]) == []
+    total = sum(client_a.balance_difference.values()) + sum(client_b.balance_difference.values())
+    assert abs(total) <= errors.BALANCE_DIFF_LIMIT
+    # The counter holds the 4 credits of the 4 requests. The stored balance is the newest, 997.
+    assert q(
+        l8["dsn"],
+        "SELECT sum(credits), min(vendor_balance) FROM jobs.provider_usage WHERE provider_key = %s",
+        PROVIDER_KEY,
+    ) == [(4, 997)]
 
 
 # ------------------------------------------------------------------------------- runs of the connector
@@ -633,20 +770,31 @@ async def test_e5_a_refused_portal_request_writes_a_warning_only(l8: dict[str, s
 
 async def test_e5_a_portal_request_that_left_disables_all_providers_at_once(l8: dict[str, str]) -> None:
     dsn = l8["dsn"]
+    ex(dsn, USERS_SQL)
+    owner = q(dsn, "SELECT id FROM auth.app_user WHERE username = 'l8-owner'")[0][0]
     ex(dsn, "UPDATE jobs.provider SET enabled = true WHERE key IN ('web-push', 'img-proxy-keep')")
     log_row(dsn, "ssl.cdn-redfin.com", "img-proxy-keep", "ok")
     pool = await pool_of(l8["worker"])
     try:
         report = await alerts.ledger_check(pool)
         assert not report.e5_pass and report.portal_left[0].host == "ssl.cdn-redfin.com"
-        assert set(report.disabled) >= {PROVIDER_KEY, "web-push", "img-proxy-keep"}
-        assert q(dsn, "SELECT count(*) FROM jobs.provider WHERE enabled") == [(0,)]
+        assert set(report.disabled) >= {PROVIDER_KEY, "img-proxy-keep"}
+        # Review finding: the Web Push provider (class push) stays enabled, so the E-5 alert gets its push.
+        assert "web-push" not in report.disabled
+        assert q(dsn, "SELECT key FROM jobs.provider WHERE enabled") == [("web-push",)]
         found = [n for n in notes(dsn) if n["kind"] == "egress.portal_sent"]
         assert len(found) == 1 and found[0]["severity"] == "alert"
         assert "cdn-redfin" not in found[0]["body"]
         kinds = {(e["provider_key"], e["kind"], e["reason_code"]) for e in events(dsn)}
         assert (None, "disable", "portal_sent") in kinds and (PROVIDER_KEY, "disable", "portal_sent") in kinds
         assert probe(l8["worker"]) == "ProviderDisabled"
+        assert probe(l8["worker"], "web-push") == "ok"
+        # The push of the E-5 alert goes to the outbox of the admin. The Web Push provider can send it.
+        # The E-6 alert of the same row gets a push too.
+        assert await alerts.push_alerts(pool) == 2
+        assert (owner, "A request to a listing portal left the worker") in q(
+            dsn, "SELECT user_id, payload->>'title' FROM ops.outbox"
+        )
 
         # The owner finds the cause and enables a provider again. The same old row does not disable it again.
         ex(dsn, "UPDATE jobs.provider SET enabled = true WHERE key = %s", PROVIDER_KEY)
@@ -660,6 +808,19 @@ async def test_e5_a_portal_request_that_left_disables_all_providers_at_once(l8: 
         assert third.disabled == [PROVIDER_KEY] and provider(dsn)["enabled"] is False
     finally:
         await pool.close()
+
+
+async def test_e5_a_portal_row_of_the_web_push_provider_disables_it_too(l8: dict[str, str]) -> None:
+    dsn = l8["dsn"]
+    ex(dsn, "UPDATE jobs.provider SET enabled = true WHERE key IN ('web-push', 'img-proxy-keep')")
+    log_row(dsn, "www.redfin.com", "web-push", "ok")
+    pool = await pool_of(l8["worker"])
+    try:
+        report = await alerts.ledger_check(pool)
+    finally:
+        await pool.close()
+    assert set(report.disabled) >= {PROVIDER_KEY, "web-push", "img-proxy-keep"}
+    assert q(dsn, "SELECT count(*) FROM jobs.provider WHERE enabled") == [(0,)]
 
 
 # ------------------------------------------------------------------------------- push, runway, summary

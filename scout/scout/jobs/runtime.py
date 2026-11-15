@@ -7,7 +7,8 @@ The process runs these parts at the same time:
 3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, key state (L12: each hour,
    the state of the RealtyAPI key file for the Jobs page), alert step (L8: the push of
    alerts, and each hour the ledger checks E-5 and E-6), push step (MOB-01), one time each day the removal
-   of old finished queue jobs, and last the photo keep step (L10b).
+   of old finished queue jobs, and last the photo keep step (L10b). The first step runs before the queues
+   start. It does not include the push step and the photo keep step.
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
 cancels them. A cancelled run ends with outcome "error" and keeps no partial data.
@@ -107,7 +108,12 @@ class WorkerRuntime:
         self._alerts = AlertTick()
         self._key_state = KeyStateTick()
 
-    async def _maintenance_step(self) -> None:
+    async def _maintenance_step(self, *, initial: bool = False) -> None:
+        """Run one maintenance step.
+
+        The initial step runs before the queues start. It skips the push step and the photo keep step.
+        These steps send requests and can take up to 40 s. They must not delay the start of the queues.
+        """
         pool, app = self.pool, self.app
         assert pool is not None and app is not None
         steps: list[tuple[str, Callable[[], Awaitable[object]]]] = [
@@ -122,7 +128,7 @@ class WorkerRuntime:
         if self.options.run_alerts:
             # Before the push step, so that the push step sends the new alert messages at once.
             steps.append(("alerts", partial(self._alerts, pool)))
-        if self.options.run_push:
+        if self.options.run_push and not initial:
             if self._push is None:
                 self._push = PushTick.from_env()
             steps.append(("push", partial(self._push, pool, self.egress)))
@@ -134,7 +140,7 @@ class WorkerRuntime:
                 )
             )
             self._last_old_jobs = time.monotonic()
-        if self.options.run_photo_keep:
+        if self.options.run_photo_keep and not initial:
             steps.append(("photo keep", partial(keep_tick, pool, self.egress)))
         for name, step in steps:
             try:
@@ -190,7 +196,8 @@ class WorkerRuntime:
                     self._worker("default", QUEUE_DEFAULT, self.options.default_concurrency, deps),
                 ]
                 # The first maintenance step runs before the queues start: recovery, heartbeat, scheduler.
-                await self._maintenance_step()
+                # It skips the push step and the photo keep step. The maintenance loop runs them later.
+                await self._maintenance_step(initial=True)
                 tasks = [asyncio.create_task(w.run(), name=f"queue {w.worker_name}") for w in workers]
                 maintenance = asyncio.create_task(self._maintenance_loop(), name="maintenance")
                 stopper = asyncio.create_task(stop.wait(), name="stop")

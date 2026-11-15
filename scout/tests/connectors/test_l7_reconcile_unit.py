@@ -203,6 +203,43 @@ def test_reads_of_another_area_are_ignored() -> None:
     assert check.complete and check.part_rows == {1: 10}
 
 
+def test_a_reject_with_a_property_id_keeps_the_area_complete() -> None:
+    # The source returned 60 rows. One row failed the schema check, but it has a property id.
+    got = PartRead(1, AREA, 60, ids("a", 59), reject_ids=("r0001",))
+    check = check_area(AREA, [base(1)], [got], previous_unique=None)
+    assert check.complete and check.reasons == ()
+    assert (check.source_rows, check.unique_rows, check.reject_rows) == (60, 60, 1)
+
+
+def test_a_reject_id_that_is_also_a_property_id_counts_one_time() -> None:
+    # The connector can put a reject id in property_ids too (L5). The check counts it one time only.
+    got = PartRead(1, AREA, 60, ids("a", 59) + ("r0001",), reject_ids=("r0001",))
+    check = check_area(AREA, [base(1)], [got], previous_unique=None)
+    assert check.complete and (check.unique_rows, check.repeated_rows, check.reject_rows) == (60, 0, 1)
+
+
+def test_a_reject_with_no_property_id_makes_count_mismatch() -> None:
+    # 61 rows: 59 valid rows, 1 reject with an id and 1 reject with no id.
+    got = PartRead(1, AREA, 61, ids("a", 59), reject_ids=("r0001",))
+    check = check_area(AREA, [base(1)], [got], previous_unique=None)
+    assert check.reasons == (rc.REASON_COUNT_MISMATCH,)
+    assert (check.unique_rows, check.reject_rows) == (60, 1)
+
+
+def test_a_reject_id_in_two_tiles_counts_between_tiles() -> None:
+    a = PartRead(1, AREA, 11, ids("a", 10), reject_ids=("r0001",))
+    b = PartRead(2, AREA, 11, ids("b", 10), reject_ids=("r0001",))
+    check = check_area(AREA, [base(1), base(2)], [a, b], previous_unique=None)
+    assert check.complete
+    assert (check.unique_rows, check.duplicate_rows, check.reject_rows) == (21, 1, 1)
+
+
+def test_the_same_reject_on_two_pages_of_a_part_is_a_repeated_row() -> None:
+    got = PartRead(1, AREA, 12, ids("a", 10), reject_ids=("r0001", "r0001"), pages=2)
+    check = check_area(AREA, [base(1)], [got], previous_unique=None)
+    assert check.reasons == (rc.REASON_REPEATED_ROWS,) and check.repeated_rows == 1
+
+
 def test_each_reason_is_a_known_code() -> None:
     assert set(rc.REASONS) == {
         "part_missing",
@@ -267,6 +304,8 @@ def test_fetch_counts_rows_that_fail_the_schema_check(areas: r.AreaIndex) -> Non
     homes = [make_home(f"99070{i:04d}") for i in range(60)]
     bad = make_home("990709999")
     del bad["addressInfo"]["centroid"]
+    # A reject with a propertyId gets a raw record and counts as seen (L5). This reject has no id.
+    del bad["propertyId"]
     http = FakeHttp([page(*homes, bad)])
     conn = r.RealtyApiRedfinConnector(
         api_key=ApiKey(FAKE_KEY), areas=areas, stored_property_ids=set(), parts=parts(4), now=NOW
@@ -276,6 +315,21 @@ def test_fetch_counts_rows_that_fail_the_schema_check(areas: r.AreaIndex) -> Non
     assert got.source_rows == 61 and len(got.property_ids) == 60
     check = check_area(4, [PartBaseline(1, "t01", None)], [got], previous_unique=None)
     assert check.reasons == (rc.REASON_COUNT_MISMATCH,)
+
+
+def test_fetch_records_the_reject_ids_of_a_part(areas: r.AreaIndex) -> None:
+    homes = [make_home(f"99070{i:04d}") for i in range(60)]
+    bad = make_home("990709998")
+    del bad["addressInfo"]["centroid"]
+    http = FakeHttp([page(*homes, bad)])
+    conn = r.RealtyApiRedfinConnector(
+        api_key=ApiKey(FAKE_KEY), areas=areas, stored_property_ids=set(), parts=parts(4), now=NOW
+    )
+    run_fetch(conn, FakeCtx(http))
+    got = conn.stats.part_reads[1]
+    assert got.source_rows == 61 and got.reject_ids == ("990709998",)
+    check = check_area(4, [PartBaseline(1, "t01", None)], [got], previous_unique=None)
+    assert check.complete and (check.unique_rows, check.reject_rows) == (61, 1)
 
 
 def test_part_reads_hold_no_listing_value(areas: r.AreaIndex) -> None:

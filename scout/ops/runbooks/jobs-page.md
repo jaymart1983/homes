@@ -36,8 +36,11 @@ A provider in billing mode `free` with no RealtyAPI key shows the request counts
    `realtyapi-floodinfo`. Work package PC-7 must use this source slug.
 5. The plan estimate under the forecast is 2,190 to 3,080 credits each month (PLAN.md section 5, estimate).
    This range includes 0 to 200 floodInfo credits.
-6. "Buy about N credits" shows when the vendor balance is smaller than the forecast minus the credits
-   already used this month. Use this value for the monthly credit purchase (owner action O4).
+6. "Buy about N credits" shows in billing mode `credits` only. N = the forecast, cut to the monthly credit
+   cap, minus the credits already used this month, minus the vendor balance. The budget refuses each credit
+   above the cap, so the page never tells you to buy more than the cap. Use this value for the monthly
+   credit purchase (owner action O4). In billing mode `pro` the plan includes the credits, so the page
+   shows no purchase advice.
 
 ## 3. Key presence
 
@@ -71,20 +74,36 @@ cd /mnt/user/appdata/scout/ops
 - The switch refuses "On" in these conditions. The page shows the reason:
   1. The budget module refuses the settings, for example a price below the floor.
   2. A RealtyAPI provider (`realtyapi-*`) has billing mode `free`. That mode has no monthly credit cap.
+     The worker uses the same rule. It refuses each request of such a provider, also when the provider
+     was enabled with SQL.
+  3. A RealtyAPI provider has no daily credit limit (`daily_credit_limit` is NULL).
+- Use this switch to enable a provider. Do not enable a provider with SQL.
 - The global pause (`egress.global_pause`) stops all providers. The page shows it, but it has no switch for it.
   Use `scout/ops/runbooks/worker.md` to turn it off before the first live run.
 
 ### 4.1 Set the billing mode before you enable RealtyAPI
 
-Use the values that you recorded at test T1 (owner action O1). Do not use a value that you did not measure.
-The values below are the design values of section 5.5. Replace each one.
+Use the prices that you recorded at test T1 (owner action O1). Do not use a price that you did not measure.
+Replace each `<...>` value.
+
+The commands also set the limits of design section 5.5:
+
+| Column | Value | Effect |
+|---|---|---|
+| `daily_credit_limit` | 300 | Daily limit in the steady state. |
+| `first_load_daily_credit_limit` | 1500 | Daily limit while `budget_phase` is `first_load`. |
+| `budget_phase` | `first_load` | Set `steady` after the first load (see below). |
+| `alert_target_credits` | 4000 | Usage alerts at 50, 80 and 95 percent of this value. |
+
+The switch refuses a RealtyAPI provider with no `daily_credit_limit`.
 
 Credits mode (prepaid credits):
 
 ```sh
 ./dc.sh exec -T db psql -X -U scout -d scoutguide -c \
   "update jobs.provider set billing_mode = 'credits', credit_price_usd = <price of one credit>,
-          updated_at = now() where key = 'realtyapi-redfin'"
+          daily_credit_limit = 300, first_load_daily_credit_limit = 1500, budget_phase = 'first_load',
+          alert_target_credits = 4000, updated_at = now() where key = 'realtyapi-redfin'"
 ```
 
 PRO mode (a plan with included credits):
@@ -92,11 +111,22 @@ PRO mode (a plan with included credits):
 ```sh
 ./dc.sh exec -T db psql -X -U scout -d scoutguide -c \
   "update jobs.provider set billing_mode = 'pro', plan_fee_usd = <fee>, plan_included = <credits>,
-          overage_price_usd = <price above the plan>, updated_at = now() where key = 'realtyapi-redfin'"
+          overage_price_usd = <price above the plan>,
+          daily_credit_limit = 300, first_load_daily_credit_limit = 1500, budget_phase = 'first_load',
+          alert_target_credits = 4000, updated_at = now() where key = 'realtyapi-redfin'"
 ```
 
 The code refuses a credit price below 0.005 USD, an overage price below 0.004 USD and more than
 20,000 included credits. The 50 USD month ceiling in code always applies.
+
+When the first load ends (design section 5.4), set the steady state:
+
+```sh
+./dc.sh exec -T db psql -X -U scout -d scoutguide -c \
+  "update jobs.provider set budget_phase = 'steady', updated_at = now() where key = 'realtyapi-redfin'"
+```
+
+Then turn the provider on with the switch on the Jobs page (section 4).
 
 ## 5. Check
 

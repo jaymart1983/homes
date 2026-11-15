@@ -397,8 +397,10 @@ async def test_a_unique_count_that_differs_from_the_part_sum_sets_complete_pull_
     await run(l7, {"a": [page(*homes(1, 60))]})
 
     # Row 59 has no coordinates. The schema check rejects the row (1 of 60, below 2 percent).
+    # The row also has no propertyId, so it gets no raw record and the run cannot see it (L5).
     bad = make_home(pid(1, 59))
     del bad["addressInfo"]["centroid"]
+    del bad["propertyId"]
     result, _ = await run(l7, {"a": [page(*homes(1, 59), bad)]})
     assert not result.complete_pull
     area = run_areas(dsn, result.run_id)["ut-salt-lake-county"]
@@ -443,6 +445,75 @@ async def test_an_out_of_band_listing_seen_in_the_search_counts_no_miss(l7: dict
     )
     assert raw[f"redfin:{pid(1, 1)}"] == "skipped" and raw[f"redfin:{pid(1, 2)}"] == "reject"
     assert q(dsn, "SELECT count(*) FROM core.listing_event WHERE kind = 'off_market'") == [(0,)]
+
+
+async def test_a_sighting_that_does_not_reach_the_sink_resets_the_miss_count(l7: dict[str, Any]) -> None:
+    # Design 4.3: each sighting resets miss_count. Design 6.5, rule 5: the misses must be in sequence.
+    add_parts(l7, "a")
+    dsn = l7["dsn"]
+    await run(l7, {"a": [page(*homes(1, 60))]})
+
+    # Run 2 misses rows 1, 2 and 3 (a drop of 5 percent, so the area stays complete).
+    second, _ = await run(l7, {"a": [page(*homes(1, 60, skip=[1, 2, 3]))]})
+    assert second.complete_pull
+    assert [listing(dsn, pid(1, n))["miss_count"] for n in (1, 2, 3)] == [1, 1, 1]
+
+    # Run 3 sees the three rows, but no row reaches the listing sink.
+    def seen_not_merged() -> list[dict[str, Any]]:
+        rows = homes(1, 60)
+        rows[1] = make_home(pid(1, 1), at=PARK_CITY)  # normalize() skips the row: outside_area.
+        rows[2] = make_home(pid(1, 2), price="3000000000")  # normalize() rejects the row: int range.
+        rows[3] = make_home(pid(1, 3))
+        del rows[3]["addressInfo"]["centroid"]  # The schema check of the page rejects the row.
+        return rows
+
+    third, conn3 = await run(l7, {"a": [page(*seen_not_merged())]})
+    assert third.complete_pull
+    assert conn3.reconcile is not None and conn3.reconcile.reset == 3
+    area = run_areas(dsn, third.run_id)["ut-salt-lake-county"]
+    assert area["complete"] and area["reasons"] == [] and area["misses"] == 0
+    assert (area["source_rows"], area["unique_rows"]) == (60, 60)
+    assert [listing(dsn, pid(1, n))["miss_count"] for n in (1, 2, 3)] == [0, 0, 0]
+    alerts = notifications(dsn)
+    assert [(kind, severity) for kind, severity, _ in alerts] == [("listings.row_rejects", "warning")]
+    assert "1 of 60 rows" in alerts[0][2]
+
+    # Run 4 misses the rows again. This is the first miss of a new sequence, so no row is off_market.
+    await run(l7, {"a": [page(*homes(1, 60, skip=[1, 2, 3]))]})
+    for n in (1, 2, 3):
+        row = listing(dsn, pid(1, n))
+        assert (row["status"], row["miss_count"]) == ("active", 1)
+    assert q(dsn, "SELECT count(*) FROM core.listing_event WHERE kind = 'off_market'") == [(0,)]
+
+
+async def test_a_schema_reject_with_no_raw_record_counts_no_miss(
+    l7: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The reconcile reads the reject ids of the part reads. It does not need a raw record of the row.
+    add_parts(l7, "a")
+    dsn = l7["dsn"]
+    await run(l7, {"a": [page(*homes(1, 60))]})
+    await run(l7, {"a": [page(*homes(1, 60, skip=[5]))]})
+    assert listing(dsn, pid(1, 5))["miss_count"] == 1
+
+    monkeypatch.setattr(r.RealtyApiRedfinConnector, "_reject_item", lambda self, reject: None)
+    rows = homes(1, 60)
+    del rows[5]["addressInfo"]["centroid"]
+    third, conn3 = await run(l7, {"a": [page(*rows)]})
+    assert third.complete_pull
+    assert conn3.stats.part_reads[part_id(dsn, "a")].reject_ids == (pid(1, 5),)
+    assert q(
+        dsn,
+        "SELECT count(*) FROM raw.record WHERE external_id = %s AND last_run_id = %s",
+        f"redfin:{pid(1, 5)}",
+        third.run_id,
+    ) == [(0,)]
+    assert run_areas(dsn, third.run_id)["ut-salt-lake-county"]["misses"] == 0
+    assert listing(dsn, pid(1, 5))["miss_count"] == 0
+
+    monkeypatch.undo()
+    await run(l7, {"a": [page(*homes(1, 60, skip=[5]))]})
+    assert (listing(dsn, pid(1, 5))["status"], listing(dsn, pid(1, 5))["miss_count"]) == ("active", 1)
 
 
 async def test_hidden_and_locked_rows_keep_their_status(l7: dict[str, Any]) -> None:

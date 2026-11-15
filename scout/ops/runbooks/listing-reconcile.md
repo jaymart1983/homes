@@ -16,10 +16,16 @@ Background (`docs/rebuild/design/subsystem-listings.md` section 6.5, code `scout
 | `part_missing` | The run did not read each enabled search part of the area. |
 | `part_full` | A part returned `nextPage` true or 900 rows or more. Split the part (`search-parts.md`). |
 | `repeated_rows` | One part returned the same listing two or more times, for example on page 1 and page 2. |
-| `count_mismatch` | The source returned rows that failed the schema check. The unique count differs from the part sum. |
+| `count_mismatch` | The source returned a row with no property id. The unique count differs from the part sum. |
 | `part_count_change` | A part count changed by more than 30 percent from the last complete run. |
 | `area_count_change` | The area count changed by more than 30 percent from the last complete run. |
 | `no_rows` | The area returned no row. |
+
+- A row with a property id that fails the schema check does not make the area incomplete.
+  The run counts no miss for that listing, and its miss count goes to 0.
+  The warning "Listing rows of ... failed the schema check" (`listings.row_rejects`) gives the count.
+- Each sighting sets the miss count of a listing to 0. A sighting also counts when the run skipped the row
+  (for example outside the area or out of the price band) or rejected it. Thus the misses are always in sequence.
 
 The examples use the superuser `scout`. Use the name in `SCOUT_DB_SUPERUSER` if it is different.
 
@@ -56,9 +62,20 @@ Thus no listing of the area becomes `off_market` while the alert repeats.
 
 ## 3. Counts do not agree (count_mismatch or repeated_rows)
 
+While this alert repeats, no listing of the area becomes `off_market`. Other listing data still updates.
+
 1. Read the worker log for the run. Search for "rejects" and for "is full".
 2. If the same rows fail the schema check each day, the response structure may have changed.
    Contact the lead agent with the run id. Do not change a setting.
+   A model fix in the code ends the alert.
+3. If `repeated_rows` repeats, a part may return the same listing on two pages. Split the part (`search-parts.md`).
+
+## 3a. Rows failed the schema check (listings.row_rejects)
+
+The area stays complete. The listings of these rows count no miss.
+
+1. If the warning comes on one day only, do nothing.
+2. If the same count comes each day, contact the lead agent with the run id. Do not change a setting.
 
 ## 4. Change the miss limit
 

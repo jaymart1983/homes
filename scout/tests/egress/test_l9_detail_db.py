@@ -20,8 +20,9 @@ The tests run only when SCOUT_TEST_PG_URL is set (scout/ops/ci/egress.sh).
 
 from __future__ import annotations
 
+import gzip
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -31,8 +32,10 @@ import httpx
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
+from psycopg_pool import AsyncConnectionPool
 
 from scout.connectors import realtyapi_redfin_detail as d
+from scout.connectors import realtyapi_redfin_detail_import as di
 from scout.connectors.realtyapi_redfin_client import PROVIDER_KEY, ApiKey
 from scout.egress.budget import search_run_credit_limit
 from scout.ingest.runner import RunError, RunResult, execute_run
@@ -47,16 +50,19 @@ MERIDIAN = (-116.3915, 43.6121)
 L9_SQL = f"""
 DELETE FROM jobs.egress_host;
 DELETE FROM ops.setting WHERE key = 'listings.detail_filter';
+INSERT INTO ops.setting (key, value, updated_by) VALUES ('{d.IMPORT_SETTING_KEY}', 'false', 'l9-test')
+  ON CONFLICT (key) DO UPDATE SET value = 'false', updated_by = 'l9-test';
 UPDATE ops.setting SET value = 'false', updated_by = 'l9-test' WHERE key = 'egress.global_pause';
 UPDATE jobs.provider SET enabled = true, min_gap_ms = 0, paused_until = NULL, pause_reason = NULL
  WHERE key = '{PROVIDER_KEY}';
 UPDATE jobs.search_part SET enabled = false WHERE provider_key = '{PROVIDER_KEY}';
 """
 
-L9_CLEAN_SQL = """
+L9_CLEAN_SQL = f"""
 DELETE FROM core.listing WHERE created_by = 'l9-test';
-DELETE FROM ops.audit_log WHERE actor IN ('connector:realtyapi-redfin-detail', 'l9-test');
-DELETE FROM ops.setting WHERE key = 'listings.detail_filter';
+DELETE FROM ops.audit_log
+ WHERE actor IN ('connector:realtyapi-redfin-detail', 'import:realtyapi-redfin-detail', 'l9-test');
+DELETE FROM ops.setting WHERE key IN ('listings.detail_filter', '{d.IMPORT_SETTING_KEY}');
 DELETE FROM jobs.search_part WHERE label LIKE 'l9-test-%';
 """
 
@@ -186,11 +192,22 @@ def detail_body(pid: str, ref: str) -> dict[str, Any]:
 
 
 class DetailMock:
-    """The mock RealtyAPI host for /detailsbyid. statuses maps a propertyId to an HTTP status."""
+    """The mock RealtyAPI host for /detailsbyid. statuses maps a propertyId to an HTTP status.
 
-    def __init__(self, statuses: dict[str, int] | None = None, used: list[int] | None = None) -> None:
+    edits maps a propertyId to a function that changes the response body. on_request runs before each answer.
+    """
+
+    def __init__(
+        self,
+        statuses: dict[str, int] | None = None,
+        used: list[int] | None = None,
+        edits: dict[str, Callable[[dict[str, Any]], None]] | None = None,
+        on_request: Callable[[int], None] | None = None,
+    ) -> None:
         self.statuses = statuses or {}
         self.used = used or []
+        self.edits = edits or {}
+        self.on_request = on_request
         self.requests: list[httpx.Request] = []
         self.balance = 19_000
 
@@ -200,21 +217,46 @@ class DetailMock:
         self.requests.append(request)
         self.balance -= self.used[n] if n < len(self.used) else 1
         headers = {"x-credits-limit": "20000", "x-credits-remaining": str(self.balance)}
+        if self.on_request is not None:
+            self.on_request(n)
         pid = request.url.params["property_id"]
         status = self.statuses.get(pid, 200)
         if status != 200:
             return httpx.Response(status, json={"message": "Not found"}, headers=headers)
-        return httpx.Response(200, json=detail_body(pid, request.url.params["listing_id"]), headers=headers)
+        body = detail_body(pid, request.url.params["listing_id"])
+        if pid in self.edits:
+            self.edits[pid](body)
+        return httpx.Response(200, json=body, headers=headers)
 
     @property
     def pids(self) -> list[str]:
         return [r.url.params["property_id"] for r in self.requests]
 
 
-async def run(dsn: str, mock: DetailMock, **params: Any) -> RunResult:
-    connector = d.RealtyApiRedfinDetailConnector(api_key=ApiKey(FAKE_KEY))
+async def run(
+    dsn: str, mock: DetailMock, connector: d.RealtyApiRedfinDetailConnector | None = None, **params: Any
+) -> RunResult:
+    connector = connector or d.RealtyApiRedfinDetailConnector(api_key=ApiKey(FAKE_KEY))
     async with chain(dsn, mock) as (pool, budgeted):  # type: ignore[arg-type]
         return await execute_run(pool, connector, params=params, egress=budgeted)
+
+
+async def import_run(dsn: str, folder: Path) -> tuple[RunResult, di.DetailImportConnector]:
+    """Run the import of stored detail responses. The run has no egress client."""
+    connector = di.DetailImportConnector(folder)
+    pool = AsyncConnectionPool(dsn, kwargs={"autocommit": True}, min_size=1, max_size=3, open=False)
+    await pool.open(wait=True, timeout=30)
+    try:
+        return await execute_run(pool, connector, requested_by="l9-test"), connector
+    finally:
+        await pool.close()
+
+
+def write_detail_file(folder: Path, pid: str, ref: str | None = None) -> Path:
+    """Write one stored response, as the first pull of 2026-11-14 did (gzip JSON)."""
+    path = folder / f"{pid}.json.gz"
+    path.write_bytes(gzip.compress(json.dumps(detail_body(pid, ref or "8" + pid[1:])).encode()))
+    return path
 
 
 async def queue(dsn: str) -> d.QueueResult:
@@ -553,3 +595,214 @@ async def test_the_queue_step_skips_a_row_that_another_transaction_holds(l9: dic
     assert states(l9) == {"990900131": "none", "990900132": "queued"}
     await queue(l9["worker"])
     assert states(l9)["990900131"] == "queued"
+
+
+# ------------------------------------------------------------------------------------------ review findings
+
+
+def add_nul(body: dict[str, Any]) -> None:
+    remarks = body["details"]["aboveTheFold"]["mainHouseInfo"]["marketingRemarks"]
+    remarks[0]["marketingRemark"] = "Synthetic\x00 remark one."
+    body["details"]["belowTheFold"]["schoolsInfo"]["servingThisHomeSchools"][0]["name"] = "School\x00 One"
+
+
+async def test_a_nul_character_is_removed_and_the_run_keeps_each_detail(l9: dict[str, Any]) -> None:
+    """Review finding of L9: Postgres refuses U+0000. finish() removes it before the writes."""
+    nul = add_listing(l9, "990900141", list_date=date(2026, 11, 2), state="queued")
+    add_listing(l9, "990900142", list_date=date(2026, 11, 1), state="queued")
+    mock = DetailMock(edits={"990900141": add_nul})
+    result = await run(l9["worker"], mock)
+    assert result.outcome == "ok" and mock.pids == ["990900141", "990900142"]
+    assert states(l9) == {"990900141": "done", "990900142": "done"}
+    rows = q(
+        l9["dsn"],
+        "SELECT description, schools -> 0 ->> 'name' FROM core.listing_detail WHERE listing_id = %s",
+        nul,
+    )
+    assert rows == [("Synthetic remark one.\n\nSynthetic remark two.", "School One")]
+
+
+async def test_a_write_error_of_one_listing_keeps_the_other_details(
+    l9: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review finding of L9: each listing has its own savepoint. One bad listing never loses the run."""
+    # With no clean step, Postgres refuses the U+0000 character of the first listing.
+    monkeypatch.setattr(d, "clean_payload", lambda value: value)
+    add_listing(l9, "990900151", list_date=date(2026, 11, 3), state="queued")
+    add_listing(l9, "990900152", list_date=date(2026, 11, 2), state="queued")
+    add_listing(l9, "990900153", list_date=date(2026, 11, 1), state="queued")
+    mock = DetailMock(edits={"990900151": add_nul})
+    connector = d.RealtyApiRedfinDetailConnector(api_key=ApiKey(FAKE_KEY))
+    result = await run(l9["worker"], mock, connector)
+    assert result.outcome == "ok" and len(mock.pids) == 3
+    assert states(l9) == {"990900151": "error", "990900152": "done", "990900153": "done"}
+    assert connector.stats.errors["write"] == 1 and connector.stats.written == 2
+    # The bad listing is not requested again. The next run sends no request.
+    mock = DetailMock()
+    await run(l9["worker"], mock)
+    assert mock.requests == []
+    # The owner queues it again (runbook listing-details.md, section 4). A reject raw record is not reused:
+    # the next run requests the detail again and writes it.
+    monkeypatch.undo()
+    q(
+        l9["dsn"],
+        "UPDATE core.listing SET detail_state = 'queued' WHERE created_by = 'l9-test' "
+        "AND detail_state = 'error' RETURNING id",
+    )
+    mock = DetailMock(edits={"990900151": add_nul})
+    result = await run(l9["worker"], mock)
+    assert result.outcome == "ok" and mock.pids == ["990900151"]
+    assert states(l9)["990900151"] == "done"
+
+
+async def test_a_listing_that_a_search_transaction_holds_stays_queued_and_is_written_later(
+    l9: dict[str, Any],
+) -> None:
+    """Review finding of L9: finish() never waits for a held listing row. No deadlock, no lost run."""
+    held = add_listing(l9, "990900161", list_date=date(2026, 11, 2), state="queued")
+    add_listing(l9, "990900162", list_date=date(2026, 11, 1), state="queued")
+    with psycopg.connect(l9["dsn"]) as search:
+        # The search merge holds the listing row (for example its last_seen_at update).
+        search.execute("UPDATE core.listing SET last_seen_at = now() WHERE id = %s", (held,))
+        connector = d.RealtyApiRedfinDetailConnector(api_key=ApiKey(FAKE_KEY))
+        result = await run(l9["worker"], DetailMock(), connector)
+        search.rollback()
+    assert result.outcome == "ok"
+    assert connector.stats.busy == 1 and connector.stats.written == 1
+    assert states(l9) == {"990900161": "queued", "990900162": "done"}
+    # The raw record of the held listing is stored. The next run writes it with 0 requests.
+    assert q(
+        l9["dsn"],
+        "SELECT count(*) FROM raw.record WHERE external_id = 'redfin:990900161:detail' AND is_current",
+    ) == [(1,)]
+    mock = DetailMock()
+    connector = d.RealtyApiRedfinDetailConnector(api_key=ApiKey(FAKE_KEY))
+    result = await run(l9["worker"], mock, connector)
+    assert result.outcome == "ok" and mock.requests == []
+    assert connector.stats.stored_written == 1
+    assert states(l9) == {"990900161": "done", "990900162": "done"}
+    assert q(l9["dsn"], "SELECT count(*) FROM core.listing_detail WHERE listing_id = %s", held) == [(1,)]
+
+
+async def test_a_search_run_that_starts_during_the_fetch_stops_the_queue(l9: dict[str, Any]) -> None:
+    """Review finding of L9: two runs must not overlap. The detail run stops and keeps its details."""
+    for n in range(1, 4):
+        add_listing(l9, f"99090017{n}", list_date=date(2026, 11, n), state="queued")
+
+    def start_search(n: int) -> None:
+        if n == 0:
+            q(
+                l9["dsn"],
+                "INSERT INTO jobs.run (source_id, kind, requested_by) VALUES (%s, 'pull', 'l9-test') "
+                "RETURNING id",
+                l9["search_source"],
+            )
+
+    mock = DetailMock(on_request=start_search)
+    connector = d.RealtyApiRedfinDetailConnector(api_key=ApiKey(FAKE_KEY))
+    result = await run(l9["worker"], mock, connector)
+    assert result.outcome == "ok" and mock.pids == ["990900173"]
+    assert connector.stats.stop_reason == "search_run_open"
+    assert states(l9) == {"990900171": "queued", "990900172": "queued", "990900173": "done"}
+
+
+async def test_the_provider_lock_of_another_run_makes_the_detail_run_wait(l9: dict[str, Any]) -> None:
+    """Review finding of L9: one provider lock for the search run and the detail run (design 6.3)."""
+    add_listing(l9, "990900181", state="queued")
+    with psycopg.connect(l9["dsn"], autocommit=True) as other:
+        other.execute("SELECT pg_advisory_lock(%s, hashtext(%s))", (d.PROVIDER_LOCK_NS, PROVIDER_KEY))
+        mock = DetailMock()
+        result = await run(l9["worker"], mock)
+        other.execute("SELECT pg_advisory_unlock(%s, hashtext(%s))", (d.PROVIDER_LOCK_NS, PROVIDER_KEY))
+    assert result.outcome == "ok" and mock.requests == []
+    assert states(l9) == {"990900181": "queued"}
+    # A search run that takes the lock with wait=True waits until the detail run ends.
+    async with (
+        await psycopg.AsyncConnection.connect(l9["worker"], autocommit=True) as conn,
+        conn.transaction(),
+    ):
+        assert await d.take_provider_lock(conn, wait=True) is True
+        assert await d.take_provider_lock(conn, wait=False) is True  # The same transaction holds it.
+
+
+async def test_a_listing_first_seen_30_days_late_gets_one_listed_event(l9: dict[str, Any]) -> None:
+    """Review finding of L9: the history "Listed" event and the search sighting are one event."""
+    lid = add_listing(l9, "990900191", state="queued")
+    # The search sink wrote "listed" at the first sighting, 30 days after the list date, with a new price.
+    q(
+        l9["dsn"],
+        "INSERT INTO core.listing_event (listing_id, at, kind, price, status, source_id) "
+        "VALUES (%s, %s, 'listed', 389000, 'active', %s) RETURNING id",
+        lid,
+        datetime(2025, 12, 1, 6, tzinfo=UTC),
+        l9["search_source"],
+    )
+    await run(l9["worker"], DetailMock())
+    kinds = q(
+        l9["dsn"], "SELECT kind, source_id FROM core.listing_event WHERE listing_id = %s ORDER BY at", lid
+    )
+    assert kinds == [("sold", l9["detail_source"]), ("listed", l9["search_source"])]
+
+
+async def test_the_detail_job_sends_no_request_before_the_first_load_import(
+    l9: dict[str, Any], tmp_path: Path
+) -> None:
+    """Review finding of L9: owner decision "First pull". Import the stored responses. Do not pay again."""
+    q(l9["dsn"], "DELETE FROM ops.setting WHERE key = %s RETURNING key", d.IMPORT_SETTING_KEY)
+    stored = add_listing(l9, "990900201", list_date=date(2026, 11, 2), state="queued")
+    add_listing(l9, "990900202", list_date=date(2026, 11, 1), state="queued")
+    mock = DetailMock()
+    result = await run(l9["worker"], mock)
+    assert result.outcome == "ok" and mock.requests == []
+    assert states(l9) == {"990900201": "queued", "990900202": "queued"}
+
+    # The import of the stored responses: one file of a listing, one of a listing that does not exist yet,
+    # one bad file and one file with another name.
+    write_detail_file(tmp_path, "990900201")
+    write_detail_file(tmp_path, "990900203")
+    (tmp_path / "990900204.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("x", encoding="utf-8")
+    result, importer = await import_run(l9["worker"], tmp_path)
+    assert result.outcome == "ok" and result.requests_made == 0
+    assert importer.stats.files == 3 and importer.stats.bad_files == 1
+    assert importer.stats.written == 1 and importer.stats.listing_missing == 1
+    assert states(l9)["990900201"] == "done"
+    assert q(
+        l9["dsn"], "SELECT insurance_estimate FROM core.listing_detail WHERE listing_id = %s", stored
+    ) == [(1200,)]
+    raw = q(
+        l9["dsn"],
+        "SELECT external_id, parse_status, parse_error FROM raw.record WHERE source_id = %s "
+        "ORDER BY external_id",
+        l9["detail_source"],
+    )
+    assert raw == [
+        ("redfin:990900201:detail", "ok", None),
+        ("redfin:990900203:detail", "skipped", "listing_missing"),
+    ]
+
+    # The guard is off after the import. The listing with no stored response gets its request.
+    mock = DetailMock()
+    result = await run(l9["worker"], mock)
+    assert result.outcome == "ok" and mock.pids == ["990900202"]
+
+    # A listing of a stored response that appears later gets the stored detail with 0 requests.
+    add_listing(l9, "990900203", state="queued")
+    mock = DetailMock()
+    result = await run(l9["worker"], mock)
+    assert result.outcome == "ok" and mock.requests == []
+    assert states(l9)["990900203"] == "done"
+
+    # A second import changes nothing.
+    result, importer = await import_run(l9["worker"], tmp_path)
+    assert result.outcome == "ok" and importer.stats.skipped_present == 2 and importer.stats.stored == 0
+
+
+async def test_an_import_of_an_empty_folder_fails_and_keeps_the_guard(
+    l9: dict[str, Any], tmp_path: Path
+) -> None:
+    q(l9["dsn"], "DELETE FROM ops.setting WHERE key = %s RETURNING key", d.IMPORT_SETTING_KEY)
+    with pytest.raises(RunError):
+        await import_run(l9["worker"], tmp_path)
+    async with await psycopg.AsyncConnection.connect(l9["worker"], autocommit=True) as conn:
+        assert await d.import_required(conn) is True

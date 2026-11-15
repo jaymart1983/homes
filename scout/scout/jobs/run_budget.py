@@ -13,50 +13,31 @@ Rules:
    The search refresh sets "number of parts x 1.5, plus 2" (design section 5.5). At the limit, the next
    request raises RunCreditLimitExceeded and does not leave.
 3. A request with no run id (Web Push of MOB-01, photo keep fetches of L10b) goes to the egress client with
-   no budget step, as before. These providers have no credit cost. A paid provider sends only in a run.
-4. One request is free: GET https://redfin.realtyapi.io/openapi.json with no query (provider
-   realtyapi-redfin). RealtyAPI charges no credit for this file (research/realtyapi-source.md). The counter
-   thus counts no credit for it. The egress client still writes its ledger row.
+   no budget step, as before. These providers have no credit cost. A paid provider sends only in a run:
+   scout.egress.http.refuse_paid_without_run() refuses a request with no run id to a paid provider
+   (outcome "budget", limit "no_run").
+4. This layer has no free-request exception. Each request with a run id goes through the BudgetedClient.
+   The OpenAPI watch (scout.jobs.listings) uses its own free provider openapi-realtyapi (billing mode free).
+   A free provider has no credit cap. Its requests count in its own jobs.provider_usage rows, never in the
+   counter of realtyapi-redfin.
 5. The worker keeps the state of at most MAX_TRACKED_RUNS runs. The oldest state goes first.
 """
 
 from __future__ import annotations
 
-import logging
 from collections import OrderedDict
 from typing import Any
-from urllib.parse import urlsplit
 
 from psycopg_pool import AsyncConnectionPool
 
 from scout.egress.budget import BudgetedClient
-from scout.egress.http import worker_egress
+from scout.egress.http import refuse_paid_without_run, worker_egress
 from scout.ingest.gate import EgressClient, EgressResponse
-
-log = logging.getLogger(__name__)
 
 #: The worker keeps the budget state of this many runs. A run of the worker lasts at most a few hours.
 MAX_TRACKED_RUNS = 256
 
-#: Requests with no credit cost: (provider key, host, path). Only GET with no query and the default port.
-FREE_REQUESTS = frozenset({("realtyapi-redfin", "redfin.realtyapi.io", "/openapi.json")})
-
 _RUN_LIMITS: OrderedDict[int, int] = OrderedDict()
-
-
-def is_free_request(method: str, url: str, provider_key: str) -> bool:
-    """Return True for a request in FREE_REQUESTS. The check is exact: scheme, host, port, path and query."""
-    if method.upper() != "GET":
-        return False
-    parts = urlsplit(url)
-    try:
-        port = parts.port
-    except ValueError:
-        return False
-    if parts.scheme != "https" or port not in (None, 443) or parts.query or parts.fragment:
-        return False
-    host = (parts.hostname or "").lower()
-    return (provider_key, host, parts.path) in FREE_REQUESTS
 
 
 def set_run_credit_limit(run_id: int, limit: int) -> None:
@@ -109,12 +90,10 @@ class RunBudgetEgress:
         self, method: str, url: str, *, provider_key: str, run_id: int | None, **kwargs: Any
     ) -> EgressResponse:
         if run_id is None:
-            return await self._inner.request(method, url, provider_key=provider_key, run_id=None, **kwargs)
-        if is_free_request(method, url, provider_key):
-            log.debug(
-                "Run %s: the request to %s has no credit cost. The counter counts no credit.", run_id, url
+            await refuse_paid_without_run(
+                self._pool, method, url, provider_key=provider_key, run_id=None, container=self._container
             )
-            return await self._inner.request(method, url, provider_key=provider_key, run_id=run_id, **kwargs)
+            return await self._inner.request(method, url, provider_key=provider_key, run_id=None, **kwargs)
         client = self.run_client(run_id)
         return await client.request(method, url, provider_key=provider_key, run_id=run_id, **kwargs)
 
