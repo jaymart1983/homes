@@ -1126,3 +1126,148 @@ def test_recover_reports_ends_a_running_report_of_a_stopped_worker(db: dict[str,
     assert report_row(db, report_id)[0] == "error"
     assert "stopped before the end" in report_row(db, report_id)[2]["error"]
     assert report_row(db, live)[0] == "running"
+
+
+def _recover(db: dict[str, Any]) -> list[int]:
+    async def body() -> list[int]:
+        pool = AsyncConnectionPool(
+            db["worker"], kwargs={"autocommit": True}, min_size=1, max_size=2, open=False
+        )
+        await pool.open(wait=True, timeout=30)
+        try:
+            return await recover_reports(pool)
+        finally:
+            await pool.close()
+
+    return asyncio.run(body())
+
+
+def _queue_job(db: dict[str, Any], report_id: int, status: str, task: str = AREA_REPORT_TASK) -> None:
+    _sql(
+        db["dsn"],
+        "INSERT INTO jobs.procrastinate_jobs (queue_name, task_name, args, status) "
+        "VALUES ('interactive', %s, jsonb_build_object('report_id', %s::bigint), "
+        "%s::jobs.procrastinate_job_status)",
+        task,
+        report_id,
+        status,
+    )
+
+
+def test_recover_reports_ends_a_queued_report_that_has_no_queue_job(db: dict[str, Any]) -> None:
+    # Review finding of AI-4: a job that fails before the claim must not leave the report open.
+    from scout.core.area_reports import request_report
+
+    old = "UPDATE core.listing_report SET requested_at = now() - interval '5 minutes' WHERE id = %s"
+    failed = new_report(db, "slc", ["activity"])
+    _queue_job(db, failed, "failed")
+    next_day = new_report(db, "boise", ["activity"], trigger="favorite", state="queued_next_day")
+    waiting = new_report(db, "lehi", ["activity"])
+    _queue_job(db, waiting, "todo")
+    started = new_report(db, "lehi", ["plan"])
+    _queue_job(db, started, "doing")
+    # A job of a different task with the same argument does not count.
+    other_task = new_report(db, "boise", ["plan"])
+    _queue_job(db, other_task, "todo", task="scout:other.task")
+    for report_id in (failed, next_day, waiting, started, other_task):
+        _sql(db["dsn"], old, report_id)
+    # The age guard: the job of a new report is possibly not in the queue yet.
+    young = new_report(db, "slc", ["plan"])
+
+    assert sorted(_recover(db)) == sorted([failed, next_day, other_task])
+    for report_id in (failed, next_day, other_task):
+        state, _, summary, _, _, finished_at = report_row(db, report_id)
+        assert state == "error" and finished_at is not None
+        assert "failed before the report started" in summary["error"]
+    assert report_row(db, waiting)[0] == "queued"
+    assert report_row(db, started)[0] == "queued"
+    assert report_row(db, young)[0] == "queued"
+    assert _recover(db) == []
+
+    async def ask() -> Any:
+        async with await psycopg.AsyncConnection.connect(db["dsn"], autocommit=True) as conn:
+            return await request_report(
+                conn,
+                listing_id=db["listings"]["slc"],
+                parts=["activity"],
+                trigger="button",
+                requested_by=ACTOR,
+            )
+
+    result = asyncio.run(ask())
+    assert result.created is True and result.report_id != failed and result.state == "queued"
+
+
+def _udot_segment(pin: int, lon: float, lat: float, meters_north: float) -> Any:
+    return feature(
+        {
+            "pin": pin,
+            "pin_desc": f"Project {pin}",
+            "pin_stat_nm": "Under Construction",
+            "forecast_st_yr": 2026,
+            "est_compl_dat": epoch_ms(date(2027, 10, 1)),
+        },
+        line(lon, lat, meters_north),
+    )
+
+
+def test_a_report_of_a_second_listing_keeps_the_segments_near_the_first_listing(db: dict[str, Any]) -> None:
+    # Review finding of AI-4: one UDOT pin has segments near two listings. A radius query gives only
+    # the segments near one listing. The shared item must keep the segments of the two reports.
+    pin = UDOT_LOCAL_PINS[0]
+    near_slc = [_udot_segment(pin, SLC_LON, SLC_LAT, 300.0), _udot_segment(pin, SLC_LON, SLC_LAT, 360.0)]
+    near_lehi = [_udot_segment(pin, LEHI_LON, LEHI_LAT, 700.0), _udot_segment(pin, LEHI_LON, LEHI_LAT, 760.0)]
+    item_sql = (
+        "SELECT ST_NumGeometries(geom::geometry), updated_at, ST_AsBinary(geom), "
+        "ST_Distance(geom, (SELECT geom FROM core.listing WHERE id = %s)), "
+        "ST_Distance(geom, (SELECT geom FROM core.listing WHERE id = %s)) "
+        "FROM core.activity_item WHERE layer_key = 'udot_projects' AND external_id = %s"
+    )
+    ids = (db["listings"]["slc"], db["listings"]["lehi"], str(pin))
+    link_sql = "SELECT distance_m, band_mi FROM core.listing_item_link WHERE report_id = %s"
+
+    server = Server()
+    server.bodies["udot_projects"] = arcgis_json(near_slc)
+    first = new_report(db, "slc", ["activity"])
+    run(db, server, first)
+    ((slc_m, slc_band),) = _sql(db["dsn"], link_sql, first)
+    assert _sql(db["dsn"], item_sql, *ids)[0][0] == 2
+
+    server.bodies["udot_projects"] = arcgis_json(near_lehi)
+    second = new_report(db, "lehi", ["activity"])
+    run(db, server, second)
+    ((lehi_m, lehi_band),) = _sql(db["dsn"], link_sql, second)
+    parts, updated_at, wkb, to_slc, to_lehi = _sql(db["dsn"], item_sql, *ids)[0]
+    assert parts == 4
+    # The stored geometry agrees with the link of each listing.
+    assert to_slc == pytest.approx(slc_m, abs=1.0) and slc_band == Decimal("0.25")
+    assert to_lehi == pytest.approx(lehi_m, abs=1.0) and lehi_band == Decimal("0.50")
+
+    # A new report of the first listing brings no new part. The item row does not change.
+    server.bodies["udot_projects"] = arcgis_json(near_slc)
+    third = new_report(db, "slc", ["activity"], trigger="refresh")
+    run(db, server, third)
+    assert layer_rows(db, third)["udot_projects"][0] == "ok"
+    assert _sql(db["dsn"], item_sql, *ids)[0][:3] == (4, updated_at, wkb)
+    assert _sql(db["dsn"], link_sql, third) == [(slc_m, slc_band)]
+    assert _sql(db["dsn"], "SELECT count(*) FROM core.activity_item WHERE layer_key = 'udot_projects'") == [
+        (1,)
+    ]
+
+
+def test_an_item_of_one_feature_gets_the_new_geometry(db: dict[str, Any]) -> None:
+    server = Server()
+    sql = (
+        "SELECT ST_NumGeometries(geom::geometry), ST_AsText(geom) FROM core.permit WHERE external_id = 'B-1'"
+    )
+    server.bodies["slc_bldg_permits"] = arcgis_json(
+        [feature({"PermitNumber": "B-1"}, point(*north_of(SLC_LON, SLC_LAT, 100)))]
+    )
+    run(db, server, new_report(db, "slc", ["activity"]))
+    before = _sql(db["dsn"], sql)
+    server.bodies["slc_bldg_permits"] = arcgis_json(
+        [feature({"PermitNumber": "B-1"}, point(*north_of(SLC_LON, SLC_LAT, 200)))]
+    )
+    run(db, server, new_report(db, "slc", ["activity"], trigger="refresh"))
+    after = _sql(db["dsn"], sql)
+    assert before[0][0] == after[0][0] == 1 and before[0][1] != after[0][1]

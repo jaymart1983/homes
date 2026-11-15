@@ -469,21 +469,45 @@ def is_stale(stored: Mapping[str, Any] | None, snap: Snapshot) -> bool:
     return any(stored.get(key) != current[key] for key in current)
 
 
+# First key of the two-key advisory locks of this module. The text "SCIC" as a number.
+LOCK_NS = 0x53434943
+_CALIBRATION_LOCK = 1
+_ENTRY_LOCK = 2
+_LOCK_SQL = "SELECT pg_advisory_xact_lock(%s, %s)"
+
+
+class DuplicateQuote(ValueError):
+    """A quote with the same listing, carrier, date and line exists and is not hidden."""
+
+    def __init__(self, quote_id: int) -> None:
+        super().__init__(
+            f"Quote {quote_id} has the same listing, carrier, date and line. Hide it or edit it."
+        )
+        self.quote_id = quote_id
+
+
+async def take_calibration_lock(conn: AsyncConnection) -> None:
+    """Wait for the calibration lock. The lock stays until the transaction of the connection ends.
+
+    The lock needs no row. Thus it also works before the first calculation, when ops.setting has no row.
+    """
+    await conn.execute(_LOCK_SQL, (LOCK_NS, _CALIBRATION_LOCK))
+
+
 async def recalculate(conn: AsyncConnection, actor: str) -> Snapshot:
     """Calculate the calibration of each area and store both settings. The caller commits.
 
     The setting insurance.k_area changes only when a factor changes. The estimate job of PC-7 calculates
     each estimate again after a change of this setting.
     The connection needs the role scout_app (write grant on ops.setting).
+    Call this function with no open transaction. Then the snapshot sees each quote that is committed.
     """
     changesets.check_actor(actor)
-    snap = await snapshot(conn)
     async with conn.transaction():
-        # Lock the rows in key order, so two calculations at the same time do not mix their values.
-        await conn.execute(
-            "SELECT 1 FROM ops.setting WHERE key = ANY (%s) ORDER BY key FOR UPDATE",
-            ([CALIBRATION_SETTING, K_AREA_SETTING],),
-        )
+        # Take the lock first. Then read the quotes. Thus the calculation that writes last has the newest
+        # quotes, and two calculations at the same time cannot store an old snapshot over a new one.
+        await take_calibration_lock(conn)
+        snap = await snapshot(conn)
         k_new = k_area_setting_value(snap.areas)
         k_old, _, _ = await _setting(conn, K_AREA_SETTING)
         if k_old != k_new and not (k_old is None and not k_new):
@@ -501,24 +525,64 @@ async def listing_exists(conn: AsyncConnection, listing_id: int) -> bool:
     return await cur.fetchone() is not None
 
 
+_DUPLICATE_SQL = """
+SELECT id FROM core.insurance_quote
+ WHERE listing_id = %s AND line = %s AND quoted_on = %s
+   AND lower(btrim(carrier)) = lower(btrim(%s))
+   AND hidden_at IS NULL AND id IS DISTINCT FROM %s
+ ORDER BY id LIMIT 1
+"""
+
+
+async def _check_duplicate(conn: AsyncConnection, values: Mapping[str, Any], own_id: int | None) -> None:
+    """Raise DuplicateQuote when a different quote that is not hidden has the same key values.
+
+    The entry lock makes two entries at the same time run one after the other. Call in a transaction.
+    """
+    await conn.execute(_LOCK_SQL, (LOCK_NS, _ENTRY_LOCK))
+    cur = await conn.execute(
+        _DUPLICATE_SQL,
+        (values["listing_id"], values["line"], values["quoted_on"], values["carrier"], own_id),
+    )
+    row = await cur.fetchone()
+    if row is not None:
+        raise DuplicateQuote(int(row[0]))
+
+
 async def add_quote(conn: AsyncConnection, values: Mapping[str, Any], user_id: int) -> dict[str, Any]:
     """Insert one quote as one change set (origin explorer). Return the quote id and the change set id.
 
+    Raise DuplicateQuote when a quote with the same listing, carrier, date and line shows. A duplicate
+    HO-3 quote counts two times in the median and in the minimum of 3 quotes.
     The caller commits and then calls recalculate().
     """
     actor = changesets.user_actor(user_id)
     cs = changesets.create(conn, actor, "explorer", route="explorer.insurance_quote.add")
     async with conn.transaction():
+        await _check_duplicate(conn, values, None)
         key = await cs.insert(QUOTE_TABLE, values)
     return {"id": int(key["id"]), "change_set_id": cs.id}
 
 
 async def set_quote_hidden(conn: AsyncConnection, quote_id: int, user_id: int, hide: bool) -> dict[str, Any]:
-    """Hide or show one quote as one change set. The calibration ignores a hidden quote."""
+    """Hide or show one quote as one change set. The calibration ignores a hidden quote.
+
+    Raise DuplicateQuote when the quote to show has the key values of a quote that shows.
+    """
     actor = changesets.user_actor(user_id)
     route = "explorer.insurance_quote.hide" if hide else "explorer.insurance_quote.unhide"
     cs = changesets.create(conn, actor, "explorer", route=route)
     async with conn.transaction():
         key = {"id": quote_id}
+        if not hide:
+            cur = await conn.execute(
+                "SELECT listing_id, line, quoted_on, carrier FROM core.insurance_quote"
+                " WHERE id = %s AND hidden_at IS NOT NULL",
+                (quote_id,),
+            )
+            row = await cur.fetchone()
+            if row is not None:
+                names = ("listing_id", "line", "quoted_on", "carrier")
+                await _check_duplicate(conn, dict(zip(names, row, strict=True)), quote_id)
         changed = await (cs.hide(QUOTE_TABLE, key) if hide else cs.unhide(QUOTE_TABLE, key))
     return {"id": quote_id, "change_set_id": cs.id, "changed": changed}

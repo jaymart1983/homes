@@ -292,6 +292,95 @@ def test_gone_after_two_releases_and_person_values_stay(
     assert scalar(plc, "SELECT count(*) FROM jobs.overture_load WHERE region = 'utah'") == 4
 
 
+def reprocess(db: Mapping[str, str], bucket: fx.FakeBucket) -> RunResult:
+    bucket.requests.clear()
+    result = asyncio.run(_run(db["worker"], bucket, {}, reprocess=True))
+    assert result.outcome == "ok", result.error
+    assert result.requests_made == 0 and bucket.requests == []
+    return result
+
+
+def test_reprocess_between_releases_does_not_change_the_gone_rule(
+    plc: dict[str, str], files: dict[str, dict[str, Path]]
+) -> None:
+    """Review finding: a reprocess run must not replace the pull run of jobs.overture_load."""
+    bucket = bucket_for(files, R_A, R_B, R_C)
+    first = run(plc, bucket, R_A)
+    reprocess(plc, bucket)
+    # The load rows keep the pull run.
+    assert scalar(plc, "SELECT array_agg(DISTINCT run_id) FROM jobs.overture_load") == [first.run_id]
+
+    # Release B: absent one time. Not gone.
+    run(plc, bucket, R_B)
+    casa = one(plc, fx.NAMES["gone"])
+    assert casa["status_overture"] == "open" and casa["status"] == "open"
+    reprocess(plc, bucket)
+    assert one(plc, fx.NAMES["gone"])["status_overture"] == "open"
+
+    # Release C: absent two times. Gone.
+    run(plc, bucket, R_C)
+    assert one(plc, fx.NAMES["gone"])["status_overture"] == "gone"
+
+
+def test_reprocess_after_gone_writes_nothing_for_the_gone_place(
+    plc: dict[str, str], files: dict[str, dict[str, Path]]
+) -> None:
+    """Review finding: the old raw record of a gone place must not write its old status vote."""
+    bucket = bucket_for(files, R_A, R_B, R_C)
+    for rel in (R_A, R_B, R_C):
+        run(plc, bucket, rel)
+    casa = one(plc, fx.NAMES["gone"])
+    assert casa["status_overture"] == "gone"
+    state_sql = (
+        "SELECT status_overture || '/' || status_overture_src || '/' || status_overture_at || '/' "
+        "|| updated_at FROM core.place WHERE id = %s"
+    )
+    state = scalar(plc, state_sql, casa["id"])
+    audit_sql = "SELECT count(*) FROM ops.audit_log WHERE table_name = 'core.place' AND row_id = %s"
+    audits = scalar(plc, audit_sql, str(casa["id"]))
+    all_audits = scalar(plc, "SELECT count(*) FROM ops.audit_log")
+
+    reprocess(plc, bucket)
+    assert scalar(plc, audit_sql, str(casa["id"])) == audits
+    assert scalar(plc, state_sql, casa["id"]) == state
+    assert scalar(plc, "SELECT count(*) FROM ops.audit_log") == all_audits
+
+    # No load row: the gone mark is the only signal. The old vote still stays out.
+    with psycopg.connect(plc["dsn"], autocommit=True) as conn:
+        conn.execute("DELETE FROM jobs.overture_load")
+    reprocess(plc, bucket)
+    assert scalar(plc, state_sql, casa["id"]) == state
+    assert scalar(plc, "SELECT count(*) FROM jobs.overture_load") == 0
+
+
+def test_brightquery_rule_does_not_hide_a_place_of_another_source(
+    plc: dict[str, str], files: dict[str, dict[str, Path]]
+) -> None:
+    """Review finding: a place that a person or another source made confirms a BrightQuery record."""
+    cfish = [r for r in fx.real_rows() if r["names"]["primary"] == fx.NAMES["bq_only"]][0]
+    with psycopg.connect(plc["dsn"], autocommit=True) as conn:
+        legacy = conn.execute("SELECT id FROM core.source WHERE slug = 'legacy-osm'").fetchone()
+        assert legacy is not None
+        row = conn.execute(
+            """
+            INSERT INTO core.place (category, name, geom, source_id, created_by, updated_by)
+            VALUES ('restaurant', %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s,
+                    'user:1', 'user:1')
+            RETURNING id
+            """,
+            (fx.NAMES["bq_only"], cfish["bbox"]["xmin"], cfish["bbox"]["ymin"], legacy[0]),
+        ).fetchone()
+        assert row is not None
+    bucket = bucket_for(files, R_A)
+    run(plc, bucket, R_A)
+    fish = one(plc, fx.NAMES["bq_only"])
+    assert fish["id"] == row[0]
+    assert fish["tags"]["overture"]["id"] == cfish["id"]
+    assert fish["hidden_at"] is None and fish["hidden_by"] is None
+    reprocess(plc, bucket)
+    assert one(plc, fx.NAMES["bq_only"])["hidden_at"] is None
+
+
 def test_record_merges_into_a_place_of_another_source(
     plc: dict[str, str], files: dict[str, dict[str, Path]]
 ) -> None:
@@ -333,3 +422,24 @@ def test_duplicate_marks_pure_function() -> None:
     assert duplicate_marks(rows, [(1, 2), (3, 4), (4, 5)]) == {2: 1, 4: 3, 5: 3}
     # Equal values: the lower id stays.
     assert duplicate_marks(rows, [(4, 5)]) == {5: 4}
+
+    # Review finding: a place with the Overture vote "gone" loses against a place that is not gone.
+    old = {"id": 6, "confidence": 0.9, "voted": False, "hidden_at": None, "hidden_by": None}
+    new = {"id": 7, "confidence": 0.9, "voted": False, "hidden_at": None, "hidden_by": None}
+    assert duplicate_marks(
+        [{**old, "status_overture": "gone"}, {**new, "status_overture": "open"}], [(6, 7)]
+    ) == {6: 7}
+    # The new place had the duplicate mark before the old place got "gone". The mark moves.
+    marked = {**new, "status_overture": "open", "hidden_at": "t", "hidden_by": "rule:duplicate"}
+    assert duplicate_marks([{**old, "status_overture": "gone"}, marked], [(6, 7)]) == {6: 7}
+    # A gone place with higher confidence loses too. A person's vote still wins.
+    assert duplicate_marks(
+        [{**old, "confidence": 0.99, "status_overture": "gone"}, {**new, "status_overture": None}], [(6, 7)]
+    ) == {6: 7}
+    assert duplicate_marks(
+        [{**old, "voted": True, "status_overture": "gone"}, {**new, "status_overture": "open"}], [(6, 7)]
+    ) == {7: 6}
+    # Two gone places: the old order applies.
+    assert duplicate_marks(
+        [{**old, "status_overture": "gone"}, {**new, "status_overture": "gone"}], [(6, 7)]
+    ) == {7: 6}

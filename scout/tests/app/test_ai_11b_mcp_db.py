@@ -13,6 +13,7 @@ Checks (PLAN.md section 13.5 row AI-11b and section 7.2):
 
 from __future__ import annotations
 
+import asyncio
 import os
 import secrets
 from collections.abc import Iterator
@@ -29,6 +30,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from scout.api.app import create_app  # noqa: E402
 from scout.api.config import Settings, load_settings  # noqa: E402
+from scout.core import clusters as cl  # noqa: E402
 from scout.mcp.tools import clusters as tool  # noqa: E402
 from scout.mcp.tools import read_tools  # noqa: E402
 from tests.app.conftest import ORIGIN, ROLE_PASSWORD, apply_migrations, make_env  # noqa: E402
@@ -40,9 +42,12 @@ from tests.app.test_mcp00_oauth_db import (  # noqa: E402
     new_verifier,
 )
 from tests.app.test_mcp02_tools_db import audit_count, call, call_raw, last_audit, token_for  # noqa: E402
+from tests.jobs.test_ai_11a_clusters_db import add_listing, add_rule  # noqa: E402
 
 SEEDS = Path(__file__).resolve().parents[2] / "db" / "seeds"
 LEHI = (-111.8493, 40.3877)
+#: Lehi: the block distance is 150 m. The map shape is the hull of the 80 m square plus 75 m.
+EDGE = 40.0 + 150.0 / 2
 
 # 4 open places at the corners of an 80 m square in Lehi (block distance 150 m), and 3 homes.
 SEED_SQL = """
@@ -199,6 +204,104 @@ def test_get_clusters_location_rule_and_values(client: TestClient, mia: str, db:
     # A call writes no rule and no stored cluster.
     assert db.execute("SELECT count(*) FROM core.cluster_rule").fetchone() == (2,)
     assert db.execute("SELECT count(*) FROM core.amenity_cluster").fetchone() == (0,)
+
+
+def test_get_clusters_preset_uses_the_seeded_rule_row(
+    client: TestClient, mia: str, db: psycopg.Connection
+) -> None:
+    # Review fix: the UI reads a preset from its seeded row in core.cluster_rule. Test T-C1 changes
+    # "Suggested" with a save under the preset name. get_clusters must use the same row.
+    before = db.execute(
+        "SELECT name, min_count, min_units_acre, intent, created_by FROM core.cluster_rule ORDER BY id"
+    ).fetchall()
+    suggested_id = db.execute("SELECT id FROM core.cluster_rule WHERE name = 'Suggested'").fetchone()[0]
+    try:
+        # The fixture has about 0.1 homes for each acre. The code value 3 gives no cluster.
+        db.execute(
+            "UPDATE core.cluster_rule SET min_units_acre = 0.05, intent = 'avoid' WHERE name = 'Suggested'"
+        )
+        out = call(client, mia, "get_clusters", {"preset": "suggested"})
+        assert out["rule"]["preset"] == "suggested" and out["rule"]["name"] == "Suggested"
+        assert out["rule"]["rule_id"] == suggested_id and out["rule"]["intent"] == "avoid"
+        assert out["rule"]["values"]["min_units_acre"] == 0.05
+        assert out["rule"]["values"]["res_mode"] == "density" and out["count"] == 1
+        # A single value replaces the value of the stored row for this call only.
+        out = call(client, mia, "get_clusters", {"preset": "suggested", "min_count": 5})
+        assert out["rule"]["values"]["min_units_acre"] == 0.05 and out["count"] == 0
+        # No rule argument: the stored row of "Your rule".
+        db.execute("UPDATE core.cluster_rule SET min_count = 5 WHERE name = 'Your rule'")
+        out = call(client, mia, "get_clusters")
+        assert out["rule"]["preset"] == "your_rule" and out["rule"]["values"]["min_count"] == 5
+        assert out["count"] == 0
+        # No seeded row: the values of the code.
+        db.execute("UPDATE core.cluster_rule SET created_by = 'test:ai-11b' WHERE name = 'Suggested'")
+        out = call(client, mia, "get_clusters", {"preset": "suggested"})
+        assert out["rule"]["values"]["min_units_acre"] == 3 and out["rule"]["intent"] == "live_near"
+        assert "rule_id" not in out["rule"] and out["count"] == 0
+    finally:
+        for name, min_count, acre, intent, created_by in before:
+            db.execute(
+                "UPDATE core.cluster_rule SET min_count = %s, min_units_acre = %s, intent = %s,"
+                " created_by = %s WHERE name = %s",
+                (min_count, acre, intent, created_by, name),
+            )
+
+
+def test_search_listings_filters_by_cluster(
+    client: TestClient, mia: str, db: psycopg.Connection, world: dict
+) -> None:
+    # Design section 7.6: search_listings gets the two cluster filters. The fixtures are those of
+    # test_saved_search_filter_by_cluster: one listing inside the cluster, one 320 m and one 900 m away.
+    ids = {
+        "inside": add_listing(db, LEHI, 0.0, 0.0),
+        "near": add_listing(db, LEHI, EDGE + 320.0, 0.0),
+        "far": add_listing(db, LEHI, EDGE + 900.0, 0.0),
+    }
+    yours = db.execute("SELECT id FROM core.cluster_rule WHERE name = 'Your rule'").fetchone()[0]
+    avoid = add_rule(db, "Loud", intent="avoid", color="#B91C1C", res_mode="off", created_by="test:ai-11b")
+
+    async def store() -> None:
+        async with await psycopg.AsyncConnection.connect(world["dsn"], autocommit=True) as conn:
+            for rule_id in (yours, avoid):
+                assert await cl.recompute_rule(conn, rule_id) is not None
+
+    def match(**args: int) -> set[int]:
+        out = call(client, mia, "search_listings", {"include_out_of_band": True, "limit": 50, **args})
+        assert out["next_cursor"] is None
+        return {x["id"] for x in out["listings"]}
+
+    try:
+        asyncio.run(store())
+        assert match() == set(ids.values())
+        assert match(near_live_cluster_m=0) == {ids["inside"]}
+        assert match(near_live_cluster_m=400) == {ids["inside"], ids["near"]}
+        assert match(near_live_cluster_m=200) == {ids["inside"]}
+        assert match(not_near_avoid_cluster_m=0) == {ids["near"], ids["far"]}
+        assert match(not_near_avoid_cluster_m=400) == {ids["far"]}
+        assert match(near_live_cluster_m=400, not_near_avoid_cluster_m=0) == {ids["near"]}
+        # The filter works with a location and with the other filters.
+        here = {"lat": LEHI[1], "lon": LEHI[0], "radius_m": 2000}
+        out = call(
+            client,
+            mia,
+            "search_listings",
+            {"include_out_of_band": True, "location": here, "sort": "nearest", "near_live_cluster_m": 400},
+        )
+        assert [x["id"] for x in out["listings"]] == [ids["inside"], ids["near"]]
+        # A value outside 0 to 800 is refused.
+        for bad in ({"near_live_cluster_m": 801}, {"not_near_avoid_cluster_m": -1}):
+            assert call_raw(client, mia, "search_listings", bad)["isError"] is True
+        tools = {
+            t["name"]: t for t in mcp_call(client, mia, "tools/list", {}, rid=4).json()["result"]["tools"]
+        }
+        props = tools["search_listings"]["inputSchema"]["properties"]
+        assert "near_live_cluster_m" in props and "not_near_avoid_cluster_m" in props
+        assert "cluster" in tools["search_listings"]["description"]
+    finally:
+        db.execute("DELETE FROM core.amenity_cluster")
+        db.execute("DELETE FROM core.cluster_rule_state")
+        db.execute("DELETE FROM core.cluster_rule WHERE id = %s", (avoid,))
+        db.execute("DELETE FROM core.listing WHERE id = ANY(%s)", (list(ids.values()),))
 
 
 def test_get_clusters_refuses_bad_arguments(client: TestClient, mia: str) -> None:

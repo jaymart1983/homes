@@ -160,6 +160,7 @@ def clean(su: psycopg.Connection) -> Iterator[None]:
     yield
     su.execute("DELETE FROM core.insurance_quote")
     su.execute("DELETE FROM ops.setting WHERE key = 'insurance.calibration'")
+    su.execute("UPDATE core.insurance_estimate SET calibrated = false, k_area = NULL")
 
 
 def path(listing_id: int) -> str:
@@ -302,8 +303,15 @@ def test_stored_rule_and_quotes_change_the_view(
                    'user:1', 'user:1')""",
         (lid,),
     )
+    # The job insurance.estimate did not run after the calibration. Thus no rule applies.
+    pending = wife.get(path(lid)).json()["insurance"]
+    assert pending["status"] == "Calibrated with 3 quotes, 2026-12. Recalculation pending"
+    assert pending["recalculation_pending"] is True and pending["primary"] == "model"
+    # The job writes the factor of the area to each row.
+    su.execute("UPDATE core.insurance_estimate SET calibrated = true, k_area = 1.08")
     insurance = wife.get(path(lid)).json()["insurance"]
     assert insurance["status"] == "Calibrated with 3 quotes, 2026-12"
+    assert insurance["recalculation_pending"] is False
     # Rule 2 of section 6.5: the Redfin value is the primary value. The model range is the second value.
     assert insurance["primary"] == "redfin" and insurance["redfin"]["role"] == "primary"
     assert insurance["model"]["role"] == "second"
@@ -311,6 +319,7 @@ def test_stored_rule_and_quotes_change_the_view(
     quote = insurance["quotes"][0]
     assert quote["carrier"] == "Test Mutual" and quote["premium"] == 1512.5
     assert quote["dwelling_limit"] == 480000
+    assert insurance["quote_count"] == 1
     # The note of a quote stays in the explorer.
     assert "note" not in quote and "private note" not in json.dumps(insurance)
     # A listing of the same area with no detail shows the model as the second value.
@@ -353,10 +362,33 @@ def test_mcp_tool_returns_the_same_values_as_the_panel(
     lid = world["listing"][n]
     panel = wife.get(path(lid)).json()
     out = call(client, mia, "get_property_context", {"listing_id": lid})
+    # The tool gives the number of quotes only. Each other value is the value of the panel.
+    assert "quotes" not in out["property_context"]["insurance"]
+    panel["insurance"].pop("quotes")
     assert out["property_context"] == panel
     assert out["property_context"]["insurance"]["title"] == pcx.TITLE
     assert out["listing"]["scout_url"].startswith(ORIGIN) and out["listing"]["listing_id"] == lid
     assert "not a quote" in out["how_to_use"]
+
+
+def test_mcp_tool_does_not_return_the_quotes_of_the_couple(
+    world: dict, wife: Person, client: TestClient, mia: str, su: psycopg.Connection, clean: None
+) -> None:
+    lid = world["listing"][1]
+    su.execute(
+        """INSERT INTO core.insurance_quote (listing_id, carrier, quoted_on, line, dwelling_limit, deductible,
+                                             premium, note, created_by, updated_by)
+           VALUES (%s, 'Test Mutual', DATE '2026-12-04', 'ho3', 481234, 1000, 1512.50, 'private note',
+                   'user:1', 'user:1')""",
+        (lid,),
+    )
+    assert wife.get(path(lid)).json()["insurance"]["quotes"][0]["carrier"] == "Test Mutual"
+    out = call(client, mia, "get_property_context", {"listing_id": lid})
+    insurance = out["property_context"]["insurance"]
+    assert insurance["quote_count"] == 1 and "quotes" not in insurance
+    text = json.dumps(out)
+    for secret in ("Test Mutual", "481234", "1512", "2026-12-04", "private note"):
+        assert secret not in text
 
 
 def test_mcp_tool_sends_0_requests_writes_one_audit_row_and_no_job(

@@ -22,8 +22,13 @@ Rules of the event sink. The sink runs inside the data transaction of a run:
    Title, description, category and event URL: NowPlayingUtah first, then Ticketmaster. Other sources
    come after these two. The value "other" of category never replaces a known category.
    Each ticket link stays. A connector never writes a column in locked_fields.
+   The merge never writes an end time that is before the start time. An end time of a second source
+   that is before the final start time stays out. An old end time that is before a new start time
+   becomes empty. If the old end time is locked, the new start time stays out.
 6. Retention. A source with storage_rule "expire" (Ticketmaster) sets raw.record.expires_at to the
    event end plus retention_days. purge_expired() deletes the expired content each day.
+   The purge keeps the row of an event that has marks of a person (core.note), a link from a Scouting
+   plan note or a locked field. Such a row keeps only the facts: title, date, venue, point and status.
 
 Audit rows of the event connectors hold no old value and no new value. Ticketmaster content must not stay
 in ops.audit_log after the purge, and the worker cannot delete audit rows.
@@ -766,6 +771,7 @@ async def merge_event(
     row = await cur.fetchone()
     assert row is not None
     field_source: dict[str, Any] = dict(row["field_source"] or {})
+    old_field_source = dict(field_source)
     locked = list(row["locked_fields"] or [])
     new_values = _values(facts, venue_id=venue_id, city_area_id=city_area_id)
     changes: dict[str, Any] = {}
@@ -794,9 +800,7 @@ async def merge_event(
     if "ticket_urls" not in locked and merged != tickets:
         changes["ticket_urls"] = merged
         field_source.setdefault("ticket_urls", source.id)
-    if changes.get("starts_at") and "ends_at" not in changes and row["ends_at"] is not None:
-        if row["ends_at"] < changes["starts_at"]:
-            changes["ends_at"] = None
+    _keep_end_after_start(changes, field_source, row, old_field_source, locked)
     if not changes:
         await conn.execute(
             "UPDATE core.event SET last_seen_at = now(), last_run_id = coalesce(%s, last_run_id) "
@@ -833,6 +837,47 @@ async def merge_event(
             column=column,
         )
     return True
+
+
+def _keep_end_after_start(
+    changes: dict[str, Any],
+    field_source: dict[str, Any],
+    row: Mapping[str, Any],
+    old_field_source: Mapping[str, Any],
+    locked: Sequence[str],
+) -> None:
+    """Change the merge result so that the final end time is not before the final start time.
+
+    core.event has the check "ends_at IS NULL OR ends_at >= starts_at". The two columns can come from
+    two sources, or one of them can be locked. The values of one record are always in the correct order.
+    Thus only these two cases occur:
+    1. The record supplies the end time and the row keeps its start time: the new end time stays out.
+    2. The record supplies the start time and the row keeps its end time: the old end time becomes empty.
+       If the end time is locked, the new start time stays out.
+    """
+
+    def restore(column: str) -> None:
+        changes.pop(column, None)
+        if column in old_field_source:
+            field_source[column] = old_field_source[column]
+        else:
+            field_source.pop(column, None)
+
+    final_start = changes.get("starts_at", row["starts_at"])
+    final_end = changes["ends_at"] if "ends_at" in changes else row["ends_at"]
+    if final_end is None or final_start is None or final_end >= final_start:
+        return
+    if "ends_at" in changes:
+        restore("ends_at")
+        final_end = row["ends_at"]
+        if final_end is None or final_end >= final_start:
+            return
+    # Here the end time is the old value of the row, and the start time is new.
+    if "ends_at" in locked:
+        restore("starts_at")
+        return
+    changes["ends_at"] = None
+    field_source.pop("ends_at", None)
 
 
 async def set_raw_expiry(conn: AsyncConnection, raw_id: int, source: SourceInfo, end: datetime) -> None:
@@ -943,20 +988,77 @@ class PurgeResult:
     events_deleted: int
     events_stripped: int
     raw_deleted: int
+    #: Events that the purge kept because a person has data on them. They are also in events_stripped.
+    events_kept: int = 0
+
+
+#: Hosts of ticket links of the expire sources. This is the second filter. The first filter is the exact
+#: URL of each expired raw record, which also finds a link on another host (for example an affiliate host).
+_TICKET_HOST_PATTERN = (
+    r"^https?://([a-z0-9-]+\.)*(ticketmaster|livenation|universe|ticketweb)\.[a-z]{2,3}(\.[a-z]{2})?(/|$)"
+)
+#: Content columns. The purge clears them. The other columns of an event are facts.
+_CONTENT_COLUMNS = ("description", "url", "image_url")
+#: Source of an event row that stays only because a person has data on it.
+USER_SOURCE = "user"
+
+_STRIP_SQL = """
+UPDATE core.event e
+   SET ticket_urls = CASE WHEN 'ticket_urls' = ANY(e.locked_fields) THEN e.ticket_urls ELSE
+                       coalesce((SELECT array_agg(u ORDER BY n)
+                                   FROM unnest(e.ticket_urls) WITH ORDINALITY AS t(u, n)
+                                  WHERE u <> ALL(%(urls)s::text[]) AND u !~* %(hosts)s), '{}') END,
+       description = CASE WHEN (e.field_source ->> 'description')::int = %(src)s
+                               AND NOT ('description' = ANY(e.locked_fields))
+                          THEN NULL ELSE e.description END,
+       url = CASE WHEN ((e.field_source ->> 'url')::int = %(src)s OR e.url = ANY(%(urls)s::text[]))
+                       AND NOT ('url' = ANY(e.locked_fields))
+                  THEN NULL ELSE e.url END,
+       image_url = CASE WHEN (e.field_source ->> 'image_url')::int = %(src)s
+                             AND NOT ('image_url' = ANY(e.locked_fields))
+                        THEN NULL ELSE e.image_url END,
+       field_source = (SELECT coalesce(jsonb_object_agg(
+                                k, CASE WHEN v = to_jsonb(%(src)s::int)
+                                        THEN to_jsonb(%(keeper)s::int) ELSE v END), '{}')
+                         FROM jsonb_each(e.field_source) AS f(k, v)
+                        WHERE NOT (k = ANY(%(content)s::text[]) AND v = to_jsonb(%(src)s::int)
+                                   AND NOT (k = ANY(e.locked_fields)))),
+       source_id = CASE WHEN e.source_id = %(src)s THEN %(keeper)s ELSE e.source_id END,
+       updated_at = now(), updated_by = %(actor)s
+ WHERE e.id = %(id)s
+"""
+
+# Data of the couple on one event: marks, a link from a Scouting plan note, or a locked field.
+_PERSON_DATA_SQL = """
+SELECT e.source_id,
+       e.locked_fields <> '{}'
+       OR EXISTS (SELECT 1 FROM core.note n
+                   WHERE n.entity_type = 'event' AND n.entity_id = e.id AND n.deleted_at IS NULL)
+       OR EXISTS (SELECT 1 FROM core.scouting_note_link l
+                   WHERE l.entity_type = 'event' AND l.entity_id = e.id) AS has_person_data
+  FROM core.event e WHERE e.id = %s FOR UPDATE
+"""
 
 
 async def purge_expired(conn: AsyncConnection, *, actor: str = "job:events.purge") -> PurgeResult:
     """Delete the content of each source with storage_rule expire after its retention time.
 
     Steps for each such source (Ticketmaster: 30 days after the event end):
-    1. An event with no current record of a source that keeps data: delete the event row.
-    2. An event that another source also supplies: remove the ticket links and the image of the expired
-       source, and give its other columns to the other source in field_source.
+    1. An event with no current record of a source that keeps data, and with no data of a person:
+       delete the event row.
+    2. An event that another source also supplies, or an event with data of a person (marks, a link
+       from a Scouting plan note, a locked field): keep the row and remove the content of the expired
+       source. The content is the description, the event URL, the image and the ticket links.
+       The fact columns (title, date, venue, point, status) stay. field_source names the other source
+       for them, or the source "user" when no other source exists. A locked column does not change.
     3. Delete each expired raw record of the source. A record with no delete time expires
        retention_days after its last sighting.
     Call the function inside a transaction.
     """
-    deleted = stripped = raw_deleted = 0
+    deleted = stripped = kept = raw_deleted = 0
+    cur = await conn.execute("SELECT id FROM core.source WHERE slug = %s", (USER_SOURCE,))
+    user_row = await cur.fetchone()
+    user_source = int(user_row[0]) if user_row else None
     cur = await conn.execute(
         "SELECT id, slug, retention_days FROM core.source WHERE storage_rule = 'expire' ORDER BY id"
     )
@@ -970,26 +1072,32 @@ async def purge_expired(conn: AsyncConnection, *, actor: str = "job:events.purge
         params = {"src": source_id, "days": int(days)}
         cur = await conn.execute(
             f"""
-            SELECT DISTINCT r.entity_id,
+            SELECT r.entity_id,
                    (SELECT min(o.source_id) FROM raw.record o
                      WHERE o.entity_type = 'event' AND o.entity_id = r.entity_id AND o.is_current
                        AND o.source_id <> %(src)s) AS other_source,
                    EXISTS (SELECT 1 FROM raw.record k
                             WHERE k.entity_type = 'event' AND k.entity_id = r.entity_id
-                              AND k.source_id = %(src)s AND k.id NOT IN ({expired})) AS still_live
+                              AND k.source_id = %(src)s AND k.id NOT IN ({expired})) AS still_live,
+                   coalesce(array_agg(DISTINCT u.url) FILTER (WHERE u.url IS NOT NULL), '{{}}') AS urls
               FROM raw.record r
+              LEFT JOIN LATERAL (VALUES (r.payload ->> 'url'), (r.source_url)) AS u(url) ON true
              WHERE r.id IN ({expired}) AND r.entity_type = 'event' AND r.entity_id IS NOT NULL
+             GROUP BY r.entity_id
+             ORDER BY r.entity_id
             """,  # noqa: S608 - the inner query is a constant.
             params,
         )
-        for event_id, other_source, still_live in await cur.fetchall():
+        for event_id, other_source, still_live, urls in await cur.fetchall():
             if still_live:
                 continue
-            exists = await conn.execute("SELECT source_id FROM core.event WHERE id = %s", (event_id,))
+            exists = await conn.execute(_PERSON_DATA_SQL, (event_id,))
             ev = await exists.fetchone()
             if ev is None:
                 continue
-            if other_source is None and ev[0] == source_id:
+            event_source, has_person_data = int(ev[0]), bool(ev[1])
+            only_this_source = other_source is None and event_source == source_id
+            if only_this_source and not has_person_data:
                 await conn.execute("DELETE FROM core.event WHERE id = %s", (event_id,))
                 await audit(
                     conn,
@@ -1002,27 +1110,24 @@ async def purge_expired(conn: AsyncConnection, *, actor: str = "job:events.purge
                 )
                 deleted += 1
                 continue
-            keeper = other_source if other_source is not None else ev[0]
+            if only_this_source:
+                if user_source is None:
+                    raise RuntimeError('The source "user" is missing. The purge cannot keep the event row.')
+                keeper = user_source
+                kept += 1
+            else:
+                keeper = other_source if other_source is not None else event_source
             await conn.execute(
-                """
-                UPDATE core.event e
-                   SET ticket_urls = coalesce((SELECT array_agg(u ORDER BY n) FROM unnest(e.ticket_urls)
-                                                WITH ORDINALITY AS t(u, n)
-                                               WHERE u !~* '^https?://([a-z0-9-]+\\.)*(ticketmaster|livenation|universe|ticketweb)\\.com(/|$)'),
-                                              '{}'),
-                       image_url = CASE WHEN (e.field_source ->> 'image_url')::int = %(src)s THEN NULL
-                                        ELSE e.image_url END,
-                       field_source = (SELECT coalesce(jsonb_object_agg(
-                                                k, CASE WHEN v = to_jsonb(%(src)s::int)
-                                                        THEN to_jsonb(%(keeper)s::int) ELSE v END),
-                                                       '{}')
-                                         FROM jsonb_each(e.field_source) AS f(k, v)
-                                        WHERE NOT (k = 'image_url' AND v = to_jsonb(%(src)s::int))),
-                       source_id = CASE WHEN e.source_id = %(src)s THEN %(keeper)s ELSE e.source_id END,
-                       updated_at = now(), updated_by = %(actor)s
-                 WHERE e.id = %(id)s
-                """,
-                {"src": source_id, "keeper": keeper, "id": event_id, "actor": actor},
+                _STRIP_SQL,
+                {
+                    "src": source_id,
+                    "keeper": keeper,
+                    "id": event_id,
+                    "actor": actor,
+                    "urls": list(urls),
+                    "hosts": _TICKET_HOST_PATTERN,
+                    "content": list(_CONTENT_COLUMNS) + ["ticket_urls"],
+                },
             )
             await audit(
                 conn,
@@ -1040,10 +1145,13 @@ async def purge_expired(conn: AsyncConnection, *, actor: str = "job:events.purge
         if raw_deleted or deleted or stripped:
             log.info(
                 "The purge of source %s deleted %s events and %s raw records. "
-                "It removed the links of %s events.",
+                "It removed the content of %s events. %s of them have data of a person.",
                 slug,
                 deleted,
                 raw_deleted,
                 stripped,
+                kept,
             )
-    return PurgeResult(events_deleted=deleted, events_stripped=stripped, raw_deleted=raw_deleted)
+    return PurgeResult(
+        events_deleted=deleted, events_stripped=stripped, raw_deleted=raw_deleted, events_kept=kept
+    )

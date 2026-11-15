@@ -40,6 +40,8 @@ Rules of the write (write_tax_history()):
 3. A row with no change gets only the sighting columns (last_seen_at, last_run_id).
 4. A year that the response no longer has keeps its row. The role scout_worker cannot delete a row.
 5. One ops.audit_log row records each listing that got a new or changed row. It holds no value.
+6. A null value never replaces a stored value. This rule applies when the response has no value for a column,
+   and when map rule 2 sets the value to null. Thus field_source names only a source that supplied the value.
 
 Callers:
 - The detail job calls apply_records() for each detail that it writes, in the savepoint of the listing.
@@ -437,7 +439,7 @@ async def write_tax_history(
     seen_at: datetime,
     actor: str = ACTOR,
 ) -> WriteResult:
-    """Write the tax rows of one listing to core.tax_history (module write rules 1 to 5).
+    """Write the tax rows of one listing to core.tax_history (module write rules 1 to 6).
 
     Call it inside a transaction. The listing must exist. The function sends no request.
     """
@@ -485,7 +487,12 @@ async def write_tax_history(
         changed = (
             []
             if found[6] is not None
-            else [c for c in DATA_COLUMNS if c not in locked and old[c] != values[c]]
+            else [
+                # Write rule 6: a null value does not replace a stored value.
+                c
+                for c in DATA_COLUMNS
+                if c not in locked and values[c] is not None and old[c] != values[c]
+            ]
         )
         params = {"seen_at": seen_at, "run_id": run_id, "listing_id": listing_id, "roll_year": row.roll_year}
         if not changed:

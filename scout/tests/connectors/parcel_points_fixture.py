@@ -132,6 +132,10 @@ class MockLayer:
     """A mock ArcGIS layer for keyset pages. It returns page_size features or fewer for each request.
 
     status holds the HTTP status of the next requests. An empty list means 200.
+    The layer also answers the row count request (returnCountOnly). count_requests holds these requests.
+    count replaces the row count of the answer. count_status replaces its HTTP status.
+    cut_after makes the pages end early: the pages give only the first cut_after features and then
+    report no more rows. The row count stays the count of all features.
     """
 
     def __init__(
@@ -143,11 +147,22 @@ class MockLayer:
         self.page_size = page_size
         self.status: list[int] = []
         self.requests: list[httpx.Request] = []
+        self.count_requests: list[httpx.Request] = []
+        self.count: int | None = None
+        self.count_status = 200
+        self.cut_after: int | None = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
         assert request.method == "GET"
         assert request.url.host == self.host and request.url.path == self.path
+        if request.url.params.get("returnCountOnly") == "true":
+            self.count_requests.append(request)
+            assert "OBJECTID" not in request.url.params["where"] and request.url.params["f"] == "json"
+            if self.count_status != 200:
+                return httpx.Response(self.count_status, text="error")
+            count = len(self.features) if self.count is None else self.count
+            return httpx.Response(200, content=json.dumps({"count": count}).encode())
+        self.requests.append(request)
         if self.status:
             code = self.status.pop(0)
             if code != 200:
@@ -156,7 +171,8 @@ class MockLayer:
         match = _CURSOR_RE.search(params["where"])
         assert match and params["orderByFields"] == "OBJECTID" and params["f"] == "json"
         cursor = int(match.group(1))
-        rest = [f for f in self.features if f["attributes"]["OBJECTID"] > cursor]
+        served = self.features if self.cut_after is None else self.features[: self.cut_after]
+        rest = [f for f in served if f["attributes"]["OBJECTID"] > cursor]
         limit = min(self.page_size, int(params["resultRecordCount"]))
         body: dict[str, Any] = {"features": rest[:limit]}
         if len(rest) > limit:

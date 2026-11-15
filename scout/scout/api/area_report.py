@@ -5,6 +5,9 @@ Routes:
                                                    core.listing_report row and queues one job.
 - GET  /api/listings/{id}/area-report              the newest report and the newest stored (finished) report,
                                                    each with the source list and the items, and the limits.
+                                                   ?stored={rid} selects one finished report as the stored
+                                                   report. The panel sends the report of a POST answer with
+                                                   created=false, because that report can be an older one.
 - GET  /api/listings/{id}/area-report/{rid}/features  GeoJSON: listing point, parcel polygon and items.
 - GET  /api/listings/{id}/area-report/{rid}/detail    Parcel data, official attributes and links (AI-8b).
 
@@ -20,7 +23,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -34,6 +37,7 @@ from scout.core import area_reports as ar
 
 ListingId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 ReportId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+StoredId = Annotated[int | None, Query(alias="stored", ge=1, le=2**63 - 1)]
 SessionDep = Annotated[SessionInfo, Depends(require_user)]
 
 router = APIRouter(
@@ -126,8 +130,15 @@ async def post_area_report(
 
 
 @router.get("/listings/{listing_id}/area-report")
-async def get_area_report(listing_id: ListingId, request: Request) -> dict[str, Any]:
-    """Return the newest report (any state but refused), the newest finished report and the limits."""
+async def get_area_report(
+    listing_id: ListingId, request: Request, stored_id: StoredId = None
+) -> dict[str, Any]:
+    """Return the newest report (any state but refused), the stored report and the limits.
+
+    The stored report is the newest finished report. With ?stored={rid} it is that report, when the report
+    is a finished report of this listing. A fresh older report can cover a request (rule 5 of
+    scout.core.area_reports). Then the POST returns that report, and the panel asks for it here.
+    """
     async with get_pools(request).app.connection() as conn:
         cur = await conn.execute(
             "SELECT 1 FROM core.listing WHERE id = %s AND hidden_at IS NULL", (listing_id,)
@@ -136,7 +147,13 @@ async def get_area_report(listing_id: ListingId, request: Request) -> dict[str, 
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"The listing {listing_id} does not exist.")
         states = (*ar.OPEN_STATES, *ar.FINISHED_STATES, "error")
         current = await ar.latest_report(conn, listing_id, states=states)
-        stored = await ar.latest_report(conn, listing_id, states=ar.FINISHED_STATES)
+        stored = None
+        if stored_id is not None:
+            row = await ar.report_row(conn, stored_id)
+            if row is not None and row["listing_id"] == listing_id and row["state"] in ar.FINISHED_STATES:
+                stored = row
+        if stored is None:
+            stored = await ar.latest_report(conn, listing_id, states=ar.FINISHED_STATES)
         same = current is not None and stored is not None and current["report_id"] == stored["report_id"]
         stored_view = await report_view(conn, stored)
         current_view = stored_view if same else await report_view(conn, current, with_items=False)

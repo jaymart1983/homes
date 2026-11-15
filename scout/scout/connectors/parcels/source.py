@@ -209,6 +209,9 @@ class SaltLakeSource:
     - When the county layer fails, the source uses the city value fields for Salt Lake City parcels
       (rule 3). The flag value_source then names slc_parcels. After one county failure the source
       does not query the county layer again for this listing.
+    - A county layer failure is a response error or a network error. The request left the process.
+    - A refused county request (kind "refused") is not a layer failure. A provider switch, a pause,
+      a block or a budget stopped the request. The source raises ParcelQueryError and sends no city query.
     - Outside Salt Lake City a county failure raises ParcelQueryError.
     """
 
@@ -232,7 +235,9 @@ class SaltLakeSource:
             try:
                 county_rows = await call(self.county)
             except ParcelQueryError as exc:
-                if self.city is None:
+                if self.city is None or exc.kind == "refused":
+                    # A refused request did not leave. A local switch or a budget stopped it.
+                    # This is not a layer failure, thus rule 3 does not apply.
                     raise
                 self.county_failed = True
                 county_error = exc

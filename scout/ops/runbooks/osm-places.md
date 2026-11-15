@@ -42,6 +42,25 @@ The provider and the schedule are off after install.
 - Outcome `error` with "failed 3 times": the Overpass server was busy. The next weekly run tries again.
 - Outcome `error` with "areas ... are not all in core.area": load `scout/db/seeds/areas.sql`.
 
+## Absent elements and used-again elements
+
+- A run with outcome `ok` and a complete pull also examines the places that got no OSM element in the run.
+  A mapper deleted the element, or the element has no target tag now.
+  The place loses its OSM vote (`status_osm` becomes empty). A row of the source `osm` is also hidden
+  with `hidden_by = 'rule:osm-gone'`. The row shows again when the element comes back.
+- A locked `status_osm` stays. A row that a person hid stays hidden.
+- Guard: when more than 20 places and more than 20 % of the places with OSM data got no element,
+  the run changes nothing and the pull is not complete. The worker log has a warning. Examine the Overpass answer.
+  The next weekly run tries again.
+- A mapper can use an element again for the next business. When the name or the distance does not match
+  the linked Overture place now, the link ends. The old place loses the vote of the element.
+  The element then gets a new match or a new row.
+- To list the hidden rows, run this query in the explorer:
+
+  ```sql
+  SELECT id, name, category, hidden_at FROM core.place WHERE hidden_by = 'rule:osm-gone' ORDER BY hidden_at DESC;
+  ```
+
 ## Licence
 
 OpenStreetMap data is under the ODbL 1.0 licence. The UI must show "© OpenStreetMap contributors"

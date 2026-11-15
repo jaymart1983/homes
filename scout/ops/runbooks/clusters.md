@@ -85,6 +85,28 @@ Run each command on the Unraid server. No command sends a request.
 - The target of the design is under 1 s. Synthetic data do not prove it for real data. Do command 2 on the server.
 - If the median on the server is more than 1 s, tell the build agent. The largest part of the time is the home count of each cluster.
 
+### Review measure (2026-11-15): emulation and the home count test
+
+- Data: synthetic, a second set. 7,800 places, 547,084 residential parcel points, 1,166 clusters for "Your rule".
+- Each value is the median of 5 runs of the full function on a computer with no other work.
+
+| Call | x86-64 image under emulation | arm64 image without emulation |
+|---|---|---|
+| "Your rule" | 1.35 s | 0.14 s |
+| "Suggested" | 1.11 s | 0.12 s |
+| "Your rule" with a residential distance of 400 m | 1.95 s | 0.24 s |
+| Cluster distance 400 m and residential distance 400 m | 1.79 s | 0.22 s |
+| "Your rule" with a residential distance of 1,000 m (the maximum) | 5.15 s | 0.78 s |
+
+- The emulation makes the function about 8 times slower. Each call is under 1 s without emulation.
+- The server has an x86-64 processor and uses no emulation. Its speed is not known. Command 2 gives the proof.
+- The review proposed `ST_DWithin` against the hull in place of `ST_Intersects` against the buffer polygon.
+  The measure gave a gain of 2 to 8 percent only. The buffer polygons have 39 vertices on average.
+  The home count time comes from the count of parcel points that it reads, not from the polygon test.
+  `ST_DWithin` also counts a home that the buffer polygon does not contain (up to 0.5 percent more homes).
+  Thus the function keeps the test of the design.
+- With the emulation, the home count is about 55 percent of the time and the two buffers are about 35 percent.
+
 ## Limits that you must know
 
 - Distances are straight lines in the projection EPSG 5070. A length differs from the ground length by 1 percent or less.
@@ -122,6 +144,10 @@ Do these checks on the production address `https://app.scoutguide.net` after the
 7. In Claude or Gemini, ask "@Scout which restaurant clusters are near <address>?".
    - Result: the AI calls `get_clusters` and gives the map link of each cluster.
    - The AI cannot save or change a rule. `/mcp` has no `save_cluster_rule` tool.
+   - With `preset`, the AI gets the values that a person stored for the preset in the app.
+8. Ask "@Scout which homes are within 400 m of a Live-near cluster and not in an Avoid cluster?".
+   - Result: the AI calls `search_listings` with `near_live_cluster_m` and `not_near_avoid_cluster_m`.
+   - These two filters use the stored clusters of the saved rules, as the "Filters" sheet does.
 
 Notes:
 

@@ -15,8 +15,12 @@ Rules for the rows of one query:
 
 - Rule 3: rows with the same key (county_fips, apn_norm) become one parcel. The row with the newest tax
   year stays. If the newest rows still differ, the first stays and the flag duplicate_rows holds the count.
+  Exception: newest rows with two or more different unit numbers stay as separate candidates for rule 7.
 - Rule 7: two or more parcels with a unit number are a condo stack. The unit number of the listing
   selects one parcel (parcel_match = address). If no unit or more than one unit matches, the result is none.
+  This rule also applies to an APN hit that has rows with different unit numbers.
+- Rule 7, one parcel from a point query or a buffer query: if the parcel and the listing each have a unit
+  number and the numbers differ, the result is none. If one side has no unit number, the parcel stays.
 - Several parcels with no unit number: sort by containment, then by distance. In Ada County a row with
   PROPCODE R comes first (subsystem-area-intel.md section 3.4, item 13).
 
@@ -203,8 +207,16 @@ def _content(r: ParcelRow) -> tuple[Any, ...]:
     return (r.unit, r.tax_year, sorted(r.values.items()), sorted(r.flags.items(), key=lambda kv: kv[0]))
 
 
+def _year(r: ParcelRow) -> int:
+    return -1 if r.tax_year is None else r.tax_year
+
+
 def dedupe(rows: Iterable[ParcelRow]) -> list[ParcelRow]:
-    """Make one parcel of the rows with the same key (county_fips, apn_norm). Keep the first-seen order."""
+    """Make one parcel of the rows with the same key (county_fips, apn_norm). Keep the first-seen order.
+
+    Exception: the newest rows of one key can have two or more different unit numbers. Then each unit
+    stays as a separate candidate. Rule 7 selects one of them by the unit number of the listing.
+    """
     groups: dict[tuple[str, str], list[ParcelRow]] = {}
     for r in rows:
         groups.setdefault((r.county_fips, r.apn_norm), []).append(r)
@@ -213,23 +225,33 @@ def dedupe(rows: Iterable[ParcelRow]) -> list[ParcelRow]:
         if len(group) == 1:
             out.append(group[0])
             continue
-        newest_year = max(-1 if r.tax_year is None else r.tax_year for r in group)
-        newest = [r for r in group if (-1 if r.tax_year is None else r.tax_year) == newest_year]
-        chosen = newest[0]
-        flags = dict(chosen.flags)
-        if any(_content(r) != _content(chosen) for r in newest[1:]):
-            flags["duplicate_rows"] = len(group)
-        # All rows of the group are one parcel. The parcel contains the point if one row contains it.
-        contains = True if any(r.contains_point is True for r in group) else chosen.contains_point
+        newest_year = max(_year(r) for r in group)
+        newest = [r for r in group if _year(r) == newest_year]
+        by_unit: dict[str | None, list[ParcelRow]] = {}
+        for r in newest:
+            by_unit.setdefault(normalize_unit(r.unit), []).append(r)
+        if len([u for u in by_unit if u is not None]) >= 2:
+            # Different units are different parcels. Do not merge them.
+            parts = list(by_unit.values())
+        else:
+            parts = [newest]
+        # All rows of the group have one key. The parcel contains the point if one row contains it.
+        contains_any = any(r.contains_point is True for r in group)
         distances = [r.distance_m for r in group if r.distance_m is not None]
-        out.append(
-            replace(
-                chosen,
-                flags=flags,
-                contains_point=contains,
-                distance_m=min(distances) if distances else None,
+        for part in parts:
+            chosen = part[0]
+            flags = dict(chosen.flags)
+            if any(_content(r) != _content(chosen) for r in part[1:]):
+                # The count covers all rows of the key, or the rows of one unit after a split by unit.
+                flags["duplicate_rows"] = len(group) if len(parts) == 1 else len(part)
+            out.append(
+                replace(
+                    chosen,
+                    flags=flags,
+                    contains_point=True if contains_any else chosen.contains_point,
+                    distance_m=min(distances) if distances else None,
+                )
             )
-        )
     return out
 
 
@@ -247,6 +269,14 @@ def _sort_key(r: ParcelRow) -> tuple[int, float, int, str]:
 def _select(rows: list[ParcelRow], listing: ListingInput, method: MatchMethod) -> MatchResult:
     n = len(rows)
     if n == 1:
+        if method in ("point", "buffer"):
+            # Rule 7: a layer can return only one row of a condo stack. The units must not differ.
+            # An APN hit has no such check, because the parcel number identifies the parcel.
+            row_unit = normalize_unit(rows[0].unit)
+            unit = listing_unit(listing)
+            if row_unit is not None and unit is not None and row_unit != unit:
+                reason = f"The {method} parcel has the unit {row_unit}. The listing has the unit {unit}."
+                return MatchResult("none", None, 1, reason)
         return MatchResult(method, rows[0], 1, f"One parcel matched by {method}.")
     if any(r.unit for r in rows):
         # Rule 7: a condo stack. Only the unit number of the listing can select the parcel.

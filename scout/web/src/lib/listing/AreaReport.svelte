@@ -17,12 +17,12 @@
 	import {
 		attributeText,
 		bands,
-		covers,
 		DEFAULT_CHOICE,
 		EMPTY_PERMIT_TEXT,
 		futureLandUse,
 		housePermits,
 		isFailed,
+		isFinished,
 		isOpen,
 		kindText,
 		linkText,
@@ -39,6 +39,7 @@
 		POLL_MS,
 		RADIUS_CHOICES,
 		requestReport,
+		sameChoice,
 		statusLine,
 		type Choice,
 		type CityLink,
@@ -61,11 +62,14 @@
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let polls = 0;
 	let shownReport: number | null = null;
+	// The report of the last request, when the server answered with a finished report and created no row.
+	// A fresh older report can cover a request. The newest finished report is then a different one.
+	let pinned: number | null = null;
 
 	const stored = $derived(view?.stored ?? null);
 	const current = $derived(view?.current ?? null);
 	const refreshAt = $derived(view?.limits.refresh_available_at ?? null);
-	const isRefresh = $derived(covers(stored, choice));
+	const isRefresh = $derived(sameChoice(stored, choice));
 	const refreshWait = $derived(isRefresh && !!refreshAt && Date.parse(refreshAt) > Date.now());
 	const noneLeft = $derived(!!view && view.limits.remaining_today <= 0);
 	const canRequest = $derived(!!view && !busy && !isOpen(current) && partsOf(choice).length > 0 && !refreshWait && !noneLeft);
@@ -88,7 +92,7 @@
 	async function load(): Promise<void> {
 		const signal = ctrl.signal;
 		try {
-			const v = await loadReport(listingId, signal);
+			const v = await loadReport(listingId, signal, pinned);
 			if (signal.aborted) return;
 			view = v;
 			error = '';
@@ -133,7 +137,9 @@
 		busy = true;
 		error = '';
 		try {
-			await requestReport(listingId, partsOf(choice), choice.radius, isRefresh);
+			const answer = await requestReport(listingId, partsOf(choice), choice.radius, isRefresh);
+			// A new report replaces the shown report when it is finished. A cover report shows now.
+			pinned = !answer.created && isFinished(answer.report) ? answer.report.report_id : null;
 			polls = 0;
 		} catch (err) {
 			error = errorText(err);

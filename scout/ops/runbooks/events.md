@@ -119,11 +119,51 @@ Do these steps only after the Utah Cultural Alliance gives permission in writing
 - Outcome `error` with "Cannot read the Ticketmaster key file": do step 1 again.
 - Outcome `error` with "HTTP 401": Ticketmaster refused the key. Check the key in the developer portal.
 - Outcome `error` with "setting events.nowplayingutah": the permission note or the client name is missing.
+- `events.geocode`, outcome `error` with "failed for 5 addresses in sequence": the Census server did not answer.
+  The job sent no more requests in that run. The next daily run tries the addresses again. No action is necessary
+  unless the error stays for some days.
+- `events.geocode`, log line "The geocoder failed for one address": one address got an error. The job continued
+  with the other addresses. The next run sends this address again.
+- `events.geocode`, log line "The geocoder refused one address (HTTP 400)": the address text is not valid for the
+  geocoder. The job sends this address again only after 30 days. The event of this address gets no row.
+  To add the event, use the review list or add it by hand.
 
 ## Terms and retention
 
 - Ticketmaster permits storage only for reasonable periods. The source row `ticketmaster` has
   `storage_rule = 'expire'` and `retention_days = 30`. The job `events.purge` deletes each Ticketmaster event
-  30 days after its end. For an event that NowPlayingUtah also gives, it removes the Ticketmaster links and image.
+  30 days after its end.
+- For an event that NowPlayingUtah also gives, the purge keeps the row. It removes the Ticketmaster content:
+  the description, the event URL, the image and the ticket links. A value that NowPlayingUtah gave stays.
 - Do not disable the schedule `events.purge` while Ticketmaster data exists.
+- The purge always deletes the Ticketmaster raw records.
 - The source rows show the attribution: "Event data from Ticketmaster" and "Event data from NowPlayingUtah.com".
+
+## Events with your marks (rule that needs your decision)
+
+The purge does not delete a Ticketmaster event that has data from one of you. Such data is:
+
+- a mark that is not deleted (favorite, visited, want to go, not for us or tags),
+- a link from a Scouting plan note,
+- a field that a person changed (a locked field).
+
+For such an event the purge keeps the row, so that the mark still shows an event. It does these steps:
+
+1. It removes the description, the event URL, the image and the ticket links of Ticketmaster.
+2. It keeps the title, the date, the venue, the point, the category and the status. A mark needs these facts.
+3. It sets the source of the row to `user`. A field that a person changed stays as it is.
+
+The build agent made this rule after a code review (2026-11-15). It is not an owner decision yet.
+The kept title, date and venue came from Ticketmaster. Decide one of these options and record the decision in
+`docs/rebuild/OWNER-DECISIONS.md`:
+
+- Option A (the build default): keep the row with the facts, as above.
+- Option B: delete the event also when it has marks. The marks then point to no event and no page shows them.
+
+To list the kept events:
+
+```sql
+SELECT e.id, e.title, e.starts_at FROM core.event e
+ WHERE e.source_id = (SELECT id FROM core.source WHERE slug = 'user')
+   AND e.updated_by = 'job:events.purge';
+```

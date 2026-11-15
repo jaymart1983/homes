@@ -172,8 +172,13 @@ export const EMPTY_PERMIT_TEXT = 'No record in this source. This does not prove 
 export const POLL_MS = 3000;
 export const POLL_MAX = 100;
 
-export function loadReport(listingId: number, signal?: AbortSignal): Promise<ReportView> {
-	return api<ReportView>(`/api/listings/${listingId}/area-report`, { signal });
+/**
+ * Load the newest report, the stored report and the limits.
+ * storedId selects one finished report as the stored report. Without it, the newest finished report is the stored report.
+ */
+export function loadReport(listingId: number, signal?: AbortSignal, storedId: number | null = null): Promise<ReportView> {
+	const query = storedId === null ? '' : `?stored=${storedId}`;
+	return api<ReportView>(`/api/listings/${listingId}/area-report${query}`, { signal });
 }
 
 export function loadDetail(listingId: number, reportId: number, signal?: AbortSignal): Promise<Detail> {
@@ -197,12 +202,21 @@ export function partsOf(c: Choice): Part[] {
 	return out;
 }
 
-/** True when the stored report has each selected part, and the selected radius or more. */
-export function covers(stored: Report | null, c: Choice): boolean {
+/**
+ * True when the stored report has exactly the selected parts, and the selected radius for "Activity nearby".
+ * Only then is the button a refresh. A different selection is a normal request, so the server can answer
+ * with a fresh report that covers it. A refresh of a narrow selection cannot use the one refresh of 24 hours.
+ */
+export function sameChoice(stored: Report | null, c: Choice): boolean {
 	if (!stored) return false;
 	const parts = partsOf(c);
+	if (parts.length === 0 || parts.length !== new Set(stored.parts).size) return false;
 	if (!parts.every((p) => stored.parts.includes(p))) return false;
-	return !c.activity || stored.radius_mi >= c.radius;
+	return !c.activity || stored.radius_mi === c.radius;
+}
+
+export function isFinished(r: Report | null): boolean {
+	return !!r && (r.state === 'done' || r.state === 'partial');
 }
 
 export function isOpen(r: Report | null): boolean {

@@ -105,8 +105,10 @@ def test_requests_to_one_host_are_2_s_or_more_apart() -> None:
     plans = [layer for layer in plan_layers(catalog, ALL_PARTS) if handler.claims(layer, ALL_PARTS)]
     clock = Clock()
     # The UDOT layer needs 3 pages. The gap applies to each page too.
-    page = arcgis_json(udot_features()[:2], exceeded=True)
-    http = FakeHttp(clock, {"udot_projects": [page, page, arcgis_json(udot_features()[:1])]})
+    # Each page has different features: the client stops when a page repeats the earlier pages (AI-3).
+    rows = udot_features()
+    pages = [arcgis_json(rows[:2], exceeded=True), arcgis_json(rows[2:4], exceeded=True)]
+    http = FakeHttp(clock, {"udot_projects": [*pages, arcgis_json(rows[4:5])]})
     results = _fetch(http, clock, plans, catalog)
 
     assert set(results) == {layer.key for layer in plans}

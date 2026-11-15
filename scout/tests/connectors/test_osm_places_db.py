@@ -516,3 +516,187 @@ def test_a_missing_area_seed_stops_the_run(su: psycopg.Connection, db: dict[str,
     finally:
         su.execute("UPDATE core.area SET slug = 'ut-lehi' WHERE slug = 'ut-lehi-moved'")
     assert su.execute("SELECT count(*) FROM core.place").fetchone() == (0,)
+
+
+# ------------------------------------------------------------------ link check and absent elements
+
+
+def answers(places: list[dict[str, Any]]) -> Overpass:
+    return Overpass(
+        {"utah_places": places, "ada_places_campgrounds": ada(), "utah_campgrounds": utah_campgrounds()}
+    )
+
+
+def osm_link(su: psycopg.Connection, external_id: str) -> int | None:
+    row = su.execute(
+        "SELECT r.entity_id FROM raw.record r JOIN core.source s ON s.id = r.source_id "
+        "WHERE s.slug = 'osm' AND r.external_id = %s AND r.is_current",
+        (external_id,),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def audit_rows(su: psycopg.Connection, place_id: int) -> list[tuple[str, str | None]]:
+    return su.execute(
+        "SELECT action, field FROM ops.audit_log WHERE row_id = %s AND actor = 'connector:osm' ORDER BY id",
+        (str(place_id),),
+    ).fetchall()
+
+
+def test_a_reused_element_with_a_new_name_leaves_the_old_place(
+    su: psycopg.Connection, db: dict[str, str]
+) -> None:
+    laziz = overture(su, "Laziz Kitchen", 40.75030, -111.90010)
+    run(db["worker"], Overpass())
+    assert place(su, laziz)["status_osm"] == "open" and osm_link(su, "osm:node/2") == laziz
+
+    # A mapper uses node 2 again for the next business. The Overture row still has the old name.
+    places = utah_places()
+    places[1]["tags"] = {
+        "amenity": "restaurant",
+        "name": "Sapa Sushi Bar",
+        "old_name": "Laziz Kitchen",
+        "opening_hours": "Mo-Su 17:00-22:00",
+        "cuisine": "sushi",
+    }
+    result = run(db["worker"], answers(places))
+    assert result.outcome == "ok" and result.complete_pull
+
+    old = place(su, laziz)
+    # The old place has no open vote and no data of the new business.
+    assert old["status_osm"] is None and old["status_osm_at"] is None
+    assert old["opening_hours"] == "Mo-Su 11:00-21:00" and old["cuisine"] == ["lebanese"]
+    assert "osm" not in old["tags"] and "status_osm" not in old["field_source"]
+    assert ("update", "status_osm") in audit_rows(su, laziz)[-3:]
+    new = by_name(su)["Sapa Sushi Bar"]
+    assert new["source"] == "osm" and new["status_osm"] == "open" and new["cuisine"] == ["sushi"]
+    assert osm_link(su, "osm:node/2") == new["id"]
+
+    # The next run follows the link to the new row. It adds no row.
+    count = su.execute("SELECT count(*) FROM core.place").fetchone()
+    run(db["worker"], answers(places))
+    assert su.execute("SELECT count(*) FROM core.place").fetchone() == count
+    assert place(su, laziz)["status_osm"] is None
+
+
+def test_a_link_stays_for_a_small_name_change_and_ends_for_a_far_move(
+    su: psycopg.Connection, db: dict[str, str]
+) -> None:
+    laziz = overture(su, "Laziz Kitchen", 40.75030, -111.90010)
+    run(db["worker"], Overpass())
+    places = utah_places()
+    places[1]["tags"]["name"] = "Laziz Kitchen SLC"
+    run(db["worker"], answers(places))
+    assert place(su, laziz)["status_osm"] == "open" and osm_link(su, "osm:node/2") == laziz
+
+    # The element moves about 550 m. The distance limit of the match is 60 m.
+    places[1]["lat"] = 40.75500
+    assert run(db["worker"], answers(places)).outcome == "ok"
+    assert place(su, laziz)["status_osm"] is None
+    assert su.execute("SELECT count(*) FROM core.place WHERE name = 'Laziz Kitchen SLC'").fetchone() == (1,)
+
+
+def test_an_absent_element_releases_its_vote_and_hides_its_own_row(
+    su: psycopg.Connection, db: dict[str, str]
+) -> None:
+    laziz = overture(su, "Laziz Kitchen", 40.75030, -111.90010)
+    su.execute("UPDATE core.place SET status_overture = 'gone' WHERE id = %s", (laziz,))
+    caffe = overture(su, "Caffe Expresso", 40.72010, -111.85000)
+    run(db["worker"], Overpass())
+    assert place(su, laziz)["status"] == "open"
+    lehi = by_name(su)["Lehi Burgers"]["id"]
+    blue = by_name(su)["Blue Plate Diner"]["id"]
+
+    # Run 2: node 2 (Overture match) and node 7 (OSM row) are deleted. Node 3 has no target tag.
+    places = [e for e in utah_places() if e["id"] not in (2, 7)]
+    places[1]["tags"] = {"office": "company", "name": "Blue Plate Diner"}
+    result = run(db["worker"], answers(places))
+    assert result.outcome == "ok" and result.complete_pull
+
+    p = place(su, laziz)
+    assert (p["status_osm"], p["status_osm_at"], p["status"]) == (None, None, "unknown")
+    assert "osm" not in p["tags"] and "status_osm" not in p["field_source"] and p["hidden_at"] is None
+    assert ("update", "status_osm") in audit_rows(su, laziz)
+    for own in (lehi, blue):
+        p = place(su, own)
+        assert p["status_osm"] is None and p["hidden_by"] == "rule:osm-gone" and p["hidden_at"] is not None
+        assert ("hide", "hidden_by") in audit_rows(su, own)
+    # An element that is present keeps its vote.
+    assert place(su, caffe)["status_osm"] == "open"
+    assert by_name(su)["Boise Coffee"]["hidden_at"] is None
+
+    # Run 3 changes nothing more and writes no audit row.
+    n_audit = su.execute("SELECT count(*) FROM ops.audit_log WHERE table_name = 'core.place'").fetchone()
+    run(db["worker"], answers(places))
+    assert (
+        su.execute("SELECT count(*) FROM ops.audit_log WHERE table_name = 'core.place'").fetchone() == n_audit
+    )
+
+    # Run 4: the elements are back. The votes come back and the OSM row shows again.
+    su.execute("DELETE FROM jobs.request_log")  # The daily limit is 10 requests.
+    assert run(db["worker"], Overpass()).outcome == "ok"
+    assert place(su, laziz)["status_osm"] == "open"
+    p = place(su, lehi)
+    assert (p["status_osm"], p["hidden_at"], p["hidden_by"]) == ("open", None, None)
+    assert ("unhide", "hidden_by") in audit_rows(su, lehi)
+    assert su.execute("SELECT count(*) FROM core.place WHERE name = 'Lehi Burgers'").fetchone() == (1,)
+
+
+def test_a_locked_vote_and_a_person_hide_stay_when_the_element_is_absent(
+    su: psycopg.Connection, db: dict[str, str]
+) -> None:
+    laziz = overture(su, "Laziz Kitchen", 40.75030, -111.90010)
+    run(db["worker"], Overpass())
+    lehi = by_name(su)["Lehi Burgers"]["id"]
+    su.execute("UPDATE core.place SET locked_fields = '{status_osm}' WHERE id = %s", (laziz,))
+    su.execute("UPDATE core.place SET hidden_at = now(), hidden_by = 'user:1' WHERE id = %s", (lehi,))
+    run(db["worker"], answers([e for e in utah_places() if e["id"] not in (2, 7)]))
+    assert place(su, laziz)["status_osm"] == "open"
+    p = place(su, lehi)
+    assert p["hidden_by"] == "user:1" and p["status_osm"] is None
+    # The element comes back. The hide of the person stays.
+    run(db["worker"], Overpass())
+    assert place(su, lehi)["hidden_by"] == "user:1"
+
+
+def test_a_lifecycle_element_with_no_name_votes_closed_on_its_linked_place(
+    su: psycopg.Connection, db: dict[str, str]
+) -> None:
+    laziz = overture(su, "Laziz Kitchen", 40.75030, -111.90010)
+    run(db["worker"], Overpass())
+    lehi = by_name(su)["Lehi Burgers"]["id"]
+    count = su.execute("SELECT count(*) FROM core.place").fetchone()
+
+    places = utah_places()
+    places[1]["tags"] = {"disused:amenity": "restaurant"}
+    places[6]["tags"] = {"shop": "vacant"}
+    # An element with no link and no name gives no row and no vote.
+    places.append(node(8, 40.75001, -111.90001, {"abandoned:amenity": "restaurant"}))
+    result = run(db["worker"], answers(places))
+    assert result.outcome == "ok"
+    assert su.execute("SELECT count(*) FROM core.place").fetchone() == count
+    p = place(su, laziz)
+    assert (p["status_osm"], p["status"], p["name"]) == ("closed", "closed", "Laziz Kitchen")
+    assert p["tags"]["osm"]["id"] == "node/2"
+    p = place(su, lehi)
+    assert (p["status_osm"], p["name"], p["category"], p["hidden_at"]) == (
+        "closed",
+        "Lehi Burgers",
+        "fast_food",
+        None,
+    )
+
+
+def test_many_absent_elements_stop_the_release(
+    su: psycopg.Connection, db: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    laziz = overture(su, "Laziz Kitchen", 40.75030, -111.90010)
+    run(db["worker"], Overpass())
+    monkeypatch.setattr(osm, "GONE_GUARD_MIN", 3)
+    # The server answers with empty lists. This is a source fault. It is not a set of closures.
+    result = run(
+        db["worker"], Overpass({"utah_places": [], "ada_places_campgrounds": [], "utah_campgrounds": []})
+    )
+    assert result.outcome == "ok" and not result.complete_pull
+    assert place(su, laziz)["status_osm"] == "open"
+    assert su.execute("SELECT count(*) FROM core.place WHERE hidden_at IS NOT NULL").fetchone() == (0,)

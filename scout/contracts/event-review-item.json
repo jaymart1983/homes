@@ -1,32 +1,84 @@
 {
   "name": "event-review-item",
-  "version": 1,
+  "version": 2,
   "owner": "EVT-01",
-  "users": ["SUB-01"],
-  "description": "The shape of an add_event submission item that waits in the review list for a point. The job events.geocode (scout/scout/connectors/events_maintain.py) reads these rows, geocodes the address and decides the item again (PLAN.md section 7.4).",
+  "users": [
+    "SUB-01"
+  ],
+  "description": "The shape of an add_event submission item that waits in the review list for a point. SUB-01 (scout/scout/jobs/submission_parse.py) writes core.submission_item.fields as ParsedItem.model_dump(mode=\"json\") of scout/scout/ai/parser.py. Thus each key of ParsedItem exists, and a key with no value has the value null. The job events.geocode (scout/scout/connectors/events_maintain.py) reads these rows, geocodes the address and decides the item again (PLAN.md section 7.4).",
   "selection": {
     "table": "core.submission_item",
     "action": "add_event",
     "decision": "review",
     "change_set_id": null,
     "review_item_state": "open",
-    "fields_must_have": ["address"],
-    "fields_must_not_have_both": ["lat", "lon"]
+    "fields_address": "A string that is not empty.",
+    "fields_point": "No point: lat or lon is null or is not a number. The job does not test for the key, because the key always exists."
   },
   "fields": {
-    "title": {"type": "string", "required": true},
-    "starts_at": {"type": "string", "format": "ISO 8601 date-time, or a date YYYY-MM-DD for an all-day event", "required": true, "note": "A time with no offset is a local time of tz."},
-    "ends_at": {"type": "string", "format": "ISO 8601 date-time", "required": false},
-    "all_day": {"type": "boolean", "required": false},
-    "tz": {"type": "string", "enum": ["America/Denver", "America/Boise"], "default": "America/Denver"},
-    "address": {"type": "string", "required": true, "note": "One-line street address for the Census geocoder."},
-    "venue_text": {"type": "string", "required": false},
-    "url": {"type": "string", "format": "https URL", "required": false, "note": "If missing, the job uses core.submission.sources[source_index].url."},
-    "category": {"type": "string", "enum": ["music", "sports", "theatre", "arts", "festival", "market", "family", "community", "other"], "default": "other"}
+    "title": {
+      "type": "string",
+      "required": true
+    },
+    "starts_at": {
+      "type": "string",
+      "format": "ISO 8601 date-time, or a date YYYY-MM-DD for an all-day event",
+      "required": true,
+      "note": "A time with no offset is a local time of America/Denver. The item has no time zone key and no all-day key."
+    },
+    "ends_at": {
+      "type": "string or null",
+      "format": "ISO 8601 date-time",
+      "required": false,
+      "note": "The job ignores an end time before the start time."
+    },
+    "address": {
+      "type": "string",
+      "required": true,
+      "note": "One-line street address for the Census geocoder."
+    },
+    "venue": {
+      "type": "string or null",
+      "required": false,
+      "note": "Venue name. The job also reads the old key venue_text."
+    },
+    "lat": {
+      "type": "number or null",
+      "note": "Null for the rows that this contract selects."
+    },
+    "lon": {
+      "type": "number or null",
+      "note": "Null for the rows that this contract selects."
+    },
+    "url": {
+      "type": "string or null",
+      "format": "https URL",
+      "required": false,
+      "note": "If null, the job uses core.submission.sources[source_index].url."
+    },
+    "category": {
+      "type": "string or null",
+      "enum": [
+        "music",
+        "sports",
+        "theatre",
+        "arts",
+        "festival",
+        "market",
+        "family",
+        "community",
+        "other"
+      ],
+      "default": "other"
+    },
+    "other keys": {
+      "note": "The other keys of ParsedItem (for example confidence, reason, body, topics, links, status) exist too. The job does not read them."
+    }
   },
   "decisions": {
-    "point inside a collection polygon, future date, https source URL": "Insert core.event with review_state unreviewed, source ai-<client>, one ops.change_set (origin parser). submission_item.decision auto with the change set. Review item accepted by job:events.geocode. A matching event gives no new row.",
-    "point outside each collection polygon": "submission_item.decision refused. Review item rejected by job:events.geocode.",
-    "no point, past date or no source URL": "No change. The item stays in the review list."
+    "point inside a collection polygon, future date, https source URL": "Insert core.event with review_state unreviewed, source ai-<client>, one ops.change_set (origin parser). submission_item: decision auto, result applied, with the change set. Review item accepted by job:events.geocode. If the same event exists, the job adds no row: decision auto, result accepted, with the change set.",
+    "point outside each collection polygon": "submission_item: decision refused, result outside_area. Review item rejected by job:events.geocode.",
+    "no point, past date or no source URL": "No change. The item stays in the review list with the result review.",
+    "after each decision": "The job calls scout.core.submissions.refresh_state() for the submission."
   }
 }

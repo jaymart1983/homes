@@ -11,6 +11,9 @@ Rules:
 3. The provider row census-geocoder has a gap of 1 s and a limit of 300 requests each day.
    The code also counts the requests of the day in the ledger before each request.
 4. Only ctx.http (scout.egress) sends the request.
+5. An HTTP 400 answer means that the geocoder refuses the address text. The cache gets a no-match row
+   that expires after 30 days. Thus a bad address sends one request each 30 days, not one each day.
+   Other errors (HTTP 4xx, HTTP 5xx, a bad JSON answer) change no cache row.
 """
 
 from __future__ import annotations
@@ -41,6 +44,8 @@ DAILY_LIMIT = 300
 HTTP_TIMEOUT_S = 60.0
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_ADDRESS = 300
+#: Days that the no-match row of a refused address (HTTP 400) stays valid.
+REFUSED_ADDRESS_DAYS = 30
 
 
 @dataclass(frozen=True)
@@ -80,24 +85,36 @@ def parse_response(body: Any) -> GeocodeResult:
     return GeocodeResult(lat=None, lon=None)
 
 
-async def store_result(conn: AsyncConnection, norm: str, result: GeocodeResult) -> None:
-    """Write one result to ops.geocode_cache. A row exists only one time for each address."""
+async def store_result(
+    conn: AsyncConnection,
+    norm: str,
+    result: GeocodeResult,
+    *,
+    expires_days: int | None = None,
+    http_status: int | None = None,
+) -> None:
+    """Write one result to ops.geocode_cache. A row exists only one time for each address.
+
+    expires_days gives the row an end time. With no value, the row stays valid.
+    """
+    detail: dict[str, Any] = {
+        "matched_address": result.matched_address,
+        "benchmark": BENCHMARK,
+        "found": result.found,
+    }
+    if http_status is not None:
+        detail["http_status"] = http_status
     await conn.execute(
         """
-        INSERT INTO ops.geocode_cache (geocoder, query_norm, geom, result)
+        INSERT INTO ops.geocode_cache (geocoder, query_norm, geom, result, expires_at)
         VALUES (%s, %s, CASE WHEN %s::float8 IS NULL THEN NULL
-                             ELSE ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography END, %s)
+                             ELSE ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography END, %s,
+                now() + make_interval(days => %s::int))
         ON CONFLICT (geocoder, query_norm) DO UPDATE
-           SET geom = EXCLUDED.geom, result = EXCLUDED.result, created_at = now(), expires_at = NULL
+           SET geom = EXCLUDED.geom, result = EXCLUDED.result, created_at = now(),
+               expires_at = EXCLUDED.expires_at
         """,
-        (
-            GEOCODER_KEY,
-            norm,
-            result.lat,
-            result.lon,
-            result.lat,
-            Jsonb({"matched_address": result.matched_address, "benchmark": BENCHMARK, "found": result.found}),
-        ),
+        (GEOCODER_KEY, norm, result.lat, result.lon, result.lat, Jsonb(detail), expires_days),
     )
 
 
@@ -105,6 +122,8 @@ async def geocode(http: GatedHttp, address: str) -> GeocodeResult:
     """Return the point of an address. Use the cache first. Send one request on a cache miss.
 
     http must be the gate of the provider census-geocoder. Raise DailyLimitReached at the daily limit.
+    Raise TransientError for a network error or an HTTP 5xx answer. Raise RuntimeError for a bad answer.
+    An HTTP 400 answer gives a result with no point and a cache row for 30 days.
     """
     norm = address_norm(address)
     if norm is None:
@@ -131,6 +150,15 @@ async def geocode(http: GatedHttp, address: str) -> GeocodeResult:
         raise TransientError(f"The geocoder request failed ({type(exc).__name__}).") from exc
     if response.status_code >= 500:
         raise TransientError(f"The geocoder answered HTTP {response.status_code}.")
+    if response.status_code == 400:
+        refused = GeocodeResult(lat=None, lon=None)
+        async with http.pool.connection() as conn:
+            await store_result(conn, norm, refused, expires_days=REFUSED_ADDRESS_DAYS, http_status=400)
+        log.warning(
+            "The geocoder refused one address (HTTP 400). Scout sends this address again after %s days.",
+            REFUSED_ADDRESS_DAYS,
+        )
+        return GeocodeResult(lat=None, lon=None, requested=True)
     if response.status_code != 200:
         raise RuntimeError(f"The geocoder answered HTTP {response.status_code}. The cache did not change.")
     try:

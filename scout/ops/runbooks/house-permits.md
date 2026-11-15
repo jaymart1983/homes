@@ -28,6 +28,9 @@ The part needs no step of its own. It runs when these steps are done:
 2. The layer catalog passed its metadata check (`scout/ops/runbooks/gis-layers.md`).
    The layers `slc_bldg_permits` and `boise_hi_permits` then have the state `stale` and `active`.
 
+3. The city links are loaded (`scout/ops/runbooks/city-links.md`). Without them the part shows no city
+   permit link.
+
 Check the last house permit results:
 
 ```sql

@@ -339,6 +339,119 @@ def test_ada_prefers_propcode_r() -> None:
     assert result.parcel is not None and result.parcel.apn_norm == "R0001"
 
 
-def test_one_parcel_with_a_unit_is_selected() -> None:
-    result = run(listing(ADA, unit="7"), FakeSource(by_buffer={0.0: [row(ADA, "R1", unit="2")]}))
+# One parcel with a unit (rule 7) --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("buffer_m", [0.0, BUFFER_M])
+def test_one_parcel_with_another_unit_gives_none(buffer_m: float) -> None:
+    # Review finding 2: a layer can return only one row of a condo stack.
+    src = FakeSource(by_buffer={buffer_m: [row(ADA, "R1", unit="101", values={"market_value": 1})]})
+    result = run(listing(ADA, unit="999"), src)
+    assert result.method == "none"
+    assert result.parcel is None
+    assert result.candidates == 1
+    assert "999" in result.reason and "101" in result.reason
+
+
+def test_one_parcel_with_another_unit_at_the_point_stops_the_match() -> None:
+    src = FakeSource(by_buffer={0.0: [row(ADA, "R1", unit="101")], BUFFER_M: [row(ADA, "R2")]})
+    assert run(listing(ADA, unit="999"), src).method == "none"
+    assert len(src.calls) == 1
+
+
+@pytest.mark.parametrize(("buffer_m", "method"), [(0.0, "point"), (BUFFER_M, "buffer")])
+def test_one_parcel_with_the_same_unit_is_selected(buffer_m: float, method: str) -> None:
+    src = FakeSource(by_buffer={buffer_m: [row(ADA, "R1", unit="UNIT 02")]})
+    result = run(listing(ADA, address_line="1 Main St #2"), src)
+    assert result.method == method
+    assert result.parcel is not None and result.parcel.apn_norm == "R1"
+
+
+def test_one_parcel_with_a_unit_and_a_listing_with_no_unit_is_selected() -> None:
+    result = run(listing(ADA), FakeSource(by_buffer={0.0: [row(ADA, "R1", unit="2")]}))
     assert result.method == "point"
+
+
+def test_one_parcel_with_no_unit_and_a_listing_with_a_unit_is_selected() -> None:
+    result = run(listing(ADA, unit="7"), FakeSource(by_buffer={0.0: [row(ADA, "R1")]}))
+    assert result.method == "point"
+
+
+def test_an_apn_hit_of_one_parcel_has_no_unit_check() -> None:
+    src = FakeSource(by_apn={"R1": [row(ADA, "R1", unit="2")]})
+    result = run(listing(ADA, apn="R1", unit="7"), src)
+    assert result.method == "apn"
+    assert result.parcel is not None and result.parcel.unit == "2"
+
+
+# One parcel number with different units (rules 3 and 7) ---------------------------------------------------
+
+
+def _two_units() -> list[ParcelRow]:
+    # Review finding 1: two Ada rows of one PARCEL, same tax year, different units.
+    return [
+        row(ADA, "R0044300030", unit="101", tax_year=2026, values={"market_value": 300_000}),
+        row(ADA, "R0044300030", unit="202", tax_year=2026, values={"market_value": 350_000}),
+    ]
+
+
+def test_dedupe_does_not_merge_rows_with_different_units() -> None:
+    out = dedupe(_two_units())
+    assert [r.unit for r in out] == ["101", "202"]
+    assert all("duplicate_rows" not in r.flags for r in out)
+
+
+def test_dedupe_merges_rows_with_one_unit_in_two_forms() -> None:
+    out = dedupe([row(ADA, "R1", unit="Unit 02", tax_year=2026), row(ADA, "R1", unit="#2", tax_year=2026)])
+    assert len(out) == 1
+
+
+def test_dedupe_merges_a_row_with_a_unit_and_a_row_with_no_unit() -> None:
+    out = dedupe([row(ADA, "R1", unit="2", tax_year=2026), row(ADA, "R1", tax_year=2026)])
+    assert len(out) == 1
+
+
+def test_dedupe_ignores_the_units_of_older_rows() -> None:
+    rows = [row(ADA, "R1", unit="101", tax_year=2025), row(ADA, "R1", unit="202", tax_year=2026)]
+    out = dedupe(rows)
+    assert [r.unit for r in out] == ["202"]
+
+
+def test_dedupe_merges_the_rows_of_each_unit() -> None:
+    rows = [
+        *_two_units(),
+        row(ADA, "R0044300030", unit="#202", tax_year=2026, values={"market_value": 351_000}),
+        row(ADA, "R0044300030", unit="101", tax_year=2025, contains_point=True),
+    ]
+    out = dedupe(rows)
+    assert [r.unit for r in out] == ["101", "202"]
+    assert "duplicate_rows" not in out[0].flags
+    assert out[1].flags["duplicate_rows"] == 2
+    assert out[1].values["market_value"] == 350_000
+    # The older row has the same key. Its position is valid for each unit of the parcel number.
+    assert out[0].contains_point is True and out[1].contains_point is True
+
+
+@pytest.mark.parametrize("path", ["apn", "point"])
+def test_one_parcel_number_with_two_units_selects_the_unit_of_the_listing(path: str) -> None:
+    src = (
+        FakeSource(by_apn={"R0044300030": _two_units()})
+        if path == "apn"
+        else FakeSource(by_buffer={0.0: _two_units()})
+    )
+    result = run(listing(ADA, apn="R0044300030" if path == "apn" else None, unit="202"), src)
+    assert result.method == "address"
+    assert result.parcel is not None
+    assert result.parcel.unit == "202"
+    assert result.parcel.values["market_value"] == 350_000
+    assert result.candidates == 2
+
+
+@pytest.mark.parametrize("unit", [None, "999"])
+def test_one_parcel_number_with_two_units_and_no_unit_match_gives_none(unit: str | None) -> None:
+    src = FakeSource(by_apn={"R0044300030": _two_units()}, by_buffer={0.0: _two_units()})
+    result = run(listing(ADA, apn="R0044300030", unit=unit), src)
+    assert result.method == "none"
+    assert result.parcel is None
+    # The APN hit is a stack. The match stops. No point query is sent.
+    assert src.calls == [("apn", "R0044300030")]

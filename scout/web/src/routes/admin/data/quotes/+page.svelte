@@ -54,6 +54,12 @@
 		min_quotes: number;
 	}
 
+	/** The answer to a save when the quote is stored but the calculation failed. */
+	interface SavedOnly {
+		id: number;
+		calibration_error: string;
+	}
+
 	interface Draft {
 		listing_id: string;
 		carrier: string;
@@ -189,9 +195,16 @@
 		error = '';
 		saved = '';
 		try {
-			data = await api<State>(path, { method: 'POST', body });
-			saved = done;
+			const next = await api<State | SavedOnly>(path, { method: 'POST', body });
 			adding = false;
+			if ('calibration_error' in next) {
+				// The quote is stored. Close the form, so a second save cannot store it again.
+				saved = 'Saved. Calculation failed.';
+				await load();
+			} else {
+				data = next;
+				saved = done;
+			}
 		} catch (err) {
 			error = errorText(err);
 		} finally {

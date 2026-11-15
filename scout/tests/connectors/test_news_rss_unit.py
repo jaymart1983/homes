@@ -210,6 +210,42 @@ def test_the_parser_refuses_a_doctype_and_an_entity() -> None:
         news.parse_feed(fixture("entity_bomb.xml"))
 
 
+_BOMB_TAIL = (
+    b'<!DOCTYPE rss [<!ENTITY a "AAAAAAAAAA"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">'
+    b'<!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">]>'
+    b"<rss><channel><item><title>Boise &c;</title><link>https://bad.example/1</link></item></channel></rss>"
+)
+
+
+@pytest.mark.parametrize(
+    "prolog",
+    [
+        b'<?xml version="1.0"?><!-- <a -->',
+        b'<?xml version="1.0"?><?x <a ?>',
+        b"<!-- <rss> --><?y <b?>\n",
+        b"\xef\xbb\xbf<!--<x>-->",
+        b"",
+    ],
+    ids=["comment", "processing-instruction", "both", "bom-and-comment", "plain"],
+)
+def test_a_comment_or_an_instruction_in_the_prolog_cannot_hide_a_doctype(prolog: bytes) -> None:
+    with pytest.raises(news.FeedParseError, match="DOCTYPE"):
+        news.parse_feed(prolog + _BOMB_TAIL)
+
+
+def test_the_parser_refuses_a_doctype_with_no_entity() -> None:
+    with pytest.raises(news.FeedParseError, match="DOCTYPE"):
+        news.parse_feed(b"<!-- <a --><!DOCTYPE rss><rss><channel/></rss>")
+
+
+def test_a_comment_in_the_prolog_is_not_a_refusal() -> None:
+    body = (
+        b'<?xml version="1.0"?><!-- <a --><?x <b ?><rss><channel><item><title>Boise</title>'
+        b"<link>https://a.example/1</link></item></channel></rss>"
+    )
+    assert len(news.parse_feed(body)) == 1
+
+
 def test_the_parser_refuses_utf16_and_html() -> None:
     body = fixture("entity_bomb.xml").decode("utf-8").encode("utf-16")
     with pytest.raises(news.FeedParseError):

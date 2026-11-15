@@ -104,3 +104,4 @@ Read the note: `q "select key, fields_check_note from core.gis_layer where state
 - A change of the URL or of a field list (seed or explorer) sets the layer `off` again. Run the check after the change.
 - To stop one layer: `q "update core.gis_layer set state = 'off', state_note = '<reason>' where key = '<key>'"`.
   A new seed load keeps that state.
+  A passed check with `--recheck` keeps that state too. To start the layer again, set `state` to `active` or `stale` by hand.

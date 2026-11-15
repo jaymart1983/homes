@@ -33,6 +33,7 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 
+from scout.ai import parser as P
 from scout.connectors import census_geocoder, events_maintain, nowplayingutah, ticketmaster
 from scout.egress.http import EgressHttpClient
 from scout.ingest import event_match as em
@@ -49,6 +50,7 @@ BOISE = ZoneInfo("America/Boise")
 
 EVT_CLEAN_SQL = """
 DELETE FROM ops.audit_log;
+DELETE FROM core.note WHERE entity_type = 'event';
 DELETE FROM core.submission_item;
 DELETE FROM ops.change_set;
 DELETE FROM core.submission;
@@ -172,7 +174,14 @@ NAMPA = venue(
 
 
 def tm_event(
-    eid: str, name: str, start: datetime, where: dict[str, Any], segment: str = "Music"
+    eid: str,
+    name: str,
+    start: datetime,
+    where: dict[str, Any],
+    segment: str = "Music",
+    *,
+    info: str | None = None,
+    url: str | None = None,
 ) -> dict[str, Any]:
     local = start.astimezone(ZoneInfo(where["timezone"]))
     return {
@@ -180,7 +189,8 @@ def tm_event(
         "type": "event",
         "id": eid,
         "test": False,
-        "url": f"https://www.ticketmaster.com/event/{eid}",
+        "info": info,
+        "url": url or f"https://www.ticketmaster.com/event/{eid}",
         "images": [{"ratio": "16_9", "url": f"https://s1.ticketm.net/dam/{eid}_16_9.jpg", "width": 1024}],
         "dates": {
             "start": {
@@ -215,6 +225,34 @@ def boise_events() -> list[dict[str, Any]]:
 
 def ical_time(moment: datetime) -> str:
     return moment.astimezone(DENVER).strftime("%Y%m%dT%H%M%S")
+
+
+def ical_feed(rows: list[dict[str, Any]]) -> str:
+    """Return a small iCal feed. Keys of a row: uid, start, title, loc. Optional: end, url, desc, cat."""
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "X-WR-TIMEZONE:America/Boise"]
+    for row in rows:
+        lines += [
+            "BEGIN:VEVENT",
+            f"UID:{row['uid']}@nowplayingutah.com",
+            f"DTSTART:{ical_time(row['start'])}",
+            f"SUMMARY:{row['title']}",
+            f"LOCATION:{row['loc']}",
+        ]
+        if row.get("end"):
+            lines.append(f"DTEND:{ical_time(row['end'])}")
+        if row.get("url"):
+            lines.append(f"URL:{row['url']}")
+        if row.get("desc"):
+            lines.append(f"DESCRIPTION:{row['desc']}")
+        if row.get("cat"):
+            lines.append(f"CATEGORIES:{row['cat']}")
+        lines.append("END:VEVENT")
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines) + "\r\n"
+
+
+DELTA_LOCATION = "301 South Temple\\, Salt Lake City\\, UT 84101"
+LEHI_LOCATION = "123 N Center St\\, Lehi\\, UT 84043"
 
 
 def npu_feed() -> str:
@@ -284,6 +322,7 @@ GEOCODES: dict[str, tuple[float, float]] = {
     "86 s main st st george ut 84770": (37.1077, -113.5841),
     "1 e main st nampa id 83651": (43.5794, -116.5600),
     "100 s 300 w salt lake city ut 84101": (40.7666, -111.8994),
+    "123 n center st lehi ut 84043": (40.3917, -111.8507),
 }
 
 
@@ -711,10 +750,229 @@ def test_nowplayingutah_first_then_ticketmaster_also_joins(
     assert jonas[0]["title"] == "Jonas Brothers: Greetings from Your Hometown Tour"
 
 
+# ------------------------------------------------------------------ merge: end before start
+
+
+def early_feed() -> str:
+    """A NowPlayingUtah record of the Jonas Brothers show that ends before the Ticketmaster start (19:30)."""
+    return ical_feed(
+        [
+            {
+                "uid": "48213-x-1830",
+                "start": when(5, 18, 30),
+                "end": when(5, 19),
+                "title": "Jonas Brothers",
+                "loc": DELTA_LOCATION,
+                "url": "https://nowplayingutah.com/event/48213-x-1830/",
+            }
+        ]
+    )
+
+
+def next_day(su: psycopg.Connection) -> None:
+    """Move the request ledger of NowPlayingUtah to the day before. The daily limit is 2 requests."""
+    su.execute("UPDATE jobs.request_log SET at = at - interval '1 day' WHERE provider_key = 'nowplayingutah'")
+
+
+def jonas_rows(su: psycopg.Connection) -> list[dict[str, Any]]:
+    return [r for k, r in events(su).items() if "#" in k and r["title"] == "Jonas Brothers"]
+
+
+def test_merge_never_writes_an_end_before_the_start_ticketmaster_first(
+    su: psycopg.Connection, db: dict[str, str]
+) -> None:
+    enable_npu(su)
+    assert run(db["worker"], ticketmaster.CONNECTOR_KEY, Server()).outcome == "ok"
+    run(db["worker"], nowplayingutah.CONNECTOR_KEY, Server(feed=early_feed()))
+    assert run(db["worker"], events_maintain.GEOCODE_KEY, Server()).outcome == "ok"
+    second = run(db["worker"], nowplayingutah.CONNECTOR_KEY, Server(feed=early_feed()))
+    assert second.outcome == "ok", second.error
+    [j] = jonas_rows(su)
+    assert j["raw_sources"] == ["nowplayingutah", "ticketmaster"]
+    assert j["starts_at"] == when(5, 19, 30)  # Ticketmaster first.
+    assert j["ends_at"] is None  # The NowPlayingUtah end (19:00) is before the start. It stays out.
+    assert "ends_at" not in j["field_source"]
+    # The next daily runs are also good.
+    next_day(su)
+    assert run(db["worker"], nowplayingutah.CONNECTOR_KEY, Server(feed=early_feed())).outcome == "ok"
+    assert run(db["worker"], ticketmaster.CONNECTOR_KEY, Server()).outcome == "ok"
+
+
+def test_merge_never_writes_an_end_before_the_start_nowplayingutah_first(
+    su: psycopg.Connection, db: dict[str, str]
+) -> None:
+    enable_npu(su)
+    run(db["worker"], nowplayingutah.CONNECTOR_KEY, Server(feed=early_feed()))
+    assert run(db["worker"], events_maintain.GEOCODE_KEY, Server()).outcome == "ok"
+    assert run(db["worker"], nowplayingutah.CONNECTOR_KEY, Server(feed=early_feed())).outcome == "ok"
+    [first] = jonas_rows(su)
+    assert first["ends_at"] == when(5, 19)
+    result = run(db["worker"], ticketmaster.CONNECTOR_KEY, Server())
+    assert result.outcome == "ok", result.error
+    [j] = jonas_rows(su)
+    assert j["raw_sources"] == ["nowplayingutah", "ticketmaster"]
+    assert j["starts_at"] == when(5, 19, 30)
+    assert j["ends_at"] is None
+    assert "ends_at" not in j["field_source"]
+    next_day(su)
+    assert run(db["worker"], nowplayingutah.CONNECTOR_KEY, Server(feed=early_feed())).outcome == "ok"
+    [j] = jonas_rows(su)
+    assert j["starts_at"] == when(5, 19, 30) and j["ends_at"] is None
+
+
+def test_merge_keeps_a_locked_start_and_refuses_an_end_before_it(
+    su: psycopg.Connection, db: dict[str, str]
+) -> None:
+    enable_npu(su)
+    assert run(db["worker"], ticketmaster.CONNECTOR_KEY, Server()).outcome == "ok"
+    # A person corrected the start time to 20:00 and locked it.
+    su.execute(
+        "UPDATE core.event SET starts_at = %s, locked_fields = '{starts_at}' WHERE title = 'Jonas Brothers'",
+        (when(5, 20),),
+    )
+    feed = ical_feed(
+        [
+            {
+                "uid": "48213-x-1900",
+                "start": when(5, 19),
+                "end": when(5, 19, 45),
+                "title": "Jonas Brothers",
+                "loc": DELTA_LOCATION,
+            }
+        ]
+    )
+    run(db["worker"], nowplayingutah.CONNECTOR_KEY, Server(feed=feed))
+    assert run(db["worker"], events_maintain.GEOCODE_KEY, Server()).outcome == "ok"
+    result = run(db["worker"], nowplayingutah.CONNECTOR_KEY, Server(feed=feed))
+    assert result.outcome == "ok", result.error
+    [j] = jonas_rows(su)
+    assert j["starts_at"] == when(5, 20) and j["ends_at"] is None
+
+
+# ------------------------------------------------------------------ purge: content and data of the couple
+
+AFFILIATE_URL = "https://ticketmaster.evyy.net/c/1234/264167/4272?u=EvtLehi"
+
+
+def expire_ticketmaster(su: psycopg.Connection) -> int:
+    tm = source_id(su, "ticketmaster")
+    su.execute("UPDATE raw.record SET expires_at = now() - interval '1 minute' WHERE source_id = %s", (tm,))
+    return tm
+
+
+def test_purge_removes_ticketmaster_text_and_links_when_the_other_source_gave_none(
+    su: psycopg.Connection, db: dict[str, str]
+) -> None:
+    enable_npu(su)
+    tm_data = {
+        "utah": [
+            tm_event(
+                "EvtLehi",
+                "Lehi Pops Concert",
+                when(6, 18),
+                LEHI,
+                info="Ticketmaster text: doors open at 5 PM.",
+                url=AFFILIATE_URL,
+            )
+        ],
+        "boise": [],
+    }
+    # The NowPlayingUtah record has no DESCRIPTION and no URL.
+    feed = ical_feed(
+        [{"uid": "77001-x-1800", "start": when(6, 18), "title": "Lehi Pops Concert", "loc": LEHI_LOCATION}]
+    )
+    assert run(db["worker"], ticketmaster.CONNECTOR_KEY, Server(tm=tm_data)).outcome == "ok"
+    run(db["worker"], nowplayingutah.CONNECTOR_KEY, Server(feed=feed))
+    assert run(db["worker"], events_maintain.GEOCODE_KEY, Server()).outcome == "ok"
+    assert run(db["worker"], nowplayingutah.CONNECTOR_KEY, Server(feed=feed)).outcome == "ok"
+    [before] = [r for k, r in events(su).items() if "#" in k]
+    assert before["raw_sources"] == ["nowplayingutah", "ticketmaster"]
+    assert before["description"] == "Ticketmaster text: doors open at 5 PM."
+    assert before["url"] == AFFILIATE_URL and before["ticket_urls"] == [AFFILIATE_URL]
+    tm = expire_ticketmaster(su)
+    npu = source_id(su, "nowplayingutah")
+    purge = run(db["worker"], events_maintain.PURGE_KEY, Server())
+    assert purge.outcome == "ok", purge.error
+    [after] = [r for k, r in events(su).items() if "#" in k]
+    assert after["id"] == before["id"]
+    assert after["description"] is None and after["url"] is None and after["image_url"] is None
+    assert after["ticket_urls"] == []  # The affiliate host is not in the host pattern. The exact URL goes.
+    fs = after["field_source"]
+    assert all(v != tm for v in fs.values())
+    assert not {"description", "url", "image_url", "ticket_urls"} & set(fs)
+    assert fs["starts_at"] == npu and fs["geom"] == npu and fs["status"] == npu
+    assert after["title"] == "Lehi Pops Concert" and after["starts_at"] == when(6, 18)
+    assert after["source_id"] == npu
+    assert su.execute("SELECT count(*) FROM raw.record WHERE source_id = %s", (tm,)).fetchone() == (0,)
+
+
+def test_purge_keeps_an_event_with_marks_or_locked_fields(su: psycopg.Connection, db: dict[str, str]) -> None:
+    tm_data = {
+        "utah": [
+            tm_event("EvtJonas", "Jonas Brothers", when(5, 19, 30), DELTA, info="Ticketmaster text."),
+            tm_event("EvtLehi", "Lehi Pops Concert", when(6, 18), LEHI, info="Ticketmaster text."),
+        ],
+        "boise": boise_events(),
+    }
+    assert run(db["worker"], ticketmaster.CONNECTOR_KEY, Server(tm=tm_data)).outcome == "ok"
+    before = events(su)
+    user = su.execute(
+        "INSERT INTO auth.app_user (username, display_name, role) VALUES ('evt01', 'EVT-01 test', 'member') "
+        "ON CONFLICT (username) DO UPDATE SET display_name = EXCLUDED.display_name RETURNING id"
+    ).fetchone()
+    assert user is not None
+    # One person marked the Jonas Brothers show. A deleted mark on the Boise event does not count.
+    su.execute(
+        "INSERT INTO core.note (entity_type, entity_id, author_user_id, via, is_favorite, visited) "
+        "VALUES ('event', %s, %s, 'ui', true, true)",
+        (before["Jonas Brothers"]["id"], user[0]),
+    )
+    su.execute(
+        "INSERT INTO core.note (entity_type, entity_id, author_user_id, via, is_favorite, deleted_at) "
+        "VALUES ('event', %s, %s, 'ui', true, now())",
+        (before["Boise Comedy Night"]["id"], user[0]),
+    )
+    # A person changed the title of the Lehi event.
+    su.execute(
+        "UPDATE core.event SET title = 'Lehi Pops (our pick)', locked_fields = '{title}' WHERE id = %s",
+        (before["Lehi Pops Concert"]["id"],),
+    )
+    tm = expire_ticketmaster(su)
+    purge = run(db["worker"], events_maintain.PURGE_KEY, Server())
+    assert purge.outcome == "ok", purge.error
+    after = events(su)
+    assert set(k for k in after if "#" not in k) == {"Jonas Brothers", "Lehi Pops (our pick)"}
+    user_source = source_id(su, "user")
+    for title in ("Jonas Brothers", "Lehi Pops (our pick)"):
+        kept, old = after[title], before[title if title in before else "Lehi Pops Concert"]
+        assert kept["id"] == old["id"]
+        assert kept["description"] is None and kept["url"] is None and kept["image_url"] is None
+        assert kept["ticket_urls"] == []
+        assert kept["source_id"] == user_source
+        assert all(v != tm for v in kept["field_source"].values())
+        # The facts that the mark needs stay: date and venue.
+        assert kept["starts_at"] == old["starts_at"]
+        assert kept["venue_place_id"] == old["venue_place_id"] and kept["venue_text"] == old["venue_text"]
+        assert kept["lat"] == old["lat"]
+    assert su.execute(
+        "SELECT count(*) FROM core.note WHERE entity_id = %s AND deleted_at IS NULL",
+        (before["Jonas Brothers"]["id"],),
+    ).fetchone() == (1,)
+    assert su.execute("SELECT count(*) FROM raw.record WHERE source_id = %s", (tm,)).fetchone() == (0,)
+    # A second purge changes nothing.
+    assert run(db["worker"], events_maintain.PURGE_KEY, Server()).outcome == "ok"
+    assert set(k for k in events(su) if "#" not in k) == {"Jonas Brothers", "Lehi Pops (our pick)"}
+
+
 # ------------------------------------------------------------------ review list
 
 
 def add_review_items(su: psycopg.Connection) -> tuple[int, int, list[int]]:
+    """Add one submission with three add_event items in the shape that SUB-01 writes.
+
+    scout/scout/jobs/submission_parse.py stores ParsedItem.model_dump(mode="json"). Thus each row has
+    the keys lat and lon with the value null, and the result code review.
+    """
     user = su.execute(
         "INSERT INTO auth.app_user (username, display_name, role) VALUES ('evt01', 'EVT-01 test', 'member') "
         "ON CONFLICT (username) DO UPDATE SET display_name = EXCLUDED.display_name RETURNING id"
@@ -733,27 +991,42 @@ def add_review_items(su: psycopg.Connection) -> tuple[int, int, list[int]]:
     assert sub is not None
     start = when(9, 18).isoformat()
     items = [
-        {
-            "title": "Winter Market",
-            "starts_at": start,
-            "address": "100 S 300 W, Salt Lake City, UT 84101",
-            "category": "market",
-        },
-        {
-            "title": "Nampa Fair",
-            "starts_at": start,
-            "address": "1 E Main St, Nampa, ID 83651",
-            "url": "https://example.org/nampa",
-        },
-        {
-            "title": "Lost Event",
-            "starts_at": start,
-            "address": "1 Nowhere Lane, Nocity, UT 84999",
-            "url": "https://example.org/lost",
-        },
+        P.ParsedItem(
+            action="add_event",
+            target_type="event",
+            confidence="high",
+            source_index=0,
+            title="Winter Market",
+            starts_at=start,
+            venue="Gateway Plaza",
+            address="100 S 300 W, Salt Lake City, UT 84101",
+            category="market",
+        ),
+        P.ParsedItem(
+            action="add_event",
+            target_type="event",
+            confidence="high",
+            source_index=0,
+            title="Nampa Fair",
+            starts_at=start,
+            address="1 E Main St, Nampa, ID 83651",
+            url="https://example.org/nampa",
+        ),
+        P.ParsedItem(
+            action="add_event",
+            target_type="event",
+            confidence="high",
+            source_index=0,
+            title="Lost Event",
+            starts_at=start,
+            address="1 Nowhere Lane, Nocity, UT 84999",
+            url="https://example.org/lost",
+        ),
     ]
     review_ids = []
-    for seq, fields in enumerate(items):
+    for seq, item in enumerate(items):
+        fields = item.model_dump(mode="json")
+        assert fields["lat"] is None and fields["lon"] is None and "venue_text" not in fields
         ri = su.execute(
             "INSERT INTO ops.review_item (kind, refs, summary) "
             "VALUES ('unreviewed_record', %s, %s) RETURNING id",
@@ -767,12 +1040,20 @@ def add_review_items(su: psycopg.Connection) -> tuple[int, int, list[int]]:
         su.execute(
             """
             INSERT INTO core.submission_item (submission_id, seq, action, target_type, fields, source_index,
-                                              confidence, decision, review_item_id)
-            VALUES (%s, %s, 'add_event', 'event', %s, 0, 'high', 'review', %s)
+                                              confidence, decision, review_item_id, result)
+            VALUES (%s, %s, 'add_event', 'event', %s, 0, 'high', 'review', %s, 'review')
             """,
             (sub[0], seq, json.dumps(fields), ri[0]),
         )
     return int(user[0]), int(sub[0]), review_ids
+
+
+def item_rows(su: psycopg.Connection, sub_id: int) -> list[tuple[Any, ...]]:
+    return su.execute(
+        "SELECT seq, decision, result, change_set_id IS NOT NULL FROM core.submission_item "
+        "WHERE submission_id = %s ORDER BY seq",
+        (sub_id,),
+    ).fetchall()
 
 
 def test_review_list_events_are_geocoded_and_decided_again(
@@ -787,12 +1068,15 @@ def test_review_list_events_are_geocoded_and_decided_again(
         su.execute("SELECT id, state FROM ops.review_item WHERE id = ANY(%s)", (review_ids,)).fetchall()
     )
     assert [states[i] for i in review_ids] == ["accepted", "rejected", "open"]
-    decisions = su.execute(
-        "SELECT seq, decision, change_set_id IS NOT NULL FROM core.submission_item WHERE submission_id = %s "
-        "ORDER BY seq",
-        (sub_id,),
-    ).fetchall()
-    assert decisions == [(0, "auto", True), (1, "refused", False), (2, "review", False)]
+    assert item_rows(su, sub_id) == [
+        (0, "auto", "applied", True),
+        (1, "refused", "outside_area", False),
+        (2, "review", "review", False),
+    ]
+    # One applied item and one open review item: the submission is partly applied.
+    assert su.execute("SELECT state FROM core.submission WHERE id = %s", (sub_id,)).fetchone() == (
+        "partly_applied",
+    )
     rows = events(su)
     assert set(k for k in rows if "#" not in k) == {"Winter Market"}
     market = rows["Winter Market"]
@@ -800,6 +1084,7 @@ def test_review_list_events_are_geocoded_and_decided_again(
     assert market["source"] == "ai-claude"
     assert market["created_by"] == f"ai:{user_id}:claude"
     assert market["url"] == "https://example.org/market"  # The URL of the submission source.
+    assert market["venue_text"] == "Gateway Plaza"  # The key "venue" of the parser item.
     audit = su.execute(
         "SELECT channel, change_set_id IS NOT NULL FROM ops.audit_log WHERE table_name = 'core.event' "
         "AND row_id = %s",
@@ -811,6 +1096,103 @@ def test_review_list_events_are_geocoded_and_decided_again(
     run(db["worker"], events_maintain.GEOCODE_KEY, server2)
     assert server2.count("geocoding.geo.census.gov") == 0
     assert su.execute("SELECT count(*) FROM core.event").fetchone() == (1,)
+
+
+def test_review_item_of_an_event_that_exists_is_linked(su: psycopg.Connection, db: dict[str, str]) -> None:
+    _, sub_id, review_ids = add_review_items(su)
+    assert run(db["worker"], events_maintain.GEOCODE_KEY, Server()).outcome == "ok"
+    # The same event comes again in a second submission. It gets no second row.
+    su.execute(
+        "UPDATE core.submission_item SET fields = fields || %s WHERE submission_id = %s AND seq = 2",
+        (
+            json.dumps({"title": "Winter Market SLC", "address": "100 S 300 W, Salt Lake City, UT 84101"}),
+            sub_id,
+        ),
+    )
+    assert run(db["worker"], events_maintain.GEOCODE_KEY, Server()).outcome == "ok"
+    assert item_rows(su, sub_id)[2] == (2, "auto", "accepted", True)
+    assert su.execute("SELECT count(*) FROM core.event").fetchone() == (1,)
+    assert su.execute("SELECT state FROM core.submission WHERE id = %s", (sub_id,)).fetchone() == ("applied",)
+    assert su.execute("SELECT state FROM ops.review_item WHERE id = %s", (review_ids[2],)).fetchone() == (
+        "accepted",
+    )
+
+
+def test_one_failed_address_does_not_stop_the_geocode_job(su: psycopg.Connection, db: dict[str, str]) -> None:
+    _, sub_id, _ = add_review_items(su)
+    # The first address gets HTTP 500. The other addresses get an answer.
+    server = Server(status={"geocoding.geo.census.gov": [500]})
+    result = run(db["worker"], events_maintain.GEOCODE_KEY, server)
+    assert result.outcome == "ok", result.error
+    assert server.count("geocoding.geo.census.gov") == 3
+    assert su.execute("SELECT count(*) FROM ops.geocode_cache WHERE geocoder = 'census'").fetchone() == (2,)
+    assert item_rows(su, sub_id) == [
+        (0, "review", "review", False),
+        (1, "refused", "outside_area", False),
+        (2, "review", "review", False),
+    ]
+    # The next run sends only the failed address again.
+    server2 = Server()
+    assert run(db["worker"], events_maintain.GEOCODE_KEY, server2).outcome == "ok"
+    assert server2.count("geocoding.geo.census.gov") == 1
+    assert item_rows(su, sub_id)[0] == (0, "auto", "applied", True)
+
+
+def test_http_400_gives_a_no_match_cache_row_for_30_days(su: psycopg.Connection, db: dict[str, str]) -> None:
+    _, sub_id, _ = add_review_items(su)
+    server = Server(status={"geocoding.geo.census.gov": [400]})
+    result = run(db["worker"], events_maintain.GEOCODE_KEY, server)
+    assert result.outcome == "ok", result.error
+    assert server.count("geocoding.geo.census.gov") == 3
+    row = su.execute(
+        "SELECT geom IS NULL, expires_at > now() + interval '29 days', "
+        "expires_at < now() + interval '31 days' "
+        "FROM ops.geocode_cache WHERE query_norm = '100 s 300 w salt lake city ut 84101'"
+    ).fetchone()
+    assert row == (True, True, True)
+    assert item_rows(su, sub_id)[1] == (1, "refused", "outside_area", False)
+    # The refused address sends no second request while the cache row is valid.
+    server2 = Server()
+    assert run(db["worker"], events_maintain.GEOCODE_KEY, server2).outcome == "ok"
+    assert server2.count("geocoding.geo.census.gov") == 0
+
+
+def test_geocoder_outage_stops_after_5_failures_and_decides_the_items(
+    su: psycopg.Connection, db: dict[str, str]
+) -> None:
+    _, sub_id, _ = add_review_items(su)
+    # The point of the Nampa address is in the cache. The geocoder then fails for each request.
+    su.execute(
+        "INSERT INTO ops.geocode_cache (geocoder, query_norm, geom) VALUES ('census', "
+        "'1 e main st nampa id 83651', ST_SetSRID(ST_MakePoint(-116.56, 43.5794), 4326)::geography)"
+    )
+    extra = [
+        P.ParsedItem(
+            action="add_event",
+            target_type="event",
+            title=f"Event {n}",
+            starts_at=when(9, 18).isoformat(),
+            address=f"{n} Old St, Salt Lake City, UT",
+        ).model_dump(mode="json")
+        for n in range(8)
+    ]
+    for n, fields in enumerate(extra):
+        ri = su.execute(
+            "INSERT INTO ops.review_item (kind, refs, summary) "
+            "VALUES ('unreviewed_record', '{}', 'An event with an address and no point.') RETURNING id"
+        ).fetchone()
+        assert ri is not None
+        su.execute(
+            "INSERT INTO core.submission_item (submission_id, seq, action, target_type, fields, decision, "
+            "review_item_id, result) VALUES (%s, %s, 'add_event', 'event', %s, 'review', %s, 'review')",
+            (sub_id, 10 + n, json.dumps(fields), ri[0]),
+        )
+    server = Server(status={"geocoding.geo.census.gov": [500] * 20})
+    result = run(db["worker"], events_maintain.GEOCODE_KEY, server)
+    assert result.outcome == "error"
+    assert server.count("geocoding.geo.census.gov") == events_maintain.MAX_FAILURES_IN_SEQUENCE == 5
+    # The decide loop ran: the item with a cached point outside the areas is refused.
+    assert item_rows(su, sub_id)[1] == (1, "refused", "outside_area", False)
 
 
 def test_geocoder_off_sends_no_request(su: psycopg.Connection, db: dict[str, str]) -> None:

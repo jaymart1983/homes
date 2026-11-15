@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Residential parcel points (work package AI-9). Database tests of scout/tests/connectors/test_parcel_points_db.py
 # on an empty postgis:16-3.6 server: paged import over many runs, request limits, shrink guard,
+# row count check, one run for each source at one time, held cycle at the request limit,
 # the point inside each polygon, the Lehi unit rule and the Ada County files.
 # The tests use mock servers. No request leaves the computer.
 #
@@ -42,4 +43,4 @@ log "The database is ready after about $i seconds."
 docker rm -f -v "$name" >/dev/null 2>&1 || true
 trap - EXIT
 [[ $rc -eq 0 ]] || fail "The parcel point tests failed."
-log "PASS: the parcel point tests (paged import, request limits, shrink guard, Lehi units, Ada files)."
+log "PASS: the parcel point tests (paged import, request limits, guards, run lock, Lehi units, Ada files)."

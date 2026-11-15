@@ -298,3 +298,82 @@ def test_a_vote_on_a_duplicate_goes_to_the_kept_place(
     ).fetchone() == ("closed", f"user:{my_id}")
     assert _audit(superuser, dup) == []
     assert len(_audit(superuser, kept)) == 5
+
+
+NOT_A_USER = ["ai:1:claude", "mcp:claude", "user:abc", "user:0", "Jason", "user:99999999999"]
+
+
+@pytest.mark.parametrize("by", NOT_A_USER)
+def test_a_vote_actor_that_is_not_a_user_does_not_break_the_place_card(
+    people: list[tuple[TestClient, int]], superuser: psycopg.Connection, by: str
+) -> None:
+    """status_user_by is free actor text. A generic change set or a legacy import can write each value."""
+    c, my_id = people[0]
+    pid = _insert_place(superuser, f"AI-10 actor {by}", status_user="closed", status_user_by=by)
+    r = c.get(f"/api/places/{pid}/status")
+    assert r.status_code == 200, r.text
+    person = r.json()["votes"]["person"]
+    assert (person["status"], person["by"], person["by_name"], person["by_me"]) == ("closed", by, None, False)
+    # A person can vote on the place. The response reads the payload after the write.
+    r = c.post(f"/api/places/{pid}/status", json={"status": "open"}, headers=_csrf(c))
+    assert r.status_code == 200, r.text
+    person = r.json()["votes"]["person"]
+    assert (person["status"], person["by"], person["by_me"]) == ("open", f"user:{my_id}", True)
+
+
+def _vote_state(conn: psycopg.Connection, pid: int) -> tuple[Any, ...]:
+    row = conn.execute(
+        "SELECT status, status_user, status_user_by, status_user_at, locked_fields, field_source "
+        "FROM core.place WHERE id = %s",
+        (pid,),
+    ).fetchone()
+    assert row is not None
+    return row
+
+
+def test_the_undo_of_a_vote_removes_the_vote(
+    people: list[tuple[TestClient, int]], superuser: psycopg.Connection
+) -> None:
+    """The check (status_user IS NULL) = (status_user_by IS NULL) needs one UPDATE for the row."""
+    c, my_id = people[0]
+    pid = _insert_place(superuser, "AI-10 undo vote", status_overture="open", locked_fields=["name"])
+    before = _vote_state(superuser, pid)
+    r = c.post(f"/api/places/{pid}/status", json={"status": "closed"}, headers=_csrf(c))
+    assert r.status_code == 200, r.text
+    cs = r.json()["change_set_id"]
+    assert _vote_state(superuser, pid)[:3] == ("closed", "closed", f"user:{my_id}")
+
+    r = c.post(f"/api/changes/{cs}/undo", headers=_csrf(c))
+    assert r.status_code == 200, r.text
+    after = _vote_state(superuser, pid)
+    assert after == before
+    assert after[:4] == ("open", None, None, None)
+    assert after[4] == ["name"] and not set(after[5] or {}) & set(VOTE_COLUMNS)
+    undo_rows = [a for a in _audit(superuser, pid) if a["action"] == "undo"]
+    assert sorted(a["field"] for a in undo_rows) == sorted([*VOTE_COLUMNS, "locked_fields", "field_source"])
+    assert {a["change_set_id"] for a in undo_rows} == {cs}
+    # A second undo is refused.
+    assert c.post(f"/api/changes/{cs}/undo", headers=_csrf(c)).status_code == 409
+
+
+def test_the_undo_of_a_clear_restores_the_vote(
+    people: list[tuple[TestClient, int]], superuser: psycopg.Connection
+) -> None:
+    c, my_id = people[0]
+    pid = _insert_place(superuser, "AI-10 undo clear", status_overture="open", locked_fields=["name"])
+    r = c.post(f"/api/places/{pid}/status", json={"status": "closed"}, headers=_csrf(c))
+    assert r.status_code == 200, r.text
+    voted = _vote_state(superuser, pid)
+    r = c.post(f"/api/places/{pid}/status", json={"status": None}, headers=_csrf(c))
+    assert r.status_code == 200, r.text
+    clear_cs = r.json()["change_set_id"]
+    assert _vote_state(superuser, pid)[:4] == ("open", None, None, None)
+
+    r = c.post(f"/api/changes/{clear_cs}/undo", headers=_csrf(c))
+    assert r.status_code == 200, r.text
+    after = _vote_state(superuser, pid)
+    assert after == voted
+    assert after[:3] == ("closed", "closed", f"user:{my_id}") and after[3] is not None
+    assert set(after[4]) == {"name", *VOTE_COLUMNS}
+    body = c.get(f"/api/places/{pid}/status").json()
+    assert (body["status"], body["reason"], body["votes"]["person"]["by_me"]) == ("closed", "person", True)

@@ -869,14 +869,24 @@ async def undo(
         if conflicts:
             raise UndoConflict(conflicts)
 
-        # One UPDATE for each table row. A table check can tie two or more columns together
-        # (for example the status_user columns of core.place). One UPDATE for each audit row
-        # breaks such a check. The plans are in undo order, so a later plan replaces an earlier
-        # value of the same column.
-        row_writes: dict[tuple[str, str], tuple[TableMeta, dict[str, Any], dict[str, Any]]] = {}
-        for meta, key, rid, writes, _notes in plans:
-            row_writes.setdefault((meta.qname, rid), (meta, key, {}))[2].update(writes)
-        for meta, key, writes in row_writes.values():
+        # Merge the planned writes of one row into one UPDATE statement. A table check can link
+        # two columns, for example status_user and status_user_by of core.place. One UPDATE for each
+        # audit row breaks such a check between the statements. The plans are in undo order, so a
+        # later plan has the older value of a column and replaces the value of an earlier plan.
+        merged: dict[tuple[str, str], int] = {}
+        row_plans: list[
+            tuple[TableMeta, dict[str, Any], str, dict[str, Any], list[tuple[str | None, Any, Any]]]
+        ] = []
+        for meta, key, rid, writes, notes in plans:
+            at = merged.get((meta.qname, rid))
+            if at is None:
+                merged[(meta.qname, rid)] = len(row_plans)
+                row_plans.append((meta, key, rid, dict(writes), list(notes)))
+            else:
+                row_plans[at][3].update(writes)
+                row_plans[at][4].extend(notes)
+
+        for meta, key, _rid, writes, _notes in row_plans:
             sets = [sql.SQL("{} = r.{}").format(sql.Identifier(c), sql.Identifier(c)) for c in writes]
             params: list[Any] = []
             if meta.has("updated_at"):

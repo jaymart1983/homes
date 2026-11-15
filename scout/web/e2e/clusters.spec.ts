@@ -5,6 +5,7 @@
 // - The filter sheet filters by cluster.
 // - A slider change sends 1 query 300 ms after the stop.
 // - A person saves and deletes a rule in the UI.
+// - A stored choice of a rule or a preset gets the server values at the page start (review fix).
 // The tests answer each API request. No test sends a request to a host outside the test server.
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp, rendered, waitForMap } from './helpers';
@@ -93,18 +94,22 @@ interface Rec {
 	queries: { at: number; body: Record<string, unknown> }[];
 	changes: { method: string; path: string; body: unknown; csrf: string | null }[];
 	distanceLoads: number;
+	controlLoads: number;
 }
 
 /** Answer the AI-11b routes. Each other /api/ path goes to mockApi (helpers.ts). */
-async function mockClusters(ctx: BrowserContext): Promise<Rec> {
-	const rec: Rec = { queries: [], changes: [], distanceLoads: 0 };
-	let rules: unknown[] = [rule(1, 'Your rule'), rule(2, 'Suggested', { params: SUGGESTED, color: '#00838F' })];
+async function mockClusters(ctx: BrowserContext, extraRules: unknown[] = [], suggested: Record<string, unknown> = SUGGESTED): Promise<Rec> {
+	const rec: Rec = { queries: [], changes: [], distanceLoads: 0, controlLoads: 0 };
+	let rules: unknown[] = [rule(1, 'Your rule'), rule(2, 'Suggested', { params: suggested, color: '#00838F' }), ...extraRules];
 	await ctx.route(/\/api\/(clusters|listings\/\d+\/clusters)/, async (route: Route) => {
 		const url = new URL(route.request().url());
 		const path = url.pathname;
 		const method = route.request().method();
 		const json = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-		if (path === '/api/clusters/controls') return json(200, controls(rules));
+		if (path === '/api/clusters/controls') {
+			rec.controlLoads++;
+			return json(200, controls(rules));
+		}
 		if (path === '/api/clusters/query') {
 			rec.queries.push({ at: Date.now(), body: route.request().postDataJSON() });
 			return json(200, CLUSTERS);
@@ -348,4 +353,94 @@ test('the filter sheet filters by cluster', async ({ page, context, baseURL }) =
 	await expect(page.getByRole('button', { name: /^Listings/ })).toHaveText('Listings (0)');
 	await expect(page.getByTestId('filters-chip')).toHaveText('Filters (1)');
 	expect(rec.distanceLoads).toBe(1);
+});
+
+/** Put a cluster choice into the browser storage before the page starts, as an earlier visit does. */
+async function storeChoice(page: Page, choice: Record<string, unknown>) {
+	await page.addInitScript((c) => {
+		// One time only: a reload keeps the choice that the page or the test stored after the start.
+		if (sessionStorage.getItem('ai11b-choice')) return;
+		sessionStorage.setItem('ai11b-choice', '1');
+		localStorage.setItem('scout.clusters', JSON.stringify(c));
+	}, choice);
+}
+
+function storedChoice(page: Page): Promise<Record<string, unknown>> {
+	return page.evaluate(() => JSON.parse(localStorage.getItem('scout.clusters') ?? '{}') as Record<string, unknown>);
+}
+
+test('a stale stored rule gets the server values at the page start, with 1 query', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	// The other person changed the rule "Night out" on another device: 5 places, intent Avoid.
+	const server = { ...YOUR_RULE, min_count: 5, exclude_chains: true };
+	const rec = await mockClusters(context, [rule(9, 'Night out', { preset: false, params: server, intent: 'avoid', color: '#B91C1C' })]);
+	await storeChoice(page, { on: true, active: 'rule:9', params: { ...YOUR_RULE, min_count: 2 }, intent: 'live_near', color: '#2E7D32' });
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	// The controls load at the page start, because the layer is on. The sheet is closed.
+	await expect.poll(() => rec.queries.length).toBe(1);
+	expect(rec.controlLoads).toBe(1);
+	expect(rec.queries[0].body).toEqual(server);
+	await page.waitForTimeout(700);
+	expect(rec.queries.length).toBe(1);
+	expect(await storedChoice(page)).toMatchObject({ on: true, active: 'rule:9', params: server, intent: 'avoid', color: '#B91C1C' });
+	await openClusters(page);
+	const sheet = page.getByTestId('cluster-sheet');
+	await expect(page.getByTestId('cluster-presets').getByText('Night out')).toHaveAttribute('aria-pressed', 'true');
+	await expect(sheet.getByLabel('Minimum count')).toHaveValue('5');
+	await expect(sheet.getByLabel('No chains')).toBeChecked();
+	await expect(sheet.getByRole('button', { name: 'Avoid' })).toHaveAttribute('aria-pressed', 'true');
+	expect(rec.controlLoads).toBe(1);
+	expect(rec.queries.length).toBe(1);
+});
+
+test('a stale stored preset gets the values of its seeded rule', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	// Test T-C1 changed "Suggested" to 5 homes for each acre. This browser has the old values.
+	const server = { ...SUGGESTED, min_units_acre: 5 };
+	const stale = { active: 'preset:suggested', params: SUGGESTED, intent: 'live_near', color: '#00838F' };
+	const rec = await mockClusters(context, [], server);
+	await storeChoice(page, { on: true, ...stale });
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await expect.poll(() => rec.queries.length).toBe(1);
+	expect(rec.queries[0].body).toEqual(server);
+	expect(await storedChoice(page)).toMatchObject({ active: 'preset:suggested', params: server });
+	// The layer is off: the sheet shows the server values on its first use, and no query goes out.
+	await page.evaluate((c) => localStorage.setItem('scout.clusters', JSON.stringify(c)), { on: false, ...stale });
+	await page.reload();
+	await waitForMap(page, 'openfreemap');
+	expect(rec.controlLoads).toBe(1);
+	await openClusters(page);
+	await expect(page.getByTestId('cluster-presets').getByText('Suggested')).toHaveAttribute('aria-pressed', 'true');
+	await expect.poll(async () => (await storedChoice(page)).params).toEqual(server);
+	await page.waitForTimeout(500);
+	expect(rec.queries.length).toBe(1);
+});
+
+test('a stored rule that does not exist becomes a custom rule', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	const rec = await mockClusters(context);
+	const mine = { ...YOUR_RULE, min_count: 4 };
+	await storeChoice(page, { on: true, active: 'rule:77', params: mine, intent: 'avoid', color: '#B91C1C' });
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await expect.poll(() => rec.queries.length).toBe(1);
+	expect(rec.queries[0].body).toEqual(mine);
+	await expect.poll(async () => (await storedChoice(page)).active).toBe('custom');
+	expect(await storedChoice(page)).toMatchObject({ params: mine, intent: 'avoid' });
+	await openClusters(page);
+	await expect(page.getByTestId('cluster-presets').locator('button[aria-pressed="true"]')).toHaveCount(0);
+	// A choice with the server values stays as it is, with 1 query.
+	await page.evaluate((c) => localStorage.setItem('scout.clusters', JSON.stringify(c)), { on: true, active: 'preset:your_rule', params: YOUR_RULE, intent: 'live_near', color: null });
+	await page.reload();
+	await waitForMap(page, 'openfreemap');
+	await expect.poll(() => rec.queries.length).toBe(2);
+	expect(rec.queries[1].body).toEqual(YOUR_RULE);
+	await page.waitForTimeout(700);
+	expect(rec.queries.length).toBe(2);
+	expect(await storedChoice(page)).toMatchObject({ active: 'preset:your_rule', color: null });
 });

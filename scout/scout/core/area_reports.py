@@ -29,6 +29,10 @@ Rules of request_report() (design section 8.2):
      more, and the same radius or more for the parts activity and plan.
    - refresh: an open report with the same parts or more. A done report does not stop a refresh.
 6. One transaction lock serializes the limit checks of all requests.
+7. An open report is a cover only inside its age limit, from the request time: OPEN_COVER_HOURS for
+   queued and running, NEXT_DAY_COVER_HOURS for queued_next_day. An older open report has a lost queue
+   job (the task never retries). It does not stop a new request. recover_reports() of
+   scout.jobs.area_report sets the state error on such a report.
 
 The count day of a report: the start day when the report started, the next day for queued_next_day, else
 the request day. A refused report does not count.
@@ -68,6 +72,11 @@ DAILY_LIMIT = 20
 REFRESH_HOURS = 24
 FAVORITE_CACHE_DAYS = CACHE_DAYS["house_permit"]
 LOCAL_TZ = "America/Denver"
+
+# Age limits of an open report as a cover (rule 7 of the module text). A report job ends in 5 minutes.
+# The job of a queued_next_day report starts at the next midnight, which is 25 hours away at most.
+OPEN_COVER_HOURS = 1
+NEXT_DAY_COVER_HOURS = 36
 
 TRIGGERS = frozenset({"button", "refresh", "ai", "favorite"})
 OPEN_STATES = ("queued", "queued_next_day", "running")
@@ -163,10 +172,12 @@ SELECT count(*) FROM core.listing_report
 
 NEXT_MIDNIGHT_SQL = "SELECT ((now() AT TIME ZONE %(tz)s)::date + 1)::timestamp AT TIME ZONE %(tz)s"
 
+# Both cover queries accept an open report only inside its age limit (rule 7 of the module text).
 _FAVORITE_COVER_SQL = """
 SELECT id, state FROM core.listing_report
  WHERE listing_id = %(listing_id)s AND 'house_permit' = ANY (parts)
-   AND (state IN ('queued', 'queued_next_day', 'running')
+   AND ((state IN ('queued', 'running') AND requested_at > now() - %(open_hours)s * interval '1 hour')
+        OR (state = 'queued_next_day' AND requested_at > now() - %(next_day_hours)s * interval '1 hour')
         OR (state IN ('done', 'partial')
             AND coalesce(finished_at, requested_at) > now() - %(days)s * interval '1 day'))
  ORDER BY requested_at DESC
@@ -177,7 +188,8 @@ _COVER_SQL = """
 SELECT id, state FROM core.listing_report
  WHERE listing_id = %(listing_id)s AND parts @> %(parts)s::text[]
    AND (NOT %(radius_mode)s OR radius_m >= %(radius_m)s)
-   AND (state IN ('queued', 'queued_next_day', 'running')
+   AND ((state IN ('queued', 'running') AND requested_at > now() - %(open_hours)s * interval '1 hour')
+        OR (state = 'queued_next_day' AND requested_at > now() - %(next_day_hours)s * interval '1 hour')
         OR (%(fresh_ok)s AND state = 'done'
             AND finished_at > now() - %(days)s * interval '1 day'))
  ORDER BY requested_at DESC
@@ -221,10 +233,11 @@ async def _refresh_state(conn: AsyncConnection, listing_id: int) -> tuple[int, A
 async def _cover(
     conn: AsyncConnection, listing_id: int, parts: Sequence[str], radius_m: int, trigger: str
 ) -> tuple[int, str] | None:
+    ages = {"open_hours": OPEN_COVER_HOURS, "next_day_hours": NEXT_DAY_COVER_HOURS}
     if trigger == "favorite":
         cur = await conn.execute(
             _FAVORITE_COVER_SQL,  # type: ignore[arg-type]
-            {"listing_id": listing_id, "days": FAVORITE_CACHE_DAYS},
+            {"listing_id": listing_id, "days": FAVORITE_CACHE_DAYS, **ages},
         )
     else:
         cur = await conn.execute(
@@ -236,6 +249,7 @@ async def _cover(
                 "radius_m": radius_m,
                 "fresh_ok": trigger != "refresh",
                 "days": cache_days(parts),
+                **ages,
             },
         )
     row = await cur.fetchone()

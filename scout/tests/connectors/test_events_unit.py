@@ -126,6 +126,59 @@ def test_field_priority() -> None:
     assert may("starts_at", t1, t2, "ai-claude", em.TICKETMASTER)
 
 
+def test_merge_keeps_the_end_after_the_start() -> None:
+    fix = em._keep_end_after_start
+    # 1. A new end time before the old start time stays out. The source of the column does not change.
+    changes: dict[str, object] = {"ends_at": at(12, 18, 45), "title": "A"}
+    fs: dict[str, object] = {"starts_at": 1, "ends_at": 2, "title": 2}
+    fix(changes, fs, {"starts_at": at(12, 19), "ends_at": None}, {"starts_at": 1}, [])
+    assert changes == {"title": "A"} and fs == {"starts_at": 1, "title": 2}
+    # 2. A new start time after the old end time: the old end time becomes empty.
+    changes = {"starts_at": at(12, 19, 30)}
+    fs = {"starts_at": 1, "ends_at": 2}
+    fix(changes, fs, {"starts_at": at(12, 18), "ends_at": at(12, 19)}, {"starts_at": 2, "ends_at": 2}, [])
+    assert changes == {"starts_at": at(12, 19, 30), "ends_at": None} and fs == {"starts_at": 1}
+    # 3. The old end time is locked: the new start time stays out.
+    changes = {"starts_at": at(12, 19, 30)}
+    fs = {"starts_at": 1, "ends_at": 9}
+    fix(
+        changes,
+        fs,
+        {"starts_at": at(12, 18), "ends_at": at(12, 19)},
+        {"starts_at": 2, "ends_at": 9},
+        ["ends_at"],
+    )
+    assert changes == {} and fs == {"starts_at": 2, "ends_at": 9}
+    # 4. A correct pair does not change.
+    changes = {"starts_at": at(12, 19), "ends_at": at(12, 21)}
+    fix(changes, {}, {"starts_at": at(12, 18), "ends_at": None}, {}, [])
+    assert changes == {"starts_at": at(12, 19), "ends_at": at(12, 21)}
+
+
+def test_review_item_facts_read_the_parser_item_shape() -> None:
+    from scout.ai.parser import ParsedItem
+    from scout.connectors.events_maintain import item_facts
+
+    fields = ParsedItem(
+        action="add_event",
+        title="Winter  Market",
+        starts_at="2027-03-12T18:00:00",
+        ends_at="2027-03-12T17:00:00",
+        venue="Gateway Plaza",
+        address="100 S 300 W, Salt Lake City, UT 84101",
+        category="market",
+    ).model_dump(mode="json")
+    facts = item_facts(fields, [{"url": "https://example.org/market"}], 0)
+    assert facts is not None
+    assert facts.title == "Winter Market" and facts.venue_name == "Gateway Plaza"
+    assert facts.starts_at == at(12, 18) and facts.tz == "America/Denver" and facts.all_day is False
+    assert facts.ends_at is None  # An end time before the start time stays out.
+    assert facts.url == "https://example.org/market" and facts.category == "market"
+    day = item_facts({**fields, "starts_at": "2027-03-12", "ends_at": None}, None, None)
+    assert day is not None and day.all_day is True and day.url is None
+    assert item_facts({**fields, "title": None}, None, None) is None
+
+
 def test_ticket_links_are_a_union() -> None:
     assert em.merge_ticket_urls(["https://a"], ["https://b", "https://a"]) == ["https://a", "https://b"]
 

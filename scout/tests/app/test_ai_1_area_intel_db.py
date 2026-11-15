@@ -2,8 +2,8 @@
 
 Covered checks of the AI-1 row (subsystem-area-intel.md section 11): the explorer and the read paths
 still read core.place.status after the area-intel schema, and the explorer shows the AI-1 tables.
-The MCP read tools are not on this branch. They use the role scout_readonly (query_data) and the same
-column, so the test reads status with that role.
+The MCP tool search_places filters on status. The tool query_data uses the role scout_readonly, so one
+test reads status with that role.
 """
 
 from __future__ import annotations
@@ -16,11 +16,14 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from scout.api import photos
 from scout.api.app import create_app
 from scout.api.config import Settings
 from scout.auth import totp
 from scout.auth.sessions import CSRF_COOKIE, CSRF_HEADER
 from tests.app.conftest import ORIGIN, PASSWORD, ROLE_PASSWORD, make_user
+from tests.app.test_mcp00_oauth_db import CLAUDE_ID, CLAUDE_REDIRECT, auth_params, new_verifier
+from tests.app.test_mcp02_tools_db import call, token_for
 
 # Place name prefix of this module. The fixture removes these rows at the end.
 PREFIX = "ai1-db "
@@ -167,6 +170,34 @@ def test_query_data_role_filters_by_status(database: dict, places: None) -> None
         assert row == (3,)
         for table in sorted(AI_1_TABLES):
             conn.execute(f"SELECT count(*) FROM core.{table}")  # noqa: S608 - fixed names.
+
+
+def test_mcp_search_places_filters_by_status(db_settings: Settings, database: dict, places: None) -> None:
+    """Call the MCP tool search_places with each status value. Each call returns only that status."""
+    expected: dict[str, set[str]] = {"closed": set(), "open": set(), "unknown": set()}
+    for case_name, *_, value in STATUS_CASES:
+        expected[value].add(PREFIX + case_name)
+    with (
+        psycopg.connect(database["dsn"], autocommit=True) as conn,
+        TestClient(create_app(db_settings), base_url=ORIGIN) as c,
+    ):
+        c.app.state.img_proxy = photos.ProxyConfig(key=bytes(32))  # type: ignore[attr-defined]
+        # The Claude client row comes from the first /authorize request.
+        assert c.get("/authorize", params=auth_params(CLAUDE_ID, CLAUDE_REDIRECT, new_verifier())).status_code
+        token = token_for(conn, db_settings, make_user(conn, "member"))
+        base = {"name": PREFIX.strip(), "categories": ["restaurant"], "limit": 50}
+        for value, names in expected.items():
+            out = call(c, token, "search_places", {**base, "status": [value]})
+            got = [p for p in out["places"] if p["name"].startswith(PREFIX)]
+            assert {p["name"] for p in got} == names, value
+            assert {p["status"] for p in got} == {value}
+        # Two values together give the two sets. The default leaves out the closed places.
+        out = call(c, token, "search_places", {**base, "status": ["closed", "unknown"]})
+        got_names = {p["name"] for p in out["places"] if p["name"].startswith(PREFIX)}
+        assert got_names == expected["closed"] | expected["unknown"]
+        out = call(c, token, "search_places", base)
+        got_names = {p["name"] for p in out["places"] if p["name"].startswith(PREFIX)}
+        assert got_names == expected["open"] | expected["unknown"]
 
 
 def test_explorer_catalog_lists_the_ai_1_tables(member: TestClient) -> None:

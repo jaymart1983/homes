@@ -13,18 +13,24 @@ A place candidate:
    stays. The Overture status vote (status_overture, its source and its date) is the own column of
    this source. Each changed column writes an ops.audit_log row. last_seen_at alone writes no row.
 3. BrightQuery rule: a record with BrightQuery as its only external source is hidden
-   (hidden_by 'rule:brightquery-only'), unless another source links to the same place.
+   (hidden_by 'rule:brightquery-only'), unless a second source confirms the place. A place is
+   confirmed when another source or a person made it, or when another source links to it.
    The sink removes only its own rule hide. A hide by a person or the AI stays.
 
 A release end candidate (one for each region, after the records of the region):
-1. It records the region and the release in jobs.overture_load.
+1. It records the region, the release and the pull run in jobs.overture_load.
+   A reprocess run does not write this table, because the gone rule compares pull runs.
 2. Gone rule: a place whose GERS id was absent in the current release and in the release before
    gets status_overture 'gone'. Only loads of the same region count.
 3. Duplicate merge: two places are duplicates when all three conditions are true: the same merge
    group, pg_trgm similarity 0.8 or more, 30 m or less. The kept place is, in this order: a place
-   with a person's status vote, a place that no rule hides, the higher confidence, the lower id.
+   with a person's status vote, a place that is not 'gone', a place that no rule hides, the higher
+   confidence, the lower id.
    The other place gets duplicate_of and, when it is visible, hidden_at with hidden_by
    'rule:duplicate'. The merge runs again after each load. It removes its own old marks.
+
+A reprocess run does not write the status vote of an old record: a record of a release that is
+not the newest loaded release of its region, or a record of a place with the vote 'gone'.
 
 The sink runs inside the data transaction of the run. It sends no request.
 """
@@ -163,6 +169,8 @@ class _RunCache:
     run_id: int
     trust: dict[int, int]
     claimed: set[int] = field(default_factory=set)
+    #: Newest loaded release of each region (jobs.overture_load). None: the region has no load row.
+    newest_release: dict[str, str | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -203,6 +211,30 @@ class OverturePlaceSink:
         cache.claimed.add(place_id)
         changed = await self._merge(conn, ctx, cache, place_id, d)
         return SinkResult(entity_id=place_id, updated=changed)
+
+    async def _stale_vote(
+        self,
+        conn: AsyncConnection,
+        ctx: RunContext,
+        cache: _RunCache,
+        row: Mapping[str, Any],
+        d: Mapping[str, Any],
+    ) -> bool:
+        """Return True when a reprocess run must not write the status vote of this record.
+
+        The raw record of a place that left the release stays current. Its vote is old.
+        """
+        if ctx.run_kind != "reprocess":
+            return False
+        if row["status_overture"] == "gone":
+            return True
+        region = str(d.get("region"))
+        if region not in cache.newest_release:
+            cur = await conn.execute(_NEWEST_SQL, (region,))
+            found = await cur.fetchone()
+            cache.newest_release[region] = None if found is None else str(found[0])
+        newest = cache.newest_release[region]
+        return newest is not None and d.get("release") != newest
 
     async def _resolve(
         self, conn: AsyncConnection, ctx: RunContext, cache: _RunCache, d: Mapping[str, Any]
@@ -295,8 +327,9 @@ class OverturePlaceSink:
         new_values["geom"] = (d["lon"], d["lat"])
         new_values["status_overture_at"] = _date(d.get("status_overture_at"))
 
+        vote_columns = () if await self._stale_vote(conn, ctx, cache, row, d) else VOTE_COLUMNS
         changes: dict[str, Any] = {}
-        for col in (*DATA_COLUMNS, *VOTE_COLUMNS):
+        for col in (*DATA_COLUMNS, *vote_columns):
             if col in locked:
                 continue
             new = new_values.get(col)
@@ -368,7 +401,8 @@ class OverturePlaceSink:
             return False
         cur = await conn.execute(_OTHER_LINK_SQL, (place_id, ctx.source_id))
         other = await cur.fetchone()
-        confirmed = bool(other and other[0])
+        # A place that another source or a person made is a second source by itself.
+        confirmed = row["source_id"] != ctx.source_id or bool(other and other[0])
         if brightquery_only and not confirmed and row["hidden_at"] is None:
             await conn.execute(
                 "UPDATE core.place SET hidden_at = now(), hidden_by = %s WHERE id = %s",
@@ -395,6 +429,12 @@ ON CONFLICT (region, release) DO UPDATE
    SET run_id = EXCLUDED.run_id, records = EXCLUDED.records, loaded_at = now()
 """
 
+_NEWEST_SQL = """
+SELECT release FROM jobs.overture_load
+ WHERE region = %s
+ ORDER BY release_date DESC, release_seq DESC LIMIT 1
+"""
+
 _PREVIOUS_SQL = """
 SELECT run_id FROM jobs.overture_load
  WHERE region = %(region)s AND (release_date, release_seq) < (%(release_date)s, %(release_seq)s)
@@ -403,6 +443,7 @@ SELECT run_id FROM jobs.overture_load
 
 # A place is gone when no current Overture record of the region links to it with a run of the
 # current or the previous release. Run ids grow, so "last_run_id < previous run" means: absent in both.
+# jobs.overture_load.run_id and raw.record.last_run_id are pull runs. A reprocess run changes neither.
 _GONE_SQL = """
 WITH seen AS (
   SELECT r.entity_id AS place_id, max(r.last_run_id) AS last_run
@@ -438,7 +479,8 @@ _SCOPE = """
 """
 
 _SCOPE_ROWS_SQL = f"""
-SELECT p.id, p.confidence, p.status_user IS NOT NULL AS voted, p.hidden_at, p.hidden_by, p.duplicate_of
+SELECT p.id, p.confidence, p.status_user IS NOT NULL AS voted, p.status_overture, p.hidden_at, p.hidden_by,
+       p.duplicate_of
   FROM core.place p
  WHERE {_SCOPE.format(a="p")}
 """  # noqa: S608 - constant parts only. Values are bound.
@@ -461,7 +503,8 @@ def duplicate_marks(rows: Sequence[Mapping[str, Any]], pairs: Sequence[tuple[int
     """Return {duplicate place id: kept place id}. A pure function (tests).
 
     Pairs join into groups (union-find). The kept place of a group is, in this order: a place with a
-    person's status vote, a place that no rule hides, the higher confidence, the lower id.
+    person's status vote, a place that is not 'gone', a place that no rule hides, the higher
+    confidence, the lower id.
     """
     info = {int(r["id"]): r for r in rows}
     parent: dict[int, int] = {}
@@ -486,7 +529,8 @@ def duplicate_marks(rows: Sequence[Mapping[str, Any]], pairs: Sequence[tuple[int
         r = info[pid]
         visible = r.get("hidden_at") is None or r.get("hidden_by") == RULE_DUPLICATE
         conf = r.get("confidence")
-        return (not r.get("voted"), not visible, -(float(conf) if conf is not None else 0.0), pid)
+        gone = r.get("status_overture") == "gone"
+        return (not r.get("voted"), gone, not visible, -(float(conf) if conf is not None else 0.0), pid)
 
     marks: dict[int, int] = {}
     for members in groups.values():
@@ -510,7 +554,9 @@ async def release_end(conn: AsyncConnection, ctx: RunContext, d: Mapping[str, An
         "run_id": ctx.run_id,
         "records": int(d.get("records") or 0),
     }
-    await conn.execute(_LOAD_SQL, params)
+    if ctx.run_kind != "reprocess":
+        # Only a pull run records the load. The gone rule compares this run id with raw.record.last_run_id.
+        await conn.execute(_LOAD_SQL, params)
 
     gone = 0
     cur = await conn.execute(_PREVIOUS_SQL, params)

@@ -8,6 +8,7 @@ becomes active." These tests prove it with the real migrations, the real seed an
   metadata of the AI-2 research gets its planned state: 48 active, 3 stale.
 - A second check sends 0 requests. A missing field keeps a layer off. A disabled provider sends nothing.
 - A change of a field list sets the layer off again. A new seed load keeps a state that an admin set.
+- A check of a layer that has a confirmed check keeps a state that an admin set (--recheck).
 
 The tests run only when SCOUT_TEST_PG_URL is set. scout/ops/ci/records.sh starts an empty
 postgis/postgis:16-3.6 server and sets the variable. The check connects as scout_worker.
@@ -280,3 +281,44 @@ def test_field_change_and_seed_reload(db: dict[str, str]) -> None:
     assert _sql(
         dsn, "SELECT out_fields @> '{route_name}' FROM core.gis_layer WHERE key = 'udot_projects'"
     ) == [(False,)]
+
+
+def test_recheck_keeps_a_state_that_an_admin_set(db: dict[str, str]) -> None:
+    dsn = db["dsn"]
+    keys = ["boise_flu", "udot_projects", "slc_petitions"]
+    report = _run(db["worker"], _metadata_handler([]), keys=keys)
+    assert sorted(report.passed) == sorted(keys)
+    assert _states(dsn)["boise_flu"] == ("active", True)
+
+    # An admin sets one checked layer off and one checked layer stale.
+    _sql(
+        dsn,
+        "UPDATE core.gis_layer SET state = 'off', state_note = 'Admin: off for a test.'"
+        " WHERE key = 'boise_flu'",
+    )
+    _sql(dsn, "UPDATE core.gis_layer SET state = 'stale' WHERE key = 'udot_projects'")
+    before = _sql(dsn, "SELECT fields_checked_at FROM core.gis_layer WHERE key = 'boise_flu'")[0][0]
+
+    # A check of all layers and a check of one layer keep the admin state.
+    for kwargs in ({"keys": keys}, {"keys": ["boise_flu"]}):
+        calls: list[httpx.Request] = []
+        again = _run(db["worker"], _metadata_handler(calls), recheck=True, **kwargs)
+        assert sorted(again.passed) == sorted(kwargs["keys"])
+        assert len(calls) == len(kwargs["keys"])
+        states = _states(dsn)
+        assert states["boise_flu"] == ("off", True)
+        assert states["udot_projects"] == ("stale", True)
+        assert states["slc_petitions"] == ("stale", True)
+    # The passed check stores the new check time.
+    after = _sql(dsn, "SELECT fields_checked_at, state_note FROM core.gis_layer WHERE key = 'boise_flu'")[0]
+    assert after[0] > before and after[1] == "Admin: off for a test."
+
+    # A failed check removes the confirmed check. The next passed check sets the planned state again.
+    layer = CATALOG.layer("boise_flu")
+    broken = copy.deepcopy(json.loads(METADATA.read_text(encoding="utf-8"))["layers"][layer.url])
+    broken["fields"] = []
+    failed = _run(db["worker"], _metadata_handler([], {layer.url: broken}), recheck=True, keys=["boise_flu"])
+    assert failed.failed == ["boise_flu"]
+    assert _states(dsn)["boise_flu"] == ("off", False)
+    _run(db["worker"], _metadata_handler([]), keys=["boise_flu"])
+    assert _states(dsn)["boise_flu"] == ("active", True)

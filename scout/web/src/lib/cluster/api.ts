@@ -2,7 +2,7 @@
 // Each request goes to the app origin. The cluster query runs in the database and sends no outbound request.
 import { api } from '../api';
 import type { FeatureCollection } from '../map/layers';
-import type { ClusterParams, CategoryGroup, Intent, ListingLine } from './rules';
+import { INTENT_COLOR, type ClusterParams, type CategoryGroup, type Intent, type ListingLine } from './rules';
 
 export interface Preset {
 	key: string;
@@ -70,6 +70,31 @@ export interface ListingDistances {
 	live_near: Record<string, number>;
 	avoid: Record<string, number>;
 	max_m: number;
+}
+
+export interface StoredChoice {
+	params: ClusterParams;
+	intent: Intent;
+	color: string;
+}
+
+/** A preset uses the values of its seeded rule, because test T-C1 can change them. Null: no such preset. */
+export function storedPreset(controls: Controls | null, key: string): StoredChoice | null {
+	const preset = controls?.presets.find((x) => x.key === key);
+	if (!preset) return null;
+	const seeded = controls?.rules.find((r) => r.preset && r.name === preset.name);
+	return seeded ? { params: seeded.params, intent: seeded.intent, color: seeded.color } : { params: preset.params, intent: 'live_near', color: INTENT_COLOR.live_near };
+}
+
+/**
+ * The server values of a stored choice "preset:<key>" or "rule:<id>".
+ * Null: the rule or the preset does not exist. Undefined: the choice is "custom" and has no server values.
+ */
+export function serverChoice(controls: Controls, active: string): StoredChoice | null | undefined {
+	if (active.startsWith('preset:')) return storedPreset(controls, active.slice(7));
+	if (!active.startsWith('rule:')) return undefined;
+	const r = controls.rules.find((x) => `rule:${x.id}` === active);
+	return r ? { params: r.params, intent: r.intent, color: r.color } : null;
 }
 
 export function loadControls(signal?: AbortSignal): Promise<Controls> {

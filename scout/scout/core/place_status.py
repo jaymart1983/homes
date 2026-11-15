@@ -20,7 +20,9 @@ set_place_status() writes or clears the person vote:
 - A vote puts status_user, status_user_by and status_user_at into locked_fields and sets their
   field_source to the source "user". A clear removes the three columns from locked_fields.
   These meta changes also get audit rows. The format is the same as the change sets of AUD-01
-  (scout.core.changesets), so that the undo of AUD-01 can reverse a vote.
+  (scout.core.changesets), so that the undo of AUD-01 can reverse a vote or a clear. The undo writes
+  the columns of one row in one UPDATE, because a table check links status_user and status_user_by.
+- status_user_by is free actor text. A value that is not user:<id> gives no person name (by_name null).
 - A vote with the same status by the same person changes nothing and writes no row.
 - A vote on a duplicate row (duplicate_of set) goes to the kept place. VoteResult.place_id names it.
   The duplicate merge then keeps that place, because it ranks a place with a person vote first.
@@ -139,13 +141,16 @@ def _iso(value: Any) -> Any:
     return value
 
 
+# The CASE guards the cast. PostgreSQL can evaluate the two sides of an AND in each order, so a
+# regex test and a cast in one AND fail for an actor text that is not user:<digits>.
 _STATUS_SQL = """
 SELECT p.id, p.status, p.status_user, p.status_user_by, p.status_user_at, p.status_osm, p.status_osm_at,
        p.fsq_date_closed, p.status_overture, p.status_overture_src, p.status_overture_at,
        u.display_name AS status_user_name
   FROM core.place p
   LEFT JOIN auth.app_user u
-    ON p.status_user_by ~ '^user:[1-9][0-9]{0,9}$' AND u.id = substr(p.status_user_by, 6)::bigint
+    ON u.id = CASE WHEN p.status_user_by ~ '^user:[1-9][0-9]{0,9}$'
+                   THEN substr(p.status_user_by, 6)::bigint END
  WHERE p.id = %s
 """
 

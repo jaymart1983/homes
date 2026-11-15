@@ -19,7 +19,8 @@ No host is a listing portal. Each request goes through `scout.egress` with a gap
 
 ## Before you start
 
-1. Deploy the release that has the migration `0430_pc_5_hazards.sql` (see `deploy.md`).
+1. Deploy the release that has the migrations `0430_pc_5_hazards.sql` and `0431_pc_5_hazard_job.sql`
+   (see `deploy.md`).
 2. Do the REF-01 runbook `ref-layers.md` first. The Utah flags need the Utah layers.
 3. Make sure that the image has the file `/opt/scout/data/ref_layers_idaho.yaml`:
 
@@ -61,20 +62,33 @@ UPDATE jobs.schedule SET enabled = true, updated_at = now() WHERE kind = 'ref_la
 
 ## Calculate the hazard flags
 
-Run this command in the worker container after each yearly import. It reads the database settings of the worker.
-It prints no password. It sends no request.
+The worker job `hazards.compute` (connector `hazard-flags`) calculates the flags. No manual step is necessary.
+The schedule is on after install. The job runs each 15 minutes. It has no provider and sends no request.
+It runs also when the global pause is on.
+
+Each run calculates only the listings with a changed input:
+
+- a new listing, or a listing that moved
+- a listing that got a parcel match
+- a listing inside the box of a hazard layer that has a newer complete import
+
+Thus the flags change in the 15 minutes after an import ends. A run with no change writes nothing.
+
+Check the job with this query in the explorer. `missing` must be 0 after the first run.
+
+```sql
+SELECT (SELECT count(*) FROM core.listing l
+         WHERE NOT EXISTS (SELECT 1 FROM core.listing_context c
+                            WHERE c.listing_id = l.id AND c.hazards_at IS NOT NULL)) AS missing,
+       (SELECT max(finished_at) FROM jobs.run r JOIN core.source s ON s.id = r.source_id
+         WHERE s.slug = 'scout-hazards' AND r.outcome = 'ok') AS last_ok_run;
+```
+
+To calculate at once, run this command in the worker container. It reads the database settings of the worker.
+It prints no password. It sends no request. The option `--force` calculates each listing again.
 
 ```sh
-docker compose -p scoutv2 exec worker python - <<'EOF'
-import asyncio, psycopg
-from scout.records.hazards import compute_all_hazards
-from scout.jobs.config import load_worker_settings
-async def main():
-    async with await psycopg.AsyncConnection.connect(load_worker_settings().conninfo("pc-5-hazards")) as conn:
-        print("listings:", await compute_all_hazards(conn))
-        await conn.commit()
-asyncio.run(main())
-EOF
+docker compose -p scoutv2 exec worker python -m scout.jobs.hazard_flags
 ```
 
 ## Check the known points
@@ -104,6 +118,9 @@ Record the counts and the results in `docs/rebuild/phase-3-report.md`.
 ## Rules of the flags
 
 - A layer answers only inside its import box and after a complete import. Outside, the value is null.
+- Ada County has two WUI layers: `ada_wildfire_wui` and `boise_wildfire_wui`. The WUI flag is false only when
+  the two layers have a complete import and no polygon contains the point. With one layer only, a point
+  outside its polygons gets null. A point inside a polygon gets true at once.
 - No NFHL polygon at a point gives the flood zone "unknown", never "X".
 - Idaho has no liquefaction layer and no fault rupture zone layer. These values stay null in Idaho.
 - The Salt Lake City parcel field `WUI` can set the WUI flag to true. The real values of the field are not

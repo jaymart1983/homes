@@ -84,7 +84,8 @@ SLC_PARCEL_LAYERS = {
     "ugrc_tax_entities",
     "slc_parcels",
 }
-TEST_APNS = [SLC_APN, LEHI_APN, ADA_APN, "R5550000001", "R5550000002"]
+OTHER_SLC_APN = "15134280200000"
+TEST_APNS = [SLC_APN, OTHER_SLC_APN, LEHI_APN, ADA_APN, "R5550000001", "R5550000002"]
 Rule = Callable[[dict[str, str]], Any]
 
 
@@ -447,6 +448,88 @@ def test_primary_http_500_gives_an_error_row_and_stores_no_parcel(pdb: dict[str,
     assert _sql(pdb["dsn"], "SELECT count(*) FROM core.parcel_district") == [(0,)]
 
 
+def test_a_point_layer_result_that_was_not_stored_is_not_a_cache_source(pdb: dict[str, Any]) -> None:
+    set_apn(pdb, "slc", SLC_APN)
+    server = slc_server()
+    server.rules["slco_parcels"] = lambda params: 500
+    first = new_report(pdb, "slc", ["parcel"])
+    run(pdb, server, first)
+    stored = _sql(
+        pdb["dsn"],
+        "SELECT layer_key, fetched_at FROM core.listing_report_layer WHERE report_id = %s "
+        "AND layer_key = ANY (%s)",
+        first,
+        ["slco_zones", "ugrc_tax_entities"],
+    )
+    # The cache query needs fetched_at. A result that the report did not store has no time.
+    assert sorted(stored) == [("slco_zones", None), ("ugrc_tax_entities", None)]
+
+    del server.rules["slco_parcels"]
+    second = new_report(pdb, "slc", ["parcel"])
+    run(pdb, server, second)
+    rows = layer_rows(pdb, second)
+    for key in ("slco_parcels", "slco_zones", "ugrc_tax_entities"):
+        assert rows[key][0] == "ok", key
+    assert rows["ugrc_tax_entities"][3] == len(TAX_ENTITIES)
+    p = parcel_of(pdb, "slc")
+    assert (p["apn_norm"], p["zoning_class"]) == (SLC_APN, "Single Family Residential")
+    count = _sql(pdb["dsn"], "SELECT count(*) FROM core.parcel_district WHERE parcel_id = %s", p["id"])
+    assert count == [(len(TAX_ENTITIES),)]
+
+    # The stored results are cache sources now.
+    third = new_report(pdb, "slc", ["parcel"])
+    (result,) = run(pdb, server, third)
+    assert result.requests_made == 0
+    assert {r[0] for r in layer_rows(pdb, third).values()} == {"cached"}
+
+
+def test_a_new_parcel_gets_the_values_of_the_cached_point_layers(pdb: dict[str, Any]) -> None:
+    set_apn(pdb, "slc", SLC_APN)
+    server = slc_server()
+    run(pdb, server, new_report(pdb, "slc", ["parcel"]))
+    old = parcel_of(pdb, "slc")
+    assert old["zoning_class"] == "Single Family Residential"
+
+    # The county gives an other parcel number at the point. Only the primary layer gets a query.
+    set_apn(pdb, "slc", None)
+    server.bodies["slco_parcels"] = arcgis_json(
+        [feature({**slco_parcel().attributes, "parcel_id": OTHER_SLC_APN}, slco_parcel().geometry)]
+    )
+    sent = len(server.calls)
+    run(pdb, server, new_report(pdb, "slc", ["house_permit"], trigger="favorite"))
+    assert set(server.keys()[sent:]) == {"slco_parcels"}
+    new = parcel_of(pdb, "slc")
+    assert new["id"] != old["id"] and new["apn_norm"] == OTHER_SLC_APN
+    # The point layers are of the listing point. Their values go to the new parcel.
+    assert new["zoning_class"] == old["zoning_class"]
+    assert new["zoning_code_url"] == old["zoning_code_url"]
+    # The zoning code of the old parcel came from the APN layer slc_parcels. It does not go.
+    assert old["flags"]["field_layers"]["zoning"] == "slc_parcels" and new["zoning"] is None
+    owners = new["flags"]["field_layers"]
+    assert owners["zoning_class"] == "slco_zones"
+    # The values of the APN layers are of the old parcel number. They do not go to the new parcel.
+    assert new["legal_desc"] is None and new["subdivision"] is None
+    assert "slco_legal" not in owners.values() and "ugrc_lir_slco" not in owners.values()
+    districts = _sql(
+        pdb["dsn"],
+        "SELECT layer_key, count(*) FROM core.parcel_district WHERE parcel_id = %s GROUP BY 1",
+        new["id"],
+    )
+    assert districts == [("ugrc_tax_entities", len(TAX_ENTITIES))]
+    # The book-page documents come from the legal text of the old parcel number.
+    assert _sql(pdb["dsn"], "SELECT count(*) FROM core.parcel_document WHERE parcel_id = %s", new["id"]) == [
+        (1,)
+    ]
+
+    # A later report gets the point layers from the cache. The values stay.
+    sent = len(server.calls)
+    third = new_report(pdb, "slc", ["parcel"])
+    run(pdb, server, third)
+    rows = layer_rows(pdb, third)
+    assert rows["slco_zones"][0] == "cached" and rows["ugrc_tax_entities"][0] == "cached"
+    assert parcel_of(pdb, "slc")["zoning_class"] == old["zoning_class"]
+
+
 def test_no_parcel_at_the_point_removes_the_parcel_link(pdb: dict[str, Any]) -> None:
     set_apn(pdb, "slc", SLC_APN)
     server = slc_server()
@@ -524,6 +607,32 @@ def test_lehi_lir_layer_when_layer_51_has_no_parcel(pdb: dict[str, Any]) -> None
     assert (p["layer_key"], p["market_value"], p["land_value"]) == ("ugrc_lir_utah", 598000, 210000)
     assert p["taxable_value"] is None and p["points"] == 5 and p["parcel_match"] == "apn"
     assert p["flags"]["source_layer"] == "ugrc_lir_utah"
+
+
+def test_failed_fallback_query_keeps_the_parcel_link(pdb: dict[str, Any]) -> None:
+    set_apn(pdb, "lehi", LEHI_APN)
+    server = ParcelServer()
+    server.bodies["ugrc_lir_utah"] = arcgis_json([lir_utah()])
+    run(pdb, server, new_report(pdb, "lehi", ["house_permit"], trigger="favorite"))
+    before = parcel_of(pdb, "lehi")
+    assert (before["layer_key"], before["parcel_match"]) == ("ugrc_lir_utah", "apn")
+
+    # Layer 51 has no parcel and the LIR layer fails. The app does not know that the parcel is gone.
+    server.rules["ugrc_lir_utah"] = lambda params: 500
+    report_id = new_report(pdb, "lehi", ["house_permit"], trigger="refresh")
+    run(pdb, server, report_id)
+    rows = layer_rows(pdb, report_id)
+    assert rows["lehi_parcels"][0] == "empty"
+    assert rows["ugrc_lir_utah"][0] == "error" and rows["ugrc_lir_utah"][1] == 500
+    link = _sql(
+        pdb["dsn"],
+        "SELECT parcel_id, parcel_match FROM core.listing_context WHERE listing_id = %s",
+        pdb["listings"]["lehi"],
+    )
+    assert link == [(before["id"], "apn")]
+    after = parcel_of(pdb, "lehi")
+    assert (after["market_value"], after["layer_key"]) == (before["market_value"], "ugrc_lir_utah")
+    assert report_row(pdb, report_id)[2]["parcel"]["apn"] == LEHI_APN
 
 
 # Ada County -------------------------------------------------------------------------------------------------

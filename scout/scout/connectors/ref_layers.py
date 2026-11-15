@@ -13,12 +13,20 @@ Rules of one import run:
    The chunk requests then ask for the features by object id, as GeoJSON in WGS 84.
    This paging needs no exceededTransferLimit flag, and the run knows the expected count.
 3. The plan is lazy. The chunk requests come from the id list that the id request stored.
-   Thus only one chunk of features is in memory at a time.
-4. A layer is complete when the count of returned features equals the count of ids.
+   The connector holds one chunk at a time. But the runner (scout.ingest.runner, function _pull) keeps
+   each fetched feature in memory until the data transaction. Thus the memory of a run grows with the
+   size of the layers. A layer with large polygons sets max_offset_deg and a small chunk_size.
+4. A chunk answer that is larger than the response limit of scout.egress is not a transient error.
+   The connector splits the object id list in two and sends each half.
+   One feature alone that is too large stops the run with ArcGISError.
+5. A layer is complete only when these two conditions are true:
+   - The count of returned features with a usable geometry equals the count of ids.
+   - The count of features that the run wrote equals the count of ids. The sink counts the rows.
    Only a complete layer removes the old features that the run did not see, and sets the import time.
-5. A complete layer with fewer than half of its earlier features stops the run (shrink guard).
+6. A complete layer with fewer than half of its earlier features stops the run (shrink guard).
+   A complete layer with no feature also stops the run, if the layer had one feature or more.
    The run keeps no partial data. The params value allow_shrink = true permits the change.
-6. A feature that a person locked or added stays. A hidden feature stays hidden.
+7. A feature that a person locked or added stays. A hidden feature stays hidden.
 
 Only scout.egress opens a connection. The connector sends each request through ctx.http.
 """
@@ -39,7 +47,7 @@ import yaml
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-from scout.egress.http import EgressNetworkError
+from scout.egress.http import EgressNetworkError, EgressResponseTooLarge
 from scout.ingest.connector import (
     AreaRef,
     Candidate,
@@ -70,7 +78,9 @@ DENIED_FIELD_RE = re.compile(r"owner|own_|care_|applicant|contact|phone|e_?mail|
 MAX_CHUNK = 2000
 DONE_SUFFIX = "#done"
 GEOMETRY_PRECISION = 6
-# The shrink guard applies to a layer with this many features or more.
+# Largest permitted max_offset_deg: 0.001 degrees is about 100 m.
+MAX_OFFSET_DEG = 0.001
+# The ratio rule of the shrink guard applies to a layer with this many features or more.
 SHRINK_MIN_FEATURES = 10
 SHRINK_RATIO = 0.5
 TRANSIENT_ARCGIS_CODES = frozenset({429, 500, 502, 503, 504})
@@ -82,6 +92,10 @@ class CatalogError(ValueError):
 
 class ArcGISError(RuntimeError):
     """The ArcGIS server returned an error or a body that the import cannot read."""
+
+
+class ResponseTooLargeError(ArcGISError):
+    """The response is larger than the response limit of scout.egress. The same request cannot pass later."""
 
 
 class LayerShrinkError(RuntimeError):
@@ -111,6 +125,8 @@ class LayerSpec:
     note: str | None = None
     map_style: Mapping[str, Any] = field(default_factory=dict)
     refresh_days: int = 365
+    #: maxAllowableOffset of the chunk requests in degrees. The server removes vertices closer than this.
+    max_offset_deg: float | None = None
 
     @property
     def query_url(self) -> str:
@@ -238,6 +254,16 @@ def _layer(entry: Any, index: int, extent: tuple[float, float, float, float]) ->
     refresh = entry.get("refresh_days", 365)
     if not isinstance(refresh, int) or isinstance(refresh, bool) or not 1 <= refresh <= 3650:
         raise CatalogError(f"{where}: refresh_days must be a whole number from 1 to 3650.")
+    offset = entry.get("max_offset_deg")
+    if offset is not None and (
+        not isinstance(offset, int | float)
+        or isinstance(offset, bool)
+        or not math.isfinite(offset)
+        or not 0 < offset <= MAX_OFFSET_DEG
+    ):
+        raise CatalogError(
+            f"{where}: max_offset_deg must be a number above 0 and not above {MAX_OFFSET_DEG}."
+        )
     style = entry.get("map_style", {})
     if not isinstance(style, Mapping):
         raise CatalogError(f"{where}: map_style must be a mapping.")
@@ -258,6 +284,7 @@ def _layer(entry: Any, index: int, extent: tuple[float, float, float, float]) ->
         note=_text(entry, "note", where, required=False),
         map_style=dict(style),
         refresh_days=refresh,
+        max_offset_deg=None if offset is None else float(offset),
     )
 
 
@@ -339,7 +366,7 @@ class ArcGISRefLayerConnector(Connector):
     The params of a run can hold these values:
     - layers: a list of layer keys. The run imports only these layers.
       The default is each layer of the source.
-    - allow_shrink: true permits a layer with fewer than half of its earlier features.
+    - allow_shrink: true permits a layer with fewer than half of its earlier features, or with no feature.
     """
 
     run_kind: ClassVar[str] = "import"
@@ -412,6 +439,11 @@ class ArcGISRefLayerConnector(Connector):
     async def _get_json(self, ctx: RunContext, layer: LayerSpec, params: Mapping[str, str]) -> dict[str, Any]:
         try:
             response = await ctx.http.get(layer.query_url, params=dict(params), timeout_s=layer.timeout_s)
+        except EgressResponseTooLarge as exc:
+            # The same request gives the same size. Thus this error is not transient.
+            raise ResponseTooLargeError(
+                f"The response for the layer {layer.key} is larger than the response limit."
+            ) from exc
         except EgressNetworkError as exc:
             raise TransientError(
                 f"The request for the layer {layer.key} got no complete response ({type(exc).__name__})."
@@ -451,7 +483,10 @@ class ArcGISRefLayerConnector(Connector):
                 "f": "json",
             },
         )
-        raw_ids = body.get("objectIds")
+        # An id answer always has the two keys. A 200 response with another shape is not an empty layer.
+        if "objectIds" not in body or "objectIdFieldName" not in body:
+            raise ArcGISError(f"The response for the layer {layer.key} is not an object id list.")
+        raw_ids = body["objectIds"]
         if raw_ids is None:
             # ArcGIS returns null for an empty result.
             raw_ids = []
@@ -463,25 +498,60 @@ class ArcGISRefLayerConnector(Connector):
         ctx.log.info("The layer %s has %s features in the box.", layer.key, len(ids))
         return ids
 
-    async def _fetch_chunk(self, ctx: RunContext, request: ChunkRequest) -> list[RawItem]:
-        layer = request.layer
-        body = await self._get_json(
-            ctx,
-            layer,
-            {
-                "objectIds": ",".join(str(i) for i in request.object_ids),
-                "outFields": ",".join(layer.out_fields),
-                "returnGeometry": "true",
-                "outSR": "4326",
-                "geometryPrecision": str(GEOMETRY_PRECISION),
-                "f": "geojson",
-            },
-        )
+    def _chunk_params(self, layer: LayerSpec, object_ids: Sequence[int]) -> dict[str, str]:
+        params = {
+            "objectIds": ",".join(str(i) for i in object_ids),
+            "outFields": ",".join(layer.out_fields),
+            "returnGeometry": "true",
+            "outSR": "4326",
+            "geometryPrecision": str(GEOMETRY_PRECISION),
+            "f": "geojson",
+        }
+        if layer.max_offset_deg is not None:
+            # Fixed notation. The text of a small float can have an exponent.
+            params["maxAllowableOffset"] = f"{layer.max_offset_deg:.8f}".rstrip("0")
+        return params
+
+    async def _chunk_features(
+        self, ctx: RunContext, layer: LayerSpec, object_ids: Sequence[int]
+    ) -> list[Any]:
+        """Return the features with these object ids.
+
+        If the answer is larger than the response limit, split the id list in two and send each half.
+        """
+        try:
+            body = await self._get_json(ctx, layer, self._chunk_params(layer, object_ids))
+        except ResponseTooLargeError:
+            if len(object_ids) <= 1:
+                raise ResponseTooLargeError(
+                    f"The feature {object_ids[0]} of the layer {layer.key} is larger than "
+                    "the response limit. "
+                    "Set a larger max_offset_deg for the layer in the catalog."
+                ) from None
+            middle = len(object_ids) // 2
+            ctx.log.warning(
+                "A chunk of %s features of the layer %s is larger than the response limit. "
+                "The run sends two smaller requests.",
+                len(object_ids),
+                layer.key,
+            )
+            first = await self._chunk_features(ctx, layer, object_ids[:middle])
+            return first + await self._chunk_features(ctx, layer, object_ids[middle:])
         features = body.get("features")
         if body.get("type") != "FeatureCollection" or not isinstance(features, list):
             raise ArcGISError(f"The response for the layer {layer.key} is not a GeoJSON feature collection.")
+        return features
+
+    def _usable(self, layer: LayerSpec, feature: Mapping[str, Any]) -> bool:
+        """Return true if normalize() accepts the geometry of the feature."""
+        return _geometry_ok(feature.get("geometry"), layer.geometry)
+
+    async def _fetch_chunk(self, ctx: RunContext, request: ChunkRequest) -> list[RawItem]:
+        layer = request.layer
+        features = await self._chunk_features(ctx, layer, request.object_ids)
         wanted = set(request.object_ids)
         items: list[RawItem] = []
+        usable = 0
         for feature in features:
             if not isinstance(feature, dict):
                 raise ArcGISError(f"A feature of the layer {layer.key} is not a JSON object.")
@@ -489,10 +559,17 @@ class ArcGISRefLayerConnector(Connector):
             if isinstance(oid, int) and oid not in wanted:
                 continue
             feature_id = self._feature_id(layer, feature)
+            # A feature with no usable geometry stays a raw item, so that the run records the reject.
+            # It does not count. Thus its layer is not complete.
+            usable += int(self._usable(layer, feature))
             items.append(
                 RawItem(external_id=f"{layer.key}:{feature_id}", payload=feature, source_url=layer.url)
             )
-        self._fetched[layer.key] += len(items)
+        if usable < len(items):
+            ctx.log.warning(
+                "The layer %s: %s features have no usable geometry.", layer.key, len(items) - usable
+            )
+        self._fetched[layer.key] += usable
         return items
 
     def _feature_id(self, layer: LayerSpec, feature: Mapping[str, Any]) -> str:
@@ -529,7 +606,7 @@ class ArcGISRefLayerConnector(Connector):
                 ctx.mark_complete()
         else:
             ctx.log.warning(
-                "The layer %s is not complete: %s of %s features. The run keeps the old features.",
+                "The layer %s is not complete: %s usable features of %s. The run keeps the old features.",
                 layer.key,
                 fetched,
                 expected,
@@ -730,28 +807,37 @@ class RefFeatureSink:
                 {"k": layer_key},
             )
             return
-        if not data.get("complete"):
+        expected = int(data["expected"])
+        # Count the rows that this run wrote. A fetched feature that normalize() rejected is not a row.
+        cur = await conn.execute(
+            "SELECT count(*) FROM core.ref_feature WHERE layer_key = %(k)s AND last_run_id = %(run)s",
+            {"k": layer_key, "run": ctx.run_id},
+        )
+        row = await cur.fetchone()
+        written = int(row[0]) if row is not None else 0
+        if not data.get("complete") or written < expected:
+            # The layer end record can say "complete" when the sink wrote fewer rows. The run is not complete.
+            ctx.complete_pull = False
             log.warning(
-                "Run %s: the layer %s is not complete (%s of %s features). The run keeps the old features "
-                "and the old import time.",
+                "Run %s: the layer %s is not complete (%s ids, %s usable features, %s rows written). "
+                "The run keeps the old features and the old import time.",
                 ctx.run_id,
                 layer_key,
+                expected,
                 data.get("fetched"),
-                data.get("expected"),
+                written,
             )
             return
-        fetched = int(data["fetched"])
         cur = await conn.execute("SELECT feature_count FROM core.ref_layer WHERE key = %s", (layer_key,))
         row = await cur.fetchone()
         previous = row[0] if row is not None else None
-        if (
-            previous is not None
-            and previous >= SHRINK_MIN_FEATURES
-            and fetched < previous * SHRINK_RATIO
-            and not _allow_shrink(ctx.params)
-        ):
+        shrunk = previous is not None and (
+            (previous >= SHRINK_MIN_FEATURES and written < previous * SHRINK_RATIO)
+            or (previous >= 1 and written == 0)
+        )
+        if shrunk and not _allow_shrink(ctx.params):
             raise LayerShrinkError(
-                f"The layer {layer_key} has {fetched} features. The last import had {previous}. "
+                f"The layer {layer_key} has {written} features. The last import had {previous}. "
                 "The run keeps the old features. Start the run with allow_shrink true to accept the change."
             )
         cur = await conn.execute(
@@ -777,7 +863,7 @@ class RefFeatureSink:
             "Run %s: the layer %s is complete with %s features. The run removed %s old features.",
             ctx.run_id,
             layer_key,
-            fetched,
+            written,
             removed,
         )
 

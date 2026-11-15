@@ -179,7 +179,8 @@ def test_hazard_layer_groups_name_catalog_hazard_layers() -> None:
 
 def test_sql_file_has_the_named_statements() -> None:
     statements = hz.load_statements()
-    assert set(statements) == {"facts", "write"}
+    assert set(statements) == {"facts", "write", "stale"}
+    assert "imported_at > c.hazards_at" in statements["stale"]
     assert "%(listing_ids)s" in statements["facts"]
     assert "hazards_at" in statements["write"]
     for column in hz.HAZARD_COLUMNS:
@@ -251,6 +252,39 @@ def test_covered_point_outside_each_wui_polygon_gets_false() -> None:
 def test_point_outside_each_wui_layer_gets_none() -> None:
     got = hz.decide(facts(covered={}))
     assert got.wui_flag is None and "wui_flag" not in got.value_sources
+
+
+@pytest.mark.parametrize("only", [idh.BOISE_WUI_LAYER, idh.ADA_WUI_LAYER])
+def test_one_idaho_wui_layer_with_no_polygon_gives_none_not_false(only: str) -> None:
+    # Review finding: Ada County has two WUI layers with the same box. One layer alone cannot say "false".
+    covered = {k: v for k, v in IDAHO_COVERED.items() if k not in hz.IDAHO_WUI_LAYERS or k == only}
+    got = hz.decide(facts(covered=covered))
+    assert got.wui_flag is None and "wui_flag" not in got.value_sources
+    assert got.idaho is True and got.idaho_wildfire is None
+
+
+def test_one_idaho_wui_layer_with_a_polygon_gives_true() -> None:
+    covered = {k: v for k, v in IDAHO_COVERED.items() if k != idh.ADA_WUI_LAYER}
+    inside = [hz.InsideFeature(idh.BOISE_WUI_LAYER, BOISE, {"AREA_NAME": "IR1"})]
+    got = hz.decide(facts(covered=covered, inside=inside))
+    assert got.wui_flag is True and got.value_sources["wui_flag"] == BOISE
+
+
+def test_both_idaho_wui_layers_with_no_polygon_give_false_with_a_source() -> None:
+    got = hz.decide(facts(covered=IDAHO_COVERED))
+    assert got.wui_flag is False and got.value_sources["wui_flag"] in (ADA, BOISE)
+
+
+def test_parcel_no_flag_does_not_set_false_when_one_idaho_wui_layer_covers_the_point() -> None:
+    covered = {idh.BOISE_WUI_LAYER: BOISE}
+    got = hz.decide(facts(covered=covered, parcel_wui="N", parcel_source=PARCEL))
+    assert got.wui_flag is None and "wui_flag" not in got.value_sources
+
+
+def test_wui_groups_hold_each_wui_layer_one_time() -> None:
+    flat = [key for group in hz.WUI_GROUPS for key in group]
+    assert sorted(flat) == sorted(hz.WUI_LAYERS) and len(set(flat)) == len(flat)
+    assert set(hz.IDAHO_WUI_LAYERS) == {idh.ADA_WUI_LAYER, idh.BOISE_WUI_LAYER}
 
 
 def test_boise_point_inside_the_city_wui_gets_true() -> None:
@@ -415,3 +449,17 @@ def test_worker_imports_the_idaho_connectors() -> None:
     from scout.jobs.runtime import CONNECTOR_MODULES
 
     assert "scout.connectors.ref_layers_idaho" in CONNECTOR_MODULES
+
+
+def test_worker_imports_the_hazard_job_and_its_schedule_kind() -> None:
+    from scout.jobs import hazard_flags as job
+    from scout.jobs.runtime import CONNECTOR_MODULES
+
+    assert "scout.jobs.hazard_flags" in CONNECTOR_MODULES
+    connector = get_connector(job.CONNECTOR_KEY)
+    # No provider: the job sends no request, and the global pause does not stop it.
+    assert connector.provider_key is None and connector.source_slug == "scout-hazards"
+    entry = get_schedule_kind(job.SCHEDULE_KIND)
+    assert entry is not None and entry.connector == job.CONNECTOR_KEY and not entry.reprocess
+    up = MIGRATION.with_name("0431_pc_5_hazard_job.sql").read_text(encoding="utf-8")
+    assert "('hazards.compute', NULL, NULL, '{}', interval '15 minutes', true)" in up

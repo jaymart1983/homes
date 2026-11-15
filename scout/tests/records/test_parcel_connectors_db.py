@@ -353,3 +353,23 @@ def test_a_disabled_provider_sends_no_request(db: dict[str, Any]) -> None:
     assert outcome.stored_errors == 0
     assert _query(db["dsn"], "SELECT count(*) FROM raw.record") == [(0,)]
     assert _query(db["dsn"], "SELECT count(*) FROM core.listing_context") == [(0,)]
+
+
+def test_a_disabled_county_provider_gives_no_city_value(db: dict[str, Any]) -> None:
+    # Precedence rule 3: the city values apply only when the county layer fails.
+    # Here slc-gis is enabled and slco-gis is disabled. This is a local switch, not a layer failure.
+    with psycopg.connect(db["dsn"], autocommit=True) as conn:
+        conn.execute(
+            "UPDATE ops.setting SET value = 'false', updated_by = 'test:pc-4' "
+            "WHERE key = 'egress.global_pause'"
+        )
+        conn.execute("UPDATE jobs.provider SET enabled = true, min_gap_ms = 0 WHERE key = 'slc-gis'")
+    calls: list[httpx.Request] = []
+    outcome = _fetch(db, _slc_handler(calls), _listing(db, "49035", "15-13-428-019-0000"), in_slc=True)
+    assert calls == []
+    assert outcome.status == "error" and outcome.parcel_id is None
+    assert [(e.layer_key, e.kind) for e in outcome.errors] == [("slco_parcels", "refused")]
+    assert outcome.stored_errors == 0
+    assert _query(db["dsn"], "SELECT count(*) FROM core.parcel") == [(0,)]
+    assert _query(db["dsn"], "SELECT count(*) FROM raw.record") == [(0,)]
+    assert _query(db["dsn"], "SELECT count(*) FROM core.listing_context") == [(0,)]

@@ -277,3 +277,35 @@ def test_sql_literals_escape_quotes() -> None:
     assert seed._lit(None) == "NULL"
     assert seed._lit(True) == "true"
     assert seed._lit(Decimal("0.55")) == "0.55"
+
+
+def _k_region_upsert(ins: seed.InsuranceParams) -> str:
+    p = next(p for p in ins.params if p.key == "k_region")
+    return seed._upsert(
+        "ref.insurance_param",
+        ["version", "key", "value", "unit", "basis", "source_url", "note"],
+        [[ins.version, p.key, p.value, p.unit, p.basis, p.source_url, p.note]],
+        ["version", "key"],
+    )
+
+
+def test_a_changed_row_gets_a_new_load_time(ins: seed.InsuranceParams) -> None:
+    # The stale query of PC-7 compares computed_at with max(loaded_at).
+    sql = _k_region_upsert(ins)
+    set_part, where_part = sql.split("DO UPDATE SET\n")[1].split("\nWHERE ")
+    assert set_part.endswith(",\n  loaded_at = now()")
+    # A load with no change must write nothing. So loaded_at is not in the change test.
+    assert "loaded_at" not in where_part
+    assert "loaded_at" not in sql.split("ON CONFLICT")[0]
+
+
+def test_each_seed_statement_sets_the_load_time() -> None:
+    text = seed.current_seed_sql()
+    assert text.count("DO UPDATE SET") == 4
+    assert text.count("  loaded_at = now()\nWHERE ") == 4
+
+
+def test_the_database_check_runs_the_generated_statement(ins: seed.InsuranceParams) -> None:
+    # scout/db/tests/pc_1_checks.sql has a copy of one generated statement. The copy must not go stale.
+    checks = (seed.PROJECT_DIR / "db" / "tests" / "pc_1_checks.sql").read_text(encoding="utf-8")
+    assert _k_region_upsert(ins) in checks

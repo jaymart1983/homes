@@ -70,6 +70,9 @@ SEARCH_LISTINGS_DESCRIPTION = (
     "with next_cursor. Default: active and coming-soon homes in the price band, no builder plans. "
     + _LOCATION_TEXT
     + "With lat and lon, sort='nearest' sorts by distance. "
+    "near_live_cluster_m gives only homes within that distance of an amenity cluster of a 'Live near' "
+    "rule. not_near_avoid_cluster_m removes homes within that distance of a cluster of an 'Avoid' rule. "
+    "0 means inside the cluster. "
     "Set include_photos=true for 6 or fewer photo links "
     "for each listing that passes the photo filter."
 )
@@ -102,6 +105,21 @@ NEARBY_DESCRIPTION = (
     "each page, with next_cursor. "
     + _LOCATION_TEXT
     + "Or give near_type and near_id of a record. Give one of the two."
+)
+
+
+# AI-11b (design section 7.6): the two cluster filters of search_listings. Argument, rule intent, SQL test.
+# The SQL is the same as the cluster filter of scout.core.saved_search.where_sql. Keep the two in step.
+# The stored clusters come from the recompute job. A distance is a straight line to the cluster shape.
+MAX_CLUSTER_DISTANCE_M = 800
+_CLUSTER_FILTERS = (
+    ("near_live_cluster_m", "live_near", "EXISTS"),
+    ("not_near_avoid_cluster_m", "avoid", "NOT EXISTS"),
+)
+_CLUSTER_FILTER_SQL = (
+    "{test} (SELECT 1 FROM core.amenity_cluster fc"
+    " JOIN core.cluster_rule fr ON fr.id = fc.rule_id AND fr.intent = '{intent}'"
+    " WHERE ST_DWithin(ST_Transform(l.geom::geometry, 5070), fc.geom_m, %({name})s))"
 )
 
 
@@ -146,6 +164,24 @@ async def search_listings(
         bool, Field(description="Also return homes outside the price band of 225,000 to 1,200,000 USD.")
     ] = False,
     include_builder_plans: Annotated[bool, Field(description="Also return builder floor plans.")] = False,
+    near_live_cluster_m: Annotated[
+        int | None,
+        Field(
+            ge=0,
+            le=MAX_CLUSTER_DISTANCE_M,
+            description="Only homes within this distance in meters of a stored amenity cluster of a "
+            "'Live near' rule. 0: only homes inside a cluster.",
+        ),
+    ] = None,
+    not_near_avoid_cluster_m: Annotated[
+        int | None,
+        Field(
+            ge=0,
+            le=MAX_CLUSTER_DISTANCE_M,
+            description="Leave out homes within this distance in meters of a stored amenity cluster of "
+            "an 'Avoid' rule. 0: leave out only homes inside a cluster.",
+        ),
+    ] = None,
     sort: Annotated[
         Literal["newest", "price_low", "price_high", "nearest"], Field(description="Sort order.")
     ] = "newest",
@@ -199,6 +235,15 @@ async def search_listings(
             where.append("l.in_band")
         if not include_builder_plans:
             where.append("NOT l.is_builder_plan")
+        cluster_values = {
+            "near_live_cluster_m": near_live_cluster_m,
+            "not_near_avoid_cluster_m": not_near_avoid_cluster_m,
+        }
+        for name, intent, test in _CLUSTER_FILTERS:
+            value = cluster_values[name]
+            if value is not None:
+                where.append(_CLUSTER_FILTER_SQL.format(test=test, intent=intent, name=name))
+                params[name] = value
         distance = "NULL::float8"
         if place is not None:
             params.update(place.params())
