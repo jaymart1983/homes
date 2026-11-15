@@ -62,6 +62,18 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - run: scout/ops/ci/img-proxy.sh
 
+  egress-relay:
+    # OPT-RELAY: optional relay Worker tests with a mocked fetch only. The Python job runs the relay route tests.
+    name: Relay Worker tests (mocked fetch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: scout/ops/ci/egress-relay.sh
+
   web-e2e:
     # P0-07: map under the E-7 policy, basemap fallback, WebGL recovery, E-9, 390-pixel layout.
     # Playwright installs into scout/web/e2e/node_modules only (E-3 keeps it out of the lock files).

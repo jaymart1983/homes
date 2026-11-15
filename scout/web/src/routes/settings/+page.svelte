@@ -3,6 +3,7 @@
 	import { onMount } from 'svelte';
 	import { api, errorText } from '../../lib/api';
 	import TotpEnroll from '../../lib/components/TotpEnroll.svelte';
+	import DriveBackgroundSettings from '../../lib/drive-background/DriveBackgroundSettings.svelte';
 	import { date } from '../../lib/format';
 	import { getBasemapPref, setBasemapPref, type BasemapPref, type ThemePref } from '../../lib/prefs';
 	import { session } from '../../lib/session.svelte';
@@ -152,6 +153,8 @@
 		</div>
 		<p class="muted small">The change applies the next time the map opens.</p>
 	</section>
+
+	<DriveBackgroundSettings />
 </main>
 
 <style>

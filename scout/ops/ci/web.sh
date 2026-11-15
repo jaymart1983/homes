@@ -8,6 +8,7 @@ npm ci --no-audit --no-fund
 log "eslint"
 npm run lint
 "$SCOUT_DIR/ops/ci/web-html-rule.sh"
+"$SCOUT_DIR/ops/ci/web-unit.sh"
 log "svelte-check"
 npm run check
 log "vite build"

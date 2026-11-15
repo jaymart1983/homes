@@ -794,5 +794,11 @@ class EgressHttpClient:
 
 
 def worker_egress(pool: AsyncConnectionPool) -> EgressHttpClient:
-    """Return the egress client of the worker container (the factory of scout.jobs.runtime)."""
-    return EgressHttpClient(pool, container="worker")
+    """Return the egress client of the worker container (the factory of scout.jobs.runtime).
+
+    OPT-RELAY: with SCOUT_EGRESS_RELAY=on, each request goes through the relay Worker (relay.py).
+    The switch is off by default. Then the transport is the default transport.
+    """
+    from scout.egress.relay import relay_transport_from_env
+
+    return EgressHttpClient(pool, container="worker", transport=relay_transport_from_env())
