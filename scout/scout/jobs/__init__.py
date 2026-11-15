@@ -6,6 +6,7 @@
 - scheduler.py: starts the due rows of jobs.schedule.
 - heartbeat.py: one jobs.worker_heartbeat row each minute.
 - recovery.py: ends interrupted runs and stalled queue jobs.
+- agents_fire.py: the agent job queue and the /fire client of the cloud agents (AG-6).
 - runtime.py: the worker process (python -m scout.worker).
 - health.py: the container health check (python -m scout.jobs.health).
 """

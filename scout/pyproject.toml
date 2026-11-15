@@ -26,6 +26,8 @@ dev = [
     # L3: the SDK transport test (PLAN.md section 6.2). Move an SDK to the dependencies when a package uses it.
     "anthropic==2.3.0",
     "boto3==1.43.123",
+    # AG-0: tests validate the agent contract schemas in contracts/agent/.
+    "jsonschema==4.26.0",
     "pytest==9.2.0",
     "pywebpush==2.5.0",
     "ruff==0.17.3",

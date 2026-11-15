@@ -1046,6 +1046,7 @@ dependencies = [
 dev = [
     { name = "anthropic" },
     { name = "boto3" },
+    { name = "jsonschema" },
     { name = "pytest" },
     { name = "pywebpush" },
     { name = "ruff" },
@@ -1069,6 +1070,7 @@ requires-dist = [
 dev = [
     { name = "anthropic", specifier = "==2.3.0" },
     { name = "boto3", specifier = "==1.43.123" },
+    { name = "jsonschema", specifier = "==4.26.0" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "pywebpush", specifier = "==2.5.0" },
     { name = "ruff", specifier = "==0.17.3" },

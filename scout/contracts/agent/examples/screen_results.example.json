@@ -1,0 +1,67 @@
+{
+  "claim_token": "example_claim_token_not_a_secret_00000000",
+  "run_id": 77,
+  "results": [
+    {
+      "item_id": 9001,
+      "listing_id": 5001,
+      "photos_seen": 3,
+      "findings": [
+        {
+          "criterion_id": 11,
+          "stage": "screen",
+          "model": "claude-haiku-5-5",
+          "verdict": "yes",
+          "confidence": "medium",
+          "evidence": [
+            {
+              "photo_key": "2196291_1_4",
+              "seq": 1,
+              "region": "left half"
+            }
+          ],
+          "reason": "Tile 1 shows floor-to-ceiling windows on the main living room wall.",
+          "source": "photo"
+        },
+        {
+          "criterion_id": 12,
+          "stage": "screen",
+          "model": "claude-haiku-5-5",
+          "verdict": "unclear",
+          "confidence": "low",
+          "evidence": [
+            {
+              "photo_key": "2196291_2_4",
+              "seq": 2,
+              "region": {
+                "x": 0.1,
+                "y": 0.2,
+                "w": 0.5,
+                "h": 0.4
+              }
+            }
+          ],
+          "reason": "Basement photo shows carpet but walls are out of frame.",
+          "source": "photo"
+        }
+      ]
+    },
+    {
+      "item_id": 9002,
+      "listing_id": 5002,
+      "photos_seen": 3,
+      "findings": [
+        {
+          "criterion_id": 11,
+          "stage": "screen",
+          "model": "claude-haiku-5-5",
+          "verdict": "not_shown",
+          "confidence": "high",
+          "evidence": [],
+          "reason": "No photo shows the main living room.",
+          "source": "photo"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "run_id": 77,
+  "verify": [
+    {
+      "listing_id": 5001,
+      "photo_keys": [
+        "2196291_1_4",
+        "2196291_2_4"
+      ]
+    }
+  ],
+  "counts": {
+    "match": 1,
+    "not_shown": 1,
+    "weak": 0,
+    "low_score": 0
+  }
+}
