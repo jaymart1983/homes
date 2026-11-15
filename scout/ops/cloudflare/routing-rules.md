@@ -1,7 +1,8 @@
 # Email Routing rules for scoutguide.net (PLAN.md row M2, section 11.4)
 
-The owner sets these rules in the Cloudflare dashboard: **scoutguide.net > Email > Email Routing > Routing rules**.
-An agent does not change them. The deploy steps of the Worker are in `scout/ops/runbooks/mail-edge.md`.
+The lead agent or the owner sets these rules. A build agent does not change them.
+The dashboard path is **scoutguide.net > Email > Email Routing > Routing rules**.
+The lead agent can use the Cloudflare API with the Keychain token `scout-guide-cloudflare-token` (OWNER-DECISIONS.md, 2026-11-14). The deploy steps of the Worker are in `scout/ops/runbooks/mail-edge.md`.
 
 ## Parts
 

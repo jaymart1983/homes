@@ -44,10 +44,8 @@ def test_stream_sends_retry_then_one_event_for_each_change_and_pings_while_idle(
             return conn
 
         hub = me.MailEventHub(connect)
-        queue = hub.subscribe(5)
-        await asyncio.wait_for(hub.listening.wait(), 5)
         out: list[bytes] = []
-        stream = me.event_stream(hub, 5, queue, ping_s=0.05, max_s=0.4)
+        stream = me.event_stream(hub, 5, ping_s=0.05, max_s=0.4)
         async for chunk in stream:
             out.append(chunk)
             if len(out) == 2:
@@ -125,5 +123,42 @@ def test_one_user_has_a_limit_of_open_streams() -> None:
         for q in queues:
             hub.unsubscribe(1, q)
         hub.unsubscribe(2, other)
+
+    asyncio.run(run())
+
+
+def test_a_stream_that_never_starts_leaves_no_subscriber() -> None:
+    async def run() -> tuple[bool, bool, bool]:
+        async def connect() -> FakeConn:
+            return FakeConn([])
+
+        hub = me.MailEventHub(connect)
+        # The client disconnects before the response reads the generator.
+        for _ in range(me.MAX_STREAMS_PER_USER + 1):
+            await me.event_stream(hub, 3).aclose()
+        never_started = not hub._subs and hub._task is None
+        # A stream that started is removed when it closes.
+        stream = me.event_stream(hub, 3)
+        assert await anext(stream) == me.EVENT_RETRY
+        open_now = len(hub._subs[3]) == 1
+        await stream.aclose()
+        return never_started, open_now, not hub._subs and hub.has_room(3)
+
+    assert asyncio.run(run()) == (True, True, True)
+
+
+def test_has_room_adds_no_stream_and_a_late_stream_above_the_limit_ends_with_no_event() -> None:
+    async def run() -> None:
+        async def connect() -> FakeConn:
+            return FakeConn([])
+
+        hub = me.MailEventHub(connect)
+        assert hub.has_room(1) and not hub._subs
+        queues = [hub.subscribe(1) for _ in range(me.MAX_STREAMS_PER_USER)]
+        assert not hub.has_room(1) and hub.has_room(2)
+        assert [chunk async for chunk in me.event_stream(hub, 1)] == []
+        assert len(hub._subs[1]) == me.MAX_STREAMS_PER_USER
+        for q in queues:
+            hub.unsubscribe(1, q)
 
     asyncio.run(run())

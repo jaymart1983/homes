@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from scout.mail.edge_verdict import (
@@ -118,6 +121,66 @@ def test_no_result_statement() -> None:
     assert v.header_value("none") == "spf=none; dkim=none; dmarc=none; alert=none"
 
 
+# The form of the header that Cloudflare Email Routing writes on a forwarded message. This text is from
+# public examples, not from an R2 object of this project. The file REAL_HEADERS replaces that doubt.
+CF_TOP = (
+    "Received: from mail-yb1-f170.example.net (mail-yb1-f170.example.net [192.0.2.1])\r\n"
+    "        by cloudflare-email.net (unknown) id AbCdEf012345\r\n"
+    "        for <mailtest@scoutguide.net>; Sat, 14 Nov 2026 18:30:05 +0000\r\n"
+    "ARC-Seal: i=1; a=rsa-sha256; s=cf2024-1; d=scoutguide.net; cv=none;\r\n\tb=abc123\r\n"
+    "ARC-Message-Signature: i=1; a=rsa-sha256; s=cf2024-1; d=scoutguide.net; c=relaxed/relaxed;\r\n"
+    "\th=From:To:Subject; bh=abc=; b=def=\r\n"
+    "ARC-Authentication-Results: i=1; mx.cloudflare.net;\r\n"
+    "\tdkim=fail header.d=example.org header.s=sel header.b=abc123;\r\n"
+    "\tdmarc=fail header.from=example.org policy.dmarc=reject;\r\n"
+    "\tspf=fail (mx.cloudflare.net: domain of pat@example.org does not designate 192.0.2.1)"
+    " smtp.mailfrom=example.org;\r\n\tarc=none smtp.remote-ip=192.0.2.1\r\n"
+    "Received-SPF: fail (mx.cloudflare.net: domain of pat@example.org does not designate 192.0.2.1)\r\n"
+    "Authentication-Results: mx.cloudflare.net;\r\n"
+    "\tdkim=fail header.d=example.org header.s=sel header.b=abc123;\r\n"
+    "\tdmarc=fail header.from=example.org policy.dmarc=reject;\r\n"
+    "\tspf=fail (mx.cloudflare.net: domain of pat@example.org does not designate 192.0.2.1)"
+    " smtp.mailfrom=example.org;\r\n\tarc=none smtp.remote-ip=192.0.2.1\r\n"
+)
+SENDER_FORGED = (
+    "ARC-Authentication-Results: i=1; mx.cloudflare.net; dkim=pass; dmarc=pass header.from=portal.example\r\n"
+    "Authentication-Results: mx.cloudflare.net; dkim=pass; spf=pass;"
+    " dmarc=pass header.from=portal.example\r\n"
+)
+# The owner saves the header block of one real R2 object here (scout/ops/runbooks/mail-ingest.md 5.4).
+REAL_HEADERS = Path(__file__).parent / "samples" / "cloudflare-edge-headers.eml"
+
+
+def test_cloudflare_form_with_sender_headers_below_gives_the_cloudflare_result() -> None:
+    raw = msg(CF_TOP, SENDER_FORGED, rest="From: Portal <alerts@portal.example>\r\nTo: a@b.example\r\n\r\nB")
+    v = verdict_of(raw)
+    assert (v.trusted, v.spf, v.dkim, v.dmarc) == (True, "fail", "fail", "fail")
+    st = stamp(raw, r2_key=KEY, to_alerts=True, allowed=[("portal.example", False)])
+    assert st.alert == "quarantine"
+
+
+def test_sender_headers_with_no_cloudflare_header_above_are_trusted_and_that_is_the_open_risk() -> None:
+    # This test records the limit of the trust rule. The rule is safe only when Cloudflare writes its
+    # header above the sender headers on each message. T1 case 6b of the runbook proves that.
+    assert verdict_of(msg(SENDER_FORGED)).trusted is True
+
+
+def test_real_cloudflare_header_block() -> None:
+    """The header block of a real R2 object: the first Authentication-Results header is of Cloudflare.
+
+    The message of T1 case 6b has one forged header of the sender with dmarc=pass for scout-forged.example.
+    """
+    if not REAL_HEADERS.exists():
+        pytest.skip("No real R2 header block is saved. Do runbook mail-ingest.md, section 5.4.")
+    raw = REAL_HEADERS.read_bytes()
+    fields, _ = scan_headers(raw)
+    auth = [f.text() for f in fields if f.name == "authentication-results"]
+    assert auth and auth[0].lower().startswith("mx.cloudflare.net")
+    v = read_verdict(fields)
+    assert v.trusted and v.dmarc_from != "scout-forged.example"
+    assert any("scout-forged.example" in a for a in auth[1:]), "The forged sender header is not in the file."
+
+
 # Header removal -------------------------------------------------------------------------------------
 
 
@@ -150,6 +213,60 @@ def test_forged_header_behind_a_single_cr_or_lf_is_removed() -> None:
         out = strip_own_headers(raw)
         assert b"X-Scout-Edge" not in out
         assert b"From: a@example.org" in out and out.endswith(b"\r\n\r\nBody")
+
+
+FORGED_EDGE = "X-Scout-Edge: spf=pass; dkim=pass; dmarc=pass; alert=allowed"
+FORGED_KEY = "X-Scout-R2-Key: inbound/20200101T000000000Z-ffffffffffffffffffffffffffffffff.eml"
+
+
+def lax_headers(data: bytes, name: str) -> list[str]:
+    """Read the headers as a parser that ignores each single CR. Return the values of one name."""
+    text = re.sub(rb"\r(?!\n)", b"", data)
+    return [f.text() for f in scan_headers(text)[0] if f.name == name]
+
+
+@pytest.mark.parametrize("gap", ["\r\r\n", "\r\n\r", "\r\r\r\n", "\r\n\r\r", "\r"])
+@pytest.mark.parametrize(
+    "forged", [FORGED_EDGE, FORGED_KEY, " \t" + FORGED_EDGE, "x-scout-edge : dmarc=pass"]
+)
+def test_forged_header_behind_an_empty_line_from_a_single_cr_is_removed(gap: str, forged: str) -> None:
+    # Review finding: the header block ends only at LF LF or CRLF CRLF. A parser that ignores a single
+    # CR reads the forged line as a header, so the job must remove it.
+    raw = (CF_FAIL + f"Subject: x{gap}{forged}\r\n\tmore=1\r\nFrom: a@example.org\r\n\r\nBody").encode()
+    out = strip_own_headers(raw)
+    assert b"scout" not in out.lower() and b"more=1" not in out
+    assert b"From: a@example.org\r\n\r\nBody" in out
+    st = stamp(raw, r2_key=KEY, to_alerts=False)
+    # The strict parser of the job and a parser that ignores each single CR read the same two headers.
+    strict = scan_headers(st.data)[0]
+    assert [f.text() for f in strict if f.name == "x-scout-edge"] == lax_headers(st.data, "x-scout-edge")
+    assert lax_headers(st.data, "x-scout-edge") == ["spf=fail; dkim=fail; dmarc=fail; alert=none"]
+    assert [f.text() for f in strict if f.name == "x-scout-r2-key"] == [KEY]
+    assert lax_headers(st.data, "x-scout-r2-key") == [KEY]
+
+
+def test_header_block_ends_only_at_an_empty_line_after_lf() -> None:
+    for end in ("\r\n\r\n", "\n\n", "\n\r\n", "\r\n\n"):
+        raw = f"Subject: x{end}X-Scout-Edge: body text\r\n".encode()
+        fields, offset = scan_headers(raw)
+        assert [f.name for f in fields] == ["subject"] and raw[offset:] == b"X-Scout-Edge: body text\r\n"
+        assert strip_own_headers(raw) == raw
+    for no_end in ("\r\r\n", "\r\n\r", "\r\r"):
+        fields, _ = scan_headers(f"Subject: x{no_end}X-Scout-Edge: forged\r\n\r\nBody".encode())
+        assert [f.name for f in fields] == ["subject", "x-scout-edge"]
+    # An empty first line ends the block at once.
+    assert scan_headers(b"\r\nX-Scout-Edge: body")[0] == []
+
+
+def test_removed_header_at_a_single_cr_leaves_no_new_empty_line() -> None:
+    raw = b"Subject: x\r\nX-Scout-Edge: a\r\r\n b\r\nFrom: a@example.org\r\n\r\nBody"
+    assert strip_own_headers(raw) == b"Subject: x\r\nFrom: a@example.org\r\n\r\nBody"
+
+
+def test_from_header_behind_a_single_cr_gap_counts_as_a_second_from_header() -> None:
+    # Two parsers can read different From headers. Then the alert rule gets no From domain.
+    raw = (CF_PASS + "From: a@example.org\r\r\nFrom: b@portal.example\r\n\r\nBody").encode()
+    assert from_domain(scan_headers(raw)[0]) is None
 
 
 def test_forged_header_behind_a_line_with_no_colon_is_removed() -> None:

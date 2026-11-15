@@ -224,6 +224,25 @@ test('a link in a hostile message opens a new tab and never moves the Scout page
 	expect(await pwned(page)).toEqual([]);
 });
 
+test('a message with no safe HTML shows its text part', async ({ page, context, baseURL }) => {
+	// The backend refuses HTML with too many levels (404). The page then shows the text part with no frame.
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	const one = SET.slice(0, 1);
+	const mail = await mockMail(context, one);
+	const json = (status: number, body: unknown) => ({ status, contentType: 'application/json', body: JSON.stringify(body) });
+	const thread = { account: 'own', thread_id: 't1', read_only: false, messages: [{ ...message(one[0], 0), body_text: 'Plain text part.' }] };
+	await context.route(/\/api\/mail\/threads\/t1$/, (route) => route.fulfill(json(200, thread)));
+	await context.route(/\/api\/mail\/messages\/h0\/html/, (route) => {
+		mail.htmlGets.push('refused');
+		return route.fulfill(json(404, { detail: 'The message has no safe HTML part.' }));
+	});
+	await page.goto('/mail/t1');
+	await expect(page.locator('[data-mail-text]')).toHaveText('Plain text part.');
+	await expect(page.locator('iframe[data-mail-frame]')).toHaveCount(0);
+	expect(mail.htmlGets).toEqual(['refused']);
+});
+
 test('a link text that looks like a different address shows the real host', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');

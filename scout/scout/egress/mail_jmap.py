@@ -22,6 +22,8 @@ Other rules:
 - It allows at most 4 requests at the same time for each key (the Stalwart default for each account).
 - It refuses a request body above 10 MB (the Stalwart default) and stops a response read at 16 MB.
 - It refuses an upload above 18 MiB. The compose limit of scout.mail.compose is below this value.
+  Only the Held import of the ingest job (work package M3) gives a larger limit: MAX_IMPORT_UPLOAD_BYTES.
+  No caller can give a limit above that value.
 - The API key goes only into the Authorization header. No log line, no error and no repr holds the key,
   a URL path, a header or a body.
 """
@@ -48,6 +50,9 @@ MAX_REQUEST_BYTES = 10 * 1024 * 1024
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 UPLOAD_PATH = "/jmap/upload/{account}/"
 MAX_UPLOAD_BYTES = 18 * 1024 * 1024
+# The Held import of the ingest job uploads one complete inbound message. Cloudflare accepts 25 MiB.
+# The margin holds the two headers that the job adds.
+MAX_IMPORT_UPLOAD_BYTES = 26 * 1024 * 1024 + 64 * 1024
 UPLOAD_TIMEOUT_S = 120.0
 DOWNLOAD_PATH = "/jmap/download/{account}/{blob}/blob"
 # Cloudflare accepts an inbound message of 25 MiB at most. One part cannot be larger.
@@ -177,14 +182,30 @@ class JmapTransport:
         """GET the JMAP session object of the key."""
         return await self._send("GET", self.session_url, key, None)
 
-    async def upload(self, key: str, account_id: str, content_type: str, data: bytes) -> dict[str, Any]:
-        """POST one file to the upload path of the account. Return the answer (blobId, type, size)."""
+    async def upload(
+        self,
+        key: str,
+        account_id: str,
+        content_type: str,
+        data: bytes,
+        *,
+        max_bytes: int = MAX_UPLOAD_BYTES,
+    ) -> dict[str, Any]:
+        """POST one file to the upload path of the account. Return the answer (blobId, type, size).
+
+        max_bytes: the size limit of this upload. The default is 18 MiB. The largest permitted value is
+        MAX_IMPORT_UPLOAD_BYTES.
+        """
         if not isinstance(account_id, str) or not _ID_RE.fullmatch(account_id):
             raise MailRequestRefused(
                 "The JMAP account ID has a form that is not valid. The upload did not leave."
             )
-        if len(data) > MAX_UPLOAD_BYTES:
-            raise MailRequestRefused("The upload is larger than 18 MiB. The upload did not leave.")
+        if not 0 < max_bytes <= MAX_IMPORT_UPLOAD_BYTES:
+            raise MailRequestRefused("The upload limit is not valid. The upload did not leave.")
+        if len(data) > max_bytes:
+            raise MailRequestRefused(
+                f"The upload is larger than {max_bytes // (1024 * 1024)} MiB. The upload did not leave."
+            )
         if not isinstance(content_type, str) or not _TYPE_RE.fullmatch(content_type):
             content_type = "application/octet-stream"
         parts = urlsplit(self.api_url)

@@ -38,7 +38,7 @@ from scout.web.security import CONTENT_HEADERS
 from tests.app.conftest import ORIGIN, ROLE_PASSWORD, make_user
 from tests.app.test_app_db import _csrf, _enroll
 from tests.mail.fake_jmap import API_URL
-from tests.mail.fake_m6 import NEWSLETTER, FakeJmapM6, hostile_files
+from tests.mail.fake_m6 import NESTED_200K, NEWSLETTER, FakeJmapM6, hostile_files
 
 KEYS = {
     "owner": "API_m6-db-owner-0123456789abcdef",
@@ -60,6 +60,14 @@ def world(db_settings: Settings, database: dict) -> Iterator[dict]:
     ids["news"] = fake.add_eml("accowner", NEWSLETTER.read_bytes())["id"]
     ids["junk"] = fake.add_eml("accowner", NEWSLETTER.read_bytes(), role="junk")["id"]
     ids["alert"] = fake.add_eml("accalerts", NEWSLETTER.read_bytes())["id"]
+    # The same From address, but the edge header has no DMARC pass (a forged sender).
+    ids["forged"] = fake.add_eml("accowner", NEWSLETTER.read_bytes().replace(b"dmarc=pass", b"dmarc=fail"))[
+        "id"
+    ]
+    ids["no-edge"] = fake.add_eml(
+        "accowner", re.sub(rb"(?m)^X-Scout-Edge:.*\r?\n", b"", NEWSLETTER.read_bytes())
+    )["id"]
+    ids["nested"] = fake.add_eml("accowner", NESTED_200K.read_bytes())["id"]
     big = fake.add_email("accowner", "Big file", "See the file.")
     big["attachments"] = [
         {
@@ -214,6 +222,53 @@ def test_always_show_for_a_sender_is_for_one_user(world: dict) -> None:
     r = c.post(f"/api/mail/messages/{e}/images/always", json={"allow": False}, headers=_csrf(c))
     assert r.json()["always"] is False
     assert not c.get(f"/api/mail/messages/{e}/html").json()["images"]["shown"]
+
+
+def test_always_show_needs_a_dmarc_pass(world: dict) -> None:
+    c, e = world["c"]["owner"], world["ids"]["news"]
+    r = c.post(f"/api/mail/messages/{e}/images/always", json={"allow": True}, headers=_csrf(c))
+    assert r.status_code == 200
+    try:
+        assert c.get(f"/api/mail/messages/{e}/html").json()["images"]["shown"]
+        for key in ("forged", "no-edge"):
+            r = c.get(f"/api/mail/messages/{world['ids'][key]}/html")
+            body = r.json()
+            # The sender is approved, but the message did not pass DMARC. Images stay blocked.
+            assert body["images"] == {
+                "shown": False,
+                "blocked": 1,
+                "proxied": 0,
+                "always": False,
+                "can_show": True,
+                "proxy_origin": None,
+            }
+            assert "img.scoutguide.net" not in r.text and "news.example.org/img" not in r.text
+            # The person can still ask for the images of this one message.
+            body = c.get(f"/api/mail/messages/{world['ids'][key]}/html?images=1").json()
+            assert body["images"]["shown"] and body["images"]["proxied"] == 1
+            assert body["images"]["always"] is False
+    finally:
+        c.post(f"/api/mail/messages/{e}/images/always", json={"allow": False}, headers=_csrf(c))
+
+
+def test_junk_message_has_no_active_link(world: dict) -> None:
+    c = world["c"]["owner"]
+    assert (
+        'href="https://news.example.org/read?id=7"'
+        in c.get(f"/api/mail/messages/{world['ids']['news']}/html").json()["html"]
+    )
+    for images in (0, 1):
+        html = c.get(f"/api/mail/messages/{world['ids']['junk']}/html?images={images}").json()["html"]
+        assert "href" not in html and "news.example.org/read" not in html
+
+
+def test_200k_nested_elements_give_404_and_other_requests_get_answers(world: dict) -> None:
+    c = world["c"]["owner"]
+    start = time.perf_counter()
+    r = c.get(f"/api/mail/messages/{world['ids']['nested']}/html")
+    assert time.perf_counter() - start < 2.0
+    assert r.status_code == 404 and r.json()["detail"] == "The message has no safe HTML part."
+    assert c.get(f"/api/mail/messages/{world['ids']['news']}/html").status_code == 200
 
 
 def test_other_user_gets_404(world: dict) -> None:

@@ -124,10 +124,13 @@ async def _run(
     session: SessionInfo,
     scope: str,
     fn: Callable[[MailService, MailAccess], Awaitable[dict[str, Any]]],
+    soft_errors: dict[str, Exception] | None = None,
 ) -> dict[str, Any]:
     """Run one service call. Map each mail error to an HTTP error. Filter the output (E-8).
 
     scope is "own", "alerts" or "all" (both accounts, for the folder list).
+    soft_errors is filled by fn. It holds the failure of the alerts account when the own account
+    gave a result. Such a failure does not fail the request.
     """
     service = get_mail_service(request)
     access = await _access(request, session)
@@ -170,16 +173,33 @@ async def _run(
     except (JmapProtocolError, MailJmapError, MailError) as exc:
         log.warning("A mail request failed: %s", exc)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The mail request failed.") from None
+    alerts_error = (soft_errors or {}).get("alerts")
     async with get_pools(request).app.connection() as conn:
+        if alerts_error is not None and access.alerts is not None:
+            # The alerts account failed. Do not clear its mark. Set the mark when the key was refused.
+            used = [name for name in used if name != access.alerts.slot]
+            if isinstance(alerts_error, MailAuthFailed):
+                log.error("The mail server refused the key of the mail account %s.", access.alerts.slot)
+                await mail_accounts.mark_auth_failed(conn, access.alerts.slot)
+            else:
+                log.warning("The alerts mailbox is not available: %s", _safe_error_text(alerts_error))
         for name in used:
             await mail_accounts.clear_auth_failed(conn, name)
     return scrub(result)
 
 
+def _safe_error_text(exc: Exception) -> str:
+    """Return a short text for a log line. A JMAP method error gives only its type."""
+    if isinstance(exc, JmapMethodError):
+        return f"JMAP method error {exc.error_type}"
+    return type(exc).__name__
+
+
 @router.get("/mailboxes")
 async def mailboxes(request: Request, session: Annotated[SessionInfo, Depends(require_user)]) -> dict:
     """Return the folders of the own mailbox and the shared alerts Inbox, with counts."""
-    return await _run(request, session, "all", lambda s, a: s.mailboxes(a))
+    soft: dict[str, Exception] = {}
+    return await _run(request, session, "all", lambda s, a: s.mailboxes(a, soft), soft)
 
 
 @router.get("/threads")

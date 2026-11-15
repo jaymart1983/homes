@@ -21,11 +21,15 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from scout.egress.mail_jmap import MailJmapError
 from scout.mail.accounts import MailAccess
-from scout.mail.jmap import JmapAccount, JmapClient, JmapMethodError, is_id, ref
+from scout.mail.jmap import JmapAccount, JmapClient, JmapMethodError, JmapProtocolError, is_id, ref
 
 SCOPES = ("own", "alerts")
 MOVE_ROLES = ("inbox", "archive", "junk", "trash")
+# Folder roles that a thread move with no source folder does not touch.
+THREAD_SKIP = ("sent", "drafts", "trash", "junk")
+THREAD_SKIP_TO_TRASH = ("sent", "drafts", "trash")
 MAX_LIMIT = 100
 MAX_QUERY_CHARS = 200
 MAX_BODY_BYTES = 256 * 1024
@@ -96,6 +100,9 @@ class MailReadOnly(MailError):
 class MailBadRequest(MailError):
     """The request has a value that is not valid."""
 
+
+# A failure of these types in the alerts account does not stop the folder list of the own account.
+ALERTS_SOFT_ERRORS = (MailJmapError, JmapMethodError, JmapProtocolError, MailError)
 
 # ---------------------------------------------------------------- small helpers
 
@@ -222,23 +229,39 @@ class MailService:
 
     # -- mailboxes
 
-    async def mailboxes(self, access: MailAccess) -> dict[str, Any]:
-        """Return the folder list of the own account and the Inbox of the alerts account, with counts."""
+    async def mailboxes(
+        self, access: MailAccess, errors: dict[str, Exception] | None = None
+    ) -> dict[str, Any]:
+        """Return the folder list of the own account and the Inbox of the alerts account, with counts.
+
+        A failure of the alerts account does not stop the own folder list. The value "alerts" is then
+        None, and errors["alerts"] holds the exception. A failure of the own account is raised.
+        """
         tasks = [self._visible_mailboxes(access.own, "own")]
         if access.alerts is not None:
             tasks.append(self._visible_mailboxes(access.alerts, "alerts"))
-        results = await asyncio.gather(*tasks)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        if isinstance(results[0], BaseException):
+            raise results[0]
         own = sorted((_mailbox_out(m) for m in results[0]), key=_mailbox_sort_key)
         accounts: dict[str, Any] = {
             "own": {"address": access.own_address, "read_only": False, "mailboxes": own},
             "alerts": None,
         }
         if access.alerts is not None:
-            accounts["alerts"] = {
-                "address": access.alerts_address,
-                "read_only": True,
-                "mailboxes": [_mailbox_out(m) for m in results[1]],
-            }
+            alerts = results[1]
+            if isinstance(alerts, ALERTS_SOFT_ERRORS):
+                if errors is not None:
+                    errors["alerts"] = alerts
+            elif isinstance(alerts, BaseException):
+                # Not a mail error. Do not hide a cancel or a code defect.
+                raise alerts
+            else:
+                accounts["alerts"] = {
+                    "address": access.alerts_address,
+                    "read_only": True,
+                    "mailboxes": [_mailbox_out(m) for m in alerts],
+                }
         return accounts
 
     # -- thread list and search
@@ -472,15 +495,16 @@ class MailService:
     ) -> dict[str, Any]:
         """Move the messages of one thread to the target folder.
 
-        With from_mailbox, only the messages in that folder move. Without it, each message moves except
-        the messages in Sent and Drafts.
+        With from_mailbox, only the messages in that folder move. Without it, the caller has no folder
+        (a search result). Then the messages in Sent and Drafts do not move. The messages in Trash and
+        Junk also do not move, with one exception: a move to Trash also takes the messages in Junk.
         """
         account = self.writable(access, scope)
         _check_id(thread_id, "thread")
         if from_mailbox is not None:
             _check_id(from_mailbox, "mailbox")
         ids = await self._thread_email_ids(account, thread_id)
-        return await self._move(account, ids, target, from_mailbox, skip_roles=("sent", "drafts"))
+        return await self._move(account, ids, target, from_mailbox, thread_rule=True)
 
     async def _thread_email_ids(self, account: JmapAccount, thread_id: str) -> list[str]:
         (res,) = await self.client.call(account, [("Thread/get", {"ids": [thread_id]})])
@@ -518,8 +542,9 @@ class MailService:
         email_ids: list[str],
         target: str,
         from_mailbox: str | None,
-        skip_roles: tuple[str, ...] = (),
+        thread_rule: bool = False,
     ) -> dict[str, Any]:
+        """Move the messages. thread_rule applies the skip rule of move_thread when from_mailbox is None."""
         boxes_res, emails_res = await self.client.call(
             account,
             [
@@ -533,12 +558,18 @@ class MailService:
         if not emails:
             raise MailNotFound("The message does not exist in this account.")
         target_id, target_role = await self._target_id(account, boxes, target)
+        skip_roles: tuple[str, ...] = ()
+        if thread_rule and from_mailbox is None:
+            # A message that is already in Trash stays there for each target.
+            # A message in Junk moves only to Trash. Thus it never gets $notjunk from a thread move
+            # that has no folder, and the spam classifier gets no wrong training.
+            skip_roles = THREAD_SKIP_TO_TRASH if target_role == "trash" else THREAD_SKIP
         update: dict[str, dict[str, Any]] = {}
         for e in emails:
             current = set((e.get("mailboxIds") or {}).keys())
             if from_mailbox is not None and from_mailbox not in current:
                 continue
-            if from_mailbox is None and skip_roles and any(roles.get(i) in skip_roles for i in current):
+            if skip_roles and any(roles.get(i) in skip_roles for i in current):
                 continue
             patch: dict[str, Any] = {"mailboxIds": {target_id: True}}
             was_junk = any(roles.get(i) == "junk" for i in current)

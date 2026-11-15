@@ -21,6 +21,9 @@
 #          The recipient domain does not exist (NXDOMAIN under example.com), so no packet goes to the internet and the result is
 #          INCONCLUSIVE (exit 2). After the script, the route direct-test is gone and the strategy uses smarthost.
 #          The owner runs the same script on the Unraid host with a real address (runbook mail-relay.md).
+#   M4-R8. While the captures of direct-route-test.sh run, a netshoot container on mail-out sends TCP SYN packets
+#          to port 25 of the mock address. The packets stay on the bridge. The script counts them
+#          (port25_bridge above 0, port25_uplink=0) and gives PASS (exit 0). Then the plan is exact again.
 #
 # Test-only change: for M4-R3 to M4-R5 the test points the route to the mock address and sets
 # allowInvalidCerts=true, because the mock has no certificate from a public authority. M4-R6 removes it.
@@ -160,6 +163,25 @@ relay_send() {
     { cat "$WORK/relay/send.log" >&2; fail "M4: send-test.sh failed for $1."; }
 }
 
+relay_syn_when_captures_run() {
+  # Wait until the two capture containers of direct-route-test.sh run. Then send TCP SYN packets to port 25
+  # of the mock address on mail-out. The mock does not listen on port 25. The packets stay on the bridge.
+  local _ name ok="no"
+  for _ in $(seq 1 180); do
+    ok="yes"
+    for name in "$SCOUT_COMPOSE_PROJECT-cap25-bridge" "$SCOUT_COMPOSE_PROJECT-cap25-uplink"; do
+      [[ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || true)" == "true" ]] || ok="no"
+    done
+    [[ "$ok" == "yes" ]] && break
+    sleep 1
+  done
+  [[ "$ok" == "yes" ]] || return 1
+  # tcpdump needs a short time to open the interface.
+  sleep 4
+  docker run --rm --network "${SCOUT_COMPOSE_PROJECT}_mail-out" "$NETSHOOT_IMAGE" \
+    sh -c "for i in 1 2 3; do nc -z -w 2 $RELAY_MOCK_IP 25; sleep 1; done; exit 0" >/dev/null 2>&1
+}
+
 relay_test() {
   local out token
   relay_start_mock
@@ -281,6 +303,21 @@ PY
   out="$(bash "$MAILCFG/apply-config.sh" 2>"$WORK/relay/apply5.log")" || { cat "$WORK/relay/apply5.log" >&2; fail "M4-R7: apply-config.sh failed."; }
   grep -qx 'settings_changed=no' <<<"$out" || fail "M4-R7: the settings after the direct-route test differ from the plan."
   pass "M4-R7: direct-route-test.sh sets direct delivery, captures port 25 and restores the plan exactly."
+
+  # ---- M4-R8
+  local syn_pid bridge_n
+  relay_syn_when_captures_run &
+  syn_pid=$!
+  rc=0
+  out="$(bash "$OPS/mail/relay/direct-route-test.sh" --to nobody@m4-direct-test.example.com --seconds 20 2>"$WORK/relay/direct2.log")" || rc=$?
+  wait "$syn_pid" || { cat "$WORK/relay/direct2.log" >&2; fail "M4-R8: the test did not send a packet to port 25 on the bridge."; }
+  log "M4-R8: $out"
+  bridge_n="$(sed -n 's/^port25_bridge=\([0-9]*\) .*/\1/p' <<<"$out")"
+  [[ "$rc" -eq 0 && "$out" == *"port25_uplink=0 result=PASS" && "${bridge_n:-0}" -gt 0 ]] ||
+    { cat "$WORK/relay/direct2.log" >&2; fail "M4-R8: direct-route-test.sh gave exit code $rc and '$out', not PASS with port25_bridge above 0."; }
+  out="$(bash "$MAILCFG/apply-config.sh" 2>"$WORK/relay/apply6.log")" || { cat "$WORK/relay/apply6.log" >&2; fail "M4-R8: apply-config.sh failed."; }
+  grep -qx 'settings_changed=no' <<<"$out" || fail "M4-R8: the settings after the second direct-route test differ from the plan."
+  pass "M4-R8: direct-route-test.sh counts port 25 packets on the bridge ($bridge_n) and gives PASS with none on the uplink."
   relay_stop_mock
 }
 

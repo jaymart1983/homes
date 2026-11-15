@@ -10,6 +10,9 @@ Rules:
    Each other case gives the verdict "none". A second header from the sender changes nothing.
 2. The job removes each X-Scout-Edge and X-Scout-R2-Key header of the sender. Then it adds exactly one of
    each at the top. No other byte of the message changes, so the DKIM signature stays valid.
+   The header block ends only at an empty line after LF (LF LF or CRLF CRLF). A single CR is a line end
+   for the search, but it does not end the header block. Thus a sender cannot hide a forged header
+   behind CR CR LF or behind CRLF CR.
 3. A message to the alerts address gets alert=allowed only when the From domain is in
    ops.mail_alert_sender and the Cloudflare result is dmarc=pass. Each other message to that address
    gets alert=quarantine. A message to another address gets alert=none.
@@ -35,6 +38,8 @@ ALERT_VALUES = ("none", "allowed", "quarantine")
 MESSAGE_ID_MAX = 998
 
 _LINE_END_RE = re.compile(rb"\r\n|\n|\r")
+# A line that a parser can read as one of the two headers of the ingest job.
+_OWN_LINE_RE = re.compile(rb"[ \t]*X-Scout-(?:Edge|R2-Key)[ \t]*:", re.I)
 _RESINFO_RE = re.compile(r"^([a-z0-9-]+)(?:\s*/\s*[0-9]+)?\s*=\s*([a-z]+)(.*)$", re.I | re.S)
 _PROP_RE = re.compile(r"([a-z0-9-]+\.[a-z0-9_-]+)\s*=\s*(\"[^\"]*\"|[^\s;]+)", re.I)
 _DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
@@ -59,15 +64,19 @@ def scan_headers(raw: bytes) -> tuple[list[HeaderField], int]:
     """Return the header fields and the offset of the first byte after the header block.
 
     A line ends at CRLF, at LF or at a single CR, because a mail server can accept each form.
-    The header block ends at the first empty line. A line that starts with a space or a tab continues
-    the field before it. A line with no colon is not a field. The scan continues after such a line,
-    so a sender cannot hide a header behind a bad line.
+    The header block ends only at an empty line after LF: the line end before the empty line has LF, and
+    the line end of the empty line has LF (LF LF or CRLF CRLF). An empty line that a single CR makes does
+    not end the block, because a parser that ignores a single CR continues to read headers after it.
+    A line that starts with a space or a tab continues the field before it. A line with no colon is not
+    a field. The scan continues after such a line, so a sender cannot hide a header behind a bad line.
     """
     fields: list[HeaderField] = []
     pos = 0
     size = len(raw)
     current: tuple[str, int, int] | None = None  # name, value start, field start
     end_of_current = 0
+    # True when the line end before the current line has LF. The start of the message counts as LF.
+    after_lf = True
 
     def close() -> None:
         if current is not None:
@@ -79,11 +88,14 @@ def scan_headers(raw: bytes) -> tuple[list[HeaderField], int]:
         match = _LINE_END_RE.search(raw, pos)
         line_end = match.start() if match else size
         next_pos = match.end() if match else size
+        has_lf = match is not None and match.group().endswith(b"\n")
         line = raw[pos:line_end]
         if not line:
             close()
-            return fields, next_pos
-        if line[:1] in (b" ", b"\t"):
+            current = None
+            if after_lf and has_lf:
+                return fields, next_pos
+        elif line[:1] in (b" ", b"\t"):
             if current is not None:
                 end_of_current = next_pos
         else:
@@ -94,23 +106,48 @@ def scan_headers(raw: bytes) -> tuple[list[HeaderField], int]:
                 name = line[:colon].strip(b" \t").decode("latin-1").lower()
                 current = (name, pos + colon + 1, pos)
                 end_of_current = next_pos
+        after_lf = has_lf
         pos = next_pos
     close()
     return fields, size
 
 
 def strip_own_headers(raw: bytes) -> bytes:
-    """Return the message with no X-Scout-Edge and no X-Scout-R2-Key header. No other byte changes."""
-    fields, _ = scan_headers(raw)
-    spans = [(f.start, f.end) for f in fields if f.name in OWN_HEADERS]
-    if not spans:
-        return raw
-    parts = []
+    """Return the message with no X-Scout-Edge and no X-Scout-R2-Key header. No other byte changes.
+
+    The function reads each line up to the strict end of the header block (scan_headers). It removes
+    each line that starts with one of the two names, also after spaces or tabs, with its continuation
+    lines. Thus a line that one parser reads as a continuation and another parser reads as a header
+    is removed too.
+    """
+    _, block_end = scan_headers(raw)
+    parts: list[bytes] = []
+    keep_from = 0
     pos = 0
-    for start, end in spans:
-        parts.append(raw[pos:start])
-        pos = end
-    parts.append(raw[pos:])
+    dropping = False
+    while pos < block_end:
+        match = _LINE_END_RE.search(raw, pos, block_end)
+        line_end = match.start() if match else block_end
+        next_pos = match.end() if match else block_end
+        line = raw[pos:line_end]
+        if _OWN_LINE_RE.match(line):
+            dropping = True
+        elif not (dropping and line[:1] in (b" ", b"\t")):
+            dropping = False
+        if dropping:
+            if match is not None and not match.group().endswith(b"\n"):
+                # The line ends at a single CR. Remove the complete line end (CR ... CR LF), so that
+                # no empty line stays where the header was.
+                while next_pos < block_end and raw[next_pos : next_pos + 1] == b"\r":
+                    next_pos += 1
+                if next_pos < block_end and raw[next_pos : next_pos + 1] == b"\n":
+                    next_pos += 1
+            parts.append(raw[keep_from:pos])
+            keep_from = next_pos
+        pos = next_pos
+    if keep_from == 0:
+        return raw
+    parts.append(raw[keep_from:])
     return b"".join(parts)
 
 

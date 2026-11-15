@@ -11,6 +11,8 @@ The process runs these parts at the same time:
    start. It does not include the push step and the photo keep step.
 4. Only when the mail ingest is on (work package M3, scout.jobs.mail): a Procrastinate worker on the queue
    "mail" with one slot, and a timer that queues one ingest job each 30 seconds.
+   When SCOUT_MAIL_INGEST is on, the maintenance loop also runs the mail watch step. That step writes an
+   alert when the mail ingest does not run or does not list R2 for 1 hour. It does not use the mail task.
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
 cancels them. A cancelled run ends with outcome "error". It keeps its raw records and no canonical row.
@@ -39,7 +41,15 @@ from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
 from scout.jobs.key_state import KeyStateTick
 from scout.jobs.mail import INTERVAL_S as MAIL_INTERVAL_S
-from scout.jobs.mail import MAIL_DEPS_KEY, MAIL_QUEUE, MailIngestDeps, load_deps, mail_timer
+from scout.jobs.mail import (
+    MAIL_DEPS_KEY,
+    MAIL_QUEUE,
+    MailIngestDeps,
+    MailWatch,
+    ingest_wanted,
+    load_deps,
+    mail_timer,
+)
 from scout.jobs.photo_keep import keep_tick
 from scout.jobs.push import PushTick, send_pending
 from scout.jobs.queue import BlueprintFactory, make_app
@@ -121,6 +131,8 @@ class WorkerRuntime:
         self._push: PushTick | None = None
         self._alerts = AlertTick()
         self._key_state = KeyStateTick()
+        # Work package M3: set in run() when the mail ingest is wanted.
+        self._mail_watch: MailWatch | None = None
 
     async def _maintenance_step(self, *, initial: bool = False) -> None:
         """Run one maintenance step.
@@ -139,6 +151,9 @@ class WorkerRuntime:
             steps.append(("scheduler", partial(schedule_tick, pool, app)))
         if self.options.run_key_state:
             steps.append(("key state", partial(self._key_state, pool)))
+        if self._mail_watch is not None:
+            # Before the alert step and the push step, so that a new alert gets its push at once.
+            steps.append(("mail watch", partial(self._mail_watch, pool)))
         if self.options.run_alerts:
             # Before the push step, so that the push step sends the new alert messages at once.
             steps.append(("alerts", partial(self._alerts, pool)))
@@ -221,8 +236,13 @@ class WorkerRuntime:
                 ]
                 # Work package M3: one more queue worker and a timer, only when the mail ingest is on.
                 mail = self.options.mail_ingest
+                mail_wanted = mail is not None
                 if mail is None and self.options.run_mail_ingest:
+                    mail_wanted = ingest_wanted()
                     mail = load_deps(self.egress)
+                if mail_wanted:
+                    # The watch step writes an alert when the switch is on and the job does not run.
+                    self._mail_watch = MailWatch(config_ok=mail is not None)
                 if mail is not None:
                     workers.append(self._worker("mail", MAIL_QUEUE, 1, deps, mail))
                 # The first maintenance step runs before the queues start: recovery, heartbeat, scheduler.

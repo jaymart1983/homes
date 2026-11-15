@@ -7,7 +7,7 @@
 #   mail-egress.sh --remove          Remove all rules of this script.
 #   mail-egress.sh --show            Print the rules of this script.
 #
-# Schedule: the Unraid User Scripts plugin runs this script "At Startup of Array" and each hour.
+# Schedule: the Unraid User Scripts plugin runs this script "At Startup of Array" and each 5 minutes.
 # Docker sends container traffic through the FORWARD chain. A rule in INPUT or OUTPUT does not stop it.
 # So the rules are in the chain DOCKER-USER, which Docker never changes.
 #
@@ -21,8 +21,15 @@
 #   6. The bridges sv2-mailout, sv2-mailapp, sv2-mailin and sv2-data cannot open a connection to the host.
 # IPv6: the Scout networks have no IPv6. The script rejects each IPv6 packet from the mail bridges anyway.
 #
-# The script builds the new chains first and then swaps them in. If a name does not resolve,
-# the old rules stay in place and the script exits with 1.
+# The script builds the new chains first and then swaps them in.
+#
+# The script fails closed. It installs the reject rules at each run, also when a step before them fails:
+#   - If the chain DOCKER-USER does not exist (the script runs before Docker), the script makes the chain.
+#     If FORWARD has no jump to DOCKER-USER, the script adds the jump. Docker keeps a chain that exists.
+#   - If the relay name does not resolve, the script uses the relay addresses of the old chain.
+#     If no old chain exists (after a reboot), the script allows no relay address. Only DNS stays open.
+#   - If a GitHub name does not resolve with --github-window, the GitHub window stays closed.
+#   In the last two cases the script exits with 1 after it installed the rules. The next run repairs the rules.
 set -euo pipefail
 
 PREFIX="${SCOUT_BRIDGE_PREFIX:-sv2}"
@@ -51,6 +58,17 @@ resolve4() {
     return 0
   fi
   getent ahostsv4 "$1" 2>/dev/null | awk '{print $1}' | sort -u
+}
+
+only_ipv4() {
+  # Print only the lines of stdin that are an IPv4 address, sorted, each one time.
+  grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | sort -u || true
+}
+
+old_relay_ips() {
+  # Print the relay addresses of the chain that is in place. Print nothing if the chain does not exist.
+  { ipt -S "$FWD_CHAIN" 2>/dev/null || true; } |
+    sed -n "s|^-A $FWD_CHAIN -d \\([0-9.]*\\)/32 -p tcp .*--dport $RELAY_PORT -j RETURN\$|\\1|p" | only_ipv4
 }
 
 ipt() { "$IPT" -w "$@"; }
@@ -107,18 +125,40 @@ if [[ "$mode" == "remove" ]]; then
   exit 0
 fi
 
-ipt -S DOCKER-USER >/dev/null 2>&1 ||
-  die "The chain DOCKER-USER does not exist. Start Docker first. Docker with the nftables firewall backend is not supported."
+# The script can run before Docker starts (after a reboot). Then no chain DOCKER-USER exists.
+# Make the chain and the jump now, so that the reject rules are in place before the mail container starts.
+# Docker keeps a chain DOCKER-USER that exists, and it adds its own jump only when the jump is missing.
+if ! ipt -S DOCKER-USER >/dev/null 2>&1; then
+  log "The chain DOCKER-USER does not exist. Make it now. Docker keeps it at start."
+  ipt -N DOCKER-USER
+fi
+if ! ipt -C FORWARD -j DOCKER-USER 2>/dev/null; then
+  log "FORWARD has no jump to DOCKER-USER. Add the jump as rule 1."
+  ipt -I FORWARD 1 -j DOCKER-USER
+fi
 
-relay_ips="$(resolve4 "$RELAY_HOST")"
-[[ -n "$relay_ips" ]] || die "The name $RELAY_HOST does not resolve. The old rules stay in place."
+# Collect each problem. The script installs the rules first and exits with 1 at the end.
+problems=()
+relay_ips="$(resolve4 "$RELAY_HOST" | only_ipv4)"
+if [[ -z "$relay_ips" ]]; then
+  relay_ips="$(old_relay_ips)"
+  if [[ -n "$relay_ips" ]]; then
+    problems+=("The name $RELAY_HOST does not resolve. The rules use the relay addresses of the old chain.")
+  else
+    problems+=("The name $RELAY_HOST does not resolve and no old chain exists. The rules allow no relay address. Mail cannot go out until the next good run.")
+  fi
+fi
 github_ips=""
 if [[ "$mode" == "github" ]]; then
-  for h in "${GITHUB_HOSTS[@]}"; do
-    github_ips+="$(resolve4 "$h")"$'\n'
-  done
-  github_ips="$(grep -E '^[0-9.]+$' <<<"$github_ips" | sort -u || true)"
-  [[ -n "$github_ips" ]] || die "The GitHub host names do not resolve. The old rules stay in place."
+  if [[ ${#problems[@]} -gt 0 ]]; then
+    problems+=("The GitHub window stays closed, because the relay name did not resolve.")
+  else
+    for h in "${GITHUB_HOSTS[@]}"; do
+      github_ips+="$(resolve4 "$h")"$'\n'
+    done
+    github_ips="$(only_ipv4 <<<"$github_ips")"
+    [[ -n "$github_ips" ]] || problems+=("The GitHub host names do not resolve. The GitHub window stays closed.")
+  fi
 fi
 
 # Build the new forward chain.
@@ -131,11 +171,11 @@ for d in "${DNS_SERVERS[@]}"; do
   ipt -A "$new" -p tcp -d "$d" --dport 53 -j RETURN
 done
 while read -r ip; do
-  [[ -n "$ip" ]] && ipt -A "$new" -p tcp -d "$ip" --dport "$RELAY_PORT" -j RETURN
+  [[ -z "$ip" ]] || ipt -A "$new" -p tcp -d "$ip" --dport "$RELAY_PORT" -j RETURN
 done <<<"$relay_ips"
 if [[ -n "$github_ips" ]]; then
   while read -r ip; do
-    [[ -n "$ip" ]] && ipt -A "$new" -p tcp -d "$ip" --dport 443 -j RETURN
+    [[ -z "$ip" ]] || ipt -A "$new" -p tcp -d "$ip" --dport 443 -j RETURN
   done <<<"$github_ips"
 fi
 ipt -A "$new" -p tcp -j REJECT --reject-with tcp-reset
@@ -173,6 +213,10 @@ if command -v "$IPT6" >/dev/null 2>&1 && "$IPT6" -w -S FORWARD >/dev/null 2>&1; 
   done
 fi
 
+if [[ ${#problems[@]} -gt 0 ]]; then
+  for p in "${problems[@]}"; do log "ERROR: $p"; done
+  die "The reject rules are in place, but the rules are not complete. Relay addresses: $(paste -sd' ' - <<<"${relay_ips:-none}"). Run this script again."
+fi
 if [[ "$mode" == "github" ]]; then
   log "Rules applied. The GitHub window is open. Run this script with no option to close it after the first start."
 else

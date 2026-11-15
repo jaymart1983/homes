@@ -1,7 +1,8 @@
 # Runbook: Email Worker `scout-mail-edge` and R2 (work package M2)
 
-The owner does each step in this runbook. An agent does not deploy the Worker, does not change the
-routing rules and does not hold a Cloudflare token.
+The lead agent or the owner does these steps. A build agent does not deploy.
+The lead agent uses the Keychain token `scout-guide-cloudflare-token` (OWNER-DECISIONS.md, 2026-11-14, Cloudflare deploys).
+The Unraid steps of section 5 step 1 are owner steps. An agent does not use SSH.
 
 ## 1. What the Worker does
 
@@ -49,8 +50,24 @@ On the Mac, go to the Worker folder for each command below:
 
 ```sh
 cd scout/ops/cloudflare/mail-edge
-npx --yes wrangler@4.156.0 login
 ```
+
+Sign in with one of these two options:
+
+- Token (lead agent or owner). Put the Keychain token in front of each wrangler command.
+  The command does not print the token. Do not use `export` and do not write the token to a file.
+
+  ```sh
+  CLOUDFLARE_API_TOKEN="$(security find-generic-password -s scout-guide-cloudflare-token -w)" npx --yes wrangler@4.156.0 deploy
+  ```
+
+  The commands below show the short form `npx --yes wrangler@4.156.0 ...`. Add the same
+  `CLOUDFLARE_API_TOKEN="$(...)"` prefix to each one.
+- Browser sign-in (owner only). Run this command one time. Then use the short form.
+
+  ```sh
+  npx --yes wrangler@4.156.0 login
+  ```
 
 ## 4. Deploy the Worker
 
@@ -65,7 +82,7 @@ Worker until section 7.
 
 Do this step at the first deploy. Do it again after each change of a Stalwart account or alias.
 
-1. On the Unraid host, write the Stalwart directory and the three names to two files.
+1. Owner step. On the Unraid host, write the Stalwart directory and the three names to two files.
    The files have no secret. `apply-config.sh --render` changes nothing.
 
    ```sh
@@ -203,6 +220,17 @@ a delay notice (temporary error, retry), a bounce (permanent error) or nothing.
 (b) From Gmail, send one message with a 1 MB attachment to `m2-t3b@scoutguide.net`. The test bucket reads
 64 KiB and then fails. Pass: the backup address gets the full message, and the attachment opens.
 
+For (b), also read the log of `scout-mail-t3b` (**Workers & Pages > scout-mail-t3b > Logs**) and record the
+outcome in section 10. Record one of these values:
+
+- `forwarded`: the lines `store-failed` and `forwarded` are in the log. The forward step ran.
+- `forward-failed`: the lines `store-failed` and `forward-failed` are in the log. The forward step ran and failed.
+- `store-failed` only: the Worker stopped after the failed write. Tell the lead agent.
+- No line: the Worker did not complete (a hang or a limit). This is not the same as "the forward does not work". Tell the lead agent.
+
+Also record if the line `pipe-stop-timeout` is in the log. It shows that the aborted pipe gave no result
+in 2 seconds and that the Worker continued to the forward step.
+
 After the test, delete the two test rules and the two test Workers:
 
 ```sh
@@ -242,4 +270,4 @@ Note: `mailtest@` (section 11.4 of the plan) is not in the M1 plan. To use it, a
 | 8.5 T2 20 MiB | | | SHA-256 equal: |
 | 8.5 T2 24 MiB | | | SHA-256 equal: |
 | 8.6 T3 (a) what the sender sees after a throw | | | |
-| 8.6 T3 (b) forward after a partial read | | | |
+| 8.6 T3 (b) forward after a partial read | | | Log outcome (`forwarded`, `forward-failed`, `store-failed` only, or no line): . `pipe-stop-timeout` line (yes or no): |

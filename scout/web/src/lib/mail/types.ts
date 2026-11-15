@@ -99,6 +99,13 @@ export interface Thread {
 
 export type MoveTarget = 'inbox' | 'archive' | 'junk' | 'trash';
 
+/** The answer of a move request. "moved" holds the ID of each message that the backend moved. */
+export interface MoveResult {
+	moved: string[];
+	mailbox_id: string;
+	role: string | null;
+}
+
 // ---------------------------------------------------------------- compose (scout/scout/api/mail_compose.py)
 
 export interface ComposeLimits {
@@ -144,6 +151,8 @@ export interface DraftSaved {
 	draft_id: string;
 	size: number;
 	attachments_bytes: number;
+	/** The stored attachments, in the order of the request. Each stored part has a new blob ID. */
+	attachments?: DraftAttachment[];
 	saved_at: string;
 }
 

@@ -20,7 +20,7 @@ All addresses in this runbook are the production addresses of `scoutguide.net`.
 | `scout/ops/mail/relay/t4-check.py` | Reads one saved raw message and checks the T4 rules |
 | `scout/ops/mail/relay/direct-route-test.sh` | Sets direct delivery on purpose and proves that no packet leaves the host on port 25 |
 | `scout/contracts/mail-relay.json` | Relay limits and the compose limits of M7a and M7b |
-| `scout/ops/ci/mail.sh --relay` | CI checks M4-S1 to M4-S3 and M4-R1 to M4-R7 with a mock relay |
+| `scout/ops/ci/mail.sh --relay` | CI checks M4-S1 to M4-S3 and M4-R1 to M4-R8 with a mock relay |
 
 ## 2. Before you start
 
@@ -134,6 +134,14 @@ and captures TCP port 25 on the `mail-out` bridge and on the uplink interface of
 - `result=INCONCLUSIVE` (exit code 2): Stalwart did not try port 25 in the wait time. Run it again with `--seconds 300`.
 - `result=FAIL` (exit code 1): a packet left the host on port 25. Run `/mnt/user/appdata/scout/ops/host/mail-egress.sh`
   at once and tell the lead agent.
+- `result=RESTORE-FAILED` (exit code 3): `apply-config.sh` failed at the end. The mail service can be stopped, or the
+  remote route can still be `direct-test`. Run `/mnt/user/appdata/scout/ops/mail/stalwart/apply-config.sh` again now.
+  The packet numbers in the line are still valid. Repeat the check after the repair.
+- Exit code 1 with an `ERROR:` line and no `result=` line: the script stopped. This is not a proof. For example, a
+  capture container did not run. Read the error, then run the script again.
+
+The script stops with an error if one of its two captures does not run. Thus `port25_uplink=0` always comes from a
+capture that ran.
 
 The script always sets the relay route back and runs `apply-config.sh` at the end. Its last log line must be
 `settings_changed=yes` or `settings_changed=no`. The test message can arrive later through the relay. This is correct.

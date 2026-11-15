@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
@@ -14,13 +15,16 @@ from scout.jobs.mail import (
     TASK,
     MailConfigError,
     MailIngestDeps,
+    MailWatch,
     defer_mail_ingest,
+    ingest_wanted,
     load_deps,
     load_mail_settings,
 )
 from scout.jobs.runtime import WorkerRuntime
 from scout.mail.accounts import SLOTS
 from scout.mail.r2 import R2Store
+from tests.jobs.fakes import worker_pool
 from tests.jobs.test_runtime import run_worker, status_counts, wait_until
 from tests.mail.ingest_fakes import ACCOUNT_ID, BUCKET, FakeMailServer, FakeR2, make_key, make_message
 
@@ -104,6 +108,15 @@ def test_bad_endpoint_turns_the_job_off_and_logs_no_value(
     assert KEY_VALUE not in caplog.text and "test-secret" not in caplog.text
 
 
+def test_ingest_is_wanted_for_each_value_that_is_not_off() -> None:
+    assert ingest_wanted({}) is False
+    assert ingest_wanted({"SCOUT_MAIL_INGEST": " OFF "}) is False
+    assert ingest_wanted({"SCOUT_MAIL_INGEST": "0"}) is False
+    assert ingest_wanted({"SCOUT_MAIL_INGEST": "on"}) is True
+    # A value that is not valid turns the job off. The owner wanted it on, so the watch step must alert.
+    assert ingest_wanted({"SCOUT_MAIL_INGEST": "maybe"}) is True
+
+
 def test_env_template_lists_each_key() -> None:
     from pathlib import Path
 
@@ -169,6 +182,120 @@ def test_worker_runs_the_mail_job_on_its_own_queue_each_interval(
     ).fetchall()
     assert rows == [(MAIL_QUEUE,)]
     assert status_counts(superuser, TASK).get("failed", 0) == 0
+
+
+# The watch step (review finding: no alert exists when the ingest job does not run) ------------------
+
+T0 = datetime(2026, 11, 14, 19, 0, 0, tzinfo=UTC)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = T0
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def _reset_watch(conn: psycopg.Connection, last_ok: datetime | None = None) -> None:
+    conn.execute("DELETE FROM ops.notification WHERE kind LIKE 'mail.%'")
+    conn.execute("UPDATE ops.mail_ingest_state SET last_list_ok_at = %s, list_fail_since = NULL", (last_ok,))
+
+
+def _alerts(conn: psycopg.Connection) -> list[tuple[str, str]]:
+    return conn.execute(
+        "SELECT kind, title FROM ops.notification WHERE kind LIKE 'mail.%' ORDER BY id"
+    ).fetchall()
+
+
+def _watch(db: dict[str, str], watch: MailWatch) -> bool:
+    async def go() -> bool:
+        async with worker_pool(db["worker"]) as pool:
+            return await watch(pool)
+
+    return asyncio.run(go())
+
+
+def test_watch_writes_an_alert_at_once_when_the_switch_is_on_and_the_settings_are_bad(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    _reset_watch(superuser)
+    clock = Clock()
+    watch = MailWatch(config_ok=False, now=clock)
+    assert _watch(db, watch) is True
+    assert _watch(db, watch) is True
+    assert _alerts(superuser) == [("mail.ingest_stalled", "The mail ingest job does not run")]
+    # One alert each day.
+    clock.now += timedelta(days=1)
+    _watch(db, watch)
+    assert len(_alerts(superuser)) == 2
+
+
+def test_watch_writes_an_alert_when_the_job_never_listed_r2_for_one_hour(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    _reset_watch(superuser)
+    clock = Clock()
+    watch = MailWatch(config_ok=True, now=clock)
+    clock.now += timedelta(minutes=59)
+    assert _watch(db, watch) is False
+    assert _alerts(superuser) == []
+    clock.now += timedelta(minutes=2)
+    assert _watch(db, watch) is True
+    assert _watch(db, watch) is True
+    assert _alerts(superuser) == [
+        ("mail.ingest_stalled", "The mail ingest job did not list R2 for more than 1 hour")
+    ]
+
+
+def test_watch_writes_an_alert_when_the_last_list_is_older_than_one_hour(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    # Example: each run stops at the advisory lock, or the mail queue does not run.
+    clock = Clock()
+    watch = MailWatch(config_ok=True, now=clock)
+    clock.now += timedelta(hours=3)
+    _reset_watch(superuser, clock.now - timedelta(minutes=30))
+    assert _watch(db, watch) is False
+    _reset_watch(superuser, clock.now - timedelta(minutes=61))
+    assert _watch(db, watch) is True
+    assert [kind for kind, _ in _alerts(superuser)] == ["mail.ingest_stalled"]
+
+
+def test_watch_gives_a_new_worker_one_hour_before_the_first_alert(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    # The worker was off for one day. The start must not write an alert before the first run.
+    _reset_watch(superuser, T0 - timedelta(days=1))
+    assert _watch(db, MailWatch(config_ok=True, now=Clock())) is False
+    assert _alerts(superuser) == []
+
+
+def test_worker_with_the_switch_on_and_bad_settings_writes_the_alert_and_runs_its_other_parts(
+    db: dict[str, str], superuser: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reset_watch(superuser)
+    for name in ENV_KEYS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SCOUT_MAIL_INGEST", "on")
+
+    async def body(rt: WorkerRuntime) -> None:
+        await asyncio.sleep(0.2)
+
+    asyncio.run(
+        run_worker(
+            db["worker"],
+            body,
+            run_scheduler=False,
+            run_alerts=False,
+            run_key_state=False,
+            run_push=False,
+            run_photo_keep=False,
+            run_mail_listener=False,
+        )
+    )
+    assert _alerts(superuser) == [("mail.ingest_stalled", "The mail ingest job does not run")]
+    assert status_counts(superuser, TASK) == {}
 
 
 def test_worker_with_no_mail_settings_starts_no_mail_job(

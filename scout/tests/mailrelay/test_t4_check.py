@@ -2,7 +2,7 @@
 
 The owner saves the raw message from Gmail, Outlook.com and iCloud ("Show original") and runs the
 check. The check must find the home address in each Received header and must read the receiver's
-own Authentication-Results header only. The addresses are documentation addresses (RFC 5737, RFC 3849).
+own Authentication-Results headers only. The addresses are documentation addresses (RFC 5737, RFC 3849).
 """
 
 from __future__ import annotations
@@ -103,7 +103,7 @@ def test_dmarc_fail_fails() -> None:
     assert not _by_id(t4.check(_msg(CLEAN, ar=ar), [HOME], "scoutguide.net"))["dmarc"].ok
 
 
-def test_only_the_first_authentication_results_block_counts() -> None:
+def test_only_the_receiver_authentication_results_headers_count() -> None:
     # A sender can add a fake header lower in the message. The receiver header is the first one.
     fake = (
         "Authentication-Results: mx.google.com; dkim=pass header.d=scoutguide.net;"
@@ -134,6 +134,76 @@ def test_only_the_first_authentication_results_block_counts() -> None:
 def test_outlook_and_icloud_forms_pass(ar: str) -> None:
     report = t4.check(_msg(CLEAN, ar=ar), [HOME], "scoutguide.net")
     assert t4.passed(report), [(r.check, r.ok, r.detail) for r in report]
+
+
+# The iCloud layout: one Authentication-Results header for each method, with other headers between them.
+# The layout comes from the review of M4 (memory of real iCloud messages), not from a live message.
+ICLOUD_REAL_AR = (
+    'Authentication-Results: bimi.icloud.com; bimi=skipped reason="insufficient dmarc"\r\n'
+    "X-ARC-Info: policy=fail; arc=none\r\n"
+    "Authentication-Results: arc.icloud.com; arc=none\r\n"
+    "Authentication-Results: dmarc.icloud.com; dmarc=pass header.from=scoutguide.net\r\n"
+    "X-DMARC-Info: pass=pass; dmarc-policy=none; s=r1; d=r1; pdomain=scoutguide.net\r\n"
+    "X-DMARC-Policy: v=DMARC1; p=none\r\n"
+    "Authentication-Results: dkim-verifier.icloud.com;\r\n"
+    "\tdkim=pass (2048-bit key) header.d=scoutguide.net header.i=@scoutguide.net header.b=AbCd\r\n"
+    "Authentication-Results: spf.icloud.com; spf=pass (spf.icloud.com: domain of"
+    " bounce@cf-bounce.scoutguide.net designates 104.30.0.1 as permitted sender)"
+    " smtp.mailfrom=bounce@cf-bounce.scoutguide.net\r\n"
+    "Received-SPF: pass (spf.icloud.com: 104.30.0.1 is permitted) receiver=spf.icloud.com\r\n"
+)
+
+FAKE_AR = (
+    "Authentication-Results: mx.google.com; dkim=pass header.d=scoutguide.net;"
+    " dmarc=pass header.from=scoutguide.net\r\n"
+)
+
+
+def test_real_icloud_layout_passes() -> None:
+    # Other headers are between the Authentication-Results headers. The check must read each one.
+    report = t4.check(_msg(CLEAN, ar=ICLOUD_REAL_AR), [HOME], "scoutguide.net")
+    res = _by_id(report)
+    assert res["dkim"].ok and res["dmarc"].ok, [(r.check, r.ok, r.detail) for r in report]
+    assert "pass mailfrom=cf-bounce.scoutguide.net" in res["spf"].detail
+    assert t4.passed(report)
+
+
+def test_real_icloud_layout_with_a_fail_result_fails() -> None:
+    ar = ICLOUD_REAL_AR.replace("dkim=pass", "dkim=fail").replace("dmarc=pass", "dmarc=fail")
+    # A fake header from the sender is below the DKIM-Signature header. It must not count.
+    res = _by_id(t4.check(_msg(CLEAN, ar=ar, extra=FAKE_AR), [HOME], "scoutguide.net"))
+    assert not res["dkim"].ok and not res["dmarc"].ok
+
+
+def test_fake_header_below_other_headers_and_the_signature_does_not_count() -> None:
+    top = (
+        "Authentication-Results: mx.example; dkim=none\r\n"
+        "X-ARC-Info: policy=fail; arc=none\r\n"
+        "Authentication-Results: mx.example; dmarc=fail header.from=scoutguide.net\r\n"
+    )
+    extra = "X-Mailer: test\r\n" + FAKE_AR
+    res = _by_id(t4.check(_msg(CLEAN, ar=top, extra=extra), [HOME], "scoutguide.net"))
+    assert not res["dkim"].ok and not res["dmarc"].ok
+
+
+@pytest.mark.parametrize("stop", ["From", "Message-ID", "Subject"])
+def test_with_no_signature_the_block_ends_at_the_first_sender_header(stop: str) -> None:
+    # The message has no DKIM-Signature header. A fake header below a sender header must not count.
+    raw = (
+        "Received: from a (a [104.30.0.1]) by mx.example\r\n"
+        "Authentication-Results: mx.example; dkim=none\r\n"
+        "X-Other: 1\r\n"
+        "Authentication-Results: mx.example; dmarc=fail header.from=scoutguide.net\r\n"
+        f"{stop}: <value@scoutguide.net>\r\n" + FAKE_AR + "To: friend@example.com\r\n\r\nHello.\r\n"
+    ).encode()
+    res = _by_id(t4.check(raw, [HOME], "scoutguide.net"))
+    assert "none" in res["dkim"].detail and not res["dkim"].ok
+    assert "fail from=scoutguide.net" in res["dmarc"].detail and not res["dmarc"].ok
+
+
+def test_only_fake_headers_below_the_signature_gives_no_result() -> None:
+    report = t4.check(_msg(CLEAN, ar="", extra=FAKE_AR), [HOME], "scoutguide.net")
+    assert not t4.passed(report)
 
 
 def test_no_authentication_results_fails() -> None:

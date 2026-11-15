@@ -5,7 +5,7 @@
 // - The link text is the address text. No link shows one address and opens another.
 // - A portal address stays plain text (CLAUDE.md section 8).
 // - An address with a user name, a port, an IP address, a local name or a punycode label stays plain text.
-import type { Address, Mailboxes, Scope } from './types';
+import type { Address, Mailboxes, Message, MoveTarget, Scope } from './types';
 
 export const ID_RE = /^[A-Za-z0-9_-]{1,255}$/;
 
@@ -187,6 +187,51 @@ export function viewQuery(view: Partial<MailView>): string {
 	if (view.q) p.set('q', view.q);
 	const s = p.toString();
 	return s ? `?${s}` : '';
+}
+
+// ---------------------------------------------------------------- source folder of a thread move
+
+/** The folder that a thread move takes messages from. "folder: null" means a search of all folders. */
+export interface MoveSource {
+	folder: string | null;
+}
+
+/** Return the ID of the Inbox of the own account, or null. */
+export function inboxId(data: Mailboxes | null | undefined): string | null {
+	const inbox = data?.own?.mailboxes?.find((m) => m && m.role === 'inbox' && ID_RE.test(m.id));
+	return inbox ? inbox.id : null;
+}
+
+/**
+ * Return the source folder of a thread move for one view.
+ * - A folder view gives that folder.
+ * - The Inbox view (no folder and no search text) gives the Inbox. Without the Inbox ID the result is null.
+ *   Then the caller must not send a move, because a move with no folder moves the full thread.
+ * - A search of all folders gives "folder: null".
+ */
+export function moveSource(view: MailView, inbox: string | null): MoveSource | null {
+	if (view.account !== 'own') return null;
+	if (view.box) return { folder: view.box };
+	if (view.q) return { folder: null };
+	return inbox ? { folder: inbox } : null;
+}
+
+// The backend rule for a thread move with no source folder (THREAD_SKIP in scout/scout/mail/service.py).
+const SEARCH_SKIP = ['sent', 'drafts', 'trash', 'junk'];
+const SEARCH_SKIP_TO_TRASH = ['sent', 'drafts', 'trash'];
+
+/**
+ * Return the messages that a move to the target changes. An empty list means that the move does nothing.
+ * A message that is only in the target folder is not in the result.
+ */
+export function moveCandidates(messages: Message[], source: MoveSource | null, target: MoveTarget): Message[] {
+	if (!source) return [];
+	const folder = source.folder;
+	const skip = target === 'trash' ? SEARCH_SKIP_TO_TRASH : SEARCH_SKIP;
+	return messages.filter((m) => {
+		if (folder !== null ? !m.mailbox_ids.includes(folder) : m.mailbox_roles.some((r) => skip.includes(r))) return false;
+		return !(m.mailbox_ids.length === 1 && m.mailbox_roles.includes(target));
+	});
 }
 
 // ---------------------------------------------------------------- small texts

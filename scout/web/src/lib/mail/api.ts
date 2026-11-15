@@ -1,7 +1,7 @@
 // Calls to the mail API. The browser holds no mail credential. The session cookie is the only credential.
 // The backend selects the mail account from the session. The value "account" is only "own" or "alerts".
 import { api, ApiError, csrfToken } from '../api';
-import type { ComposeLimits, Draft, DraftBody, DraftSaved, Mailboxes, MoveTarget, Scope, SendResult, Thread, ThreadPage, Uploaded } from './types';
+import type { ComposeLimits, Draft, DraftBody, DraftSaved, Mailboxes, MoveResult, MoveTarget, Scope, SendResult, Thread, ThreadPage, Uploaded } from './types';
 
 export const PAGE_SIZE = 50;
 
@@ -36,10 +36,15 @@ export function setThreadSeen(threadId: string, seen: boolean): Promise<unknown>
 	return api(`/api/mail/threads/${encodeURIComponent(threadId)}/seen`, { method: 'POST', body: { seen } });
 }
 
-export function moveThread(threadId: string, to: MoveTarget, fromMailbox: string | null): Promise<unknown> {
+/**
+ * Move the messages of one thread. With fromMailbox, only the messages in that folder move.
+ * With null, the backend moves each message of the thread that is not in Sent, Drafts, Trash or Junk.
+ * Send null only from a search of all folders.
+ */
+export function moveThread(threadId: string, to: MoveTarget, fromMailbox: string | null): Promise<MoveResult> {
 	const body: Record<string, string> = { to };
 	if (fromMailbox) body.from_mailbox = fromMailbox;
-	return api(`/api/mail/threads/${encodeURIComponent(threadId)}/move`, { method: 'POST', body });
+	return api<MoveResult>(`/api/mail/threads/${encodeURIComponent(threadId)}/move`, { method: 'POST', body });
 }
 
 export function setFlagged(emailId: string, flagged: boolean): Promise<unknown> {

@@ -230,6 +230,42 @@ describe("failed R2 write", () => {
     assert.ok(deps.logs.some((l) => l.outcome === "store-failed"));
   });
 
+  test("a pipe that never settles after the abort does not stop the forward", async () => {
+    // The Workers runtime can leave an aborted pipeTo with no result. Node streams do not show this.
+    const bucket = new MockBucket({ kind: "immediate" });
+    const base = mockMessage();
+    let aborted = false;
+    const raw = {
+      pipeTo(_dest: unknown, options: { signal: AbortSignal }) {
+        options.signal.addEventListener("abort", () => {
+          aborted = true;
+        });
+        return new Promise<void>(() => {});
+      },
+    } as unknown as ReadableStream<Uint8Array>;
+    const msg = { ...base, raw, forward: async (rcptTo: string) => void base.forwards.push(rcptTo) };
+    const deps = { ...testDeps(), pipeStopWaitMs: 20 };
+    const started = Date.now();
+    assert.equal(await handleEmail(msg, testEnv(bucket), deps), "forwarded");
+    assert.ok(aborted, "The Worker must abort the pipe.");
+    assert.deepEqual(base.forwards, [BACKUP]);
+    assert.ok(Date.now() - started < 1500, "The Worker must not wait for the pipe longer than the limit.");
+    assert.deepEqual(
+      deps.logs.map((l) => l.outcome),
+      ["pipe-stop-timeout", "store-failed", "forwarded"],
+    );
+  });
+
+  test("a pipe that settles after the abort leaves no timer and no timeout log", async () => {
+    const bucket = new MockBucket({ kind: "immediate" });
+    const msg = mockMessage();
+    const deps = testDeps();
+    const started = Date.now();
+    assert.equal(await handleEmail(msg, testEnv(bucket), deps), "forwarded");
+    assert.ok(Date.now() - started < 1500, "The Worker must not wait for the full limit.");
+    assert.ok(!deps.logs.some((l) => l.outcome === "pipe-stop-timeout"));
+  });
+
   for (const cancel of [true, false]) {
     test(`a put that fails after a partial read forwards (reader ${cancel ? "canceled" : "released"})`, async () => {
       const bucket = new MockBucket({ kind: "after-bytes", bytes: 256 * 1024, cancel });

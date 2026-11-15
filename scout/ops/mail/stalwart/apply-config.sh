@@ -18,7 +18,8 @@
 #   6. Start Stalwart in normal mode, still with the one-time administrator. Then:
 #      disable the ASN download, load the pinned spam rule set if it is missing, disable each DNS
 #      blocklist and each HTTP list of the rule set, reload the settings, install the Sieve script of
-#      alerts@, and make the JMAP API keys of app and worker if a key file is missing.
+#      alerts@, and make the JMAP API keys of app and worker if a key file is missing or if a key of
+#      the file does not exist in Stalwart.
 #   7. Start the mail service with compose. The one-time administrator is gone after this step.
 #
 # The one-time administrator exists only while the script runs. No permanent administrator account exists.
@@ -352,12 +353,81 @@ if [[ "$sieve_same" == "no" ]]; then
 fi
 
 # JMAP API keys. One key for each account and each container. A key works only from the fixed
-# address of its container. The script makes new keys for a container only when its key file is missing.
+# address of its container. The script keeps a key file only when each key of the file exists in Stalwart.
+# Stalwart never shows a secret again. So the file holds one marker line for each key:
+#   # key <ROLE> id=<key id> created=<creation time>
+# The marker is not secret. If the marker differs from the key in Stalwart, the file is from another
+# database (a lost database, or a restore of an older dump), and the script makes new keys.
+role_of() {
+  # Print the role of the account name $1. Print nothing for an unknown name.
+  case "$1" in
+    "$MAIL_OWNER_NAME") printf 'OWNER' ;;
+    "$MAIL_WIFE_NAME") printf 'WIFE' ;;
+    alerts) printf 'ALERTS' ;;
+    scout) printf 'SCOUT' ;;
+  esac
+}
+
+key_marker() {
+  # Print "id=<id> created=<time>" of the key scout-$2 of account $1.
+  # Print nothing if the account does not have exactly one such key.
+  local keys objs
+  keys="$(printf '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],"methodCalls":[["x:ApiKey/get",{"accountId":"%s","properties":["description","createdAt"]},"0"]]}' "$1" | jmap || true)"
+  objs="$(grep -o '{[^{}]*"description":"scout-'"$2"'"[^{}]*}' <<<"$keys" || true)"
+  [[ -n "$objs" && "$(grep -c . <<<"$objs")" == "1" ]] || return 0
+  printf 'id=%s created=%s\n' "$(sed -n 's/.*"id":"\([^"]*\)".*/\1/p' <<<"$objs")" \
+    "$(sed -n 's/.*"createdAt":"\([^"]*\)".*/\1/p' <<<"$objs")"
+}
+
+keys_current() {
+  # True if the key file $2 of container $1 agrees with Stalwart for each of the four accounts.
+  # On a difference, log the reason and return 1.
+  local ctr="$1" file="$2" line id name acc marker want seen=0 add=""
+  while IFS= read -r line; do
+    id="$(sed -n 's/.*"id":"\([A-Za-z0-9]*\)".*/\1/p' <<<"$line")"
+    name="$(sed -n 's/.*"emailAddress":"\([^"@]*\)@.*/\1/p' <<<"$line")"
+    acc="$(role_of "$name")"
+    [[ -n "$id" && -n "$acc" ]] || continue
+    seen=$((seen + 1))
+    if ! grep -qx "MAIL_JMAP_ACCOUNT_$acc=$id" "$file" || ! grep -q "^MAIL_JMAP_KEY_$acc=API_" "$file"; then
+      log "The key file $file has no key for the account $name with the ID $id."
+      return 1
+    fi
+    marker="$(key_marker "$id" "$ctr")"
+    if [[ -z "$marker" ]]; then
+      log "Stalwart does not have exactly one key scout-$ctr for the account $name."
+      return 1
+    fi
+    want="$(sed -n "s/^# key $acc //p" "$file" | tail -1)"
+    if [[ -z "$want" ]]; then
+      # A file of an older version of this script has no marker. Record the key that Stalwart has now.
+      add+="# key $acc $marker"$'\n'
+    elif [[ "$want" != "$marker" ]]; then
+      log "The key scout-$ctr of the account $name in Stalwart is not the key of the file $file. The key ID or the creation time differs."
+      return 1
+    fi
+  done < <(cli query Account --json | grep '"emailAddress":"')
+  if [[ $seen -ne 4 ]]; then
+    log "Stalwart has $seen of the four accounts. The key file $file cannot be checked."
+    return 1
+  fi
+  if [[ -n "$add" ]]; then
+    printf '%s' "$add" >>"$file"
+    log "Added the key markers to the file $file."
+  fi
+  return 0
+}
+
 make_keys() {
-  local ctr="$1" ip="$2" file="$SCOUT_SECRETS_DIR/mail_jmap_$1" tmp acc id name result keys secret
+  local ctr="$1" ip="$2" file="$SCOUT_SECRETS_DIR/mail_jmap_$1" tmp acc id name result keys secret destroy marker replaced="no"
   if [[ -s "$file" ]]; then
-    log "The key file $file exists. Keep the keys of $ctr."
-    return 0
+    if keys_current "$ctr" "$file"; then
+      log "The key file $file exists and its keys exist in Stalwart. Keep the keys of $ctr."
+      return 0
+    fi
+    log "The keys of the file $file do not work with this database. Remove the file and make new keys."
+    rm -f "$file"
+    replaced="yes"
   fi
   log "Make new JMAP API keys for $ctr."
   mkdir -p "$SCOUT_SECRETS_DIR"
@@ -376,19 +446,25 @@ make_keys() {
     secret="$(sed -n 's/.*"k1":{[^}]*"secret":"\(API_[^"]*\)".*/\1/p' <<<"$result")"
     [[ -n "$secret" ]] || die "Stalwart did not make the key of $ctr for the account $name."
     # The key names use the role of the account, so that the app needs no account name.
-    case "$name" in
-      "$MAIL_OWNER_NAME") acc="OWNER" ;;
-      "$MAIL_WIFE_NAME") acc="WIFE" ;;
-      alerts) acc="ALERTS" ;;
-      scout) acc="SCOUT" ;;
-      *) continue ;;
-    esac
+    acc="$(role_of "$name")"
+    [[ -n "$acc" ]] || continue
+    marker="$(key_marker "$id" "$ctr")"
+    [[ -n "$marker" ]] || die "Stalwart does not list the new key of $ctr for the account $name."
     printf 'MAIL_JMAP_KEY_%s=%s\n' "$acc" "$secret" >>"$tmp"
     # The account id is not secret. M3 and M5a need it for each JMAP call.
     printf 'MAIL_JMAP_ACCOUNT_%s=%s\n' "$acc" "$id" >>"$tmp"
+    # The marker is not secret. keys_current reads it at the next run.
+    printf '# key %s %s\n' "$acc" "$marker" >>"$tmp"
   done < <(cli query Account --json | grep '"emailAddress":"')
   mv "$tmp" "$file"
   settings_changed="yes"
+  if [[ "$replaced" == "yes" ]]; then
+    if [[ "$ctr" == "app" ]]; then
+      log "WARNING: the app has old keys. Run import-keys again (scout/ops/runbooks/mail-api.md)."
+    else
+      log "WARNING: the worker has old keys. Write the MAIL_JMAP lines of $file into worker.env and start the worker again (scout/ops/runbooks/mail-ingest.md)."
+    fi
+  fi
 }
 make_keys app "$APP_IP"
 make_keys worker "$WORKER_IP"

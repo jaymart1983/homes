@@ -26,6 +26,8 @@ class FakeAccount:
     mailboxes: dict[str, dict[str, Any]] = field(default_factory=dict)
     emails: dict[str, dict[str, Any]] = field(default_factory=dict)
     blobs: dict[str, tuple[bytes, str]] = field(default_factory=dict)
+    # Blob IDs of the upload route. No message refers to them, so the server can remove them.
+    upload_blobs: set[str] = field(default_factory=set)
     identities: dict[str, dict[str, Any]] = field(default_factory=dict)
     submissions: list[dict[str, Any]] = field(default_factory=list)
 
@@ -83,6 +85,16 @@ class FakeJmap:
         bid = self.next_id("b")
         self.accounts[account_id].blobs[bid] = (data, type_)
         return bid
+
+    def expire_uploads(self, account_id: str) -> None:
+        """Remove each upload blob, like a server after the 1 hour of RFC 8620 section 6.
+
+        A blob of a stored message part stays, because the message refers to it.
+        """
+        acc = self.accounts[account_id]
+        for bid in acc.upload_blobs:
+            acc.blobs.pop(bid, None)
+        acc.upload_blobs.clear()
 
     def add_mailbox(self, account_id: str, name: str, role: str | None = None) -> str:
         mid = self.next_id("m")
@@ -161,6 +173,7 @@ class FakeJmap:
                 return httpx.Response(404, json={"type": "about:blank", "status": 404})
             type_ = request.headers.get("content-type", "application/octet-stream")
             bid = self.add_blob(own, request.content, type_)
+            self.accounts[own].upload_blobs.add(bid)
             self.uploads.append(
                 {"accountId": own, "blobId": bid, "type": type_, "size": len(request.content)}
             )
@@ -335,6 +348,7 @@ class FakeJmap:
 
     def _create_email(self, acc: FakeAccount, spec: dict[str, Any]) -> dict[str, Any]:
         attachments, raw = [], 0
+        new_blobs: dict[str, tuple[bytes, str]] = {}
         # Stalwart refuses some null values. The fake refuses each null value, so the service sends none.
         nulls = [k for k, v in spec.items() if v is None]
         nulls += [f for f in ("from", "to", "cc", "bcc") for a in spec.get(f) or [] if None in a.values()]
@@ -345,10 +359,14 @@ class FakeJmap:
             if blob is None:
                 raise _Err("blobNotFound")
             raw += 4 * ((len(blob[0]) + 2) // 3)
+            # A stored part has its own blob ID. The ID of the source blob is not the ID of the part.
+            # The server can remove the source blob later (RFC 8620 section 6).
+            stored_id = self.next_id("p")
+            new_blobs[stored_id] = blob
             attachments.append(
                 {
                     "partId": str(index + 2),
-                    "blobId": part["blobId"],
+                    "blobId": stored_id,
                     "size": len(blob[0]),
                     "name": part.get("name"),
                     "type": part.get("type") or blob[1],
@@ -383,7 +401,9 @@ class FakeJmap:
             "size": len(body.encode()) + raw + 400,
             "_body": body,
             "_html": None,
+            "_part_blobs": list(new_blobs),
         }
+        acc.blobs.update(new_blobs)
         acc.emails[eid] = email
         return email
 
@@ -397,9 +417,13 @@ class FakeJmap:
             except _Err as err:
                 not_created[cid] = {"type": err.type}
         for eid in args.get("destroy") or []:
-            if acc.emails.pop(eid, None) is None:
+            gone = acc.emails.pop(eid, None)
+            if gone is None:
                 not_destroyed[eid] = {"type": "notFound"}
             else:
+                # No message refers to the part blobs of a removed message. The fake removes them at once.
+                for bid in gone.get("_part_blobs") or []:
+                    acc.blobs.pop(bid, None)
                 destroyed.append(eid)
         for eid, patch in (args.get("update") or {}).items():
             e = acc.emails.get(eid)

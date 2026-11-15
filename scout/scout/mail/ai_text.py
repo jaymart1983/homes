@@ -12,8 +12,12 @@ Controls:
 - 8. FRAME_NOTICE is the fixed frame of each result.
 - clean_text() removes each invisible character. Such characters can hide an instruction from the person.
 
-Limit: text with the same color as its background is not found. The AI client then reads text that the
-person does not see. The frame and the missing send tool are the controls for this case.
+Limits:
+- Text with the same color as its background is not found. The AI client then reads text that the
+  person does not see. The frame and the missing send tool are the controls for this case.
+- A message can have a text/plain part that differs from its HTML part. The tools read the text/plain
+  part (control 6). The mail screen shows the HTML part. The HTML checks do not apply to that text.
+- The hidden-element check reads inline styles and simple style rules. It is not a CSS engine.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urlsplit
@@ -197,24 +202,72 @@ _BLOCK_TAGS = frozenset(
         "ul",
     }
 )
+_STYLE_END = r"\s*(?:[;!}]|$)"
 _HIDDEN_STYLE_RE = re.compile(
     r"(?i)(?:^|[;{\s])(?:"
     r"display\s*:\s*none"
     r"|visibility\s*:\s*(?:hidden|collapse)"
-    r"|opacity\s*:\s*0*(?:\.0+)?\s*(?:[;!}]|$)"
-    r"|font-size\s*:\s*(?:0*[01]?(?:\.\d+)?px|0+(?:\.0+)?(?:pt|em|rem|%)?)\s*(?:[;!}]|$)"
-    r"|(?:max-)?(?:height|width)\s*:\s*0+(?:px|pt|em|%)?\s*(?:[;!}]|$)"
-    r"|line-height\s*:\s*0+(?:px|pt|em|%)?\s*(?:[;!}]|$)"
-    r"|mso-hide\s*:\s*all"
+    # Opacity below 0.1, or below 10%.
+    r"|opacity\s*:\s*(?:0*(?:\.0\d*)?|0*\d(?:\.\d+)?%)" + _STYLE_END + r""
+    # Font size below 5px, below 4pt or below 0.3em. A zero with each unit.
+    r"|font-size\s*:\s*(?:0*[0-4]?(?:\.\d+)?px|0*[0-3]?(?:\.\d+)?pt|0*(?:\.[0-2]\d*)?r?em|0+(?:\.0+)?%?)"
+    + _STYLE_END
+    + r"|(?:max-)?(?:height|width)\s*:\s*0+(?:\.0+)?(?:px|pt|em|%)?"
+    + _STYLE_END
+    + r"|line-height\s*:\s*0+(?:\.0+)?(?:px|pt|em|%)?"
+    + _STYLE_END
+    + r"|mso-hide\s*:\s*all"
     r"|color\s*:\s*transparent"
-    r"|(?:left|top|text-indent|margin-left|margin-top)\s*:\s*-\d{3,}"
+    r"|(?:left|top|text-indent)\s*:\s*-\s*0*[1-9]\d"
+    r"|(?:margin-left|margin-top)\s*:\s*-\s*0*[1-9]\d{2}"
     r"|clip\s*:\s*rect\(\s*0"
     r"|clip-path\s*:"
     r")"
 )
+# A box of 2px or less hides its text only together with overflow: hidden.
+_TINY_BOX_RE = re.compile(
+    r"(?i)(?:^|[;{\s])(?:max-)?(?:height|width)\s*:\s*0*[0-2](?:\.\d+)?(?:px|pt)?" + _STYLE_END
+)
+_OVERFLOW_HIDDEN_RE = re.compile(r"(?i)(?:^|[;{\s])overflow(?:-[xy])?\s*:\s*(?:hidden|clip)")
 _CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
-_CSS_LAST_NAME_RE = re.compile(r"([.#])(-?[_a-zA-Z][\w-]*)\s*$")
+_CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(.))", re.S)
+_CSS_NAME = r"-?[_a-zA-Z][\w-]*"
+_CSS_LAST_NAME_RE = re.compile(r"([.#])(" + _CSS_NAME + r")$")
+_CSS_EACH_NAME_RE = re.compile(r"([.#])(" + _CSS_NAME + r")")
+_CSS_ATTR_RE = re.compile(r"\[\s*([_a-zA-Z][\w-]*)")
+_CSS_PSEUDO_END_RE = re.compile(r"(?:::?[a-zA-Z-]+)+$")
+_CSS_LAST_TAG_RE = re.compile(r"(?:^|[\s>+~])([a-zA-Z][a-zA-Z0-9]*|\*)$")
+
+
+def _css_escape_sub(match: re.Match[str]) -> str:
+    if match.group(1) is None:
+        return match.group(2)
+    code = int(match.group(1), 16)
+    return chr(code) if 0 < code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else "\ufffd"
+
+
+def css_plain(css: str) -> str:
+    """Return CSS text with no comment and with each backslash escape decoded."""
+    return _CSS_ESCAPE_RE.sub(_css_escape_sub, _CSS_COMMENT_RE.sub("", css))
+
+
+def style_hides(style: str) -> bool:
+    """Return True when a style value or the body of a style rule hides the text of its element."""
+    plain = css_plain(style)
+    if _HIDDEN_STYLE_RE.search(plain):
+        return True
+    return bool(_TINY_BOX_RE.search(plain) and _OVERFLOW_HIDDEN_RE.search(plain))
+
+
+@dataclass(frozen=True)
+class HiddenNames:
+    """The names that a style sheet hides: classes, IDs, attribute names and tag names. All in lower case."""
+
+    classes: frozenset[str] = frozenset()
+    ids: frozenset[str] = frozenset()
+    attrs: frozenset[str] = frozenset()
+    tags: frozenset[str] = frozenset()
 
 
 class _StyleFinder(HTMLParser):
@@ -237,32 +290,52 @@ class _StyleFinder(HTMLParser):
             self.css.append(data)
 
 
-def hidden_selectors(css: str) -> tuple[set[str], set[str]]:
-    """Return the class names and the IDs that a style sheet hides.
+def hidden_selectors(css: str) -> HiddenNames:
+    """Return the names that a style sheet hides.
 
-    The function reads each rule, also a rule in a media query. It uses the last class or ID of each
-    selector. A rule that hides the element in only one layout also counts. This removes more text, not less.
+    The function reads each rule, also a rule in a media query. A rule that hides the element in only one
+    layout also counts. Rules for one selector of a hiding rule:
+    1. The selector ends with a class or an ID: use that name.
+    2. Else: use each class, each ID and each attribute name in the selector.
+    3. The selector has none of these: use its last tag name.
+    The rules can hide an element that the mail screen shows. This removes more text, not less.
     """
     classes: set[str] = set()
     ids: set[str] = set()
+    attrs: set[str] = set()
+    tags: set[str] = set()
     for selectors, body in _CSS_RULE_RE.findall(_CSS_COMMENT_RE.sub("", css)):
-        if not _HIDDEN_STYLE_RE.search(body):
+        if not style_hides(body):
             continue
-        for selector in selectors.split(","):
-            found = _CSS_LAST_NAME_RE.search(selector.strip())
-            if found:
-                (classes if found.group(1) == "." else ids).add(found.group(2).lower())
-    return classes, ids
+        for raw in selectors.split(","):
+            selector = _CSS_PSEUDO_END_RE.sub("", css_plain(raw).strip()).strip()
+            if not selector or selector.startswith("@"):
+                continue
+            last = _CSS_LAST_NAME_RE.search(selector)
+            if last:
+                (classes if last.group(1) == "." else ids).add(last.group(2).lower())
+                continue
+            found = False
+            for mark, name in _CSS_EACH_NAME_RE.findall(selector):
+                (classes if mark == "." else ids).add(name.lower())
+                found = True
+            for name in _CSS_ATTR_RE.findall(selector):
+                attrs.add(name.lower())
+                found = True
+            if not found:
+                tag = _CSS_LAST_TAG_RE.search(selector)
+                if tag:
+                    tags.add(tag.group(1).lower())
+    return HiddenNames(frozenset(classes), frozenset(ids), frozenset(attrs), frozenset(tags))
 
 
 class _TextMaker(HTMLParser):
     """Make plain text from HTML. Drop each hidden element with its content."""
 
-    def __init__(self, classes: set[str], ids: set[str]) -> None:
+    def __init__(self, names: HiddenNames) -> None:
         super().__init__(convert_charrefs=True)
         self.out: list[str] = []
-        self.classes = classes
-        self.ids = ids
+        self.names = names
         # One item for each open element: (tag, the element or an ancestor is hidden, link label).
         self.stack: list[tuple[str, bool, str | None]] = []
 
@@ -270,18 +343,19 @@ class _TextMaker(HTMLParser):
         return bool(self.stack) and self.stack[-1][1]
 
     def _is_hidden(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
-        if tag in _SKIP_TAGS:
+        names = self.names
+        if tag in _SKIP_TAGS or tag in names.tags or "*" in names.tags:
             return True
         for name, value in attrs:
             name = name.lower()
             text = value or ""
-            if name == "hidden":
+            if name == "hidden" or name in names.attrs:
                 return True
-            if name == "style" and _HIDDEN_STYLE_RE.search(text):
+            if name == "style" and style_hides(text):
                 return True
-            if name == "class" and any(c.lower() in self.classes for c in text.split()):
+            if name == "class" and any(c.lower() in names.classes for c in text.split()):
                 return True
-            if name == "id" and text.strip().lower() in self.ids:
+            if name == "id" and text.strip().lower() in names.ids:
                 return True
             if name == "type" and tag == "input" and text.strip().lower() == "hidden":
                 return True
@@ -338,8 +412,7 @@ def html_to_text(raw_html: str) -> str:
     finder = _StyleFinder()
     finder.feed(raw_html)
     finder.close()
-    classes, ids = hidden_selectors("\n".join(finder.css))
-    maker = _TextMaker(classes, ids)
+    maker = _TextMaker(hidden_selectors("\n".join(finder.css)))
     maker.feed(raw_html)
     maker.close()
     return clean_text(replace_links(clean_text("".join(maker.out))))
@@ -424,6 +497,11 @@ _SUBJECT_RES = tuple(
         r"\bsign[\s-]?in\s+(?:link|request)\b|\blog[\s-]?in\s+(?:link|request)\b",
     )
 )
+# A code word. A postal code, an area code and a discount code are not secrets.
+_CODE_NOUN = (
+    r"(?<!zip )(?<!postal )(?<!post )(?<!area )(?<!promo )(?<!coupon )(?<!discount )(?<!mls )"
+    r"\b(?:code|pin|passcode|otp)\b"
+)
 _BODY_RES = tuple(
     re.compile(p, re.I | re.S)
     for p in (
@@ -433,8 +511,22 @@ _BODY_RES = tuple(
         r"\bpassword\s+reset\b",
         r"\btemporary\s+password\b",
         r"\bone[\s-]?time\s+(?:pass|code|pin)",
+        # "Your code is 482913", "Use code 482913", "Enter the PIN 4829".
+        r"\b(?:your|use|enter|the)\b.{0,30}" + _CODE_NOUN + r".{0,40}?(?<!\$)\b\d{4,8}\b",
+        # "code: 482913", "PIN is 482 913".
+        _CODE_NOUN + r"\s*(?:is|:)\s*(?:\d{4,8}|\d{3,4}[\s-]\d{3,4})\b",
+        # "Enter 482913 to finish signing in".
+        r"\b(?:enter|use)\s+\d{4,8}\s+(?:to|when|on|in|at|for)\b[^.\n]{0,60}\b(?:sign|log|verif|confirm)",
     )
 )
+_DASH_TABLE = {code: "-" for code in range(0x2010, 0x2016)}
+
+
+def _match_text(value: str) -> str:
+    """Return text for the filter: NFKC form, each dash as "-", no invisible character."""
+    return clean_text(unicodedata.normalize("NFKC", value).translate(_DASH_TABLE))
+
+
 _SENDER_LOCAL_RE = re.compile(
     r"^(?:security|account-?security|account-?protection|identity|auth|verify|verification|"
     r"passwords?|login|sign-?in|otp|mfa|2fa)(?:[+._-].*)?$"
@@ -447,9 +539,9 @@ def sensitive_reason(sender: str, subject: str, text: str, keywords: Sequence[st
 
     sender is the mail address. text is the body text or the preview. keywords are the words of the user.
     """
-    sender = clean_text(sender).lower()
-    subject = clean_text(subject)
-    text = clean_text(text)
+    sender = _match_text(sender).lower() if isinstance(sender, str) else ""
+    subject = _match_text(subject) if isinstance(subject, str) else ""
+    text = _match_text(text) if isinstance(text, str) else ""
     local, _, domain = sender.partition("@")
     if _SENDER_LOCAL_RE.match(local) or _SENDER_DOMAIN_RE.match(domain):
         return "sender"
@@ -459,7 +551,7 @@ def sensitive_reason(sender: str, subject: str, text: str, keywords: Sequence[st
         return "body"
     hay = " ".join((sender, subject, text)).casefold()
     for word in keywords:
-        word = clean_text(word).casefold()
+        word = _match_text(word).casefold() if isinstance(word, str) else ""
         if word and word in hay:
             return "keyword"
     return None

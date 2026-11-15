@@ -252,6 +252,8 @@ class Facts:
     current_value: Any = None
     value: Any = None
     value_error: str | None = None
+    # The submission has the tag "mail": the person and the client read mail before the submission (M10).
+    from_mail: bool = False
 
 
 def _point_of(item: P.ParsedItem) -> tuple[float, float] | None:
@@ -283,7 +285,19 @@ def _risk_review(item: P.ParsedItem, f: Facts) -> Decision | None:
 
 
 def decide(item: P.ParsedItem | None, f: Facts) -> Decision:
-    """Return the decision of one item. The function reads no database and never trusts the item."""
+    """Return the decision of one item. The function reads no database and never trusts the item.
+
+    Mail rule (M10, mail design 10.3 control 10): mail text can instruct the AI client. An item of a
+    submission with the tag "mail" never applies with no review. A person accepts it on the review list.
+    """
+    d = _decide(item, f)
+    if f.from_mail and item is not None and d == _auto():
+        kind = "unreviewed_record" if item.action in ("add_event", "add_place") else "important_change"
+        return _review(kind, "mail_source")
+    return d
+
+
+def _decide(item: P.ParsedItem | None, f: Facts) -> Decision:
     if item is None or item.action not in P.ACTIONS:
         return _refused("unknown_action")
     action = item.action
@@ -393,6 +407,7 @@ class Submission:
     created_at: datetime
     state: str
     person: str = ""
+    source_tags: tuple[str, ...] = ()
 
     @property
     def parser_actor(self) -> str:
@@ -409,6 +424,7 @@ async def load_submission(
     q = (
         "SELECT s.id, s.author_user_id, s.client, s.untrusted_text, s.sources, s.about, s.location,"
         " s.kind_hint, s.created_at, s.state, coalesce(p.display_name, 'user ' || s.author_user_id) AS person"
+        ", s.source_tags"
         " FROM core.submission s LEFT JOIN core.plan_person p ON p.id = s.author_user_id WHERE s.id = %s"
     )
     if for_update:
@@ -429,6 +445,7 @@ async def load_submission(
         created_at=row[8],
         state=row[9],
         person=row[10],
+        source_tags=tuple(row[11] or ()),
     )
 
 
@@ -670,6 +687,7 @@ async def gather_facts(
     important: frozenset[str],
 ) -> Facts:
     f = Facts(submitter_id=sub.author_user_id, now=now, data_items=data_items, important_fields=important)
+    f.from_mail = "mail" in sub.source_tags
     if item is None:
         return f
     f.source_ok = source_ok(item, sub)
@@ -1065,6 +1083,10 @@ async def review_summary(conn: AsyncConnection, sub: Submission, item: P.ParsedI
         return f"{who} proposes a new event on {day}. Reason for review: {d.code.replace('_', ' ')}."
     if item.action == "add_place":
         return f"{who} proposes a new place. Reason for review: {d.code.replace('_', ' ')}."
+    if item.action == "mark" and item.mark in P.MARKS:
+        return (
+            f"{who} proposes the mark {item.mark} on {target}. Reason for review: {d.code.replace('_', ' ')}."
+        )
     return f"{who} proposes a {item.action.replace('_', ' ')}. Reason for review: {d.code.replace('_', ' ')}."
 
 
@@ -1164,6 +1186,11 @@ async def accept_item(cs: ChangeSet, ritem: review.ReviewItem, choice: str) -> N
             if row is None:
                 raise ItemRefused("unknown_target")
             await _apply_note_correction(cs, sub, item, cands, author_id=int(row[0]))
+        elif action == "note":
+            # Only an item of a submission with the tag "mail" comes here (code mail_source).
+            await _apply_note(cs, sub, item, cands)
+        elif action == "mark":
+            await _apply_mark(cs, sub, item)
         else:
             raise ItemRefused("not_reviewable")
     except ItemRefused as exc:

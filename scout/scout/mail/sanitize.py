@@ -8,6 +8,9 @@ Rules:
 - nh3 (the Rust library ammonia) parses the HTML and keeps only the tags and attributes of the allow lists.
   Script, frame, form, object, SVG and MathML elements are removed with their content.
 - A link keeps only an http, https or mailto address. A relative address is removed.
+  With links=False (a Junk message) each link address is removed.
+- nh3 needs quadratic time for deeply nested elements. check_complexity() reads the text one time before
+  nh3 and raises HtmlTooComplex for a document with too many levels or too many start tags.
 - An image keeps its source only in three cases:
   1. A "cid:" source of an inline part of the same message. It becomes a "data:" address.
   2. A "data:" source with a JPEG, PNG, GIF or WebP type in base64 form.
@@ -44,6 +47,10 @@ MAX_DATA_URL_CHARS = 2_800_000
 MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_INLINE_TOTAL_BYTES = 5 * 1024 * 1024
 MAX_INLINE_IMAGES = 30
+# Limits of check_complexity(). A browser stops at 512 levels. Measured: 20,000 nested elements need
+# 1 to 3 seconds in nh3, and 500 levels add no time that you can measure.
+MAX_DEPTH = 500
+MAX_START_TAGS = 20_000
 # Raster types only. SVG is never an image source.
 RASTER_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
 # The image proxy never fetches from these zones. The app zone is here, so that a message cannot make
@@ -114,6 +121,19 @@ _CSS_AT_RE = re.compile(r"(?i)@(?:import|charset|namespace)\b[^;{}]*;?")
 _CSS_FONT_FACE_RE = re.compile(r"(?i)@font-face\s*\{[^}]*\}?")
 _CSS_BAD_WORD_RE = re.compile(r"(?i)(?:-moz-binding|behavior|javascript|vbscript)\s*:")
 _CID_RE = re.compile(r"(?i)\bcid:([^\s\"'<>)]{1,500})")
+# The start of a start tag or an end tag, with the tag name as the HTML tokenizer reads it.
+_TAG_RE = re.compile(r"<(/?)([A-Za-z][^\t\n\f\r />]*)")
+# These elements add no level. A void element has no content. The parser closes each other element of
+# this set when the same element starts again, so a new level needs one more element that is not here
+# (for example ul for li, or table for td).
+_NO_LEVEL_TAGS = frozenset(
+    """area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr
+    p li dt dd option optgroup tr td th thead tbody tfoot colgroup caption html head body""".split()
+)
+
+
+class HtmlTooComplex(ValueError):
+    """The HTML has too many levels or too many start tags. The sanitizer does not read it."""
 
 
 @dataclass(frozen=True)
@@ -262,6 +282,31 @@ def extract_css(raw_html: str) -> str:
     return sanitize_css("\n".join(reader.parts))
 
 
+def check_complexity(raw_html: str) -> None:
+    """Raise HtmlTooComplex when nh3 can need a long time for the document.
+
+    The scan is linear. It counts each start tag that can add a level, in each context, so the count
+    is never below the count of the parser. It decreases the level for each end tag. It cannot know
+    that an end tag in a comment or in an attribute value is not a real end tag, so the level can be
+    too low for a hostile document. MAX_START_TAGS is the limit that such a document cannot pass.
+    """
+    depth = 0
+    count = 0
+    for m in _TAG_RE.finditer(raw_html):
+        if m.group(2).lower() in _NO_LEVEL_TAGS:
+            continue
+        if m.group(1):
+            if depth:
+                depth -= 1
+            continue
+        depth += 1
+        count += 1
+        if depth > MAX_DEPTH:
+            raise HtmlTooComplex("The HTML has too many levels.")
+        if count > MAX_START_TAGS:
+            raise HtmlTooComplex("The HTML has too many start tags.")
+
+
 def _data_image(value: str) -> str | None:
     compact = re.sub(r"\s+", "", value)
     if len(compact) > MAX_DATA_URL_CHARS:
@@ -289,16 +334,20 @@ def sanitize_html(
     *,
     inline: Mapping[str, InlineImage] | None = None,
     signer: Signer | None = None,
+    links: bool = True,
 ) -> Sanitized:
     """Return the safe form of one HTML body. See the module text for the rules.
 
     inline maps a Content-ID in compare form (clean_cid) to an inline image part.
     signer gets a remote image address in normal form and returns the signed proxy URL, or None.
+    links=False removes each link address. The link text stays.
+    Raise HtmlTooComplex when the document has too many levels or too many start tags.
     """
     if not isinstance(raw_html, str):
         raw_html = ""
     truncated = len(raw_html) > MAX_HTML_CHARS
     raw_html = raw_html[:MAX_HTML_CHARS].replace("\x00", "")
+    check_complexity(raw_html)
     images = dict(inline or {})
     counts = {"blocked": 0, "proxied": 0}
 
@@ -324,7 +373,7 @@ def sanitize_html(
 
     def attribute_filter(tag: str, name: str, value: str) -> str | None:
         if name == "href":
-            return link_target(value) if tag == "a" else None
+            return link_target(value) if tag == "a" and links else None
         if name == "src":
             return image_source(value) if tag == "img" else None
         if name == "style":

@@ -3,7 +3,8 @@
      - A safe web address in the text becomes a link that opens on a tap only, in a new tab, with no referrer.
      - A portal address stays plain text. With links = false (a Junk message), each address stays plain text.
      - An HTML part shows in the sandboxed frame of HtmlFrame.svelte (work package M6). No message HTML
-       reaches the page itself. -->
+       reaches the page itself. The backend removes each link address from the HTML of a Junk message.
+     - When the backend has no safe HTML for the message, the text part shows. -->
 <script lang="ts">
 	import HtmlFrame from './HtmlFrame.svelte';
 	import { linkSegments } from './text';
@@ -22,6 +23,8 @@
 	const canHtml = $derived(hasHtml && emailId !== null);
 	// The HTML view is the default. The person can read the text part instead.
 	let asText = $state(false);
+	// The backend refused the HTML part, for example because it has too many levels.
+	let noHtml = $state(false);
 
 	const segments = $derived(linkSegments(text, links));
 </script>
@@ -32,11 +35,11 @@
 	<a {href} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">{label}</a>
 {/snippet}
 
-{#if canHtml && text}
+{#if canHtml && text && !noHtml}
 	<button class="mode" onclick={() => (asText = !asText)} aria-pressed={asText} title="Change between the HTML view and the text part.">{asText ? 'HTML' : 'Text'}</button>
 {/if}
-{#if canHtml && emailId && !(asText && text)}
-	<HtmlFrame {emailId} {account} {canChange} />
+{#if canHtml && emailId && !noHtml && !(asText && text)}
+	<HtmlFrame {emailId} {account} {canChange} onNoHtml={() => (noHtml = true)} />
 {:else if text}
 	<div class="body" data-mail-text>
 		{#each segments as s, i (i)}{#if s.href}{@render link(s.text, s.href)}{:else}{s.text}{/if}{/each}

@@ -73,6 +73,10 @@ class MailEventHub:
         self._task: asyncio.Task[None] | None = None
         self.listening = asyncio.Event()
 
+    def has_room(self, user_id: int) -> bool:
+        """Return True when the user can open one more stream. This call adds no stream."""
+        return len(self._subs.get(user_id, ())) < MAX_STREAMS_PER_USER
+
     def subscribe(self, user_id: int) -> asyncio.Queue[None]:
         """Add one stream of the user. The queue holds at most one waiting event."""
         queues = self._subs.setdefault(user_id, set())
@@ -148,14 +152,23 @@ def get_hub(request: Request) -> MailEventHub:
 async def event_stream(
     hub: MailEventHub,
     user_id: int,
-    queue: asyncio.Queue[None],
     *,
     ping_s: float = PING_S,
     max_s: float = MAX_STREAM_S,
 ) -> AsyncIterator[bytes]:
-    """Yield the bytes of one stream: the retry field, then one "mail" event or one ping comment."""
+    """Yield the bytes of one stream: the retry field, then one "mail" event or one ping comment.
+
+    The generator adds the stream to the hub and removes it. A generator that never starts adds nothing,
+    so a client that disconnects before the first byte leaves no stream in the hub.
+    """
     deadline = time.monotonic() + max_s
+    queue: asyncio.Queue[None] | None = None
     try:
+        try:
+            queue = hub.subscribe(user_id)
+        except TooManyStreams:
+            # A different request took the last place after the check of the route. End with no event.
+            return
         yield EVENT_RETRY
         while time.monotonic() < deadline:
             try:
@@ -165,21 +178,18 @@ async def event_stream(
             else:
                 yield EVENT_MAIL
     finally:
-        hub.unsubscribe(user_id, queue)
+        if queue is not None:
+            hub.unsubscribe(user_id, queue)
 
 
 @router.get("/events")
 async def mail_events(request: Request, user: User) -> StreamingResponse:
     """Open the live event stream of the session user."""
     hub = get_hub(request)
-    try:
-        queue = hub.subscribe(user.user_id)
-    except TooManyStreams:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS, "Too many mail screens are open. Close one."
-        ) from None
+    if not hub.has_room(user.user_id):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many mail screens are open. Close one.")
     return StreamingResponse(
-        event_stream(hub, user.user_id, queue),
+        event_stream(hub, user.user_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )

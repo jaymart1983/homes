@@ -76,6 +76,31 @@ The design says 18 MiB. The relay limit of work package M4 gives the smaller val
 1. On each phone, open the compose screen.
 2. Pass: no horizontal scroll. Each control is easy to tap. The keyboard does not hide the "Send" control after a scroll to the top.
 
+## Check 7: a draft with an attachment stays good for more than 1 hour
+
+A mail server can remove an uploaded file that no message uses after 1 hour (RFC 8620 section 6).
+The automated tests use a fake mail server for this rule. This check proves it on the real Stalwart server.
+
+1. Write a new message to the outside mailbox. Attach one small file. Wait for "Saved".
+2. Select "Back". Open the folder "Drafts". Open the draft again.
+3. Change the text. Wait for "Saved".
+4. Change the text again. Wait for "Saved".
+5. Keep the screen open. Wait more than 1 hour.
+6. Change the text again. Wait for "Saved".
+7. Pass: no error text shows. The text "An attachment does not exist on the mail server" must not show.
+8. Select "Send".
+9. Pass: the screen shows "Sent". The outside mailbox gets one message with the attachment and the last text.
+10. If a step fails, record the error text and the step number. Then tell the lead agent.
+
+## Check 8: a save with no connection
+
+1. Write a new message. Type a subject. Wait for "Saved".
+2. Set the phone to airplane mode. Type one line of text.
+3. Pass: the screen shows "Not saved" and an error text.
+4. Select "Back". Pass: the screen asks before it leaves. Select "Cancel". The text is still on the screen.
+5. Set airplane mode to off. Do not type.
+6. Pass: the screen shows "Saved" in 30 seconds or less.
+
 ## Record
 
 Write the result of each check, with the date and the device, in `docs/rebuild/research/mail-tests.md`.

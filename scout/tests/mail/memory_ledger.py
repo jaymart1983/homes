@@ -49,6 +49,8 @@ class MemorySendLedger:
             row = self.rows.get((slot, key))
             if row is not None and row["status"] == "sent":
                 return Claim("sent", row["id"])
+            if row is not None and row["status"] == "retired":
+                return Claim("retired", row["id"])
             if row is not None and row["status"] == "sending":
                 if self.clock - row["claimed_at"] < stale_s:
                     return Claim("busy", row["id"])
@@ -77,6 +79,20 @@ class MemorySendLedger:
                 submission_id=None,
             )
             return Claim("new", row["id"])
+
+    async def retire(self, user_id: int, slot: str, key: str | None, draft_id: str) -> bool:
+        if key is None:
+            return True
+        async with self._lock:
+            row = self.rows.get((slot, key))
+            if row is None:
+                row = {"id": next(self._ids), "user_id": user_id, "attempts": 0, "draft_id": draft_id}
+                row["claimed_at"] = self.clock
+                self.rows[(slot, key)] = row
+            elif row["user_id"] != user_id or row["status"] in ("sending", "sent"):
+                return False
+            row["status"] = "retired"
+            return True
 
     async def finish(self, claim_id: int, submission_id: str | None) -> None:
         self._by_id(claim_id).update(status="sent", submission_id=submission_id)

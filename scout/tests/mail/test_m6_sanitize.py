@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import re
 import socket
+import time
 from html.parser import HTMLParser
 
 import pytest
@@ -17,11 +18,21 @@ from scout.egress.mail_jmap import JmapTransport
 from scout.mail import sanitize
 from scout.mail.accounts import MailAccess
 from scout.mail.jmap import JmapAccount, JmapClient
-from scout.mail.sanitize import InlineImage, image_target, link_target, sanitize_css, sanitize_html
+from scout.mail.sanitize import (
+    MAX_DEPTH,
+    MAX_START_TAGS,
+    HtmlTooComplex,
+    InlineImage,
+    check_complexity,
+    image_target,
+    link_target,
+    sanitize_css,
+    sanitize_html,
+)
 from scout.mail.service import MailNotFound, MailService
-from scout.mail.view import MailView
+from scout.mail.view import MailView, dmarc_pass
 from tests.mail.fake_jmap import API_URL
-from tests.mail.fake_m6 import NEWSLETTER, FakeJmapM6, hostile_files
+from tests.mail.fake_m6 import EDGE_PROP, NESTED_200K, NEWSLETTER, FakeJmapM6, hostile_files
 
 KEY = "API_m6-user-a-0123456789"
 KEY_B = "API_m6-user-b-0123456789"
@@ -255,6 +266,99 @@ def test_newsletter_keeps_styles_and_approved_images() -> None:
     assert shown.proxied_images == 1 and "news.example.org/img" not in shown.html
 
 
+def test_200k_nested_elements_are_refused_in_less_than_2_seconds() -> None:
+    raw = html_of(NESTED_200K)
+    assert raw.count("<div>") == 200_000 and len(raw) <= sanitize.MAX_HTML_CHARS
+    start = time.perf_counter()
+    with pytest.raises(HtmlTooComplex):
+        sanitize_html(raw)
+    assert time.perf_counter() - start < 2.0
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "<div>" * (MAX_DEPTH + 1),
+        "<DIV\n>" * (MAX_DEPTH + 1),
+        "<span><b><font><blockquote>" * (MAX_DEPTH // 4 + 1),
+        "<table><tr><td>" * (MAX_DEPTH + 1),
+        "<ul><li>" * (MAX_DEPTH + 1),
+        "<x-unknown>" * (MAX_DEPTH + 1),
+        # An end tag in an attribute value or in a comment is not a real end tag. The scan cannot know
+        # this, so the limit for the number of start tags must stop this input.
+        "<div title='</div>'>" * (MAX_START_TAGS + 1),
+        "<div><!-- </div> -->" * (MAX_START_TAGS + 1),
+        "<div></span>" * (MAX_START_TAGS + 1),
+    ],
+    ids=["div", "upper-case", "mixed", "table", "list", "unknown", "attribute", "comment", "other-end-tag"],
+)
+def test_complexity_scan_refuses(raw: str) -> None:
+    start = time.perf_counter()
+    with pytest.raises(HtmlTooComplex):
+        sanitize_html(raw)
+    assert time.perf_counter() - start < 2.0
+
+
+def test_complexity_scan_accepts_a_large_normal_message() -> None:
+    # 500 levels are permitted. Elements that close themselves or have no content add no level.
+    check_complexity("<div>" * MAX_DEPTH + "x" + "</div>" * MAX_DEPTH)
+    check_complexity("<p>text<br><img src=x>" * 60_000)
+    check_complexity("<ul>" + "<li>item" * 60_000 + "</ul>")
+    check_complexity("<table>" + "<tr><td>a<td>b" * 40_000 + "</table>")
+    check_complexity("<div><span>x</span></div>" * (MAX_START_TAGS // 2))
+    rows = "<tr><td><a href='https://news.example.org/a'>x</a></td></tr>" * 3000
+    result = sanitize_html("<table>" + rows + "</table>")
+    assert result.html.count("<a ") == 3000
+
+
+def test_links_off_removes_each_link_address() -> None:
+    raw = (
+        "<p><a href='https://phish.example/login'>Bank</a> <a href='mailto:x@phish.example'>Mail</a>"
+        "<a HREF=http://phish.example/2 title='t'>Two</a></p>"
+    )
+    on = sanitize_html(raw)
+    assert on.html.count("href=") == 3
+    off = sanitize_html(raw, links=False)
+    check(off.html, False)
+    assert "href" not in off.html and "phish.example" not in off.html
+    assert "Bank" in off.html and "Mail" in off.html and "Two" in off.html
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
+def test_hostile_message_with_links_off_has_no_link(path) -> None:
+    result = sanitize_html(html_of(path), links=False)
+    check(result.html, False)
+    assert "href" not in [name for _tag, attrs in _starts(result.html) for name, _value in attrs]
+
+
+def _starts(html: str) -> list[tuple[str, list]]:
+    return [item for item in shape(html) if isinstance(item, tuple)]
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (["spf=pass; dkim=pass; dmarc=pass; alert=none"], True),
+        ([" spf=fail; dkim=none; DMARC=Pass; alert=allowed "], True),
+        (["spf=pass; dkim=pass; dmarc=fail; alert=none"], False),
+        (["spf=pass; dkim=pass; dmarc=none; alert=none"], False),
+        (["verdict=none; alert=none"], False),
+        (["spf=pass; dkim=pass; dmarc=passed; alert=none"], False),
+        (["spf=pass; dkim=pass; xdmarc=pass; alert=none"], False),
+        (["spf=pass; dkim=pass; dmarc=fail; dmarc=pass; alert=none"], False),
+        (["dmarc=fail; alert=none", "dmarc=pass"], False),
+        (["dmarc=pass", "dmarc=pass"], False),
+        ([], False),
+        (None, False),
+        ("dmarc=pass", False),
+        ([None], False),
+    ],
+)
+def test_dmarc_pass_reads_exactly_one_edge_header(values, expected: bool) -> None:
+    assert dmarc_pass({EDGE_PROP: values}) is expected
+    assert dmarc_pass({}) is False
+
+
 # ---------------------------------------------------------------- the view against the fake server
 
 
@@ -272,6 +376,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict:
     ids["alert"] = fake.add_eml("accAl", NEWSLETTER.read_bytes())["id"]
     ids["hidden"] = fake.add_eml("accAl", NEWSLETTER.read_bytes(), mailbox_id=quarantine)["id"]
     ids["plain"] = fake.add_email("accA", "Plain", "Only text.")["id"]
+    ids["nested"] = fake.add_eml("accA", NESTED_200K.read_bytes())["id"]
+    forged = NEWSLETTER.read_bytes().replace(b"dmarc=pass", b"dmarc=fail")
+    assert forged != NEWSLETTER.read_bytes()
+    ids["forged"] = fake.add_eml("accA", forged)["id"]
+    no_edge = re.sub(rb"(?m)^X-Scout-Edge:.*\r?\n", b"", NEWSLETTER.read_bytes())
+    assert b"X-Scout-Edge" not in no_edge
+    ids["no-edge"] = fake.add_eml("accA", no_edge)["id"]
 
     # Guard: a connection outside the mock transport fails the test.
     def refuse(*args, **kwargs):
@@ -319,6 +430,71 @@ def test_view_gives_sender_and_junk_gets_no_proxy_url(world: dict) -> None:
     assert out["sender"] == "news@news.example.org" and out["proxied_images"] == 1 and not out["junk"]
     junk = run(view.message_html(access, "own", ids["junk"], signer=signer))
     assert junk["junk"] and junk["proxied_images"] == 0 and PROXY not in junk["html"]
+
+
+def test_junk_message_has_no_active_link(world: dict) -> None:
+    view, access, ids = world["view"], world["access"], world["ids"]
+    out = run(view.message_html(access, "own", ids["news"]))
+    assert 'href="https://news.example.org/read?id=7"' in out["html"]
+    junk = run(view.message_html(access, "own", ids["junk"], signer=signer))
+    assert junk["junk"] and "href" not in junk["html"] and "news.example.org/read" not in junk["html"]
+    check(junk["html"], False)
+
+
+def test_view_gives_the_dmarc_result_of_the_edge_header(world: dict) -> None:
+    view, access, ids = world["view"], world["access"], world["ids"]
+    assert run(view.message_html(access, "own", ids["news"]))["dmarc_pass"] is True
+    assert run(view.sender_info(access, "own", ids["news"])) == ("news@news.example.org", True)
+    for key in ("forged", "no-edge"):
+        assert run(view.message_html(access, "own", ids[key]))["dmarc_pass"] is False
+        assert run(view.sender_info(access, "own", ids[key])) == ("news@news.example.org", False)
+    assert run(view.sender(access, "own", ids["forged"])) == "news@news.example.org"
+
+
+def test_view_refuses_200k_nested_elements_and_does_not_stop_the_loop(world: dict) -> None:
+    view, access, ids = world["view"], world["access"], world["ids"]
+
+    async def both() -> float:
+        worst = 0.0
+        done = asyncio.Event()
+
+        async def tick() -> None:
+            nonlocal worst
+            while not done.is_set():
+                start = time.perf_counter()
+                await asyncio.sleep(0.01)
+                worst = max(worst, time.perf_counter() - start - 0.01)
+
+        task = asyncio.create_task(tick())
+        try:
+            with pytest.raises(MailNotFound, match="no safe HTML part"):
+                await view.message_html(access, "own", ids["nested"])
+        finally:
+            done.set()
+            await task
+        return worst
+
+    start = time.perf_counter()
+    lag = run(both())
+    assert time.perf_counter() - start < 2.0
+    assert lag < 1.0
+
+
+def test_view_runs_the_sanitizer_outside_the_event_loop(world: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from scout.mail import view as view_module
+
+    seen: list[int] = []
+    real = view_module.sanitize_html
+
+    def spy(*args, **kwargs):
+        seen.append(threading.get_ident())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(view_module, "sanitize_html", spy)
+    run(world["view"].message_html(world["access"], "own", world["ids"]["news"]))
+    assert seen and seen[0] != threading.get_ident()
 
 
 def test_view_scopes(world: dict) -> None:

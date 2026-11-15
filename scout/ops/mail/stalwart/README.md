@@ -115,6 +115,10 @@ Each file has `MAIL_JMAP_KEY_<ROLE>=API_...` and `MAIL_JMAP_ACCOUNT_<ROLE>=<JMAP
 
 - The keys have permission mode `Inherit` of the `User` role (no administrator right). Work packages M3 and M5a can narrow them to `Replace` with only the JMAP permissions that they use.
 - To make new keys for one container: delete its key file and run `apply-config.sh`. The script removes the old keys of that container first.
+- Each file also has one line `# key <ROLE> id=<key id> created=<time>` for each key. The line is not secret.
+  At each run, `apply-config.sh` compares these lines with the keys in Stalwart. If a key is missing or differs
+  (a lost database, or a restore of an older dump), the script removes the file, makes new keys and prints a WARNING.
+  Then run `import-keys` for the app (`mail-api.md`) and update `worker.env` for the worker (`mail-ingest.md`).
 - Compose does not mount the files yet. M3 and M5a add the compose `secrets:` entries, so a deploy before the first `apply-config.sh` run does not fail.
 
 ## Outbound relay (M4)
@@ -145,6 +149,10 @@ Relay errors:
 | `smtp.mx.cloudflare.net`, TCP 465 | Always | Relay (M4) |
 | `github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`, TCP 443 | Only while `mail-egress.sh --github-window` is open | First start: spam rule set and the first ASN download |
 | Everything else, port 25 and port 80 included | Never | Rejected in `DOCKER-USER` |
+
+`mail-egress.sh` fails closed. It makes the chain `DOCKER-USER` if the chain is missing (a run before Docker).
+If the relay name does not resolve, it uses the relay addresses of the old chain. With no old chain (after a
+boot), it allows only DNS and exits with 1. The User Scripts entry runs it each 5 minutes (`mail.md` section 3).
 
 ## Not verified
 
