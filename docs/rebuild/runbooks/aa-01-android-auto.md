@@ -5,6 +5,8 @@ This runbook gives the owner steps for the Scout car app (`scout/mobile/android/
 - The car app is a module of the Android app `net.scoutguide.app`. It is not a second app.
 - Category: point of interest. Template: `PlaceListMapTemplate`. Android Auto draws the map.
 - The car app sends one request only: `GET https://app.scoutguide.net/api/near`. It uses a car code (a device token with the scope `near:read`).
+- The server does not store the position. The access log of the app container shows `GET /api/near?[position removed]` for each car request.
+- A request with no radius uses the radius of its layer: 5 km for listings and places, 25 km for events, 100 km for campgrounds.
 - The car app has no foreground service and no background location permission. It reads the position only while Android Auto holds the car session.
 
 ## What the agent tested on the Mac
@@ -148,6 +150,14 @@ unset CODE
 ```
 
 Expected: `200`, then `403`. Then remove the code in Settings.
+
+To make sure that the server log has no position, run this command on the server after the first car request:
+
+```sh
+/mnt/user/appdata/scout/ops/dc.sh logs --tail 500 app | grep '/api/near' | tail -3
+```
+
+Expected: each line shows `/api/near?[position removed]`. No line shows `lat=` or `lon=`. Cloudflare is before the server. The owner's Cloudflare account can show the full request URL in its own logs, if the owner turns on such a log.
 
 ## Alerts
 

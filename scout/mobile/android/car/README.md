@@ -23,6 +23,8 @@ An Android Auto point-of-interest app inside the Android shell `net.scoutguide.a
 - The car app sends no request to another host and shows no photo and no web content.
 - The car code has the scope `near:read`. The server answers 403 on each other route (`scout/scout/auth/device_tokens.py`).
 - The app does not store the position and does not write it to a log.
+- The server removes the query string of `/api/near` from its access log (`PositionLogFilter` in `scout/scout/api/near.py`).
+- The app sends no radius. The server uses the radius of the layer (`DEFAULT_RADIUS_M` in `scout/scout/api/near.py`).
 - A host without app-driven refresh gets a new list only after the refresh button (`ListUpdatePolicy`).
 
 ## Test

@@ -81,7 +81,9 @@ function portalUrlSyntax(forms) {
 		{ selector: `Literal[value=/${PORTAL_URL}/i]${permitted}`, message: PORTAL_MESSAGE },
 		{ selector: `Literal[regex.pattern=/${PORTAL_URL_IN_REGEX}/i]`, message: PORTAL_MESSAGE },
 		{ selector: `TemplateElement[value.raw=/${PORTAL_URL}/i]`, message: PORTAL_MESSAGE },
-		{ selector: `SvelteLiteral[value=/${PORTAL_URL}/i]`, message: PORTAL_MESSAGE }
+		{ selector: `SvelteLiteral[value=/${PORTAL_URL}/i]`, message: PORTAL_MESSAGE },
+		// The text of an element in the markup, for example <p>https://www.redfin.com/x</p>.
+		{ selector: `SvelteText[value=/${PORTAL_URL}/i]`, message: PORTAL_MESSAGE }
 	];
 }
 

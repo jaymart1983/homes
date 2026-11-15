@@ -40,7 +40,7 @@ must_fail portal-url.ts src/lib/place/fixture.ts "$PORTAL" 1
 must_fail portal-url-template.ts src/lib/place/fixture.ts "$PORTAL" 1
 must_fail portal-url-regex.ts src/lib/place/fixture.ts "$PORTAL" 1
 must_fail portal-image-host.ts src/lib/place/fixture.ts "$PORTAL" 2
-must_fail portal-href.svelte src/lib/place/Fixture.svelte "$PORTAL" 1
+must_fail portal-href.svelte src/lib/place/Fixture.svelte "$PORTAL" 2
 must_fail blank-link-no-rel.svelte src/lib/place/Fixture.svelte "must have rel=" 4
 must_fail link-prefetch.svelte src/lib/place/Fixture.svelte "Do not use a prefetch" 1
 

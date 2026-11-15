@@ -137,12 +137,9 @@ class CarController(
     private fun handle(outcome: NearOutcome, asked: Layer, lat: Double, lon: Double, userAsked: Boolean) {
         if (closed) return
         val now = clock()
-        if (asked != layer) {
-            // The person changed the layer during the request. Drop this answer and ask again.
-            gate.reset()
-            request(force = true)
-            return
-        }
+        // The person changed the layer during the request. Drop this answer.
+        // selectLayer started the request for the new layer. The gate holds the state of that request.
+        if (asked != layer) return
         when (outcome) {
             is NearOutcome.Ok -> {
                 gate.fetched(lat, lon, now)

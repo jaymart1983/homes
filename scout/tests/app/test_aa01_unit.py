@@ -11,6 +11,8 @@ Rules under test (PLAN.md section 10 item 5, row AA-01):
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -18,6 +20,7 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from scout.api import near
 from scout.auth import device_tokens as dt
 
 
@@ -192,3 +195,95 @@ def test_marker_and_row_text_have_no_part_here() -> None:
     """The server sends plain fields. The car app makes the row text. The scope name is fixed."""
     assert dt.SCOPE_NEAR_READ == "near:read"
     assert dt.NEAR_PATH == "/api/near"
+
+
+# The access log --------------------------------------------------------------------------------------
+# Uvicorn writes one access log line for each request, with the query string. The query of /api/near is
+# the position of the car. The filter removes it. scout.api.near installs the filter at import.
+
+ACCESS_FORMAT = '%s - "%s %s HTTP/%s" %d'  # The format of uvicorn.protocols.http (h11 and httptools).
+
+
+def _access_line(path: str, status: int = 200) -> str:
+    """Return the text that the logger uvicorn.access writes for one request."""
+    logger = logging.getLogger("uvicorn.access")
+    lines: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(record.getMessage())
+
+    handler = Keep()
+    old_level, old_propagate = logger.level, logger.propagate
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    try:
+        logger.info(ACCESS_FORMAT, "127.0.0.1:50000", "GET", path, "1.1", status)
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
+        logger.propagate = old_propagate
+    assert len(lines) == 1
+    return lines[0]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/near?lat=40.57000&lon=-111.86000&layer=listings&limit=6",
+        "/api/near?lon=-111.86000&lat=40.57000",
+        "/api/near/?lat=40.57000&lon=-111.86000",
+    ],
+)
+def test_access_log_has_no_position(path: str) -> None:
+    line = _access_line(path)
+    assert "40.57" not in line and "111.86" not in line and "lat=" not in line and "lon=" not in line
+    assert line == '127.0.0.1:50000 - "GET /api/near?[position removed] HTTP/1.1" 200'
+
+
+def test_access_log_has_no_position_after_a_refusal() -> None:
+    line = _access_line("/api/near?lat=40.57000&lon=-111.86000", status=401)
+    assert "40.57" not in line and "111.86" not in line
+    assert line.endswith(" 401")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/near", "/api/nearby?lat=1.5", "/api/listings.geojson?bbox=-112,40,-111,41", "/healthz"],
+)
+def test_access_log_keeps_each_other_line(path: str) -> None:
+    assert _access_line(path) == f'127.0.0.1:50000 - "GET {path} HTTP/1.1" 200'
+
+
+def test_access_log_filter_ignores_a_record_of_another_form() -> None:
+    made = near.PositionLogFilter()
+    for args in [(), ("/api/near?lat=1",), None, ("a", "GET", 7, "1.1", 200)]:
+        record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, "text", args, None)
+        assert made.filter(record) is True
+        assert record.args == args
+
+
+def test_access_log_filter_stays_after_the_uvicorn_log_setup() -> None:
+    """Uvicorn configures its loggers when it makes its Config. The filter must stay on the logger."""
+    import uvicorn
+
+    uvicorn.Config(app=Starlette())
+    filters = logging.getLogger("uvicorn.access").filters
+    assert sum(isinstance(f, near.PositionLogFilter) for f in filters) == 1
+    near.install_position_log_filter()
+    assert sum(isinstance(f, near.PositionLogFilter) for f in filters) == 1
+
+
+# The search radius -----------------------------------------------------------------------------------
+
+
+def test_each_layer_has_a_default_radius_inside_the_route_limits() -> None:
+    assert set(near.DEFAULT_RADIUS_M) == {"listings", "events", "campgrounds", "places"}
+    for value in near.DEFAULT_RADIUS_M.values():
+        assert near.MIN_RADIUS_M <= value <= near.MAX_RADIUS_M
+    # Listings and places are dense in a city. Events are fewer. A campground is far from a city.
+    assert near.DEFAULT_RADIUS_M["listings"] == 5000
+    assert near.DEFAULT_RADIUS_M["places"] == 5000
+    assert near.DEFAULT_RADIUS_M["events"] == 25_000
+    assert near.DEFAULT_RADIUS_M["campgrounds"] == 100_000

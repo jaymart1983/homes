@@ -172,6 +172,67 @@ class CarControllerTest {
     }
 
     @Test
+    fun layerChangeDuringARequestDropsTheOldAnswerAndSendsNoThirdRequest() {
+        // The answers come later, in the sequence that the test selects.
+        val waiting = ArrayList<Runnable>()
+        val later = Executor { waiting += it }
+        server.answer = { url ->
+            if (url.contains("layer=events")) {
+                HttpResult(200, """{"layer":"events","items":[{"kind":"event","id":9,"lat":40.5,"lon":-111.8,"distance_m":5,"title":"Show"}]}""", null)
+            } else {
+                HttpResult(200, body(listOf(1, 2)), null)
+            }
+        }
+        val c = CarController(store, NearClient(server), memory, { now }, direct, later) { alerts += it }
+        c.start(locationPermission = true)
+        c.onLocation(lat, lon)
+        assertEquals(1, server.urls.size)
+        c.selectLayer(Layer.EVENTS)
+        assertEquals(2, server.urls.size)
+        assertEquals(2, waiting.size)
+
+        // The answer of the listings request comes first. It is for the old layer.
+        waiting[0].run()
+        assertEquals(ScreenState.Loading, c.state)
+        assertEquals("The old answer must not start a request.", 2, server.urls.size)
+
+        waiting[1].run()
+        assertEquals(listOf(9L), ids(c))
+        assertEquals(2, server.urls.size)
+
+        // The request of the new layer was in progress during the old answer. The gate must know this.
+        now += 10_000
+        c.onLocation(lat + 0.01, lon)
+        assertEquals(3, server.urls.size)
+        assertTrue(server.urls[2].contains("layer=events"))
+    }
+
+    @Test
+    fun aWaitTimeStaysWhenAnOldAnswerComes() {
+        val waiting = ArrayList<Runnable>()
+        val later = Executor { waiting += it }
+        val c = CarController(store, NearClient(server), memory, { now }, direct, later) { alerts += it }
+        c.start(locationPermission = true)
+        c.onLocation(lat, lon)
+        c.selectLayer(Layer.EVENTS)
+        // The server refuses the events request for 120 seconds.
+        server.answer = { HttpResult(429, "", 120) }
+        c.selectLayer(Layer.PLACES)
+        assertEquals(3, server.urls.size)
+        waiting[2].run()
+        // Now the two old answers come. They must not remove the wait time.
+        waiting[0].run()
+        waiting[1].run()
+        assertEquals(3, server.urls.size)
+        now += 60_000
+        c.onUserRefresh()
+        assertEquals(3, server.urls.size)
+        now += 61_000
+        c.onUserRefresh()
+        assertEquals(4, server.urls.size)
+    }
+
+    @Test
     fun refusedCodeKeepsTheCodeAndWaits() {
         val c = controller()
         server.answer = { HttpResult(401, "", null) }

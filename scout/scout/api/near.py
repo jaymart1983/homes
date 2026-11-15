@@ -5,7 +5,8 @@ Rules:
   does not open it. The token gets 403 on each other route.
 - The response uses an explicit field list for each layer. It has no photo, no URL and no description.
 - The route reads the database only. It sends no request to a data source.
-- The route does not log the position and does not store it.
+- The route does not log the position and does not store it. Uvicorn writes the query string of each
+  request to its access log, so PositionLogFilter removes the query of this route from that line.
 - One token gets 60 answers each minute at most. The car app sends one request after each 200 m.
 
 Layers:
@@ -16,10 +17,14 @@ Layers:
 - campgrounds: places of the category campground that are not closed.
 - places: restaurants, coffee shops, bars, wine bars, breweries, wineries and distilleries.
   A closed place is not in the result.
+
+Radius: a request with no radius_m uses the radius of its layer (DEFAULT_RADIUS_M): 5 km for listings and
+places, 25 km for events, 100 km for campgrounds.
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -29,7 +34,7 @@ from psycopg.rows import dict_row
 
 from scout.api.output_filter import scrub
 from scout.auth.deps import get_pools
-from scout.auth.device_tokens import DeviceToken, RequestLimit, require_near_token
+from scout.auth.device_tokens import NEAR_PATH, DeviceToken, RequestLimit, require_near_token
 from scout.core import saved_search
 
 router = APIRouter(prefix="/api", tags=["near"])
@@ -37,7 +42,16 @@ router = APIRouter(prefix="/api", tags=["near"])
 Layer = Literal["listings", "events", "campgrounds", "places"]
 DEFAULT_LIMIT = 6
 MAX_LIMIT = 12
-DEFAULT_RADIUS_M = 5000
+MIN_RADIUS_M = 100
+MAX_RADIUS_M = 100_000
+# The car app sends no radius. Each layer has its own radius.
+# Listings and places are dense in a city. Events are fewer. A campground is far from a city.
+DEFAULT_RADIUS_M: dict[str, int] = {
+    "listings": 5000,
+    "places": 5000,
+    "events": 25_000,
+    "campgrounds": 100_000,
+}
 MARK_DAYS = 7
 EVENT_DAYS = 14
 PLACE_CATEGORIES = ("restaurant", "coffee", "bar", "wine_bar", "brewery", "winery", "distillery")
@@ -84,6 +98,37 @@ EVENT_ITEM_FIELDS = (
     "starts_at",
     "all_day",
 )
+
+ACCESS_LOGGER = "uvicorn.access"
+POSITION_REMOVED = "[position removed]"
+
+
+class PositionLogFilter(logging.Filter):
+    """Removes the query string of /api/near from an access log line of Uvicorn.
+
+    The query string holds the position of the car. Uvicorn gives these arguments to its access logger:
+    client address, method, path with query string, HTTP version, status code.
+    The filter changes only the third argument. It never drops a line.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            path, mark, _query = args[2].partition("?")
+            if mark and path.rstrip("/") == NEAR_PATH:
+                record.args = (*args[:2], f"{NEAR_PATH}?{POSITION_REMOVED}", *args[3:])
+        return True
+
+
+def install_position_log_filter() -> None:
+    """Add the filter to the access logger of Uvicorn one time."""
+    logger = logging.getLogger(ACCESS_LOGGER)
+    if not any(isinstance(f, PositionLogFilter) for f in logger.filters):
+        logger.addFilter(PositionLogFilter())
+
+
+# The app imports this module before it serves a request. The log setup of Uvicorn keeps the filter.
+install_position_log_filter()
 
 _POINT = "ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326)::geography"
 
@@ -199,7 +244,7 @@ async def near(
     lon: Annotated[float, Query(ge=-180, le=180, allow_inf_nan=False)],
     layer: Layer = "listings",
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
-    radius_m: Annotated[int, Query(ge=100, le=100_000)] = DEFAULT_RADIUS_M,
+    radius_m: Annotated[int | None, Query(ge=MIN_RADIUS_M, le=MAX_RADIUS_M)] = None,
 ) -> dict:
     """Return the nearest rows of one layer, nearest first."""
     wait = LIMIT.allow(token.id)
@@ -209,7 +254,8 @@ async def near(
             "The car app sent too many requests. Wait one minute.",
             headers={"Retry-After": str(wait)},
         )
-    params = {"lat": lat, "lon": lon, "radius": radius_m, "limit": limit}
+    radius = DEFAULT_RADIUS_M[layer] if radius_m is None else radius_m
+    params = {"lat": lat, "lon": lon, "radius": radius, "limit": limit}
     async with get_pools(request).app.connection() as conn:
         if layer == "listings":
             items = await _listings(conn, token.user_id, params)

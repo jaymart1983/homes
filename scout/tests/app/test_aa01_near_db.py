@@ -79,7 +79,10 @@ SELECT v.id, v.category, v.name, ST_SetSRID(ST_MakePoint(-111.86, 40.57 + v.nort
                (103, 'campground', 'Hidden Camp', 0.001, NULL, true),
                (104, 'coffee', 'Near Coffee', 0.003, 'open', false),
                (105, 'grocery', 'Near Grocery', 0.001, 'open', false),
-               (106, 'brewery', 'Near Brewery', 0.004, NULL, false))
+               (106, 'brewery', 'Near Brewery', 0.004, NULL, false),
+               -- About 30 km and 15 km north of the car.
+               (107, 'campground', 'Far Camp', 0.27, NULL, false),
+               (108, 'coffee', 'Far Coffee', 0.135, 'open', false))
        AS v(id, category, name, north, status_osm, hidden),
        core.source s
  WHERE s.slug = 'realtyapi-redfin';
@@ -93,7 +96,10 @@ SELECT v.id, v.title, 'music', now() + v.starts, 'Test Hall',
   FROM (VALUES (201, 'Soon Show', interval '1 day', 0.002, 'scheduled'),
                (202, 'Past Show', interval '-3 days', 0.001, 'scheduled'),
                (203, 'Cancelled Show', interval '1 day', 0.001, 'cancelled'),
-               (204, 'Far Future Show', interval '60 days', 0.001, 'scheduled'))
+               (204, 'Far Future Show', interval '60 days', 0.001, 'scheduled'),
+               -- About 15 km and 40 km north of the car.
+               (205, 'Far Show', interval '1 day', 0.135, 'scheduled'),
+               (206, 'Too Far Show', interval '1 day', 0.36, 'scheduled'))
        AS v(id, title, starts, north, status),
        core.source s
  WHERE s.slug = 'realtyapi-redfin';
@@ -325,16 +331,22 @@ def test_near_limit_and_radius(client: TestClient, db: psycopg.Connection) -> No
 def test_near_other_layers(client: TestClient, db: psycopg.Connection) -> None:
     token = _make_token(client)["token"]
     camps = _near(client, token, layer="campgrounds")
-    assert [(i["id"], i["title"]) for i in camps["items"]] == [(101, "Near Camp")]
+    # The car app sends no radius. A campground is far from a city, so its layer looks 100 km around the car.
+    assert [(i["id"], i["title"]) for i in camps["items"]] == [(101, "Near Camp"), (107, "Far Camp")]
+    near_camps = _near(client, token, layer="campgrounds", radius_m=5000)
+    assert [i["id"] for i in near_camps["items"]] == [101]
     assert set(camps["items"][0]) == set(near.PLACE_ITEM_FIELDS)
     assert camps["items"][0]["kind"] == "place" and camps["items"][0]["category"] == "campground"
 
     places = _near(client, token, layer="places")
     # A grocery is not in the places layer of the car. A campground has its own layer.
+    # The places layer looks 5 km around the car. Far Coffee is 15 km away.
     assert [i["id"] for i in places["items"]] == [104, 106]
 
     events = _near(client, token, layer="events")
-    assert [(i["id"], i["title"]) for i in events["items"]] == [(201, "Soon Show")]
+    # The events layer looks 25 km around the car. Too Far Show is 40 km away.
+    assert [(i["id"], i["title"]) for i in events["items"]] == [(201, "Soon Show"), (205, "Far Show")]
+    assert [i["id"] for i in _near(client, token, layer="events", radius_m=5000)["items"]] == [201]
     assert set(events["items"][0]) == set(near.EVENT_ITEM_FIELDS)
     assert events["items"][0]["venue"] == "Test Hall"
 
