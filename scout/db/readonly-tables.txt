@@ -57,3 +57,6 @@ core.amenity_cluster_place
 core.news_feed
 # UI-01 (0090)
 core.saved_search
+# AI-11a (0500). The recompute state of the cluster rules and the listing relation (a view).
+core.cluster_rule_state
+core.listing_cluster

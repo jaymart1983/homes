@@ -31,6 +31,9 @@ defers one job to the queue "interactive" (defer_area_report). The worker runs r
 Handlers. AI-4 supplies the handler of the activity, plan and nearby permit layers (ActivityHandler).
 AI-5 (parcel part) and AI-6 (house permits) add their handlers with register_handler() and their
 post steps with register_post_step(). The handler that was registered last is asked first.
+Before the fetch step, the job calls prepare() of each handler one time with the database connection.
+A handler keeps the values of one report in the scratch object of the fetch context. The store context
+gets the same object. The post steps run in the order of their registration.
 
 recover_reports() sets the state "error" on each "running" report whose run ended (a worker stop or
 crash). scout.jobs.recovery calls it each minute.
@@ -206,6 +209,10 @@ class FetchContext:
     catalog: Mapping[str, LayerSpec]
     # Results of layers outside the plan, for example a fallback layer. Each one gets a report row.
     extra: dict[str, ArcgisResult] = field(default_factory=dict)
+    # Keys of the layers that this report fetches. A cached layer and an off layer are not in the set.
+    planned: frozenset[str] = frozenset()
+    # Values that a handler keeps for one report. The store context gets the same object.
+    scratch: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -217,6 +224,8 @@ class StoreContext:
     outcomes: dict[str, LayerOutcome]
     extra: Mapping[str, ArcgisResult]
     summary: dict[str, Any] = field(default_factory=dict)
+    # The scratch object of the fetch context.
+    scratch: dict[str, Any] = field(default_factory=dict)
     records_seen: int = 0
     records_changed: int = 0
     rows_created: int = 0
@@ -244,6 +253,9 @@ class LayerHandler:
     def claims(self, layer: LayerSpec, parts: frozenset[str]) -> bool:
         """Return True when this handler serves the layer for the requested parts."""
         raise NotImplementedError
+
+    async def prepare(self, conn: AsyncConnection, ctx: FetchContext) -> None:  # noqa: B027
+        """Read the stored values that the queries need. Send no request. The job calls it one time."""
 
     async def fetch(self, ctx: FetchContext, layer: LayerSpec) -> ArcgisResult:
         """Send the queries of the layer through ctx.client. Send no request in an other way."""
@@ -776,12 +788,22 @@ async def _run(
 
     budgeted = None if egress is None else BudgetedClient(pool, egress)
     http = PacedHttp(EgressArcgisHttp(pool, budgeted, run_id=job.run_id), pacer)  # type: ignore[arg-type]
-    fetch_ctx = FetchContext(job, ArcgisClient(http, cap=RequestCap(HOST_REQUEST_CAP)), catalog)
+    fetch_ctx = FetchContext(
+        job,
+        ArcgisClient(http, cap=RequestCap(HOST_REQUEST_CAP)),
+        catalog,
+        planned=frozenset(layer.key for layer, _ in plans),
+    )
+    seen: list[LayerHandler] = []
+    for handler in handlers.values():
+        if handler not in seen:
+            seen.append(handler)
+            await handler.prepare(conn, fetch_ctx)
     for key, result in (await fetch_layers(fetch_ctx, plans)).items():
         outcomes[key] = _outcome_of(result)
 
     ordered = {key: outcomes[key] for key in sorted(outcomes)}
-    ctx = StoreContext(job, catalog, ordered, fetch_ctx.extra)
+    ctx = StoreContext(job, catalog, ordered, fetch_ctx.extra, scratch=fetch_ctx.scratch)
     state = await _store(conn, ctx, handlers)
     requests = sum(o.requests_made for o in ctx.outcomes.values())
     log.info(

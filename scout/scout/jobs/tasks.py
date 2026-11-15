@@ -113,6 +113,10 @@ def build_blueprint() -> procrastinate.Blueprint:
     from scout.jobs.area_report import register_tasks
 
     register_tasks(bp)
+    # Work package AI-5: the parcel handler and the parcel post step of the area report.
+    from scout.records.parcel_context import install as install_parcel_context
+
+    install_parcel_context()
     return bp
 
 
