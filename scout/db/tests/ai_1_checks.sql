@@ -307,6 +307,10 @@ SELECT pg_temp.ai1_expect_error($q$
 $q$, 'core.listing_report_layer refuses an unknown outcome');
 
 -- 10. core.city_link holds the permit portal rows (former core.permit_portal) for real areas.
+-- The AI-13 seed already has a permit portal row for these areas. Remove it inside this transaction.
+DELETE FROM core.city_link l USING core.area a
+ WHERE l.area_id = a.id AND l.kind = 'permit_portal'
+   AND a.slug IN ('ut-salt-lake-city', 'ut-lehi', 'id-boise', 'ut-midvale');
 INSERT INTO core.city_link (area_id, kind, url, software, verified, verified_on, public_search, search_url, note)
 SELECT a.id, 'permit_portal', v.url, v.software, true, '2026-11-14', v.public_search, v.search_url, 'AI-1 test row'
   FROM (VALUES

@@ -51,7 +51,15 @@ OLD_JOBS_HOURS = 30 * 24
 OLD_JOBS_EVERY_S = 24 * 3600.0
 
 # Modules that register connectors and schedule kinds. Each connector package adds its module here.
-CONNECTOR_MODULES: tuple[str, ...] = ()
+CONNECTOR_MODULES: tuple[str, ...] = (
+    "scout.connectors.osm_places",  # PLC-02
+    "scout.connectors.overture_places",  # PLC-01
+    "scout.connectors.ref_layers_utah",  # REF-01
+    "scout.connectors.news_rss",  # NEWS-01
+    "scout.connectors.ticketmaster",  # EVT-01
+    "scout.connectors.nowplayingutah",  # EVT-01
+    "scout.connectors.events_maintain",  # EVT-01
+)
 
 
 @dataclass

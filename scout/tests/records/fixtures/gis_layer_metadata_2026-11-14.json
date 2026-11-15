@@ -1,0 +1,6617 @@
+{
+ "_comment": "Layer metadata (field names and types only) of each core.gis_layer URL. Read one time on 2026-11-14 with one request for each layer (work package AI-2 research). The tests use it as the fixture of the metadata check. It holds no feature values.",
+ "read_on": "2026-11-14",
+ "layers": {
+  "https://apps.saltlakecounty.gov/slcogis/rest/services/Land/MapServer/1": {
+   "id": 1,
+   "name": "Parcels",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "parcel_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "parent_parcel",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "num_old_prcls",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "source_doc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "date_created",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "last_vesting",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "parcel_acres",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "own_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "multi_names",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "tax_dist",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "care_of",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "own_addr",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "own_citystate",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "own_zip",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "own_zip_four",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "prop_location",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "exempt_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "tax_class1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "tax_class2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "tax_class3",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "property_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "neighborhood_code",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "nbhrd_low_sale",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "nbhrd_high_sale",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "nbhrd_av_sale",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "new_growth_value",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "nbrhd_av_home_sf",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "abv_grnd_sf",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "multi_structure",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "tax_rate",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "tax_year",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "greenbelt_acres",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "full_mkt_prcl_total",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "full_mkt_total_land",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "adjusted_prcl_total",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "adjusted_total_land",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "full_mkt_total_bldg",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "adjusted_total_bldg",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "total_full_mkt",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "total_adjusted",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "total_assessed",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "taxable_value",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "year_built",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "total_sq_ft",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "num_housing_units",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "lot_use",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "zip_two",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "own_apt_num",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "own_country_code",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "HouseNum",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PreDir",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "StreetName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "StreetType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "StreetDir",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SHAPE",
+     "type": "esriFieldTypeGeometry"
+    },
+    {
+     "name": "SHAPE_Length",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "SHAPE_Area",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://apps.saltlakecounty.gov/slcogis/rest/services/Recorder/ParcelLegalDesciptions/MapServer/0": {
+   "id": 0,
+   "name": "DarwinParcelLegalDescription",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "parcel_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ParcelNumber",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LegalDescription",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape",
+     "type": "esriFieldTypeGeometry"
+    },
+    {
+     "name": "Shape.STArea()",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape.STLength()",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://apps.saltlakecounty.gov/slcogis/rest/services/Land/MapServer/7": {
+   "id": 7,
+   "name": "Zones",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "authority_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "mailto",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "municipali",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ordinance_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "regional_c",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "zone_descr",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "municipal_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "date_curre",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Creator",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape",
+     "type": "esriFieldTypeGeometry"
+    },
+    {
+     "name": "Shape.STArea()",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape.STLength()",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_SaltLake_LIR/FeatureServer/0": {
+   "id": 0,
+   "name": "Parcels_SaltLake_LIR",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "COUNTY_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "COUNTY_ID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ASSESSOR_SRC",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BOUNDARY_SRC",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "DISCLAIMER",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CURRENT_ASOF",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "PARCEL_ID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SERIAL_NUM",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PARCEL_ADD",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PARCEL_CITY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAXEXEMPT_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAX_DISTRICT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TOTAL_MKT_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "LAND_MKT_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "PARCEL_ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "PROP_CLASS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PRIMARY_RES",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "HOUSE_CNT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SUBDIV_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BLDG_SQFT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "BLDG_SQFT_INFO",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "FLOORS_CNT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "FLOORS_INFO",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BUILT_YR",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "EFFBUILT_YR",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "CONST_MATERIAL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROP_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/economy_tax_entities_2026/FeatureServer/0": {
+   "id": 0,
+   "name": "tax_entities_2026",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "ENT_ID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ENT_YR",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "ENT_CO",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ENT_NBR",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "ENT_DESC",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ENT_CODE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ENT_RATE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "created_us",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_da",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "last_edite",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "last_edi_1",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "SHAPE__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "SHAPE__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://maps.slc.gov/server/rest/services/Accela/AccelaPermit/FeatureServer/0": {
+   "id": 0,
+   "name": "Parcels",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "PARCEL_KEY",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "ADDR_SERIAL",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "PARCEL_PIN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PARCEL_PIN10",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PARCEL_SID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PARCEL_ADDR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "HOUSE_NBR",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "ST_DIR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ST_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ST_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "UNIT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CITY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "STATE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ZIPCODE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "COUNTY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PARCEL_STATUS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PRIMARY_PARCEL_FLAG",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PRIMARY_ADDRESS_FLAG",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BLOCK",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BOOK",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "PAGE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "SUBDIVISION",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LAND_USE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAX_DIST",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "NEXT_TAX_DIST",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_NAME_CONT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_FULL_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_STATUS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MULTI_NAMES",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CAREOF_ATTN_CODE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CAREOF_ATTN_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_ADDR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_CITYSTATE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_CITY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_STATE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_ZIP",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_ZIP_FOUR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROP_LOCATION",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PRI_PRCL_ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "EXEMPT_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "APARTMENT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CONDOMINIUM",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAX_CLASS1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAX_CLASS2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAX_CLASS3",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LAND_USE_CODE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROPERTY_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "NEIGHBORHOOD_CODE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "NEW_GROWTH_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "NBRHD_AV_HOME_SF",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "THIS_HOME_SF",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "THIS_HOME_MULTI",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAX_RATE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "PARCEL_ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "GREENBELT_ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "FULL_MKT_PRCL_TOTAL",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "FULL_MKT_TOTAL_LAND",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ADJUSTED_TOTAL_LAND",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "FULL_MKT_TOTAL_BLDG",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ADJUSTED_TOTAL_BLDG",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TOTAL_FULL_MKT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TOTAL_ADJUSTED",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TOTAL_ASSESSED",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TAXABLE_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "DEAD_FILE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "NUM_OLD_PRCLS",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "VAST_UNTAXED",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "UNTAXED_NOTE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SOURCE_SEQ_NUMBER",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "NUM_OF_BLDGS",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "BLDG_YEAR_BUILT",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "BLDG_MIN_YEAR_BUILT",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "BLDG_MAX_YEAR_BUILT",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "BLDG_MAIN_FL_SF",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "BLDG_ABOVE_GRAD_SF",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CITYCOUNCIL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "COMCOUNCIL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CENSUS_TRACT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CPP_AREA",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "FP100YR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ZONING",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OVERLAYS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OVDIST1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OVDIST2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OVDIST3",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OVDIST4",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GIS_ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "XCOORD",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "YCOORD",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "LAT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "LON",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "GOOGSTVIEW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LEGAL_DESC",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GIS_CODE",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "Landmark_Site",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Lot",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PLAN_AREA",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "WUI",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ModDate",
+     "type": "esriFieldTypeDate"
+    }
+   ]
+  },
+  "https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Parcels_for_AGOL/FeatureServer/51": {
+   "id": 51,
+   "name": "Parcels",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "PARCELID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PARCEL_NO",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "BUILDING",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "UNIT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ACREAGE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "SITE_CITY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SITE_STATE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SITE_ZIP5",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CARE_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_CITY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_STATE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_ZIP5",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ASMT_YEAR",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "GREENBELT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LASTUPDATE",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "LOT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GLOBALID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ID",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "PARCELID_LABEL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWNER_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SITE_FULL_ADDRESS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SITE_HOUSE_NUM",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SITE_PRE_DIR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SITE_STREET_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SITE_STREET_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SITE_POST_DIR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SITE_STREET_UNIT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_FULL_ADDRESS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OWN_STREET_ADDRESS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "VESTING_DOC",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PARCEL_CREATE_DATE",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "MAP_FILING_NO",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SUB_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LEGAL_DESCR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BOOK_PAGE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TAX_DISTRICT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAX_DISTRICT_DESCR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAX_CITY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SCHOOL_DISTRICT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAXABLE_CODE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ACCOUNT_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROP_TYPE",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "PROP_TYPE_DESCR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SPECIFIC_PROP_TYPE",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "SPC_PROP_TYP_DESCR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "NEIGHBORHOOD",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "NBHD_DISTRICT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LAND_DISTRICT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ECONOMIC_UNIT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GLA_WEIGHTED_YRBLT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TOTAL_ABOVE_GRADE_AREA",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "TOTAL_MEZZANINE",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "TOTAL_BASEMENT",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "TOTAL_BSMT_FINISH",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "TOTAL_UNIT_COUNT",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "TOTAL_IMP_COUNT",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "TOTAL_RCNLD",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "ASMT_CODE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ASMT_CODE_DESCR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MKT_LAND_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_LAND_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_LAND_AGR",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_LAND_COM",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_IMP_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_IMP_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_IMP_AGR",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_IMP_COM",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_CUR_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_PRV_VAL",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_VAL_YR_CHG",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MKT_PCT_CHG",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TXBL_CUR_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TXBL_PRV_VAL",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TXBL_VAL_YR_CHG",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TXBL_PCT_CHG",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TOT_CUR_TAXES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TOT_PRV_TAXES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TAXES_YR_CHG",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TAXES_PCT_CHG",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "EXEMPT_RES",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "COMMON_AREA",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PUBLIC_ROAD",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PRIVATE_ROAD",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PART_CENTRAL_ASSD",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PART_TAXABLE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "IMP_NO_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "COST_GROUP_RES",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "STYLE_DESCR_RES",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "QUALITY_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "QUALITY_DESCR_RES",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CONDITION_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CONDITION_DESCR_RES",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "YEARBLT_RES",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "GLA_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "BASEMENT_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "BSMT_FINISH_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ATT_GARAGE_SQFT_RES",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "BATHROOMS_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "GLA_BEDROOMS_RES",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "EXTERIOR_RES",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RCNLD_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ALLOCATION_PCT_RES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "IMP_NO_1",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "USE_CODE_1",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "USE_CODE_DESCR_1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "COST_CLASS_DESCR_1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "EXTERIOR_WALL_1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ABOVE_GRADE_AREA_1",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "MEZZANINE_1",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "BASEMENT_1",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "BSMT_FINISH_1",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "BSMT_UNFINISH_1",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "QUALITY_DESCR_1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CONDITION_1",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CONDITION_DESCR_1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "YEAR_BUILT_1",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "UNIT_COUNT_1",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "PCT_COMPLETE_1",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "RCNLD_1",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ALLOCATION_PCT_1",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "IMP_NO_2",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "USE_CODE_2",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "USE_CODE_DESCR_2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "COST_CLASS_DESCR_2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "EXTERIOR_WALL_2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ABOVE_GRADE_AREA_2",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "MEZZANINE_2",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "BASEMENT_2",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "BSMT_FINISH_2",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "BSMT_UNFINISH_2",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "QUALITY_DESCR_2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CONDITION_2",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CONDITION_DESCR_2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "YEAR_BUILT_2",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "UNIT_COUNT_2",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "PCT_COMPLETE_2",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "RCNLD_2",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ALLOCATION_PCT_2",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ASSIGNED_TO",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "REVIEWED_BY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "REVIEWED_DATE",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "TRAV_COUNT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MY_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CREATED_USER",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CREATED_DATE",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "LAST_EDITED_USER",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LAST_EDITED_DATE",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_Utah_LIR/FeatureServer/0": {
+   "id": 0,
+   "name": "Parcels_Utah_LIR",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "COUNTY_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "COUNTY_ID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ASSESSOR_SRC",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BOUNDARY_SRC",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "DISCLAIMER",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CURRENT_ASOF",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "PARCEL_ID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SERIAL_NUM",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PARCEL_ADD",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PARCEL_CITY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAXEXEMPT_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TAX_DISTRICT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TOTAL_MKT_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "LAND_MKT_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "PARCEL_ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "PROP_CLASS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PRIMARY_RES",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "HOUSE_CNT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SUBDIV_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BLDG_SQFT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "BLDG_SQFT_INFO",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "FLOORS_CNT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "FLOORS_INFO",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BUILT_YR",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "EFFBUILT_YR",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "CONST_MATERIAL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Lehi_Zoning/FeatureServer/0": {
+   "id": 0,
+   "name": "Lehi_Zoning",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "FID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "Zone",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Acres",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Lehi_General_Plan/FeatureServer/0": {
+   "id": 0,
+   "name": "Lehi_General_Plan",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "FID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "Code",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Descriptio",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Acres",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Link",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Lehi_Subdivisions/FeatureServer/0": {
+   "id": 0,
+   "name": "Lehi_Subdivisions",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "FID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "Name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Color",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Acres",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Effective_",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Metered",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Parcels/FeatureServer/5": {
+   "id": 5,
+   "name": "Parcel",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "PARCEL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROPYEAR",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "PROPCODE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ADDRESS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROPADDNUM",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROPPREDIR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROPSTNM",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROPSTTYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROPPOST",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROPUNIT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROPUNUM",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CITY_STATE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LEGAL1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LEGAL2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LEGAL3",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LEGAL4",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LEGAL5",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ZONING",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BANKCODE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CODEAREA",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TOTALVALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "HOMEEXEMPT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "SECTION",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SUBNM",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CreationDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Creator",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "EditDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Editor",
+     "type": "esriFieldTypeString"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Subdivisions/FeatureServer/6": {
+   "id": 6,
+   "name": "Subdivisions",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "SubdivisionName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Instrument",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "SubdivisionID",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "RecordedDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "RecorderPage",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "InitialTaxYear",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "DeveloperID",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "EngineerID",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "GroupNumber",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CreationDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Creator",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "EditDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Editor",
+     "type": "esriFieldTypeString"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Ada_County_School_Zones/FeatureServer/0": {
+   "id": 0,
+   "name": "Ada_County_School_Zones",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "FID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "District",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "DistZone",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Zone",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Shape_STAr",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape_STLe",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Fire_Districts/FeatureServer/0": {
+   "id": 0,
+   "name": "Fire_Districts",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "FID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "DISTCAT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Sewer_and_Water_Districts/FeatureServer/11": {
+   "id": 11,
+   "name": "Sewer & Water Districts",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services.arcgis.com/pA2nEVnB6tquxgOW/arcgis/rest/services/Projects_as_Lines/FeatureServer/0": {
+   "id": 0,
+   "name": "UDOT Projects",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "abandoned_flag",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "advertise_date",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "avail_awrd_fnd_amt",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "award_dat",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "awrdd_cntrctr_company_emp_id",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "beg_mileage",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "bid_open_dat",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "change_order_amt",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "cnslt_resident_engineer",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "cnty_cd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "cnty_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "comm_aprv_ind",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "comments",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "commit_for_advertise_date",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "concept_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "contract_range",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_by",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_dt",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "current_mod_date",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "days",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "design_engineer",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "dsnbld_ind",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "end_mileage",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "eng_est_a_amt",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "eng_est_amt",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "eng_est_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "env_doc_type_cd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "epm_plan_duration",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "epm_plan_end_date",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "epm_plan_start_date",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "escrow_percentage",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "est_clsd_yn",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "est_compl_dat",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "fed_dollars",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "fmis_no",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "fnlest_accpt_dat",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "fnlz_cncpt_comp_dt",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "forecast_st_yr",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "function_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "fund_ctgy_cd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ig_10_pct_over",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "ig_fhwa",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "ig_lcl_gov",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "job_proj",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "last_dt_rte_validated",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "length_accum",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "local_gov_proj_flag",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "mail_amt",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "modified_dt",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "mstr_pin",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "mstr_pin_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "mstr_pin_loc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "mstr_proj_num",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "mstr_project_id",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "ocip_ind",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "orig_cntrct_amt",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "pct_complete",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "pct_elapsed",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "pdbs_proj_no",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pdl_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pdl_type",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "pin_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pin_stat_cd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pin_stat_nm",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pin_status_phase_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "plan_amt",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "planned_construction_year",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "pre_bid_mtg_dat",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "primary_concept",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "prime",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "priority_proj",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "proceed_dat",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "program",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "proj_concpt_cd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "proj_concpt_nm",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "proj_delvr_mthd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "proj_loc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "proj_route_seq",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "proj_typ_nm",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "proj_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "proj_xref_no",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "project_id",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "project_manager",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "project_objective",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "project_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "project_value",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "projected_start_date",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "pub_ctc_email",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pub_ctc_nm",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pub_ctc_ph",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "public_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "public_desc_tag1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "public_desc_tag2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "public_desc_tag3",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "public_desc_tag4",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "public_desc_tag5",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "re_cons_contact_email",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "re_cons_contact_nm",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "re_cons_contact_phone",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "region_cd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "region_prty",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "road_sys_cd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_class",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_dir_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "rr_crossings_included",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "scoping_status_dt",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "secondary_concept",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "sep_mstr_yn_typ",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "sponsor_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "st_fed_ind",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "start_dat",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "state_dollars",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "stimulus_flag",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "stip_sponsor_cd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "stip_workshop",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "stip_workshop_approved_amt",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "stip_workshop_approved_dt",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "stip_workshop_yr",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "submit_for_advertise_date",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "substantially_complete_date",
+     "type": "esriFieldTypeTimestampOffset"
+    },
+    {
+     "name": "test_project_flag",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "tif_plan_fund_cd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "tif_priority_flag",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "tif_priority_score_range",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "tip_cd",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "to_pin",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "total_cd_amount",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "total_expenditures",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "udot_resident_engineer",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "unified_plan_unique_id_lst",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "uom_typ",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "up_phase",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "up_project_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "use_geom_only_ind",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "will_advertise_flag",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "work_cal_typ",
+     "type": "esriFieldTypeBigInteger"
+    },
+    {
+     "name": "workshop_cat",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "pin",
+     "type": "esriFieldTypeInteger"
+    }
+   ]
+  },
+  "https://maps.slc.gov/server/rest/services/RoadClosures/Active_Road_Closures/MapServer/1": {
+   "id": 1,
+   "name": "ActiveRoadClosures",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "StAddr",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PermitNumber",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "fullClosure",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "StartDate",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "EndDate",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ClosureType",
+     "type": "esriFieldTypeString"
+    }
+   ]
+  },
+  "https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Road_Closures_view/FeatureServer/1": {
+   "id": 1,
+   "name": "Road Closures",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "ProjectOverview",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Contractor",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "WorkArea",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Reason",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RoadName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BeginDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "EndDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Road_Encroachment_Permits_WFL1_view/FeatureServer/0": {
+   "id": 0,
+   "name": "Road Encroachment Permits",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPoint",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "ProjectOverview",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Contractor",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "WorkArea",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Reason",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RoadName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "BeginDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "EndDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    }
+   ]
+  },
+  "https://gis.achdidaho.org/server/rest/services/RITA/RITA_Public/FeatureServer/0": {
+   "id": 0,
+   "name": "RITA Projects",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "PROJECT_STATUS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SYMBOL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ROADWAY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "LOCATION",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "START",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "FINISH",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "CITY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PURPOSE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CONTRACTOR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "INSPECTOR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PERMITNO",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PROJ_NO",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "created_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "last_edited_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Department",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://gis.achdidaho.org/server/rest/services/RITA/RITA_Public/FeatureServer/1": {
+   "id": 1,
+   "name": "RITA WorkZones",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "Id",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Comments",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "last_edited_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "last_edited_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "Start",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Finish",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Contractor",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Inspector",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PermitNo",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://gis.achdidaho.org/server/rest/services/ArcGIS_Hub/FYP_Road_Projects/FeatureServer/1": {
+   "id": 1,
+   "name": "FYP Road Projects",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "GIS_No",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PrjDesc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PrjMgr",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ProjectName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "DesignYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ROWYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CNYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MapCategory",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MapLocation",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MapIFYWPYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MapStartYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Program",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "last_edited_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "TabCategories",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ProjectID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ProjectCost",
+     "type": "esriFieldTypeString"
+    }
+   ]
+  },
+  "https://gis.achdidaho.org/server/rest/services/ArcGIS_Hub/FYP_Intersections/FeatureServer/1": {
+   "id": 1,
+   "name": "FYP Intersections",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPoint",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "GIS_No",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PrjMjr",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PrjDesc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MapIFYWPYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MapStartYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MapCategory",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MapLocation",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CNYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ROWYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "DesignYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ProjectName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Program",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "last_edited_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "TabCategories",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ProjectID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ProjectCost",
+     "type": "esriFieldTypeString"
+    }
+   ]
+  },
+  "https://gisp.itd.idaho.gov/server/rest/services/GDWarehouse/Capital_Projects/FeatureServer/3": {
+   "id": 3,
+   "name": "ITIP_Lines_State",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "KeyNo",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RouteId",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MeasureFrom",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MeasureTo",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ProgramYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Program",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Location",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "StateOrLocal",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Route",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "City",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "County",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "District",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Work_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PublicDescription",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Map",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Category",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MajorProgram",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "P2033_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2033_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2033_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MaintDist",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Total_Est",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Project_Type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Total_CN",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Total_PE",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Total_RW",
+     "type": "esriFieldTypeInteger"
+    }
+   ]
+  },
+  "https://gisp.itd.idaho.gov/server/rest/services/GDWarehouse/Capital_Projects/FeatureServer/4": {
+   "id": 4,
+   "name": "ITIP_Lines_Regional",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "KeyNo",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RouteId",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MeasureFrom",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MeasureTo",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ProgramYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Program",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Location",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "StateOrLocal",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Route",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "City",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "County",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "District",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Work_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PublicDescription",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Map",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Category",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MajorProgram",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "MaintDist",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2033_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2033_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2033_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Total_CN",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Total_PE",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Total_RW",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Total_Est",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Project_Type",
+     "type": "esriFieldTypeString"
+    }
+   ]
+  },
+  "https://gisp.itd.idaho.gov/server/rest/services/GDWarehouse/Capital_Projects/FeatureServer/5": {
+   "id": 5,
+   "name": "ITIP_Points_State",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPoint",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "KeyNo",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RouteId",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MeasureFrom",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MeasureTo",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ProgramYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Program",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Location",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "StateOrLocal",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Route",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "City",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "County",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "District",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Work_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PublicDescription",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Map",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Category",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MajorProgram",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "MaintDist",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2033_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2033_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2033_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Total_Est",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Project_Type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Total_CN",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Total_PE",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Total_RW",
+     "type": "esriFieldTypeInteger"
+    }
+   ]
+  },
+  "https://gisp.itd.idaho.gov/server/rest/services/GDWarehouse/Capital_Projects/FeatureServer/6": {
+   "id": 6,
+   "name": "ITIP_Points_Regional",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPoint",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "KeyNo",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RouteId",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MeasureFrom",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MeasureTo",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "ProgramYear",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Program",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Location",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "StateOrLocal",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Route",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "City",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "County",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "District",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Work_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PublicDescription",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Map",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Category",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2027_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2028_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2029_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2030_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2031_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2032_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Preliminary_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MajorProgram",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "P2033_CN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2033_RW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "P2033_PE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MaintDist",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Total_Est",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Project_Type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Total_CN",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Total_RW",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Total_PE",
+     "type": "esriFieldTypeInteger"
+    }
+   ]
+  },
+  "https://swidrdc.org/arcgis/rest/services/COMPASSData/PreliminaryPlats/FeatureServer/0": {
+   "id": 0,
+   "name": "Entitlements_Regional",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "objectid",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "projectid",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "taz",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "dev_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "agency",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "appdate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "status",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "resunits_total",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "sfunits",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "mfunits",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "thunits",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "duplexunits",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "sfpermitted",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "mfpermitted",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "thpermitted",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "duplexpermitted",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "totalunitsremain",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "commerciallots",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "commsqft",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "totallots",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "employment",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "landusetype",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "comments",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "school",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "jobs",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://swidrdc.org/arcgis/rest/services/COMPASSData/TIP_Reporting_Updated/MapServer/3": {
+   "id": 3,
+   "name": "TIP Roads",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "objectid",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "project_id",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "tip_years",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "key_number",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "project_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "project_description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "previous_expenditures",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "project_construction_year",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "total_cost",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "status",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "shape",
+     "type": "esriFieldTypeGeometry"
+    },
+    {
+     "name": "project_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "st_length(shape)",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/WHM6qC35aMtyAAlN/ArcGIS/rest/services/Development_Tracker_Open_Data/FeatureServer/0": {
+   "id": 0,
+   "name": "Development Tracker - Open Data",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "RecordID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ParentRecordID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RecordName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Status",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "AddToTrackerDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "RecordType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ComprehensivePlanningArea",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "NeighborhoodAssociationName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PropertyAddress",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ReviewAuthority",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Website",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "NextHearingDate",
+     "type": "esriFieldTypeDateOnly"
+    },
+    {
+     "name": "HearingBody",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ZoningCode",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "last_edited_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "last_edited_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/WHM6qC35aMtyAAlN/ArcGIS/rest/services/PDS_BuildingPermits_HighImpact/FeatureServer/0": {
+   "id": 0,
+   "name": "High Impact Building Permits",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPoint",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "RecordID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PropertyAddress",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "City",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "State",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ParcelNumber",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RecordTypeAlias",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PermitStatus",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "IssuedDate",
+     "type": "esriFieldTypeDateOnly"
+    },
+    {
+     "name": "FinaledDate",
+     "type": "esriFieldTypeDateOnly"
+    },
+    {
+     "name": "ExpirationDate",
+     "type": "esriFieldTypeDateOnly"
+    },
+    {
+     "name": "ReceiveDate",
+     "type": "esriFieldTypeDateOnly"
+    },
+    {
+     "name": "ReceivedYear",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RecordName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Units",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "JobValue",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "NewBuildingArea",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "TotalBuildingArea",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "TotalTenantArea",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "TypeOfUse",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TypeOfPermit",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TypeOfWork",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ComprehensivePlanningArea",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "NeighborhoodAssociationName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ZoningDistrict",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Status",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Score",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Match_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Match_addr",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Addr_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "last_edited_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "last_edited_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/WHM6qC35aMtyAAlN/ArcGIS/rest/services/FutureLandUse/FeatureServer/0": {
+   "id": 0,
+   "name": "Future Land Use",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "LandUse",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Acres",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://maps.slc.gov/server/rest/services/Accela/Accela_Permits_v2/MapServer/3": {
+   "id": 3,
+   "name": "Active Planning Petitions",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPoint",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PARCEL_KEY",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_ADDR_SERIAL",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PARCEL_PIN",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PARCEL_PIN10",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PARCEL_SID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PARCEL_ADDR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_HOUSE_NBR",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_ST_DIR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_ST_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_ST_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_UNIT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_CITY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_STATE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_ZIPCODE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_COUNTY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PARCEL_STATUS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PRIMARY_PARCEL_FLAG",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PRIMARY_ADDRESS_FLAG",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_BLOCK",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_BOOK",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PAGE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_SUBDIVISION",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_LAND_USE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_TAX_DIST",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_NEXT_TAX_DIST",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OWN_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OWN_NAME_CONT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OWN_FULL_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OWN_STATUS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_MULTI_NAMES",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_CAREOF_ATTN_CODE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_CAREOF_ATTN_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OWN_ADDR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OWN_CITYSTATE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OWN_CITY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OWN_STATE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OWN_ZIP",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OWN_ZIP_FOUR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PROP_LOCATION",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PRI_PRCL_ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_EXEMPT_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_APARTMENT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_CONDOMINIUM",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_TAX_CLASS1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_TAX_CLASS2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_TAX_CLASS3",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_LAND_USE_CODE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PROPERTY_TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_NEIGHBORHOOD_CODE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_NEW_GROWTH_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_NBRHD_AV_HOME_SF",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_THIS_HOME_SF",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_THIS_HOME_MULTI",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_TAX_RATE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_PARCEL_ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_GREENBELT_ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_FULL_MKT_PRCL_TOTAL",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_FULL_MKT_TOTAL_LAND",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_ADJUSTED_TOTAL_LAND",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_FULL_MKT_TOTAL_BLDG",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_ADJUSTED_TOTAL_BLDG",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_TOTAL_FULL_MKT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_TOTAL_ADJUSTED",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_TOTAL_ASSESSED",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_TAXABLE_VALUE",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_DEAD_FILE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_NUM_OLD_PRCLS",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_VAST_UNTAXED",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_UNTAXED_NOTE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_SOURCE_SEQ_NUMBER",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_NUM_OF_BLDGS",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_BLDG_YEAR_BUILT",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_BLDG_MIN_YEAR_BUILT",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_BLDG_MAX_YEAR_BUILT",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_BLDG_MAIN_FL_SF",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_BLDG_ABOVE_GRAD_SF",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_CITYCOUNCIL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_COMCOUNCIL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_CENSUS_TRACT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_CPP_AREA",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_FP100YR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_ZONING",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OVERLAYS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OVDIST1",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OVDIST2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OVDIST3",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_OVDIST4",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_GIS_ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_XCOORD",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_YCOORD",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_LAT",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_LON",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_GOOGSTVIEW",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_LEGAL_DESC",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_GIS_CODE",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "CitySDE_DBO_parcels_Landmark_Site",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_OBJECTID",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "freshFromSQL_PermitNum",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_Department",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_ApplicationType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_ApplicationSubType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_ProjectName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_AppliedDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "freshFromSQL_IssuedDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "freshFromSQL_Description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_WorkType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_ApplicationStatus",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_ApplicantName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_Location",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_HouseNbr",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_StreetDir",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_StreetName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_StreetSuffix",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_OriginalCity",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_OriginalState",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_OriginalZip",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_parcelNumber",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_Fee",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "freshFromSQL_Balance",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_Payment",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "freshFromSQL_link",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_ApplicantPhone",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "freshFromSQL_ApplicantEmail",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ORIG_FID",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "SHAPE",
+     "type": "esriFieldTypeGeometry"
+    }
+   ]
+  },
+  "https://maps.slc.gov/server/rest/services/Accela/Accela_Permits_v2/MapServer/1": {
+   "id": 1,
+   "name": "Active Building Permits",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPoint",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "freshFromSQL_OBJECTID",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "PermitNumber",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PermitType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RecordType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "OpenedDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "HOUSE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "DIR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "STREET",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SUFFIX",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "UNIT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "FULL_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ParcelNumber",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ProjectName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "WorkDescription",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ApplicationStatus",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TypeOfWork",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ConstructionType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "TotalSqFt",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "NumberOfStories",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "NumberOfResidentialUnits",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "JobValue",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "TotalFeeAssessed",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Applicant",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Owner",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ApplicationType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ApplicationSubType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "AppliedDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "PermitIssuance",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "CertificateIssuance",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Department",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ApplicantPhone",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ApplicantEmail",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SHAPE",
+     "type": "esriFieldTypeGeometry"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/2023_2050_RTP_Roadway_Projects_lines/FeatureServer/0": {
+   "id": 0,
+   "name": "RTP_2023_Roadway_lines",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "unique_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "plan_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "county",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "jurisdiction",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bmp",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "emp",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "miles",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "mode",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "improvement_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bike_type_text",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bike_type_code",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ped_type_text",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ped_type_code",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "phase",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "phase_needed",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "cost",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "cost_phased",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "comment",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "breakout",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "date_created",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "author",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "new_geometry",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "region",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "current_lanes",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "future_lanes",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "begin_place",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "end_place",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pel",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "factsheet",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_dir_id",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "previous_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "last_edited_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "last_edited_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "GIS_ID",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "at_component",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "cor_pres",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "current_lanesTEXT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "future_lanesTEXT",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "status19vs23",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/2023_2050_RTP_Transit_Projects_points/FeatureServer/0": {
+   "id": 0,
+   "name": "Transit Point Projects",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPoint",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "unique_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "plan_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "county",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "jurisdiction",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bmp",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "emp",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "miles",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "mode",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "improvement_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bike_type_text",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bike_type_code",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ped_type_text",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ped_type_code",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "phase",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "phase_needed",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "cost",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "cost_phased",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "comment",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "breakout",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "date_created",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "author",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "new_geometry",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "region",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "current_lanes",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "future_lanes",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "begin_place",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "end_place",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pel",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "factsheet",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_dir_id",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "previous_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "last_edited_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "last_edited_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "GIS_ID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "at_component",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "cor_pres",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "status19vs23",
+     "type": "esriFieldTypeString"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/2023_RTP_Transit_Projects_lines/FeatureServer/0": {
+   "id": 0,
+   "name": "Transit Line Projects",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "unique_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "plan_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "county",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "jurisdiction",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bmp",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "emp",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "miles",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "mode",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "improvement_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bike_type_text",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bike_type_code",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ped_type_text",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ped_type_code",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "phase",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "phase_needed",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "cost",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "cost_phased",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "comment",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "breakout",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "date_created",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "author",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "new_geometry",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "region",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "current_lanes",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "future_lanes",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "begin_place",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "end_place",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pel",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "factsheet",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_dir_id",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "previous_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "created_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "last_edited_user",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "last_edited_date",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "GIS_ID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "at_component",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "cor_pres",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "status19vs23",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/TIP_2027_2032/FeatureServer/0": {
+   "id": 0,
+   "name": "TIP_Projects_points",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPoint",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "pin_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "proj_typ_nm",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pin_stat_nm",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "forecast_st_yr",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "project_value",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "mstr_pin_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "public_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "cnty_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pin",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "All_Funding_Sources",
+     "type": "esriFieldTypeString"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/TIP_2027_2032/FeatureServer/1": {
+   "id": 1,
+   "name": "TIP_Projects_lines",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "pin_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "proj_typ_nm",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pin_stat_nm",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "forecast_st_yr",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "project_value",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "mstr_pin_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "public_desc",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "cnty_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pin",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "All_Funding_Sources",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/Generalized_Future_Land_Use_(MAG_and_WFRC_2025)/FeatureServer/0": {
+   "id": 0,
+   "name": "Generalized_Future_Land_Use_2025",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "CityLUType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "City",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "County",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GenLUType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MaxDUA",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "PlanSource",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "DataSource",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "AnnexArea",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GenLUType2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/MAG_Roadway_lines_gdb/FeatureServer/0": {
+   "id": 0,
+   "name": "MAG_Roadway_lines",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "unique_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "plan_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "county",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "jurisdiction",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route_name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "route",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bmp",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "emp",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "miles",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "mode",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "improvement_type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bike_type_text",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "bike_type_code",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ped_type_text",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ped_type_code",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "phase",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "phase_needed",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "cost",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "cost_phased",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "comment",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "breakout",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "date_created",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "author",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "new_geometry",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "region",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "current_lanes",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "future_lanes",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "begin_place",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "end_place",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "pel",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "factsheet",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "list_id",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "map_number",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "route_dir_id",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "FunctionalClass",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ROW",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "plan_id_REV",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "phase_REV",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "cost_REV",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SHAPE__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/nAPVXppTJAHM40Se/ArcGIS/rest/services/DC_Developments/FeatureServer/6": {
+   "id": 6,
+   "name": "Developments",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ADDRESS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "YEAR",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "RECORDED_APPROVED_DATE",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "TYPE",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CLASS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GROUP_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "PUD_SUB",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "UNITS",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "NEW_UNITS",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "SF_DWELLING_UNITS",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "MF_DWELLING_UNITS",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "STATUS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "WARRANTY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "MARKET_NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SETBACK_FY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SETBACK_SY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SETBACK_RY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ACRES",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "DENSITY",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "DEVELOPMENT_INFO",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "COMMENTS",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "GIS_ID",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "SUM_",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "GlobalID",
+     "type": "esriFieldTypeGlobalID"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://gis2.southjordanutah.gov/server/rest/services/Planning/CapitalProjects_public/MapServer/0": {
+   "id": 0,
+   "name": "Capital Projects Pts",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPoint",
+   "maxRecordCount": 1000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "Project_Name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Owner",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Manager",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Inspector",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Engineer",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Location",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Phase",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Status",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Milestones",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Warranty_Start",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Strategic_Initiatives",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "URL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "make_public",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape",
+     "type": "esriFieldTypeGeometry"
+    }
+   ]
+  },
+  "https://gis2.southjordanutah.gov/server/rest/services/Planning/CapitalProjects_public/MapServer/1": {
+   "id": 1,
+   "name": "Capital Projects Lines",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolyline",
+   "maxRecordCount": 1000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "Project_Name",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Owner",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Manager",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Inspector",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Engineer",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Location",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Phase",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Description",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Project_Status",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Milestones",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Warranty_Start",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Strategic_Initiatives",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "URL",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "make_public",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape",
+     "type": "esriFieldTypeGeometry"
+    },
+    {
+     "name": "Shape.STLength()",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services9.arcgis.com/XRrSFvEwSsReIxuA/arcgis/rest/services/CityCapitalImprovementProjects/FeatureServer/0": {
+   "id": 0,
+   "name": "Capital Improvement Project Polygons",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "ProjectID",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ProjectName",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "ProjectType",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Status",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "StartDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "EndDate",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "Budget",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Department",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Webpage",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "SpeedLim",
+     "type": "esriFieldTypeSmallInteger"
+    },
+    {
+     "name": "AADT",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "InternalFilePath",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Meridian_Future_Land_Use/FeatureServer/0": {
+   "id": 0,
+   "name": "Meridian Future Land Use",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "class2",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "descriptio",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Resolution",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Acres",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape_Leng",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Id",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Eagle_Future_Land_Use/FeatureServer/0": {
+   "id": 0,
+   "name": "Eagle Future Land Use",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "connect_",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "citycode",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "city",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "usedensity",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "acres",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "resdense",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "empdense",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "comment_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "general_",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "datechange",
+     "type": "esriFieldTypeDate"
+    },
+    {
+     "name": "shape_leng",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "zoningdefi",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "empdensema",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "resdenmax",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "regionalge",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Star_Future_Land_Use/FeatureServer/0": {
+   "id": 0,
+   "name": "Star Future Land Use",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "Id",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "Land_Use",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Garden_City_Future_Land_Use/FeatureServer/0": {
+   "id": 0,
+   "name": "Garden City Future Land Use",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "ZONING",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  },
+  "https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Ada_County_Future_Land_Use/FeatureServer/0": {
+   "id": 0,
+   "name": "Ada County Future Land Use",
+   "type": "Feature Layer",
+   "geometryType": "esriGeometryPolygon",
+   "maxRecordCount": 2000,
+   "fields": [
+    {
+     "name": "OBJECTID_1",
+     "type": "esriFieldTypeOID"
+    },
+    {
+     "name": "OBJECTID",
+     "type": "esriFieldTypeInteger"
+    },
+    {
+     "name": "NAME",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "CATEGORY",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Type",
+     "type": "esriFieldTypeString"
+    },
+    {
+     "name": "Shape_Leng",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Area",
+     "type": "esriFieldTypeDouble"
+    },
+    {
+     "name": "Shape__Length",
+     "type": "esriFieldTypeDouble"
+    }
+   ]
+  }
+ }
+}

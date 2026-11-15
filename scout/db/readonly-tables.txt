@@ -70,3 +70,6 @@ core.amenity_cluster_place
 # JRN-01 (0890). Journal entries and the preference profile.
 core.journal_entry
 core.preference_item
+
+# NEWS-01 (0400). The publisher feed list of the news feed.
+core.news_feed

@@ -1,0 +1,57 @@
+# City and county links for core.city_link (subsystem-area-intel.md sections 3.2 and 6.1, work package AI-13).
+#
+# The app shows each link as text or as a link that a person opens. The server never fetches a link.
+#
+# Two files feed core.city_link:
+#   1. scout/data/permit_portals.csv (PC-6a) gives the kinds permit_portal and permit_report.
+#      Edit that file for a permit link. Do not repeat a permit link here.
+#   2. This file gives the other kinds: agendas, general_plan, recorder_search and open_houses.
+#
+# Rules for each item:
+#   - area: a slug from scout/data/areas/*.geojson.
+#   - kind: agendas, general_plan, recorder_search or open_houses.
+#   - url: starts with https://.
+#   - verified: true only if a person or a research task opened the page and confirmed the link.
+#     Then verified_on is the date of that check.
+#   - source: the research file that gives the link. It is for people only. The seed does not load it.
+#   - One item for each pair of area and kind.
+#
+# A county recorder link is on the county area. Lehi has no county area row, so the Utah County
+# recorder link is on the Lehi area. The report shows the link of the area or of its parent county.
+#
+# Regenerate the seed after a change: cd scout && uv run python -m scout.core.city_links_seed
+
+links:
+  - area: ut-salt-lake-county
+    kind: recorder_search
+    url: https://www.saltlakecounty.gov/recorder/data-services/
+    verified: false
+    note: >-
+      Salt Lake County Recorder. The index search of recorded documents is free with no login.
+      Document images need a Data Services login (5 USD for 24 hours).
+    source: docs/rebuild/research/parcel-gis.md section 7
+
+  - area: ut-lehi
+    kind: recorder_search
+    url: https://recorder.utahcounty.gov/find-records
+    verified: false
+    note: >-
+      Utah County Recorder (Lehi is in Utah County). Document images from 1870 are free on line.
+      Plats and abstracts are on the Land Records pages.
+    source: docs/rebuild/research/parcel-gis.md section 7
+
+  - area: id-ada-county
+    kind: recorder_search
+    url: https://adacounty.id.gov/clerk/?p=88
+    verified: false
+    note: >-
+      Ada County Recorder. The search is free. Copies cost 1 USD for each page.
+      Plats cost 11 USD for the first two pages.
+    source: docs/rebuild/research/parcel-gis.md section 7
+
+  - area: ut-salt-lake-city
+    kind: agendas
+    url: https://www.slc.gov/planning/public-meetings/
+    verified: false
+    note: Salt Lake City planning meetings. An agenda can name an address or a parcel number.
+    source: docs/rebuild/research/nearby-activity.md section 9.1
