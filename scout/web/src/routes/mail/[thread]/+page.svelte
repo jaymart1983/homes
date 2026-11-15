@@ -11,7 +11,7 @@
 	import AttachmentList from '../../../lib/mail/AttachmentList.svelte';
 	import MessageFrame from '../../../lib/mail/MessageFrame.svelte';
 	import ThreadLinks from '../../../lib/mail/ThreadLinks.svelte';
-	import { addressText, fullDate, ID_RE, readView, senderText, sizeText, viewQuery } from '../../../lib/mail/text';
+	import { addressText, fullDate, ID_RE, readView, senderText, viewQuery } from '../../../lib/mail/text';
 	import { composeQuery, type ComposeMode } from '../../../lib/mail/compose';
 	import type { Message, MoveTarget, Thread } from '../../../lib/mail/types';
 

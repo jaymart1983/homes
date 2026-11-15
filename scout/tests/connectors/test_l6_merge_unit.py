@@ -73,7 +73,9 @@ def test_a_value_change_gives_a_new_hash(change: Any) -> None:
 
 
 def test_the_connector_module_registers_the_listing_sink() -> None:
-    assert sinks.get_sink("listing") is m.LISTING_SINK
+    sink = sinks.get_sink("listing")
+    # Z-01 can wrap the L6 sink in its router. The router gives each Redfin candidate to the L6 sink.
+    assert getattr(sink, "default", sink) is m.LISTING_SINK
 
 
 def test_normalize_gives_the_generic_id_keys() -> None:

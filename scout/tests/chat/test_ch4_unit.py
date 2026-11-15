@@ -604,6 +604,10 @@ MCP_TOOLS = {
     "get_thread",
     "get_preference_profile",
     "get_journal",
+    # Phase 7 read tools (CMP-01) and the optional map snapshot tool (OPT-SNAP).
+    "compare_areas",
+    "get_market_trend",
+    "get_map_snapshot",
 }
 
 
