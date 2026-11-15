@@ -138,7 +138,8 @@ async def get_client(conn: AsyncConnection, client_id: str) -> OAuthClient | Non
     """Return the client with this client ID, or None.
 
     A client ID in the CIMD allowlist gets a row with the pinned values. The values in the row cannot
-    differ from the pinned copy. An admin can still disable the row.
+    differ from the pinned copy. An admin can still disable the row and change its display name.
+    After the admin deletes the row, the next request of the pinned client makes a new row.
     """
     if not client_id or len(client_id) > 300:
         return None
@@ -152,14 +153,14 @@ async def get_client(conn: AsyncConnection, client_id: str) -> OAuthClient | Non
                         metadata_url, rotate_refresh)
                 VALUES (%(id)s, %(kind)s, %(name)s, %(uris)s, 'none', %(id)s, true)
                 ON CONFLICT (client_id) DO UPDATE
-                   SET client_kind = EXCLUDED.client_kind, client_name = EXCLUDED.client_name,
+                   SET client_kind = EXCLUDED.client_kind,
                        redirect_uris = EXCLUDED.redirect_uris, token_auth_method = 'none',
                        client_secret_enc = NULL, metadata_url = EXCLUDED.metadata_url,
                        rotate_refresh = true, redirect_bind_prefix = NULL, redirect_bind_until = NULL
-                 WHERE (auth.oauth_client.client_kind, auth.oauth_client.client_name,
+                 WHERE (auth.oauth_client.client_kind,
                         auth.oauth_client.redirect_uris, auth.oauth_client.token_auth_method)
                        IS DISTINCT FROM
-                       (EXCLUDED.client_kind, EXCLUDED.client_name, EXCLUDED.redirect_uris, 'none')
+                       (EXCLUDED.client_kind, EXCLUDED.redirect_uris, 'none')
                 """,
                 {
                     "id": pinned.client_id,
@@ -171,7 +172,8 @@ async def get_client(conn: AsyncConnection, client_id: str) -> OAuthClient | Non
         elif client_id.startswith(("https://", "http://")):
             # A URL client ID that is not in the allowlist. Scout does not fetch CIMD documents.
             return None
-        await cur.execute(_CLIENT_SQL + " WHERE client_id = %s", (client_id,))
+        # A deleted client stays in the table for the audit rows. It cannot authenticate.
+        await cur.execute(_CLIENT_SQL + " WHERE client_id = %s AND deleted_at IS NULL", (client_id,))
         row = await cur.fetchone()
     return _client(row) if row else None
 

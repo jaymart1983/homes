@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import struct
 import time
 from typing import Annotated
@@ -42,7 +43,10 @@ from scout.auth.sessions import (
     upgrade_session,
 )
 
+log = logging.getLogger("scout.auth")
+
 ENROLL_TOKEN_SECONDS = 600
+_ONE_TOTP = "An authenticator app is set up. Delete it first. Then set up the new app."
 _BAD_LOGIN = "The user name or the password is not correct."
 _TOO_MANY = "Too many failed attempts. Wait 15 minutes and try again."
 
@@ -72,6 +76,11 @@ class CodeBody(BaseModel):
 
 class PasswordBody(BaseModel):
     password: str = Field(min_length=1, max_length=passwords.MAX_PASSWORD_LENGTH)
+
+
+class TotpDeleteBody(BaseModel):
+    password: str = Field(min_length=1, max_length=passwords.MAX_PASSWORD_LENGTH)
+    code: str = Field(min_length=1, max_length=32)
 
 
 class EnrollConfirmBody(BaseModel):
@@ -309,6 +318,9 @@ async def enroll_start(
     """Start a TOTP enroll. A new enroll needs the password."""
     _may_enroll(session)
     await _check_password(request, session, body.password)
+    if session.totp_enrolled:
+        # One authenticator app at a time. The user deletes the old one first (POST /totp/delete).
+        raise HTTPException(status.HTTP_409_CONFLICT, _ONE_TOTP)
     settings = get_settings(request)
     secret = totp.new_secret()
     expires = int(time.time()) + ENROLL_TOKEN_SECONDS
@@ -332,6 +344,8 @@ async def enroll_confirm(
 ) -> dict:
     """Finish the TOTP enroll with one code. Return new recovery codes one time."""
     _may_enroll(session)
+    if session.totp_enrolled:
+        raise HTTPException(status.HTTP_409_CONFLICT, _ONE_TOTP)
     settings = get_settings(request)
     pools = get_pools(request)
     box = SecretBox(settings.secret_store_key)
@@ -432,6 +446,63 @@ async def revoke(
     if session_id == session.id:
         clear_session_cookies(response)
     return {"status": "revoked"}
+
+
+@user_router.post("/totp/delete")
+async def totp_delete(
+    body: TotpDeleteBody, request: Request, session: Annotated[SessionInfo, Depends(require_user)]
+) -> dict:
+    """Delete the TOTP secret and the recovery codes of the session user.
+
+    The request needs the password and a current TOTP code. The other sessions of the user end.
+    The present session stays. The user then sets up a new authenticator app. Until then, the user
+    cannot approve an AI app on the OAuth consent page, and the next login starts with the setup.
+    """
+    if not session.totp_enrolled:
+        raise HTTPException(status.HTTP_409_CONFLICT, "No authenticator app is set up.")
+    await _check_password(request, session, body.password)
+    settings = get_settings(request)
+    ip = client_ip(request, settings)
+    box = SecretBox(settings.secret_store_key)
+    outcome = "bad"
+    async with get_pools(request).app.connection() as conn:
+        if await ratelimit.is_blocked(conn, "totp", user_id=session.user_id, client_ip=ip):
+            outcome = "blocked"
+        else:
+            cur = await conn.execute(
+                "SELECT totp_secret_enc FROM auth.app_user WHERE id = %s", (session.user_id,)
+            )
+            row = await cur.fetchone()
+            try:
+                secret = box.decrypt(bytes(row[0]), totp_context(session.user_id)) if row and row[0] else None
+            except DecryptError:
+                secret = None
+            ok = secret is not None and totp.verify_code(secret, body.code.strip())
+            await ratelimit.record_attempt(conn, "totp", ok, user_id=session.user_id, client_ip=ip)
+            if ok:
+                async with conn.transaction():
+                    await conn.execute(
+                        """
+                        UPDATE auth.app_user
+                           SET totp_secret_enc = NULL, totp_enrolled_at = NULL, authorize_totp_step = NULL,
+                               updated_at = now()
+                         WHERE id = %s
+                        """,
+                        (session.user_id,),
+                    )
+                    await conn.execute(
+                        "DELETE FROM auth.recovery_code WHERE user_id = %s", (session.user_id,)
+                    )
+                    await revoke_other_sessions(conn, session.user_id, session.id)
+                outcome = "ok"
+    if outcome == "blocked":
+        raise _too_many()
+    if outcome == "bad":
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "The TOTP code is not correct.")
+    log.info("Auth audit: user %s deleted the TOTP secret and the recovery codes.", session.user_id)
+    user = _me(session)
+    user["totp_enrolled"] = False
+    return {"status": "deleted", "user": user}
 
 
 @user_router.post("/password")

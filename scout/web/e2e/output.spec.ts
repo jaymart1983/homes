@@ -33,7 +33,7 @@ test('E-7: the policy allows a signed proxy image and blocks each other image an
 	await mockApi(context);
 	const net = await guardNetwork(context, baseURL!, 'mock');
 	const seen = await proxyRoute(context);
-	await page.goto('/more');
+	await page.goto('/admin/settings');
 	const loaded = await page.evaluate(
 		(src) =>
 			new Promise<boolean>((resolve) => {
@@ -95,7 +95,7 @@ test('E-9: the explorer shows photo URLs and raw payloads as plain text, with no
 			})
 		)
 	);
-	await page.goto('/data');
+	await page.goto('/admin/data');
 	await page.getByLabel('Table').selectOption('core.listing_photo');
 	const grid = page.getByTestId('explorer-grid');
 	const safeCell = grid.getByRole('cell', { name: SAFE_PHOTO, exact: true });

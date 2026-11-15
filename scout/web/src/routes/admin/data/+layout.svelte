@@ -1,5 +1,5 @@
 <!--
-	Data destination (PLAN.md section 9.2): explorer, review list and recent changes.
+	Data tab of the Admin page (PLAN.md section 9.2): explorer, review list and recent changes.
 	Each tab is its own route, so a link can open one tab.
 -->
 <script lang="ts">
@@ -10,9 +10,9 @@
 	let { children }: { children: Snippet } = $props();
 
 	const tabs = [
-		{ href: '/data' as const, label: 'Explorer' },
-		{ href: '/data/review' as const, label: 'Review list' },
-		{ href: '/data/changes' as const, label: 'Recent changes' }
+		{ href: '/admin/data' as const, label: 'Explorer' },
+		{ href: '/admin/data/review' as const, label: 'Review list' },
+		{ href: '/admin/data/changes' as const, label: 'Recent changes' }
 	];
 
 	function active(href: string): boolean {
@@ -34,7 +34,7 @@
 
 <style>
 	.data-tabs-wrap {
-		padding: calc(8px + var(--safe-top)) 16px 0;
+		padding: 8px 16px 0;
 	}
 	.data-tabs {
 		display: flex;

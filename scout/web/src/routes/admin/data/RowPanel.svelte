@@ -7,8 +7,8 @@
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { api, errorText } from '../../lib/api';
-	import { cellText } from '../../lib/format';
+	import { api, errorText } from '../../../lib/api';
+	import { cellText } from '../../../lib/format';
 	import AiMark from './AiMark.svelte';
 	import {
 		actionText,

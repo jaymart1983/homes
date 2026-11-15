@@ -102,9 +102,9 @@ test('the usage panel shows the counters, the forecast with floodInfo, the cost,
 	await mockApi(context);
 	await jobsApi(context);
 	const net = await guardNetwork(context, baseURL!, 'mock');
-	await page.goto('/more');
-	await page.getByRole('link', { name: /Jobs/ }).click();
-	await expect(page).toHaveURL(/\/jobs$/);
+	await page.goto('/admin/settings');
+	await page.getByRole('navigation', { name: 'Admin' }).getByRole('link', { name: 'Jobs' }).click();
+	await expect(page).toHaveURL(/\/admin\/jobs$/);
 	const panel = page.getByTestId('provider-realtyapi-redfin');
 	await expect(panel.getByTestId('credits-today')).toHaveText('123 credits');
 	await expect(panel.getByTestId('credits-month')).toHaveText('1,420 credits');
@@ -129,7 +129,7 @@ test('the enable switch turns the provider on and off with the CSRF header', asy
 	await mockApi(context);
 	const jobs = await jobsApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
-	await page.goto('/jobs');
+	await page.goto('/admin/jobs');
 	const panel = page.getByTestId('provider-realtyapi-redfin');
 	const box = panel.getByRole('switch', { name: 'Enabled' });
 	await expect(box).not.toBeChecked();
@@ -147,7 +147,7 @@ test('a refused switch shows the reason and stays off', async ({ page, context, 
 	await mockApi(context);
 	await jobsApi(context, { refuse: true });
 	await guardNetwork(context, baseURL!, 'mock');
-	await page.goto('/jobs');
+	await page.goto('/admin/jobs');
 	const panel = page.getByTestId('provider-realtyapi-redfin');
 	const box = panel.getByRole('switch', { name: 'Enabled' });
 	await box.click();
@@ -162,7 +162,7 @@ test('a member sees the panel but cannot switch', async ({ page, context, baseUR
 		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...USER, role: 'member' }) })
 	);
 	await guardNetwork(context, baseURL!, 'mock');
-	await page.goto('/jobs');
+	await page.goto('/admin/jobs');
 	const panel = page.getByTestId('provider-realtyapi-redfin');
 	await expect(panel.getByTestId('forecast')).toHaveText('3,123 credits');
 	await expect(panel.getByRole('switch', { name: 'Enabled' })).toBeDisabled();

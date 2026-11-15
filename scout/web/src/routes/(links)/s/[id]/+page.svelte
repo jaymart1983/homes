@@ -99,7 +99,7 @@
 					{/each}
 				</ul>
 			{/if}
-			{#if hasReview}<p><a href={resolve('/data/review')}>Open the Review list</a></p>{/if}
+			{#if hasReview}<p><a href={resolve('/admin/data/review')}>Open the Review list</a></p>{/if}
 			<details>
 				<summary>Text from the AI app</summary>
 				<p class="summary" data-testid="submission-text">{sub.untrusted_summary}</p>

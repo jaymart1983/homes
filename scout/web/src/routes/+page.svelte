@@ -72,7 +72,7 @@
 
 	onMount(() => {
 		syncPush().catch(() => {
-			// The next app start tries again. Settings > Devices and push shows the state.
+			// The next app start tries again. Admin > Settings > Connected devices shows the state.
 		});
 		const ctrl = new AbortController();
 		const signal = ctrl.signal;

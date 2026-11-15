@@ -39,7 +39,7 @@ test('the manifest and the icons meet the install rules', async ({ page, request
 	const apple = await request.get('/icons/apple-touch-icon.png');
 	expect(pngSize(await apple.body())).toEqual([180, 180]);
 
-	await page.goto('/settings');
+	await page.goto('/admin/settings');
 	await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/manifest.webmanifest');
 	await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', /\/icons\/apple-touch-icon\.png$/);
 	await expect(page.locator('meta[name="apple-mobile-web-app-capable"]')).toHaveAttribute('content', 'yes');
@@ -56,7 +56,7 @@ test('the service worker installs under the policy, precaches the app and shows 
 	await recordCsp(page);
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
-	await page.goto('/settings');
+	await page.goto('/admin/settings');
 	await expect.poll(() => swReady(page), { timeout: 20_000 }).toBe('activated');
 	const cached = await page.evaluate(async () => {
 		const keys = await caches.keys();
@@ -146,7 +146,7 @@ test('turn on push sends the subscription with the CSRF token', async ({ page, c
 		return json({ detail: 'No mock.' }, 404);
 	});
 	await guardNetwork(context, baseURL!, 'mock');
-	await page.goto('/settings');
+	await page.goto('/admin/settings');
 	await expect.poll(() => swReady(page), { timeout: 20_000 }).toBe('activated');
 	await page.getByTestId('push-enable').click();
 	await expect(page.getByRole('status')).toContainText('Push is on for this device.');
@@ -176,7 +176,7 @@ test.describe('iPhone browser tab', () => {
 			route.fulfill({ contentType: 'application/json', body: JSON.stringify(route.request().url().includes('config') ? { public_key: VAPID_PUBLIC, provider_enabled: true } : { subscriptions: [] }) })
 		);
 		await guardNetwork(context, baseURL!, 'mock');
-		await page.goto('/settings');
+		await page.goto('/admin/settings');
 		await expect(page.getByTestId('push-install-hint')).toContainText('Add to Home Screen');
 		await expect(page.getByTestId('push-enable')).toHaveCount(0);
 	});

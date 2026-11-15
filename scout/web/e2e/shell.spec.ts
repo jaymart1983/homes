@@ -1,8 +1,8 @@
 // P0-07 shell checks: login, bottom bar with five destinations, phone width, explorer (E-9), settings.
 import { expect, test } from '@playwright/test';
-import { cspViolations, guardNetwork, mockApi, noHorizontalScroll, PORTAL_IMAGE, PORTAL_PAGE, recordCsp } from './helpers';
+import { cspViolations, guardNetwork, mockApi, noHorizontalScroll, PORTAL_IMAGE, PORTAL_PAGE, recordCsp, USER } from './helpers';
 
-const DESTINATIONS = ['Map', 'Plan', 'Mail', 'Feed', 'More'];
+const DESTINATIONS = ['Map', 'Plan', 'Mail', 'Feed', 'Admin'];
 const PORTAL_HOSTS = /redfin\.com|zillow\.com|zillowstatic\.com|realtor\.com|homes\.com|cdn-redfin\.com/;
 
 test.beforeEach(async ({ page }) => {
@@ -47,7 +47,7 @@ test('each destination opens with no horizontal scroll and no image', async ({ p
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
 	const nav = page.getByRole('navigation', { name: 'Main' });
-	for (const [name, path] of [['Plan', '/plan'], ['Mail', '/mail'], ['Feed', '/feed'], ['More', '/more'], ['Map', '/']]) {
+	for (const [name, path] of [['Plan', '/plan'], ['Mail', '/mail'], ['Feed', '/feed'], ['Admin', '/admin/settings'], ['Map', '/']]) {
 		await nav.getByRole('link', { name }).click();
 		await expect(page).toHaveURL(new RegExp(`${path}$`));
 		await expect(nav.getByRole('link', { name })).toHaveAttribute('aria-current', 'page');
@@ -60,7 +60,7 @@ test('each destination opens with no horizontal scroll and no image', async ({ p
 test('E-9: the explorer shows portal URLs as plain text, with no link and no image', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
-	await page.goto('/data');
+	await page.goto('/admin/data');
 	await page.getByLabel('Table').selectOption('core.listing');
 	const grid = page.getByTestId('explorer-grid');
 	await expect(grid.getByRole('cell', { name: PORTAL_PAGE, exact: true })).toBeVisible();
@@ -80,31 +80,138 @@ test('E-9: the explorer shows portal URLs as plain text, with no link and no ima
 	expect(await cspViolations(page)).toEqual([]);
 });
 
-test('settings: account, TOTP, sessions and theme', async ({ page, context, baseURL }) => {
+test('admin: the tabs, the profile, the sessions and the theme button', async ({ page, context, baseURL }) => {
 	const api = await mockApi(context);
+	await context.route(/\/api\/ai\//, (route) =>
+		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ connections: [], clients: [], register_window: null }) })
+	);
 	await guardNetwork(context, baseURL!, 'mock');
-	await page.goto('/settings');
-	await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible();
-	await expect(page.getByText('(owner, admin)')).toBeVisible();
-	await expect(page.getByRole('heading', { name: 'Authenticator (TOTP)' })).toBeVisible();
-	await expect(page.getByText('Status: set up')).toBeVisible();
+	await page.goto('/');
+	const nav = page.getByRole('navigation', { name: 'Main' });
+	// Admin opens on the Settings tab.
+	await nav.getByRole('link', { name: 'Admin' }).click();
+	await expect(page).toHaveURL(/\/admin\/settings$/);
+	const tabs = page.getByRole('navigation', { name: 'Admin' });
+	await expect(tabs.getByRole('link')).toHaveText(['Settings', 'Data', 'Jobs', 'Profile']);
+	await expect(tabs.getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page');
+	await expect(page.getByRole('heading', { name: 'Sessions' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Connected devices' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Basemap' })).toBeVisible();
 	await expect(page.getByText('iPhone')).toBeVisible();
 	await page.getByRole('button', { name: 'End' }).click();
 	await expect.poll(() => api.posts.map((p) => p.path)).toContain('/api/auth/sessions/8/revoke');
-	await page.getByLabel('Dark').check();
+	await noHorizontalScroll(page);
+
+	// The Profile tab: account, password, TOTP, connected AI apps and OAuth clients.
+	await tabs.getByRole('link', { name: 'Profile' }).click();
+	await expect(page).toHaveURL(/\/admin\/profile$/);
+	await expect(page.getByText('(owner, admin)')).toBeVisible();
+	for (const name of ['Account', 'Password', 'Authenticator (TOTP)', 'Connected AI apps', 'OAuth Clients']) {
+		await expect(page.getByRole('heading', { name })).toBeVisible();
+	}
+	await expect(page.getByTestId('totp-status')).toHaveText('Enabled');
+	await noHorizontalScroll(page);
+
+	// The theme button is in the main navigation. The Settings tab has no theme control.
+	await expect(page.getByRole('heading', { name: 'Theme' })).toHaveCount(0);
+	await nav.getByRole('button', { name: 'Switch to the dark theme' }).click();
 	await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-	await page.getByLabel('Light').check();
+	await nav.getByRole('button', { name: 'Switch to the light theme' }).click();
 	await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 	await page.reload();
 	await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-	await noHorizontalScroll(page);
 	expect(await cspViolations(page)).toEqual([]);
+});
+
+test('the profile button shows the initials and opens Profile settings and Log out', async ({ page, context, baseURL }) => {
+	const api = await mockApi(context);
+	await context.route(/\/api\/ai\//, (route) =>
+		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ connections: [], clients: [], register_window: null }) })
+	);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/plan');
+	const nav = page.getByRole('navigation', { name: 'Main' });
+	await expect(nav.getByTestId('avatar')).toHaveText('OW');
+	await nav.getByRole('button', { name: 'Profile' }).click();
+	const menu = nav.getByRole('menu', { name: 'Profile' });
+	await expect(menu.getByRole('menuitem')).toHaveText(['Profile settings', 'Log out']);
+	// The menu stays inside the window.
+	const box = await menu.boundingBox();
+	const size = page.viewportSize()!;
+	expect(box!.x).toBeGreaterThanOrEqual(0);
+	expect(box!.y).toBeGreaterThanOrEqual(0);
+	expect(box!.x + box!.width).toBeLessThanOrEqual(size.width);
+	expect(box!.y + box!.height).toBeLessThanOrEqual(size.height);
+	await menu.getByRole('menuitem', { name: 'Profile settings' }).click();
+	await expect(page).toHaveURL(/\/admin\/profile$/);
+	await expect(menu).toHaveCount(0);
+	await nav.getByRole('button', { name: 'Profile' }).click();
+	await nav.getByRole('menuitem', { name: 'Log out' }).click();
+	await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible();
+	expect(api.posts.map((p) => p.path)).toContain('/api/auth/logout');
+});
+
+test('each old Admin path opens the new tab and keeps the query', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	for (const [from, to] of [
+		['/more', '/admin/settings'],
+		['/settings', '/admin/settings'],
+		['/settings/ai', '/admin/profile'],
+		['/jobs', '/admin/jobs'],
+		['/data', '/admin/data'],
+		['/data/review?kind=x', '/admin/data/review?kind=x'],
+		['/data/changes', '/admin/data/changes'],
+		['/admin', '/admin/settings']
+	]) {
+		await page.goto(from);
+		await expect(page).toHaveURL(new RegExp(to.replace(/[/?]/g, '\\$&') + '$'));
+		await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Admin' })).toHaveAttribute('aria-current', 'page');
+	}
+});
+
+test('TOTP: the status Enabled, Delete TOTP with password and code, then the setup flow', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await context.route(/\/api\/ai\//, (route) =>
+		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ connections: [], clients: [], register_window: null }) })
+	);
+	const sent: unknown[] = [];
+	await context.route('**/api/auth/totp/delete', (route) => {
+		const body = route.request().postDataJSON() as { password: string; code: string };
+		sent.push({ body, csrf: route.request().headers()['x-csrf-token'] ?? null });
+		if (body.code !== '123456') return route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ detail: 'The TOTP code is not correct.' }) });
+		return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ status: 'deleted', user: { ...USER, totp_enrolled: false } }) });
+	});
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/admin/profile');
+	const section = page.getByTestId('totp-section');
+	await expect(section.getByTestId('totp-status')).toHaveText('Enabled');
+	// One authenticator app at a time: no setup flow while TOTP is enabled.
+	await expect(section.getByRole('heading', { name: 'Set up authenticator app' })).toHaveCount(0);
+	await section.getByRole('button', { name: 'Delete TOTP' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Delete TOTP' });
+	await dialog.getByLabel('Current password').fill('test-password-1');
+	await dialog.getByLabel('Current TOTP code').fill('000000');
+	await dialog.getByRole('button', { name: 'Delete TOTP' }).click();
+	await expect(dialog.getByRole('alert')).toHaveText('The TOTP code is not correct.');
+	await expect(section.getByTestId('totp-status')).toHaveText('Enabled');
+	await dialog.getByLabel('Current TOTP code').fill('123456');
+	await dialog.getByRole('button', { name: 'Delete TOTP' }).click();
+	await expect(dialog).toHaveCount(0);
+	expect(sent[1]).toMatchObject({ body: { password: 'test-password-1', code: '123456' } });
+	expect((sent[1] as { csrf: string | null }).csrf).not.toBeNull();
+	// The section shows the setup flow now.
+	await expect(section.getByTestId('totp-status')).toHaveText('Not set up');
+	await expect(section.getByRole('heading', { name: 'Set up authenticator app' })).toBeVisible();
+	await expect(section.getByRole('button', { name: 'Start the setup' })).toBeVisible();
+	await expect(section.getByRole('button', { name: 'Delete TOTP' })).toHaveCount(0);
+	await noHorizontalScroll(page);
 });
 
 test('a 401 from the API shows the login view', async ({ page, context, baseURL }) => {
 	await mockApi(context, { signedIn: false });
 	await guardNetwork(context, baseURL!, 'mock');
-	await page.goto('/data');
+	await page.goto('/admin/data');
 	await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible();
 	await expect(page.getByRole('navigation', { name: 'Main' })).toHaveCount(0);
 });

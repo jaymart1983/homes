@@ -6,6 +6,8 @@ Usage:
   python -m scout.auth.oauth_admin rebind CLIENT_ID [--bind-minutes 10]
   python -m scout.auth.oauth_admin list
   python -m scout.auth.oauth_admin disable CLIENT_ID
+  python -m scout.auth.oauth_admin reset-secret CLIENT_ID
+  python -m scout.auth.oauth_admin delete CLIENT_ID
   python -m scout.auth.oauth_admin open-register [--minutes 10] [--clients 1]
   python -m scout.auth.oauth_admin close-register
 
@@ -16,9 +18,16 @@ The client accepts the first Google redirect URI inside the bind window. After t
 add-client makes a client with one exact redirect URI, for example for the MCP Inspector on a laptop.
 Claude needs no command. Claude uses its Client ID Metadata Document from the allowlist.
 
+reset-secret gives a client a new secret and prints it one time. The old secret stops. Each token of the
+client is revoked. Each app must connect again. A public client and Claude (CIMD) have no secret.
+
+delete removes a client, its tokens and its codes. The row stays hidden for the audit history.
+After a delete of Claude (CIMD), the next Claude connection makes a new client row.
+
 open-register opens /register for 10 minutes or less, for one client by default (PLAN.md section 7.1).
-Use it only when a client cannot use CIMD or a manual client. The admin can also do the same steps on the
-Settings page "AI connections".
+Use it only when a client cannot use CIMD or a manual client. The web app has no control for this window.
+The admin can add, rename and delete a client and reset a secret on the Admin page, Profile tab,
+"OAuth Clients".
 """
 
 from __future__ import annotations
@@ -119,7 +128,7 @@ def rebind(conn: psycopg.Connection, client_id: str, minutes: int) -> bool:
         """
         UPDATE auth.oauth_client
            SET redirect_uris = '{}', redirect_bind_prefix = %s, redirect_bind_until = now() + %s
-         WHERE client_id = %s AND client_kind = 'gemini' AND disabled_at IS NULL
+         WHERE client_id = %s AND client_kind = 'gemini' AND disabled_at IS NULL AND deleted_at IS NULL
         RETURNING id
         """,
         (cfg.GOOGLE_REDIRECT_PREFIX, window, client_id),
@@ -149,6 +158,70 @@ def disable(conn: psycopg.Connection, client_id: str) -> bool:
     return True
 
 
+def _client_for_change(conn: psycopg.Connection, client_id: str) -> tuple[int, str, bool]:
+    """Lock a client that is not deleted. Return its row ID, its token method and the pinned flag."""
+    row = conn.execute(
+        """
+        SELECT id, token_auth_method, metadata_url FROM auth.oauth_client
+         WHERE client_id = %s AND deleted_at IS NULL
+           FOR UPDATE
+        """,
+        (client_id,),
+    ).fetchone()
+    if row is None:
+        raise SystemExit("No client has this client ID. Nothing changed.")
+    return row[0], row[1], row[2] is not None or client_id in cfg.CIMD_ALLOWLIST
+
+
+def reset_secret(conn: psycopg.Connection, box: SecretBox, client_id: str) -> str:
+    """Give a client a new secret. Revoke its tokens and delete its unused codes. Return the secret."""
+    with conn.transaction():
+        row_id, method, pinned = _client_for_change(conn, client_id)
+        if pinned:
+            raise SystemExit(
+                "This client uses a published identity (CIMD), for example Claude. It has no secret."
+                " Nothing changed."
+            )
+        if method == "none":
+            raise SystemExit("This client is public. It has no secret to reset. Nothing changed.")
+        secret = new_client_secret()
+        conn.execute(
+            "UPDATE auth.oauth_client SET client_secret_enc = %s WHERE id = %s",
+            (box.encrypt(secret.encode(), secret_context(client_id)), row_id),
+        )
+        conn.execute(
+            "UPDATE auth.oauth_token SET revoked_at = now() WHERE client_id = %s AND revoked_at IS NULL",
+            (row_id,),
+        )
+        conn.execute("DELETE FROM auth.oauth_code WHERE client_id = %s AND used_at IS NULL", (row_id,))
+    return secret
+
+
+def delete_client(conn: psycopg.Connection, client_id: str) -> int:
+    """Delete a client, its tokens and its codes. Return the token count.
+
+    The row stays with deleted_at, because ops.mcp_call points to it (audit history).
+    The deleted row of a pinned CIMD client gets a new client_id text. The next request of the pinned
+    client makes a new row.
+    """
+    with conn.transaction():
+        row_id, _, pinned = _client_for_change(conn, client_id)
+        removed = conn.execute("DELETE FROM auth.oauth_token WHERE client_id = %s", (row_id,)).rowcount
+        conn.execute("DELETE FROM auth.oauth_code WHERE client_id = %s", (row_id,))
+        conn.execute(
+            """
+            UPDATE auth.oauth_client
+               SET deleted_at = now(), disabled_at = coalesce(disabled_at, now()), client_secret_enc = NULL,
+                   redirect_bind_until = CASE WHEN redirect_bind_until IS NOT NULL
+                                              THEN least(redirect_bind_until, now()) END,
+                   client_id = CASE WHEN %s THEN 'deleted:' || id || ':' || client_id ELSE client_id END
+             WHERE id = %s
+            """,
+            (pinned, row_id),
+        )
+    return removed
+
+
 def open_register(conn: psycopg.Connection, minutes: int, clients: int) -> None:
     """Close each open registration window and open a new window."""
     if not 1 <= minutes <= cfg.REGISTER_MAX_MINUTES:
@@ -176,7 +249,7 @@ def list_clients(conn: psycopg.Connection) -> list[tuple]:
                c.token_auth_method, c.rotate_refresh, c.redirect_bind_until, c.disabled_at,
                (SELECT count(*) FROM auth.oauth_token t
                  WHERE t.client_id = c.id AND t.revoked_at IS NULL AND t.expires_at > now())
-          FROM auth.oauth_client c ORDER BY c.id
+          FROM auth.oauth_client c WHERE c.deleted_at IS NULL ORDER BY c.id
         """
     )
     return cur.fetchall()
@@ -200,6 +273,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="List the clients. The list shows no secret.")
     p_dis = sub.add_parser("disable", help="Disable a client and revoke its tokens.")
     p_dis.add_argument("client_id")
+    p_rs = sub.add_parser("reset-secret", help="Give a client a new secret and revoke its tokens.")
+    p_rs.add_argument("client_id")
+    p_del = sub.add_parser("delete", help="Delete a client, its tokens and its codes.")
+    p_del.add_argument("client_id")
     p_reg = sub.add_parser("open-register", help="Open /register for a short time.")
     p_reg.add_argument("--minutes", type=int, default=cfg.REGISTER_DEFAULT_MINUTES)
     p_reg.add_argument("--clients", type=int, default=1)
@@ -242,6 +319,17 @@ def main(argv: list[str] | None = None) -> int:
                 print("Error: no active client has this client ID.", file=sys.stderr)
                 return 1
             print("The client is disabled. Its tokens are revoked.")
+            return 0
+        if args.cmd == "reset-secret":
+            secret = reset_secret(conn, box, args.client_id)
+            print(f"Client ID:     {args.client_id}")
+            print(f"Client secret: {secret}")
+            print("Scout shows the secret only now. Scout stores it encrypted.")
+            print("The old secret stopped. The tokens are revoked. Each app must connect again.")
+            return 0
+        if args.cmd == "delete":
+            removed = delete_client(conn, args.client_id)
+            print(f"The client is deleted. {removed} token(s) removed.")
             return 0
         if args.cmd == "open-register":
             open_register(conn, args.minutes, args.clients)

@@ -1,4 +1,4 @@
-"""API of the Settings page "AI connections" (work package MCP-01, PLAN.md section 7.1).
+"""API of the Admin page, Profile tab: "Connected AI apps" and "OAuth Clients" (MCP-01, OAUTH-UI).
 
 Routes for each person (full session, CSRF check on each change):
 - GET  /api/ai/connections: the AI apps that hold a token of the person.
@@ -6,7 +6,11 @@ Routes for each person (full session, CSRF check on each change):
 
 Routes for the admin only:
 - GET  /api/ai/clients: each OAuth client and the /register window.
+- POST /api/ai/clients: make a client (Gemini, custom or public). The answer shows the secret one time.
 - POST /api/ai/clients/gemini: make a manual Gemini client. The answer shows the secret one time.
+- POST /api/ai/clients/{client}/secret: give the client a new secret. The answer shows it one time.
+- PATCH /api/ai/clients/{client}: change the display name of the client.
+- DELETE /api/ai/clients/{client}: delete the client, its tokens and its codes.
 - POST /api/ai/clients/{client}/rebind, /disable, /enable.
 - POST /api/ai/register-window and /api/ai/register-window/close.
 """
@@ -14,7 +18,7 @@ Routes for the admin only:
 from __future__ import annotations
 
 import logging
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
@@ -39,6 +43,21 @@ admin_router = APIRouter(
 class GeminiBody(BaseModel):
     label: str = Field(min_length=1, max_length=40)
     bind_minutes: int = Field(default=15, ge=1, le=clients.MAX_BIND_MINUTES)
+
+
+class ClientBody(BaseModel):
+    """A new client. gemini: the Google redirect URI binds at the first connection.
+    custom: one exact redirect URI and a secret. public: one exact redirect URI and no secret.
+    With no kind: a redirect URI gives custom, and no redirect URI gives gemini."""
+
+    name: str = Field(min_length=1, max_length=60)
+    kind: Literal["gemini", "custom", "public"] | None = None
+    redirect_uri: str | None = Field(default=None, max_length=cfg.MAX_REDIRECT_URI_LENGTH)
+    bind_minutes: int = Field(default=15, ge=1, le=clients.MAX_BIND_MINUTES)
+
+
+class RenameBody(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
 
 
 class RebindBody(BaseModel):
@@ -106,6 +125,106 @@ async def add_gemini(
         )
     log.info("OAuth admin: user %s made Gemini client %s.", session.user_id, made["client_id"])
     return made
+
+
+@admin_router.post("/clients")
+async def add_client(
+    body: ClientBody,
+    request: Request,
+    response: Response,
+    session: Annotated[SessionInfo, Depends(require_admin)],
+) -> dict:
+    """Make a client. The answer holds the client ID and, for a client with a secret, the secret.
+
+    Scout shows the secret one time only.
+    """
+    _no_store(response)
+    box = SecretBox(get_settings(request).secret_store_key)
+    redirect_uri = (body.redirect_uri or "").strip()
+    kind = body.kind or ("custom" if redirect_uri else "gemini")
+    if kind == "gemini":
+        if redirect_uri:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "A Gemini client gets its redirect URI at the first connection. Remove the redirect URI.",
+            )
+    elif not redirect_uri:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "This client kind needs a redirect URI.")
+    async with get_pools(request).app.connection() as conn:
+        if kind == "gemini":
+            made = await clients.add_gemini(conn, box, body.name, body.bind_minutes, exact_name=True)
+        else:
+            try:
+                made = await clients.add_client(conn, box, body.name, redirect_uri, kind == "public")
+            except ValueError as exc:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    log.info("OAuth admin: user %s made %s client %s.", session.user_id, kind, made["client_id"])
+    return made
+
+
+def _refused(exc: clients.ClientChangeRefused) -> HTTPException:
+    codes = {"not_found": status.HTTP_404_NOT_FOUND, "name": status.HTTP_422_UNPROCESSABLE_ENTITY}
+    return HTTPException(codes.get(exc.reason, status.HTTP_409_CONFLICT), exc.message)
+
+
+@admin_router.patch("/clients/{client_row_id}")
+async def rename_client(
+    client_row_id: int,
+    body: RenameBody,
+    request: Request,
+    session: Annotated[SessionInfo, Depends(require_admin)],
+) -> dict:
+    """Change the display name of a client."""
+    async with get_pools(request).app.connection() as conn:
+        try:
+            name = await clients.rename(conn, client_row_id, body.name)
+        except clients.ClientChangeRefused as exc:
+            raise _refused(exc) from exc
+    log.info("OAuth admin: user %s renamed client %s.", session.user_id, client_row_id)
+    return {"status": "renamed", "client_name": name}
+
+
+@admin_router.post("/clients/{client_row_id}/secret")
+async def reset_secret(
+    client_row_id: int,
+    request: Request,
+    response: Response,
+    session: Annotated[SessionInfo, Depends(require_admin)],
+) -> dict:
+    """Give a client a new secret and revoke its tokens. The answer shows the new secret one time."""
+    _no_store(response)
+    box = SecretBox(get_settings(request).secret_store_key)
+    async with get_pools(request).app.connection() as conn:
+        try:
+            done = await clients.reset_secret(conn, box, client_row_id)
+        except clients.ClientChangeRefused as exc:
+            raise _refused(exc) from exc
+    log.info(
+        "OAuth admin: user %s reset the secret of client %s. %s token(s) revoked.",
+        session.user_id,
+        client_row_id,
+        done["revoked_tokens"],
+    )
+    return done
+
+
+@admin_router.delete("/clients/{client_row_id}")
+async def delete_client(
+    client_row_id: int, request: Request, session: Annotated[SessionInfo, Depends(require_admin)]
+) -> dict:
+    """Delete a client, its tokens and its codes. The audit rows of the client stay."""
+    async with get_pools(request).app.connection() as conn:
+        try:
+            done = await clients.delete_client(conn, client_row_id)
+        except clients.ClientChangeRefused as exc:
+            raise _refused(exc) from exc
+    log.info(
+        "OAuth admin: user %s deleted client %s. %s token(s) removed.",
+        session.user_id,
+        client_row_id,
+        done["removed_tokens"],
+    )
+    return {"status": "deleted", "removed_tokens": done["removed_tokens"]}
 
 
 @admin_router.post("/clients/{client_row_id}/rebind")

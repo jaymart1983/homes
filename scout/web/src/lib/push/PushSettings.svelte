@@ -1,5 +1,5 @@
 <!--
-	Settings > Devices and push (PLAN.md section 9.4, MOB-01).
+	Admin > Settings > Connected devices (PLAN.md section 9.4, MOB-01).
 	A tap turns on push on this device. The list shows the push devices of the person, with no endpoint.
 -->
 <script lang="ts">
@@ -80,7 +80,7 @@
 </script>
 
 <section class="card" aria-labelledby="push-h" data-testid="push-settings">
-	<h2 id="push-h">Devices and push</h2>
+	<h2 id="push-h">Connected devices</h2>
 	{#if support === 'needs-install'}
 		<p data-testid="push-install-hint">
 			On the iPhone, push works only in the Scout app on the Home Screen. In Safari, tap Share, then

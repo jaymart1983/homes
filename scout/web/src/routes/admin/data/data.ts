@@ -1,7 +1,7 @@
 // Shared types and text helpers of the Data destination (explorer, review list, recent changes).
 // Each function returns plain text. No function returns HTML.
 
-import { cellText } from '../../lib/format';
+import { cellText } from '../../../lib/format';
 
 export interface TableRef {
 	schema: string;

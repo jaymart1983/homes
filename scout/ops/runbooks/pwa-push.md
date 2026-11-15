@@ -100,7 +100,7 @@ The value `false` means "off".
 1. Open `https://app.scoutguide.net` in Safari. Log in.
 2. Tap Share. Tap "Add to Home Screen". Tap Add.
 3. Close Safari. Open Scout from the Home Screen icon. Log in again if Scout asks.
-4. Tap More > Settings. Find "Devices and push".
+4. Tap Admin. The Settings tab opens. Find "Connected devices".
 5. Tap "Turn on push on this device". Tap Allow.
 6. Check: the page shows "Push is on for this device." The device list shows "iPhone, Safari (this device)".
 
@@ -114,7 +114,7 @@ The value `false` means "off".
 
 ## 5. Test the push on both phones
 
-1. On each phone, tap "Send a test push" in Settings > Devices and push.
+1. On each phone, tap "Send a test push" in Admin > Settings > Connected devices.
 2. Lock the phone. Wait 2 minutes at most.
 3. Check: each phone shows one notification "Scout Guide test". A tap opens Settings.
 4. Check the ledger. Each push has one row with the host of the push service:
@@ -187,4 +187,4 @@ A passenger operates the phone, or the phone is in a dash mount.
 
 - Turn off push for all users: `update jobs.provider set enabled = false where key = 'web-push'`.
 - Remove the keys from `app.env` and `worker.env`. Run `./dc.sh up -d --force-recreate app worker`.
-- A phone removes its own device in Settings > Devices and push.
+- A phone removes its own device in Admin > Settings > Connected devices.
