@@ -77,9 +77,10 @@ BEGIN
   IF n <> 6 THEN
     RAISE EXCEPTION 'Check failed: ref.flood_policy_cost has % rows, not 6.', n;
   END IF;
+  -- PC-11 verified the ID rule on 2026-11-15. The seed sets verified = true on that row.
   IF NOT EXISTS (SELECT 1 FROM ref.tax_rule WHERE state = 'UT' AND year = 2026 AND residential_taxable_share = 0.55)
      OR NOT EXISTS (SELECT 1 FROM ref.tax_rule WHERE state = 'ID' AND year = 2026 AND exemption_percent = 0.50
-                    AND exemption_cap = 125000 AND NOT verified) THEN
+                    AND exemption_cap = 125000 AND verified) THEN
     RAISE EXCEPTION 'Check failed: the tax rules are not in ref.tax_rule.';
   END IF;
 END $$;
