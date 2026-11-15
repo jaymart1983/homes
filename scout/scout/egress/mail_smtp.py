@@ -11,6 +11,8 @@ This module has its own narrow rules, as mail_jmap.py has:
    refused. So this module can never reach a public mail server.
 3. The module sends one message to one recipient in one session. It uses no TLS and no sign-in,
    because the listener accepts only the fixed worker address on a private network.
+   The default inbound throttle of Stalwart accepts 5 connections each second from one address.
+   So the module keeps a gap of min_connect_gap_s (default 0.25 s) between two connections.
 4. The module does not change the message bytes. It only adds the dot stuffing of SMTP.
 
 The result tells the caller what is known about the delivery:
@@ -29,6 +31,8 @@ import asyncio
 import ipaddress
 import re
 import smtplib
+import threading
+import time
 from dataclasses import dataclass
 
 DEFAULT_HOST = "172.30.240.18"
@@ -36,6 +40,9 @@ DEFAULT_PORT = 25
 # A bare name gives the spam tag HELO_NOT_FQDN at Stalwart (README, "Contract for the ingest job").
 DEFAULT_EHLO_NAME = "worker.scoutguide.net"
 DEFAULT_TIMEOUT_S = 120.0
+# Stalwart refuses connection 6 in one second from one address ("Sender IP throttle", 5 each second).
+# A gap of 0.25 s gives at most 4 connections in each second.
+DEFAULT_CONNECT_GAP_S = 0.25
 REPLY_TEXT_MAX = 200
 
 ACCEPTED = "accepted"
@@ -118,8 +125,11 @@ class SmtpDelivery:
         *,
         ehlo_name: str = DEFAULT_EHLO_NAME,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        min_connect_gap_s: float = DEFAULT_CONNECT_GAP_S,
     ) -> None:
         self.host = check_host(host)
+        if not 0 <= min_connect_gap_s <= 10:
+            raise SmtpEndpointRefused("The connect gap must be a number of seconds from 0 to 10.")
         if not isinstance(port, int) or not 1 <= port <= 65535:
             raise SmtpEndpointRefused("The SMTP port must be a number from 1 to 65535.")
         if not _EHLO_RE.fullmatch(ehlo_name):
@@ -127,6 +137,9 @@ class SmtpDelivery:
         self.port = port
         self.ehlo_name = ehlo_name
         self.timeout_s = timeout_s
+        self.min_connect_gap_s = float(min_connect_gap_s)
+        self._gap_lock = threading.Lock()
+        self._last_connect: float | None = None
 
     def __repr__(self) -> str:
         return f"SmtpDelivery(host={self.host!r}, port={self.port})"
@@ -142,6 +155,7 @@ class SmtpDelivery:
             return SmtpResult(
                 PERMANENT, "mail", None, "The envelope address has a character that is not valid."
             )
+        self._wait_for_gap()
         smtp = smtplib.SMTP(timeout=self.timeout_s)
         try:
             return self._session(smtp, sender, recipient, data)
@@ -150,6 +164,15 @@ class SmtpDelivery:
                 smtp.close()
             except OSError:
                 pass
+
+    def _wait_for_gap(self) -> None:
+        # The lock makes parallel deliveries wait in turn. Each connection starts one gap after the last one.
+        with self._gap_lock:
+            if self._last_connect is not None:
+                wait = self._last_connect + self.min_connect_gap_s - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+            self._last_connect = time.monotonic()
 
     def _session(self, smtp: smtplib.SMTP, sender: str, recipient: str, data: bytes) -> SmtpResult:
         stage = "connect"

@@ -227,3 +227,40 @@ def test_private_hosts_and_settings() -> None:
         SmtpDelivery("172.30.240.18", 0)
     with pytest.raises(SmtpEndpointRefused):
         SmtpDelivery("172.30.240.18", ehlo_name="worker")
+
+
+def test_connections_keep_the_gap_for_the_stalwart_ip_throttle() -> None:
+    # The default inbound throttle of Stalwart accepts 5 connections each second from one address.
+    # Connection 6 in the same second gets a disconnect. The transport keeps a gap between connections.
+    starts: list[float] = []
+    server = Server()
+
+    async def go() -> list[str]:
+        loop = asyncio.get_running_loop()
+
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            starts.append(loop.time())
+            await server.handle(reader, writer)
+
+        srv = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        smtp = SmtpDelivery("127.0.0.1", port, timeout_s=5, min_connect_gap_s=0.25)
+        try:
+            results = [await smtp.deliver("pat@example.org", "owner@scoutguide.net", RAW) for _ in range(6)]
+        finally:
+            srv.close()
+            await srv.wait_closed()
+        return [r.outcome for r in results]
+
+    assert asyncio.run(go()) == [ACCEPTED] * 6
+    gaps = [b - a for a, b in zip(starts, starts[1:], strict=False)]
+    assert len(gaps) == 5
+    assert min(gaps) >= 0.24, gaps
+    # Not more than 4 connections in any window of 1 second.
+    assert all(starts[i + 4] - starts[i] >= 0.96 for i in range(len(starts) - 4)), starts
+
+
+def test_connect_gap_must_not_be_negative() -> None:
+    with pytest.raises(SmtpEndpointRefused):
+        SmtpDelivery("127.0.0.1", 25, min_connect_gap_s=-1)
+    assert SmtpDelivery().min_connect_gap_s == 0.25
