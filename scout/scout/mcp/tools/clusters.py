@@ -13,6 +13,10 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
+
+from scout.core import cluster_view as cv
+from scout.core import clusters as cl
+from scout.core import links
 from scout.mcp.tools.base import (
     Call,
     CursorArg,
@@ -24,10 +28,6 @@ from scout.mcp.tools.base import (
     resolve_location,
     run_tool,
 )
-
-from scout.core import cluster_view as cv
-from scout.core import clusters as cl
-from scout.core import links
 
 HOW_TO_USE = (
     "These are amenity clusters from Scout data: groups of open restaurants, coffee shops, wine bars and "
