@@ -39,3 +39,30 @@ core.scouting_note_link
 
 # AG-2 (0850)
 core.criteria_version
+
+# PC-1 (0300). core.insurance_quote is not listed: the couple enters it.
+ref.tax_rate
+ref.tax_rule
+ref.insurance_param
+ref.insurance_band
+ref.flood_policy_cost
+core.parcel
+core.tax_history
+core.listing_context
+core.insurance_estimate
+
+# AI-1 (0320). Area report and amenity clusters.
+core.gis_layer
+core.city_link
+core.listing_report
+core.listing_report_layer
+core.permit
+core.activity_item
+core.plan_item
+core.listing_item_link
+core.parcel_district
+core.parcel_document
+core.parcel_point
+core.cluster_rule
+core.amenity_cluster
+core.amenity_cluster_place
