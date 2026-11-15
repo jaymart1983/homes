@@ -65,6 +65,10 @@ def build_server() -> MCPServer:
     from scout.mcp.tools import send_to_scout
 
     send_to_scout.register(server)
+    # M10: the mail read tools. Each one needs the scope mail:read.
+    from scout.mcp.tools import mail as mail_tools
+
+    mail_tools.register(server)
     return server
 
 

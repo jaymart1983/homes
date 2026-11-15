@@ -253,6 +253,16 @@ class FakeJmap:
     def _matches(self, e: dict[str, Any], flt: dict[str, Any] | None) -> bool:
         if not flt:
             return True
+        if "operator" in flt:
+            # FilterOperator of RFC 8620 section 5.5 (work package M10 uses AND and OR).
+            hits = [self._matches(e, c) for c in flt.get("conditions") or []]
+            if flt["operator"] == "AND":
+                return all(hits)
+            if flt["operator"] == "OR":
+                return any(hits)
+            return not any(hits)
+        if "after" in flt and not e["receivedAt"] >= flt["after"]:
+            return False
         if "inMailbox" in flt and flt["inMailbox"] not in e["mailboxIds"]:
             return False
         if "text" in flt:
@@ -295,7 +305,11 @@ class FakeJmap:
             text_part = {"partId": "1", "type": "text/plain", "size": len(e["_body"]), "name": None}
             item["textBody"] = [text_part]
             item["htmlBody"] = [{"partId": "2", "type": "text/html"}] if e["_html"] else [text_part]
-            if args.get("fetchTextBodyValues"):
+            if e["_html"] and not e["_body"] and args.get("fetchTextBodyValues"):
+                # A message with only an HTML body: textBody is the HTML part (RFC 8621 section 4.1.4).
+                item["textBody"] = item["htmlBody"]
+                item["bodyValues"] = {"2": {"value": e["_html"], "isTruncated": False}}
+            elif args.get("fetchTextBodyValues"):
                 limit = args.get("maxBodyValueBytes") or 10**9
                 item["bodyValues"] = {
                     "1": {"value": e["_body"][:limit], "isTruncated": len(e["_body"]) > limit}

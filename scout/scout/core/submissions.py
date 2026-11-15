@@ -27,6 +27,8 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from scout.mail.ai_policy import MAIL_READ_SQL
+
 MAX_TEXT = 4000
 MAX_SOURCES = 10
 MAX_ABOUT = 12
@@ -370,12 +372,13 @@ async def submit(
         resolved, dropped = await _resolve_about(conn, links)
         call_id = await _mcp_call(conn, who, "ok", None)
         cur = await conn.execute(
-            """
+            f"""
             INSERT INTO core.submission (author_user_id, client, mcp_call_id, untrusted_text, sources, about,
-                                         location, kind_hint)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                                         location, kind_hint, source_tags)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s,
+                    CASE WHEN {MAIL_READ_SQL} THEN ARRAY['mail'] ELSE '{{}}'::text[] END)
             RETURNING id
-            """,
+            """,  # noqa: S608 - MAIL_READ_SQL is a constant. Values are bound.
             (
                 who.user_id,
                 who.client_kind,
@@ -385,6 +388,8 @@ async def submit(
                 Jsonb(resolved),
                 Jsonb(loc) if loc is not None else None,
                 hint,
+                who.user_id,
+                who.oauth_client_id,
             ),
         )
         row = await cur.fetchone()

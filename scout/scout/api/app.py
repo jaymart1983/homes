@@ -27,6 +27,7 @@ from scout.api import (
     listing_ui,
     listings,
     mail,
+    mail_ai,  # Work package M10.
     mail_compose,
     mail_events,  # Work package M8a.
     photos,
@@ -152,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(photos.router)
     app.include_router(photos.alert_router)
     app.include_router(mail.router)
+    app.include_router(mail_ai.router)
     app.include_router(mail_compose.router)
     app.include_router(content.mail_router)
     app.include_router(content.content_router)

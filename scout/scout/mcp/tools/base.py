@@ -566,12 +566,23 @@ async def run_tool(tool: str, args: dict[str, Any], body: Body, *, include_photo
 # Server ------------------------------------------------------------------------------------------------
 
 
+# Tools that need one more scope than scout:read: {tool name: scope}. M10 adds the mail tools (mail:read).
+# The tool body checks the scope again and writes the audit row of a refused call.
+TOOL_SCOPES: dict[str, str] = {}
+
+
 class ScoutMcpServer(MCPServer):
     """MCPServer that also audits a call that fails before the tool body runs.
 
     A tool body writes its own ops.mcp_call row. This class writes the row for an unknown tool name and
     for arguments that fail the schema check. Then each call has exactly one row.
     """
+
+    async def list_tools(self) -> list[Any]:
+        """List the tools of the caller. A tool in TOOL_SCOPES shows only when the token holds its scope."""
+        ctx = request_var.get()
+        held = ctx.caller.scopes if ctx is not None else ()
+        return [t for t in await super().list_tools() if TOOL_SCOPES.get(t.name) in (None, *held)]
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         ctx = request_var.get()
