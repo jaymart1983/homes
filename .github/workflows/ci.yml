@@ -411,6 +411,10 @@ jobs:
       - run: scout/ops/ci/mail-ingest.sh
         env:
           CI_TAG: m3-${{ github.run_id }}
+      # M9: the alert parser run on postgis 16-3.6 with synthetic alert messages.
+      - run: scout/ops/ci/mail-alerts.sh
+        env:
+          CI_TAG: m9-${{ github.run_id }}
       - run: docker build --target app -t scout-app:m3 scout
       - run: scout/ops/ci/mail-ingest-live.sh
         env:

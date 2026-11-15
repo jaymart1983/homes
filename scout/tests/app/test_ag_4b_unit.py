@@ -10,7 +10,8 @@ from scout.mcp import agent_server
 from scout.mcp import server as mcp_server
 from scout.mcp.tools import agent_common, agent_registry
 
-READ_TOOLS = {"get_listing_for_review", "get_listing_photos"}
+# OPT-RESEARCH adds the read tool get_area_research_request.
+READ_TOOLS = {"get_listing_for_review", "get_listing_photos", "get_area_research_request"}
 
 
 def test_agent_server_has_the_eight_tools() -> None:

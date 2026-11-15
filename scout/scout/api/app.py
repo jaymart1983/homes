@@ -22,6 +22,7 @@ from scout import __version__
 from scout.api import (
     agent_manifest,
     area_demographics,
+    area_research,
     candidates,
     changes,
     criteria,
@@ -32,8 +33,10 @@ from scout.api import (
     listings,
     mail,
     mail_compose,
+    mail_links,
     map_layers,
     news,
+    optional_layers,
     photos,
     places,
     plan,
@@ -170,6 +173,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(photos.alert_router)
     app.include_router(mail.router)
     app.include_router(mail_compose.router)
+    # M9: links between mail threads and listings, places and events.
+    app.include_router(mail_links.router)
     app.include_router(explorer_routes.router)
     app.include_router(explorer_write_routes.router)
     app.include_router(changes.router)
@@ -188,6 +193,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # OPT-HEAT: optional price heat layer and Census demographics. Both are off after install.
     app.include_router(heat.router)
     app.include_router(area_demographics.router)
+    # OPT-RESEARCH: optional free-text area research (third cloud task). It is off after install.
+    app.include_router(area_research.router)
+    # OPT-LAYERS: optional crime, air quality and weather layers. Each provider is off after install.
+    app.include_router(optional_layers.router)
     # DL-01: the deep link views and the two app-link documents of the phone shells.
     app.include_router(deeplinks.router)
     app.include_router(wellknown.router)

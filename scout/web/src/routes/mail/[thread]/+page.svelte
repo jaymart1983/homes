@@ -8,6 +8,7 @@
 	import { errorText } from '../../../lib/api';
 	import { getThread, moveThread, setFlagged, setThreadSeen } from '../../../lib/mail/api';
 	import MessageFrame from '../../../lib/mail/MessageFrame.svelte';
+	import ThreadLinks from '../../../lib/mail/ThreadLinks.svelte';
 	import { addressText, fullDate, ID_RE, readView, senderText, sizeText, viewQuery } from '../../../lib/mail/text';
 	import type { MoveTarget, Thread } from '../../../lib/mail/types';
 
@@ -117,6 +118,8 @@
 		<h1>{subject}</h1>
 		{#if thread.read_only}<p class="tag" title="Both persons can read this mailbox. No person can change it.">Read-only</p>{/if}
 		{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
+		<!-- M9: the listings, places and events that are linked to this thread. -->
+		<ThreadLinks account={view.account} {threadId} />
 		{#each messages as m (m.id)}
 			<article class="card" aria-label={`Message from ${senderText(m.from)}`}>
 				<header>

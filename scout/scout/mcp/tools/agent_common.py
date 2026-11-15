@@ -47,8 +47,10 @@ WRITE_TOOLS: tuple[str, ...] = (
     "submit_verified_findings",
     "save_research_report",
     "finish_agent_run",
+    # OPT-RESEARCH
+    "save_area_research_report",
 )
-READ_TOOLS: tuple[str, ...] = ("get_listing_for_review", "get_listing_photos")
+READ_TOOLS: tuple[str, ...] = ("get_listing_for_review", "get_listing_photos", "get_area_research_request")
 SOURCE_SLUG = "ai-agent"
 PHOTO_PATH_KEY = "agents.photo_path"
 PHOTO_PATHS = ("P-A", "P-B", "P-D", "P-C")

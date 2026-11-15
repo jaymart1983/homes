@@ -67,6 +67,9 @@ CONNECTOR_MODULES: tuple[str, ...] = (
     "scout.jobs.listings",
     # OPT-HEAT: Census ACS demographics for areas. The provider row stays disabled after install.
     "scout.connectors.census_acs",
+    # OPT-LAYERS: crime, air quality, weather, Google place IDs and Utah DABS.
+    # Each provider is off after install.
+    "scout.connectors.optional",
     # CMP-01: market files (Realtor.com, Redfin disabled) and the Scout listing statistics.
     "scout.connectors.market_files",
     # Z-01: Zillow daily sweep and the first-pull import. The provider row stays disabled after install.

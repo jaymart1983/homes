@@ -219,6 +219,10 @@ def build_blueprint() -> procrastinate.Blueprint:
     """Return a new blueprint with the mail task. No retry: the timer starts a new job after 30 seconds."""
     bp = procrastinate.Blueprint()
     bp.task(name=TASK_NAME, pass_context=True, queue=MAIL_QUEUE, lock=LOCK, queueing_lock=LOCK)(mail_ingest)
+    # Work package M9: the alert parser task on the same queue. It is off until SCOUT_MAIL_ALERT_PARSER is on.
+    from scout.jobs.mail_alerts import register as register_alert_task
+
+    register_alert_task(bp)
     return bp
 
 
@@ -238,6 +242,10 @@ async def mail_timer(app: procrastinate.App, *, interval_s: float = INTERVAL_S) 
     while True:
         try:
             await defer_mail_ingest(app)
+            # Work package M9: queue the alert parser each 5 minutes, when it is on.
+            from scout.jobs.mail_alerts import timer_step as alert_timer_step
+
+            await alert_timer_step(app)
             if time.monotonic() - last_clean > OLD_MAIL_JOBS_EVERY_S:
                 last_clean = time.monotonic()
                 await app.job_manager.delete_old_jobs(

@@ -9,6 +9,8 @@ The design is `docs/rebuild/design/subsystem-ai-agents.md`, sections 4.3, 4.4, 6
 | `screen_results.schema.json` | The arguments of `submit_screen_results`. `$defs/response` is the tool result. |
 | `verified_findings.schema.json` | The arguments of `submit_verified_findings`. `$defs/response` is the tool result. |
 | `report.schema.json` | The arguments of `save_research_report`. `$defs/response` is the tool result. `$defs/stored_report` is the stored report. |
+| `area/area_report.schema.json` | Optional area research task (OPT-RESEARCH). The arguments of `save_area_research_report`. `$defs/response` is the tool result. `$defs/stored_report` is the stored report. `$defs/request` is the result of `get_area_research_request`. |
+| `area/examples/` | One valid example for each part of the area schema. `scout/tests/core/test_opt_research_unit.py` uses them. |
 | `error_codes.json` | The nine error codes, the action of the agent for each code, and the error object. |
 | `examples/` | One valid example for each schema. The tests in `scout/tests/contracts/` use them. |
 | `SHA256SUMS` | The SHA-256 hash of each file in this folder. |

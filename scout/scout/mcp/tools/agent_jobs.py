@@ -26,6 +26,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from scout.core import agent_rules as rules
+from scout.core import area_research
 from scout.core.agent_rules import AgentError
 from scout.jobs.agents_fire import day_start, read_caps
 from scout.mcp.agent_server import AgentContext
@@ -147,7 +148,9 @@ async def start_agent_job(job_id: int, task: str) -> Any:
 
     async def body(ctx: AgentContext, conn: AsyncConnection, now: datetime) -> ToolOutput:
         if task not in rules.TASK_KIND:
-            raise AgentError("validation_failed", "task must be favorite or candidates.", details=["task"])
+            raise AgentError(
+                "validation_failed", "task must be favorite, candidates or area.", details=["task"]
+            )
         if not isinstance(job_id, int) or isinstance(job_id, bool) or job_id < 1:
             raise AgentError("validation_failed", "job_id must be a positive integer.", details=["job_id"])
         await check_not_paused(conn)
@@ -167,6 +170,9 @@ async def start_agent_job(job_id: int, task: str) -> Any:
             raise AgentError(
                 "wrong_kind", f"The job is a {job['kind']} job. The task {task} needs a {kind} job."
             )
+        if kind == area_research.KIND and not await area_research.read_switch(conn):
+            # OPT-RESEARCH: the switch optional.area_research is off. The job stays in its state.
+            raise AgentError("paused", "The area research is off. The server refuses area research jobs.")
         if job["state"] == "claimed" and job["lease_until"] is not None and job["lease_until"] > now:
             raise AgentError("lease_active", "Another session holds a live lease on this job.")
         if job["state"] not in ("queued", "fired"):
@@ -213,6 +219,9 @@ async def start_agent_job(job_id: int, task: str) -> Any:
             result["listing_id"] = int(job["listing_id"])
             result["criteria_versions"] = []
             result["manifest_url"] = manifest_link(ctx, token)
+        elif kind == area_research.KIND:
+            # An area research run has no listing, no criteria and no manifest.
+            result["criteria_versions"] = []
         else:
             ids = await live_searches(conn)
             versions = await criteria_versions(conn, ids)
@@ -472,8 +481,8 @@ async def finish_agent_run(
         if claim.state == "claimed":
             error = None
             job_state = "done" if outcome in rules.DONE_OUTCOMES else "failed"
-            if claim.kind == "favorite_research" and job_state == "done":
-                # A favorite job is done only with a report. save_research_report sets "done".
+            if claim.kind in rules.REPORT_KINDS and job_state == "done":
+                # A research job is done only with a report. The report tool sets "done".
                 job_state = "failed"
                 error = "The research run ended without a report."
             if job_state == "failed" and error is None:

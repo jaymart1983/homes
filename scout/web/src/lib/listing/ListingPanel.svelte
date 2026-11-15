@@ -11,6 +11,7 @@
 	import { api, errorText } from '../api';
 	import ResearchStatus from '../candidates/ResearchStatus.svelte';
 	import { count, date, price } from '../format';
+	import MailLinks from '../mail/MailLinks.svelte';
 	import PlanSection from '../plan/PlanSection.svelte';
 	import Gallery from './Gallery.svelte';
 	import { outsideLinks } from './links';
@@ -198,6 +199,8 @@
 			</ul>
 		{/if}
 
+		<!-- M9: the mail threads that are linked to this listing. -->
+		<MailLinks entityType="listing" entityId={l.id} />
 		<Provenance listingId={l.id} />
 		<!-- CH-9: the Plan section shows the notes of the context function for this listing. -->
 		<PlanSection type="listing" id={l.id} />

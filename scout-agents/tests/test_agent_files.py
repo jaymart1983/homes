@@ -19,6 +19,7 @@ EXPECTED = {
     "photo-screener": ("Read", "haiku"),
     "photo-verifier": ("Read", "opus"),
     "web-researcher": ("WebSearch, WebFetch", "sonnet"),
+    "area-researcher": ("WebSearch, WebFetch", "sonnet"),
 }
 SKIP_DIRS = {".venv", ".git", "__pycache__", ".pytest_cache", ".ruff_cache", "work"}
 FORBIDDEN_MODEL = "fa" + "ble"
@@ -44,7 +45,7 @@ def repo_files() -> list[Path]:
     return files
 
 
-def test_exactly_three_subagent_files() -> None:
+def test_exactly_the_expected_subagent_files() -> None:
     assert sorted(p.stem for p in AGENTS.glob("*.md")) == sorted(EXPECTED)
 
 

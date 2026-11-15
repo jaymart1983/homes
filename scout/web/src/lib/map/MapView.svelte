@@ -35,6 +35,7 @@
 		type SourceData
 	} from './layers';
 	import { HEAT, PriceHeat, type HeatListener, type HeatMeasure } from './heat';
+	import { isOptionalSource, OptionalLayers, type OptionalLayer, type OptionalListener } from './optional';
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
 	import { CLUSTER_MAX_ZOOM, stackIds } from './layers/listings';
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
@@ -68,6 +69,10 @@
 		/** OPT-HEAT: the measure of the optional price heat layer. Null hides the layer. */
 		heat?: HeatMeasure | null;
 		onheat?: HeatListener;
+		/** OPT-LAYERS: the optional layers that the server lists, and the keys of the layers that are on. */
+		optional?: OptionalLayer[];
+		optionalOn?: string[];
+		onoptional?: OptionalListener;
 	}
 
 	let {
@@ -84,9 +89,13 @@
 		onselect,
 		onbasemap,
 		heat = null,
-		onheat
+		onheat,
+		optional = [],
+		optionalOn = [],
+		onoptional
 	}: Props = $props();
 	let heatCtl: PriceHeat | null = null;
+	let optionalCtl: OptionalLayers | null = null;
 
 	/** Each layer that takes a tap, top layer first: plan notes, listings, then events, then places. */
 	const TAP_LAYERS = [...PLAN_NOTE_CLICK_LAYERS, ...CLICK_LAYERS, ...EVENT_CLICK_LAYERS, ...PLACE_CLICK_LAYERS];
@@ -163,6 +172,9 @@
 		heatCtl?.destroy();
 		heatCtl = new PriceHeat(m, (legend, error) => onheat?.(legend, error));
 		heatCtl.setMeasure(heat);
+		optionalCtl?.destroy();
+		optionalCtl = new OptionalLayers(m, (info) => onoptional?.(info));
+		optionalCtl.set(optional, optionalOn);
 		exposeDebug();
 	}
 
@@ -226,6 +238,7 @@
 			id !== CAMPGROUNDS &&
 			id !== PLAN_NOTES &&
 			id !== HEAT &&
+			!isOptionalSource(id) &&
 			id !== PLACES &&
 			id !== EVENTS
 		);
@@ -338,6 +351,8 @@
 	onDestroy(() => {
 		heatCtl?.destroy();
 		heatCtl = null;
+		optionalCtl?.destroy();
+		optionalCtl = null;
 		destroyed = true;
 		if (restoreTimer) clearTimeout(restoreTimer);
 		document.removeEventListener('visibilitychange', onVisibility);
@@ -358,6 +373,13 @@
 	$effect(() => {
 		const h = heat;
 		heatCtl?.setMeasure(h);
+	});
+
+	// OPT-LAYERS: optional layers on or off.
+	$effect(() => {
+		const list = optional;
+		const on = optionalOn;
+		optionalCtl?.set(list, on);
 	});
 
 	// Plan notes data (CH-9).

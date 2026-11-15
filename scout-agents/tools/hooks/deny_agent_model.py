@@ -3,7 +3,7 @@
 
 The hook reads the hook input JSON on stdin. It refuses these Agent calls:
 - a call with a model parameter (any value, also null or an empty text),
-- a call with a subagent_type other than photo-screener, photo-verifier and web-researcher,
+- a call with a subagent_type other than photo-screener, photo-verifier, web-researcher and area-researcher,
 - a call that the hook cannot read.
 The file model field of each subagent then sets the model. Exit code 2 refuses the call.
 Claude Code shows the stderr text to the model. Exit code 0 lets the call continue.
@@ -16,7 +16,7 @@ import json
 import sys
 
 AGENT_TOOLS = frozenset({"Agent", "Task"})
-ALLOWED_SUBAGENTS = frozenset({"photo-screener", "photo-verifier", "web-researcher"})
+ALLOWED_SUBAGENTS = frozenset({"photo-screener", "photo-verifier", "web-researcher", "area-researcher"})
 
 
 def decide(event: object) -> tuple[bool, str]:
@@ -36,7 +36,10 @@ def decide(event: object) -> tuple[bool, str]:
         )
     subagent = tool_input.get("subagent_type")
     if subagent not in ALLOWED_SUBAGENTS:
-        return False, "The subagent type is not permitted. Use only photo-screener, photo-verifier or web-researcher."
+        return False, (
+            "The subagent type is not permitted. "
+            "Use only photo-screener, photo-verifier, web-researcher or area-researcher."
+        )
     return True, ""
 
 

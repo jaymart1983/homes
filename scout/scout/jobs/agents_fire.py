@@ -84,9 +84,11 @@ MAX_SESSION_URL_CHARS = 500
 
 KIND_FAVORITE = "favorite_research"
 KIND_CANDIDATES = "candidate_screen"
+# OPT-RESEARCH: free-text area research. The gate rules are in scout/jobs/agents_area.py.
+KIND_AREA = "area_research"
 # The task name of each job kind. The task name is also the name of the trigger and of the token file.
-KIND_TASK = {KIND_FAVORITE: "favorite", KIND_CANDIDATES: "candidates"}
-TASKS = ("favorite", "candidates")
+KIND_TASK = {KIND_FAVORITE: "favorite", KIND_CANDIDATES: "candidates", KIND_AREA: "area"}
+TASKS = ("favorite", "candidates", "area")
 ORIGINS = frozenset({"favorite", "schedule", "chat", "mcp", "button"})
 # Candidate runs: one scheduled run and one run that a person started, each local day.
 SCHEDULED_ORIGINS = frozenset({"schedule"})
@@ -395,8 +397,8 @@ async def queue_agent_job(
         raise ValueError(f"The agent job origin {origin!r} is not known.")
     if kind == KIND_FAVORITE and listing_id is None:
         raise ValueError("A favorite_research job needs a listing id.")
-    if kind == KIND_CANDIDATES and listing_id is not None:
-        raise ValueError("A candidate_screen job has no listing id.")
+    if kind != KIND_FAVORITE and listing_id is not None:
+        raise ValueError(f"A {kind} job has no listing id.")
     now = now or utcnow()
     if not_before is None:
         not_before = now + FAVORITE_DELAY if origin == "favorite" else now
@@ -615,6 +617,11 @@ async def _gate_job(
     conn: AsyncConnection, job: _Due, now: datetime, caps: AgentCaps, report: TickReport
 ) -> bool:
     """Check one due job. Return True when the job can fire now. Write the cancel or the new start time."""
+    if job.kind == KIND_AREA:
+        # The import is local, because agents_area imports this module.
+        from scout.jobs import agents_area
+
+        return await agents_area.gate_area_job(conn, job, now, report)
     if job.kind == KIND_FAVORITE:
         assert job.listing_id is not None
         if job.origin == "favorite":

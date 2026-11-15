@@ -23,6 +23,15 @@
 	import MapView from '../lib/map/MapView.svelte';
 	import HeatLegendView from '../lib/map/HeatLegend.svelte';
 	import { HEAT_OFF, loadHeatConfig, type HeatConfig, type HeatLegend, type HeatMeasure } from '../lib/map/heat';
+	import OptionalInfoCard from '../lib/map/OptionalInfo.svelte';
+	import {
+		CHIP_LABELS,
+		getOptionalPrefs,
+		loadOptionalLayers,
+		setOptionalPrefs,
+		type OptionalInfo,
+		type OptionalLayer
+	} from '../lib/map/optional';
 	import type { CameraRequest, Selection } from '../lib/map/types';
 	import type { PinProps } from '../lib/plan/types';
 	import { PLAN_NOTES_URL } from '../lib/map/layers/planNotes';
@@ -89,6 +98,11 @@
 	let heatError = $state('');
 	let heatMeasure = $derived<HeatMeasure | null>(heatConfig.enabled && heatOn ? heatKind : null);
 
+	// OPT-LAYERS: optional crime, air quality and weather layers. A chip shows only for a layer that is on at the server.
+	let optLayers = $state<OptionalLayer[]>([]);
+	let optOn = $state<string[]>(getOptionalPrefs());
+	let optInfo = $state<OptionalInfo | null>(null);
+
 	// UI-02 state. The browser keeps the layer choice. Each place category loads on its first use.
 	let placePrefs = $state<PlaceLayerPrefs>(readPrefs());
 	let eventWindow = $state<EventWindow>(windowOf(readPrefs()));
@@ -141,6 +155,7 @@
 				if (!signal.aborted) loadError = errorText(err);
 			});
 		loadHeatConfig(signal).then((c) => (heatConfig = c));
+		loadOptionalLayers(signal).then((l) => (optLayers = l));
 		api<{ areas: Area[] }>('/api/areas', { signal })
 			.then((r) => {
 				areas = r.areas;
@@ -319,6 +334,12 @@
 		setLayerPrefs({ ...visible, heat: heatOn });
 	}
 
+	function toggleOptional(key: string) {
+		optOn = optOn.includes(key) ? optOn.filter((k) => k !== key) : [...optOn, key];
+		if (optInfo?.layer.key === key) optInfo = null;
+		setOptionalPrefs(optOn);
+	}
+
 	function toggleHeat() {
 		heatOn = !heatOn;
 		heatError = '';
@@ -359,6 +380,9 @@
 		onbasemap={(kind, text) => ((basemapKind = kind), (notice = text))}
 		heat={heatMeasure}
 		onheat={(legend, error) => ((heatLegend = legend), (heatError = error ?? ''))}
+		optional={optLayers}
+		optionalOn={optOn}
+		onoptional={(info) => (optInfo = info)}
 	/>
 
 	<div class="bar">
@@ -388,6 +412,11 @@
 					Price heat
 				</button>
 			{/if}
+			{#each optLayers as l (l.key)}
+				<button class="chip" class:on={optOn.includes(l.key)} aria-pressed={optOn.includes(l.key)} title={l.name} onclick={() => toggleOptional(l.key)} data-testid={`optional-chip-${l.key}`}>
+					{CHIP_LABELS[l.kind]}
+				</button>
+			{/each}
 			<button class="chip" class:on={driving} aria-pressed={driving} onclick={() => (driving = !driving)} data-testid="drive-chip">Drive</button>
 			<button class="chip" class:on={layersOnCount > 0} aria-expanded={layersOpen} onclick={() => (layersOpen = !layersOpen)} data-testid="layers-chip">
 				Layers{layersOnCount ? ` (${layersOnCount})` : ''}
@@ -410,6 +439,9 @@
 			<HeatLegendView legend={heatLegend} measure={heatKind} onmeasure={(m) => (heatKind = m)} />
 		{/if}
 		{#if heatMeasure && heatError}<p class="note error" role="alert">{heatError}</p>{/if}
+		{#if optInfo && optOn.includes(optInfo.layer.key)}
+			<OptionalInfoCard info={optInfo} onclose={() => (optInfo = null)} />
+		{/if}
 	</div>
 
 	{#if driving}

@@ -85,6 +85,10 @@ def build_server() -> MCPServer:
     from scout.mcp.tools import preferences
 
     preferences.register(server)
+    # OPT-SNAP: the optional map snapshot tool. Its gate hides it until the owner turns the switch on.
+    from scout.mcp.tools import map_snapshot
+
+    map_snapshot.register(server)
     return server
 
 

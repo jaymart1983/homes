@@ -16,6 +16,8 @@ dependencies = [
     "httpx==0.28.1",
     # MCP-00: the MCP server (Streamable HTTP, stateless). Scout serves its own OAuth routes.
     "mcp==2.3.0",
+    # OPT-SNAP: draw the optional map snapshots of /mcp. The code makes each image new. It opens no image file.
+    "pillow==13.0.0",
     # W-01: the job queue. Keep the version equal to the schema copy in db/migrations/0011_p0_03_procrastinate.sql.
     "procrastinate==3.10.0",
     "psycopg-pool==3.3.3",

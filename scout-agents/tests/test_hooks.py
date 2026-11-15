@@ -44,7 +44,15 @@ def test_agent_hook_refuses(name: str) -> None:
     assert result.stdout == ""
 
 
-@pytest.mark.parametrize("name", ["agent_screener_ok.json", "agent_verifier_ok.json", "agent_researcher_ok.json"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "agent_screener_ok.json",
+        "agent_verifier_ok.json",
+        "agent_researcher_ok.json",
+        "agent_area_researcher_ok.json",
+    ],
+)
 def test_agent_hook_passes_a_call_without_model(name: str) -> None:
     result = run_hook(AGENT_HOOK, (HOOKS / name).read_text(encoding="utf-8"))
     assert result.returncode == 0, result.stderr

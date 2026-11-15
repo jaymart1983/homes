@@ -33,8 +33,8 @@
 		criteria: { criterion_id: number; saved_search_id: number; label: string; importance: string; live: boolean; findings: number; wrong: number; wrong_share: number | null }[];
 	}
 
-	const TASK: Record<string, string> = { candidates: 'Candidate search', favorite: 'House research' };
-	const KIND: Record<string, string> = { candidate_screen: 'Candidate search', favorite_research: 'House research' };
+	const TASK: Record<string, string> = { candidates: 'Candidate search', favorite: 'House research', area: 'Area research' };
+	const KIND: Record<string, string> = { candidate_screen: 'Candidate search', favorite_research: 'House research', area_research: 'Area research' };
 	const OUTCOME: Record<string, string> = {
 		ok: 'OK',
 		partial: 'Partial',
@@ -146,6 +146,9 @@
 			{/if}
 			<p><a href={resolve('/settings/candidates')}>Edit the photo criteria</a></p>
 		</section>
+
+		<!-- OPT-RESEARCH: the optional area research task has its own page. -->
+		<p><a href={resolve('/settings/agents/research')} data-testid="area-research-link">Area research</a></p>
 	{/if}
 </main>
 

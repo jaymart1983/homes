@@ -591,6 +591,10 @@ _STATE_TEXT = {
 }
 
 
+# OPT-RESEARCH adds the kind area_research. An area job must not show as a candidate search.
+_JOB_KIND_TEXT = {agents_fire.KIND_FAVORITE: "house_research", agents_fire.KIND_AREA: "area_research"}
+
+
 def job_view(r: dict[str, Any], origin: str, now: datetime) -> dict[str, Any]:
     """Return one job record. It has no claim data, no token and no session URL."""
     text = _STATE_TEXT.get(r["state"], "")
@@ -599,7 +603,7 @@ def job_view(r: dict[str, Any], origin: str, now: datetime) -> dict[str, Any]:
         text = f"The job waits until {local.strftime('%Y-%m-%d %H:%M')} Mountain Time."
     out: dict[str, Any] = {
         "job_id": int(r["id"]),
-        "kind": "house_research" if r["kind"] == agents_fire.KIND_FAVORITE else "candidate_search",
+        "kind": _JOB_KIND_TEXT.get(r["kind"], "candidate_search"),
         "origin": r["origin"],
         "state": r["state"],
         "status_text": text,

@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
 	import { errorText } from '../api';
+	import MailLinks from '../mail/MailLinks.svelte';
 	import { LEGACY_NOTE } from '../map/config';
 	import { loadStatus, sendVote } from './api';
 	import { googleMapsUrl, linkHost, safeExternal } from './links';
@@ -136,6 +137,8 @@
 	{/if}
 	{#if properties.legacy}<p class="note">{LEGACY_NOTE}</p>{/if}
 	{#if attribution.length}<p class="muted small">{attribution.join(' · ')}</p>{/if}
+	<!-- M9: the mail threads that are linked to this place. -->
+	<MailLinks entityType="place" entityId={placeId} />
 </aside>
 
 <style>

@@ -34,9 +34,12 @@ from scout.egress.deny import is_denied_host
 # ---------------------------------------------------------------- design values
 
 # Lease of a claim (section 3.2 step 10 and section 3.3 step 5).
-LEASE = {"favorite": timedelta(hours=2), "candidates": timedelta(hours=3)}
+# OPT-RESEARCH adds the task area: an area research run has no photo step.
+LEASE = {"favorite": timedelta(hours=2), "candidates": timedelta(hours=3), "area": timedelta(minutes=90)}
 # The job kind of each task text.
-TASK_KIND = {"favorite": "favorite_research", "candidates": "candidate_screen"}
+TASK_KIND = {"favorite": "favorite_research", "candidates": "candidate_screen", "area": "area_research"}
+# A job of these kinds is done only with a report. The report tool sets "done".
+REPORT_KINDS = frozenset({"favorite_research", "area_research"})
 # Expiry of a photo URL from get_listing_photos (section 4.2).
 PHOTO_URL_TTL = timedelta(hours=6)
 # General limits of the agent user (section 4.4).
