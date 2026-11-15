@@ -41,6 +41,8 @@ PUBLIC_ROUTES |= {
     ("OPTIONS", "/.well-known/oauth-protected-resource/mcp"),
     ("OPTIONS", "/.well-known/oauth-authorization-server"),
     ("OPTIONS", "/token"),
+    # MCP-01: /register opens only inside a short admin window. Its CORS preflight has no data.
+    ("OPTIONS", "/register"),
 }
 # AG-4a: the metadata document of the agent endpoint. /mcp/agent is not an APIRoute
 # (tests/app/test_ag_4a_unit.py).

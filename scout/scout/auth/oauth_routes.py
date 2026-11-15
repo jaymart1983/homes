@@ -6,27 +6,35 @@ Routes on the root app (not below /mcp):
 - GET /.well-known/oauth-authorization-server (RFC 8414)
 - GET /authorize: the consent page. POST /authorize: approve or deny.
 - POST /token: authorization_code and refresh_token grants. Form-encoded.
-- /register: closed. It always gives 403. The metadata lists no registration endpoint.
+- POST /register: Dynamic Client Registration, only inside a window that the admin opens (10 minutes or
+  less). Outside a window it gives 403, and the metadata lists no registration endpoint.
 
 Each approval needs the user name, the password and a TOTP code, also when a session exists.
-The approval redirect carries the iss parameter (RFC 9207).
+A TOTP code works for one approval only. The approval redirect carries the iss parameter (RFC 9207).
+
+Rate limits (MCP-01):
+- POST /authorize: 5 failed approvals in 15 minutes for each user name and each address.
+- POST /token: 20 failures in 15 minutes for each pair of client ID and address, and 100 for each address.
+- /register: 5 failed registrations in 15 minutes for each address.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+import json
 import logging
 import re
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, unquote, urlencode
 
+import psycopg
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from psycopg.rows import dict_row
 
 from scout.auth import oauth_config as cfg
-from scout.auth import oauth_page, passwords, ratelimit, totp
+from scout.auth import oauth_page, oauth_register, passwords, ratelimit, totp
 from scout.auth import oauth_resources as res
 from scout.auth.crypto import DecryptError, SecretBox, keyed_hash
 from scout.auth.deps import client_ip, get_pools, get_settings
@@ -58,6 +66,10 @@ CORS = {
     "Access-Control-Max-Age": "600",
 }
 METADATA_HEADERS = {"Cache-Control": "max-age=300", "Access-Control-Allow-Origin": "*"}
+# While a registration window is open, the metadata names /register. A short cache lets the entry go away
+# soon after the window closes. /register itself checks the window on each request.
+METADATA_HEADERS_OPEN = {"Cache-Control": "max-age=30", "Access-Control-Allow-Origin": "*"}
+REGISTRATION_CHECK_TIMEOUT = 2.0
 _PKCE_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 _CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _AUTH_PARAMS = (
@@ -70,7 +82,10 @@ _AUTH_PARAMS = (
     "scope",
     "resource",
 )
-_BAD_LOGIN = "The user name, the password or the TOTP code is not correct."
+_BAD_LOGIN = (
+    "The user name, the password or the TOTP code is not correct. "
+    "Each approval needs a new TOTP code. If you used this code a moment ago, wait for the next code."
+)
 
 
 # Metadata documents ---------------------------------------------------------------------------------
@@ -81,10 +96,10 @@ def protected_resource_metadata(public_origin: str, resource: res.ProtectedResou
     return resource.metadata(public_origin)
 
 
-def authorization_server_metadata(public_origin: str) -> dict:
-    """Return the RFC 8414 document. It lists no registration endpoint, because /register is closed."""
+def authorization_server_metadata(public_origin: str, registration_open: bool = False) -> dict:
+    """Return the RFC 8414 document. It lists /register only while a registration window is open."""
     base = cfg.issuer(public_origin)
-    return {
+    doc = {
         "issuer": base,
         "authorization_endpoint": base + "/authorize",
         "token_endpoint": base + "/token",
@@ -98,6 +113,9 @@ def authorization_server_metadata(public_origin: str) -> dict:
         "client_id_metadata_document_supported": True,
         "authorization_response_iss_parameter_supported": True,
     }
+    if registration_open:
+        doc["registration_endpoint"] = base + "/register"
+    return doc
 
 
 @router.get("/.well-known/oauth-protected-resource")
@@ -118,7 +136,25 @@ async def well_known_agent_resource(request: Request) -> JSONResponse:
 @router.get("/.well-known/oauth-authorization-server")
 async def well_known_authorization_server(request: Request) -> JSONResponse:
     settings = get_settings(request)
-    return JSONResponse(authorization_server_metadata(settings.public_origin), headers=METADATA_HEADERS)
+    is_open = await registration_open(get_pools(request))
+    return JSONResponse(
+        authorization_server_metadata(settings.public_origin, registration_open=is_open),
+        headers=METADATA_HEADERS_OPEN if is_open else METADATA_HEADERS,
+    )
+
+
+async def registration_open(pools) -> bool:
+    """Return True while a registration window is open.
+
+    The metadata must stay available. When the database does not answer in 2 seconds, the answer is
+    False (closed). /register checks the window again on each request.
+    """
+    try:
+        async with pools.app.connection(timeout=REGISTRATION_CHECK_TIMEOUT) as conn:
+            return await oauth_register.open_window_now(conn) is not None
+    except psycopg.Error as exc:
+        log.warning("The registration window check failed (%s). The metadata shows /register as closed.", exc)
+        return False
 
 
 # Form parsing ---------------------------------------------------------------------------------------
@@ -282,8 +318,9 @@ def _query_params(request: Request) -> dict[str, str]:
 @router.options("/.well-known/oauth-protected-resource/mcp/agent")
 @router.options("/.well-known/oauth-authorization-server")
 @router.options("/token")
+@router.options("/register")
 async def cors_preflight() -> Response:
-    """Answer a CORS preflight for the metadata documents and /token."""
+    """Answer a CORS preflight for the metadata documents, /token and /register."""
     return Response(status_code=204, headers=CORS)
 
 
@@ -354,10 +391,23 @@ async def _check_login(
             )
         except DecryptError:
             secret = None
-        ok = secret is not None and totp.verify_code(secret, code)
+        step = totp.matched_step(secret, code) if secret is not None else None
+        ok = step is not None and await _use_totp_step(conn, user["id"], step)
     user_id = user["id"] if user else None
     await ratelimit.record_attempt(conn, "authorize", ok, user_id=user_id, name_hash=name_hash, client_ip=ip)
     return _Login(user_id=user_id, ok=ok)
+
+
+async def _use_totp_step(conn, user_id: int, step: int) -> bool:
+    """Store the TOTP step of an approval. Return False when this step or a later step was used before."""
+    cur = await conn.execute(
+        """
+        UPDATE auth.app_user SET authorize_totp_step = %(step)s
+         WHERE id = %(id)s AND (authorize_totp_step IS NULL OR authorize_totp_step < %(step)s)
+        """,
+        {"step": step, "id": user_id},
+    )
+    return cur.rowcount == 1
 
 
 @router.post("/authorize")
@@ -497,6 +547,15 @@ async def _authenticate_client(conn, settings, request: Request, form: dict[str,
     return client
 
 
+def _claimed_client_id(request: Request, form: dict[str, str]) -> str:
+    """Return the client ID that a token request names, for the rate-limit key only. Not checked."""
+    try:
+        basic = _basic_credentials(request)
+    except OAuthError:
+        basic = None
+    return (basic[0] if basic else form.get("client_id", ""))[:300]
+
+
 @router.post("/token")
 async def token(request: Request) -> JSONResponse:
     """Token endpoint: the authorization_code grant and the refresh_token grant."""
@@ -508,10 +567,15 @@ async def token(request: Request) -> JSONResponse:
     except OAuthError as exc:
         return _token_error(exc)
     ip = client_ip(request, settings)
+    pair_key = keyed_hash(
+        settings.session_key, "token-client-ip", f"{_claimed_client_id(request, form)}|{ip}"
+    )
     error: OAuthError | None = None
     payload: dict | None = None
     async with pools.app.connection() as conn:
-        if await ratelimit.is_blocked(conn, "token", client_ip=ip):
+        if await ratelimit.is_blocked(
+            conn, "token", name_hash=pair_key, max_failures=cfg.TOKEN_MAX_FAILURES_CLIENT_IP
+        ) or await ratelimit.is_blocked(conn, "token", client_ip=ip, max_failures=cfg.TOKEN_MAX_FAILURES_IP):
             error = OAuthError("invalid_request", "Too many failed token requests. Wait 15 minutes.", 429)
         else:
             try:
@@ -567,7 +631,7 @@ async def token(request: Request) -> JSONResponse:
             except OAuthError as exc:
                 error = exc
             if error is not None and error.error in ("invalid_client", "invalid_grant"):
-                await ratelimit.record_attempt(conn, "token", False, client_ip=ip)
+                await ratelimit.record_attempt(conn, "token", False, name_hash=pair_key, client_ip=ip)
     # The block above commits the used code, a revoke and the attempt row also for an error.
     if error is not None:
         log.info("OAuth token request refused: %s.", error.error)
@@ -578,19 +642,82 @@ async def token(request: Request) -> JSONResponse:
 # Registration ---------------------------------------------------------------------------------------
 
 
-@router.api_route("/register", methods=["GET", "POST", "PUT", "DELETE"])
-async def register_closed(request: Request) -> JSONResponse:
-    """Dynamic Client Registration is closed (PLAN.md section 7.1). Claude uses CIMD. Gemini uses a
-    manual client that the admin makes with scout.auth.oauth_admin."""
+_REGISTER_CLOSED = {
+    "error": "access_denied",
+    "error_description": "Client registration is closed. Ask the Scout admin to open it in Settings.",
+}
+
+
+# /register uses no cookie. A browser-based client (for example the MCP Inspector) registers with fetch().
+REGISTER_HEADERS = dict(NO_STORE, **{"Access-Control-Allow-Origin": "*"})
+
+
+def _register_error(status: int, error: str, text: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": error, "error_description": text}, status_code=status, headers=REGISTER_HEADERS
+    )
+
+
+async def _read_json(request: Request) -> object:
+    """Read a JSON body of 16 kB or less. Raise OAuthError for a bad body."""
+    ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if ctype != "application/json":
+        raise OAuthError("invalid_client_metadata", "The body must be application/json.")
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > oauth_register.MAX_BODY_BYTES:
+            raise OAuthError("invalid_client_metadata", "The request body is too large.")
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise OAuthError("invalid_client_metadata", "The body is not valid JSON.") from None
+
+
+@router.post("/register")
+async def register(request: Request) -> JSONResponse:
+    """Dynamic Client Registration (RFC 7591). It works only inside an open admin window.
+
+    Claude uses CIMD and Gemini uses a manual client, so the window is for a client that needs DCR.
+    """
+    settings = get_settings(request)
+    pools = get_pools(request)
+    ip = client_ip(request, settings)
+    result: JSONResponse
+    async with pools.app.connection() as conn:
+        if await ratelimit.is_blocked(conn, "register", client_ip=ip):
+            return _register_error(429, "access_denied", "Too many failed registrations. Wait 15 minutes.")
+        window = await oauth_register.open_window_now(conn, lock=True)
+        if window is None:
+            await ratelimit.record_attempt(conn, "register", False, client_ip=ip)
+            result = JSONResponse(_REGISTER_CLOSED, status_code=403, headers=REGISTER_HEADERS)
+        else:
+            try:
+                meta = oauth_register.check_metadata(await _read_json(request))
+            except OAuthError as exc:
+                await ratelimit.record_attempt(conn, "register", False, client_ip=ip)
+                result = _register_error(400, exc.error, exc.description)
+            else:
+                body = await oauth_register.register_client(
+                    conn, SecretBox(settings.secret_store_key), window, meta
+                )
+                await ratelimit.record_attempt(conn, "register", True, client_ip=ip)
+                log.info(
+                    "OAuth registration: client %s (%s) registered in window %s.",
+                    body["client_id"],
+                    meta.client_kind,
+                    window.id,
+                )
+                result = JSONResponse(body, status_code=201, headers=REGISTER_HEADERS)
+    # The block above commits the attempt row and the new client before the response goes out.
+    return result
+
+
+@router.api_route("/register", methods=["GET", "PUT", "DELETE"])
+async def register_other_methods(request: Request) -> JSONResponse:
+    """Scout has no client configuration endpoint (RFC 7592). Each other method gives 403."""
     settings = get_settings(request)
     pools = get_pools(request)
     async with pools.app.connection() as conn:
         await ratelimit.record_attempt(conn, "register", False, client_ip=client_ip(request, settings))
-    return JSONResponse(
-        {
-            "error": "access_denied",
-            "error_description": "Client registration is closed. Ask the Scout admin for a client.",
-        },
-        status_code=403,
-        headers=NO_STORE,
-    )
+    return JSONResponse(_REGISTER_CLOSED, status_code=403, headers=NO_STORE)

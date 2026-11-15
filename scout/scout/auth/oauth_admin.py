@@ -6,6 +6,8 @@ Usage:
   python -m scout.auth.oauth_admin rebind CLIENT_ID [--bind-minutes 10]
   python -m scout.auth.oauth_admin list
   python -m scout.auth.oauth_admin disable CLIENT_ID
+  python -m scout.auth.oauth_admin open-register [--minutes 10] [--clients 1]
+  python -m scout.auth.oauth_admin close-register
 
 add-gemini makes a manual client for one Gemini account. The command prints the client ID and the client
 secret one time. Type them in the Gemini form "Advanced features". The secret is stored encrypted.
@@ -13,6 +15,10 @@ The client accepts the first Google redirect URI inside the bind window. After t
 
 add-client makes a client with one exact redirect URI, for example for the MCP Inspector on a laptop.
 Claude needs no command. Claude uses its Client ID Metadata Document from the allowlist.
+
+open-register opens /register for 10 minutes or less, for one client by default (PLAN.md section 7.1).
+Use it only when a client cannot use CIMD or a manual client. The admin can also do the same steps on the
+Settings page "AI connections".
 """
 
 from __future__ import annotations
@@ -77,7 +83,7 @@ def add_client(
     problem = cfg.redirect_uri_problem(redirect_uri)
     if problem:
         raise SystemExit(problem + " Nothing changed.")
-    kind = cfg.client_kind_for_redirect(redirect_uri)
+    kind = cfg.client_kind_for("", [redirect_uri])
     client_id = new_client_id(kind)
     secret = None if public else new_client_secret()
     conn.execute(
@@ -95,7 +101,7 @@ def add_client(
             "none" if public else "client_secret_post",
             None if secret is None else box.encrypt(secret.encode(), secret_context(client_id)),
             # Google asks for no refresh rotation. Other clients rotate.
-            not cfg.is_google_redirect(redirect_uri),
+            cfg.rotates_refresh([redirect_uri]),
         ),
     )
     return client_id, secret
@@ -138,6 +144,26 @@ def disable(conn: psycopg.Connection, client_id: str) -> bool:
     return True
 
 
+def open_register(conn: psycopg.Connection, minutes: int, clients: int) -> None:
+    """Close each open registration window and open a new window."""
+    if not 1 <= minutes <= cfg.REGISTER_MAX_MINUTES:
+        raise SystemExit(f"The window must be 1 to {cfg.REGISTER_MAX_MINUTES} minutes. Nothing changed.")
+    if not 1 <= clients <= 3:
+        raise SystemExit("The window must accept 1 to 3 clients. Nothing changed.")
+    conn.execute("UPDATE auth.oauth_register_window SET closed_at = now() WHERE closed_at IS NULL")
+    conn.execute(
+        "INSERT INTO auth.oauth_register_window (opened_by, open_until, max_clients)"
+        " VALUES ('cli', now() + %s, %s)",
+        (timedelta(minutes=minutes), clients),
+    )
+
+
+def close_register(conn: psycopg.Connection) -> int:
+    """Close each open registration window. Return the count."""
+    cur = conn.execute("UPDATE auth.oauth_register_window SET closed_at = now() WHERE closed_at IS NULL")
+    return cur.rowcount
+
+
 def list_clients(conn: psycopg.Connection) -> list[tuple]:
     cur = conn.execute(
         """
@@ -169,6 +195,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="List the clients. The list shows no secret.")
     p_dis = sub.add_parser("disable", help="Disable a client and revoke its tokens.")
     p_dis.add_argument("client_id")
+    p_reg = sub.add_parser("open-register", help="Open /register for a short time.")
+    p_reg.add_argument("--minutes", type=int, default=cfg.REGISTER_DEFAULT_MINUTES)
+    p_reg.add_argument("--clients", type=int, default=1)
+    sub.add_parser("close-register", help="Close /register now.")
     args = parser.parse_args(argv)
 
     try:
@@ -207,6 +237,13 @@ def main(argv: list[str] | None = None) -> int:
                 print("Error: no active client has this client ID.", file=sys.stderr)
                 return 1
             print("The client is disabled. Its tokens are revoked.")
+            return 0
+        if args.cmd == "open-register":
+            open_register(conn, args.minutes, args.clients)
+            print(f"/register is open for {args.minutes} minutes for {args.clients} client(s).")
+            return 0
+        if args.cmd == "close-register":
+            print(f"Closed {close_register(conn)} registration window(s).")
             return 0
         for row in list_clients(conn):
             client_id, kind, name, uris, method, rotate, bind_until, disabled, tokens = row

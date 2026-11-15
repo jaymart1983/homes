@@ -66,8 +66,23 @@ def enroll(superuser: psycopg.Connection, settings: Settings, role: str = "membe
     return username, secret
 
 
+_LAST_STEP: dict[bytes, int] = {}
+
+
 def code_now(secret: bytes) -> str:
-    return totp.code_at(secret, int(time.time() // totp.STEP_SECONDS))
+    """Return a TOTP code that no earlier call returned for this secret.
+
+    Since MCP-01, an approval refuses a TOTP step that an earlier approval used. The helper takes the
+    next step inside the accepted window (one step ahead), or waits for the next step.
+    """
+    while True:
+        now_step = int(time.time() // totp.STEP_SECONDS)
+        step = max(now_step, _LAST_STEP.get(secret, now_step - 1) + 1)
+        if step <= now_step + totp.WINDOW:
+            break
+        time.sleep(1)
+    _LAST_STEP[secret] = step
+    return totp.code_at(secret, step)
 
 
 def auth_params(client_id: str, redirect_uri: str, verifier: str, **extra: str) -> dict[str, str]:

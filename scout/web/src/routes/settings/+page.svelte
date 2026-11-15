@@ -142,6 +142,12 @@
 		<a href={resolve('/settings/candidates')}>Edit the photo criteria</a>
 	</section>
 
+	<section class="card" aria-labelledby="ai-h">
+		<h2 id="ai-h">AI connections</h2>
+		<p class="muted small">Claude and Gemini apps that can use Scout with your account. Revoke an app here.</p>
+		<a href={resolve('/settings/ai')}>Open AI connections</a>
+	</section>
+
 	<section class="card" aria-labelledby="theme-h">
 		<h2 id="theme-h">Theme</h2>
 		<div class="seg" role="radiogroup" aria-label="Theme">

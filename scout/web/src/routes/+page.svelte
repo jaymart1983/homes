@@ -1,6 +1,7 @@
 <!-- Map (start view): region switch, layer chips, map, detail panel (PLAN.md section 9.2). -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import { api, errorText } from '../lib/api';
 	import DetailPanel from '../lib/components/DetailPanel.svelte';
 	import type { BasemapKind } from '../lib/map/basemap';
@@ -8,13 +9,21 @@
 	import { EMPTY, listingCounts, type FeatureCollection } from '../lib/map/layers';
 	import MapView from '../lib/map/MapView.svelte';
 	import type { CameraRequest, Selection } from '../lib/map/types';
+	import type { PinProps } from '../lib/plan/types';
+	import { PLAN_NOTES_URL } from '../lib/map/layers/planNotes';
+	import { parseMapFocus } from '../lib/plan/api';
 	import { getBasemapPref, getLayerPrefs, setLayerPrefs } from '../lib/prefs';
 	import { theme } from '../lib/theme.svelte';
 
 	let listings = $state<FeatureCollection>(EMPTY);
 	let campgrounds = $state<FeatureCollection>(EMPTY);
 	const saved = getLayerPrefs();
-	let visible = $state({ listings: saved.listings !== false, campgrounds: saved.campgrounds !== false });
+	let planNotes = $state<FeatureCollection>(EMPTY);
+	let visible = $state({
+		listings: saved.listings !== false,
+		campgrounds: saved.campgrounds !== false,
+		planNotes: saved.planNotes !== false
+	});
 	let selection = $state<Selection | null>(null);
 	let camera = $state<CameraRequest | null>(null);
 	let region = $state<Region['id']>('utah');
@@ -38,10 +47,36 @@
 			.catch((err) => {
 				if (!ctrl.signal.aborted) loadError = errorText(err);
 			});
+		// CH-9: the "Plan notes" layer loads on its own, so a failure does not stop the other layers.
+		api<FeatureCollection>(PLAN_NOTES_URL, { signal: ctrl.signal })
+			.then((n) => {
+				planNotes = n;
+				if (focusNote !== null) selectNote(focusNote);
+			})
+			.catch((err) => {
+				if (!ctrl.signal.aborted) loadError = errorText(err);
+			});
 		return () => ctrl.abort();
 	});
 
-	function toggle(key: 'listings' | 'campgrounds') {
+	// A map link (section 7.5 form ?c=<lat>,<lon>,<zoom>&sel=note:<id>) sets the start view and opens a note.
+	const focus = parseMapFocus(page.url);
+	const focusNote = focus?.noteId ?? null;
+	if (focus) {
+		camera = { center: focus.center, zoom: focus.zoom, nonce: Date.now() };
+		if (focusNote !== null) showPlanNotes();
+	}
+
+	function showPlanNotes() {
+		visible = { ...visible, planNotes: true };
+	}
+
+	function selectNote(id: number) {
+		const f = planNotes.features.find((x) => x.properties?.note_id === id);
+		if (f?.properties) selection = { kind: 'plan_notes', notes: [f.properties as unknown as PinProps] };
+	}
+
+	function toggle(key: 'listings' | 'campgrounds' | 'planNotes') {
 		visible = { ...visible, [key]: !visible[key] };
 		setLayerPrefs(visible);
 	}
@@ -58,6 +93,7 @@
 	<MapView
 		{listings}
 		{campgrounds}
+		{planNotes}
 		{visible}
 		flavor={theme.effective}
 		{basemapPref}
@@ -78,6 +114,9 @@
 			</button>
 			<button class="chip" class:on={visible.campgrounds} aria-pressed={visible.campgrounds} onclick={() => toggle('campgrounds')}>
 				Campgrounds ({campgrounds.features.length})
+			</button>
+			<button class="chip" class:on={visible.planNotes} aria-pressed={visible.planNotes} onclick={() => toggle('planNotes')} data-testid="chip-plan-notes">
+				Plan notes ({planNotes.features.length})
 			</button>
 		</div>
 	</div>
