@@ -19,9 +19,10 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from scout import __version__
-from scout.api import changes, photos, plan, read
+from scout.api import changes, listings, photos, plan, read
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
+from scout.api.output_filter import OutputGuardMiddleware
 from scout.auth import oauth_routes, oauth_settings
 from scout.auth import routes as auth_routes
 from scout.explorer import routes as explorer_routes
@@ -105,6 +106,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = None
     app.state.pools = None
     app.add_middleware(SecurityHeadersMiddleware)
+    # E-8 last guard: no /api/ response can hold a portal image URL.
+    app.add_middleware(OutputGuardMiddleware)
     # MCP-00: the OAuth routes and the exact route /mcp sit on the root app, before the web app mount.
     mcp_endpoint = mcp_server.McpEndpoint()
     app.include_router(oauth_routes.router)
@@ -119,6 +122,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_routes.step_router)
     app.include_router(auth_routes.user_router)
     app.include_router(read.router)
+    app.include_router(listings.router)
     app.include_router(photos.router)
     app.include_router(photos.alert_router)
     app.include_router(explorer_routes.router)

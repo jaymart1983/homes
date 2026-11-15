@@ -2,7 +2,11 @@
 
 The explorer uses the role scout_explorer. The SQL console uses the role scout_readonly.
 Neither role has a right on the schema auth. The schema auth is never in the catalog.
-Each response goes through the output filter (E-8).
+
+Each response goes through the explorer form of the output filter (E-8 and E-9, subsystem-listings.md P8).
+The explorer shows the stored text of each table, also url_medium, url_large and raw payloads.
+A portal image URL never leaves the server as a URL. The filter writes "hxxp" for "http" and "[.]" for
+the last dot of the host. A portal page URL stays as it is. The web app shows each value as plain text.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, sta
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
-from scout.api.output_filter import scrub
+from scout.api.output_filter import defang
 from scout.auth.deps import check_change, get_pools, require_user
 from scout.explorer import console, rows
 from scout.explorer.catalog import VISIBLE_SCHEMAS, load_catalog
@@ -40,7 +44,9 @@ async def catalog(request: Request) -> dict:
     """List the visible tables of the schemas core, raw, jobs, ops and ref."""
     async with get_pools(request).explorer.connection() as conn:
         tables = await load_catalog(conn)
-    return {"schemas": list(VISIBLE_SCHEMAS), "tables": [t.as_dict(with_columns=False) for t in tables]}
+    return defang(
+        {"schemas": list(VISIBLE_SCHEMAS), "tables": [t.as_dict(with_columns=False) for t in tables]}
+    )
 
 
 @router.get("/tables/{schema}/{table}")
@@ -54,7 +60,7 @@ async def table_info(
         found = await load_catalog(conn, schema, table)
     if not found:
         raise _not_found()
-    return found[0].as_dict()
+    return defang(found[0].as_dict())
 
 
 @router.get("/tables/{schema}/{table}/rows")
@@ -90,7 +96,7 @@ async def table_rows(
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, "A filter or cursor value is not valid."
             ) from None
-    return scrub(jsonable_encoder(page))
+    return defang(jsonable_encoder(page))
 
 
 @router.post("/sql")
@@ -110,4 +116,4 @@ async def run_sql(body: SqlBody, request: Request) -> dict:
         except psycopg.Error as exc:
             diag = exc.diag.message_primary or "The query failed."
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"The query failed: {diag}") from None
-    return scrub(jsonable_encoder(result))
+    return defang(jsonable_encoder(result))

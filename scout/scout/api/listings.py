@@ -1,0 +1,255 @@
+"""Listing API for the map, the card and the listing view (subsystem-listings.md 6.6 P7 and 7.1, row L11).
+
+Rules:
+- Each route needs a full session.
+- Each response uses an explicit field list. No response has a source photo URL (E-8).
+- The detail response has a photo summary. The cover photo is a signed proxy URL on img.scoutguide.net.
+  The server signs it only for a listing that passes listings.detail_filter (L10 rule).
+- The output filter runs on each response. For a listing that passes the detail filter, it replaces each
+  ssl.cdn-redfin.com/photo/ URL in the text with a signed proxy URL. It replaces each other portal image
+  URL with the text "[portal image URL removed]".
+- Portal page links (for example Redfin) are plain URLs in the response. The server never opens them.
+  The web app shows them as text and opens one only on a tap.
+- The GeoJSON route sends an ETag. A request with a matching If-None-Match gets 304.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from psycopg.rows import dict_row
+
+from scout.api import photos
+from scout.api.output_filter import Signer, scrub
+from scout.api.read import GEOJSON_MEDIA_TYPE, LEGACY_NOTE, _bbox, etag_response
+from scout.auth.deps import check_change, get_pools, require_user
+
+router = APIRouter(
+    prefix="/api", tags=["listings"], dependencies=[Depends(require_user), Depends(check_change)]
+)
+
+# Listing fields that the map and the card get. No field holds a photo URL or a portal URL.
+LISTING_FIELDS = (
+    "address_line",
+    "unit",
+    "city",
+    "state",
+    "postal_code",
+    "status",
+    "list_price",
+    "list_date",
+    "beds",
+    "baths",
+    "sqft",
+    "lot_sqft",
+    "year_built",
+    "property_type",
+    "hoa_fee_monthly",
+    "open_house_at",
+    "in_band",
+    "price_known",
+    "is_builder_plan",
+    "listing_kind",
+    "photo_count",
+    "city_area_id",
+)
+# Extra fields of the listing view.
+LISTING_DETAIL_FIELDS = (
+    "county",
+    "status_detail",
+    "off_market_date",
+    "mls_name",
+    "mls_number",
+    "listing_agent",
+    "listing_office",
+    "zip_area_id",
+    "detail_state",
+    "first_seen_at",
+    "last_seen_at",
+)
+# Fields of core.listing_detail. The output filter runs on each text and each JSON value.
+DETAIL_FIELDS = (
+    "description",
+    "parcel_apn",
+    "stories",
+    "year_renovated",
+    "tax_history",
+    "insurance_estimate",
+    "property_tax_rate",
+    "schools",
+    "amenities",
+    "walk_score",
+    "mls_source_name",
+    "mls_disclaimer",
+    "fetched_at",
+)
+# Origins of the portal page links. The listing view shows them as text and opens them only on a tap.
+PORTAL_ORIGINS = {
+    "redfin": ("Redfin", "https://www.redfin.com"),
+    "realtor": ("Realtor.com", "https://www.realtor.com"),
+}
+_PORTAL_PATH_RE = re.compile(r"^/(?!/)[A-Za-z0-9._~!$&'()*+,;=:@%/-]{1,400}$")
+
+
+def _props_sql(fields: tuple[str, ...]) -> str:
+    # The field names are constants in this module, not user input.
+    parts = [f"'{f}', l.{f}" for f in fields]
+    parts += [
+        "'source', s.slug",
+        "'legacy', s.slug LIKE 'legacy%%'",
+        f"'data_note', CASE WHEN s.slug LIKE 'legacy%%' THEN '{LEGACY_NOTE}' END",
+    ]
+    return "json_build_object(" + ", ".join(parts) + ")"
+
+
+def portal_links(rows: list[dict]) -> list[dict]:
+    """Return the portal page links of a listing. A path that is not a plain path gives no link."""
+    links = []
+    for row in rows:
+        origin = PORTAL_ORIGINS.get(row["scheme"])
+        path = row.get("portal_path")
+        if origin is None or not isinstance(path, str) or not _PORTAL_PATH_RE.fullmatch(path):
+            continue
+        label, base = origin
+        links.append({"scheme": row["scheme"], "label": label, "url": base + path})
+    return links
+
+
+async def photo_summary(
+    conn: Any, facts: photos.ListingFacts, listing_id: int, config: photos.ProxyConfig, now: datetime
+) -> tuple[dict, Signer | None]:
+    """Return the photo summary of one listing and the signer for its text.
+
+    The signer is None when the listing fails the detail filter or the app has no proxy key.
+    """
+    flt = await photos.load_detail_filter(conn)
+    reason = "filter_not_valid" if flt is None else photos.check_filter(facts, flt)
+    cur = await conn.execute(
+        """
+        SELECT seq, url_medium, url_large FROM core.listing_photo
+         WHERE listing_id = %s AND gone_at IS NULL
+         ORDER BY seq
+        """,
+        (listing_id,),
+    )
+    rows = await cur.fetchall()
+    summary: dict[str, Any] = {
+        "count": len(rows),
+        "passes_filter": reason is None,
+        "reason": reason,
+        "message": photos.FILTER_MESSAGE if reason else None,
+        "proxy_ready": config.ready,
+        "cover": None,
+        "expires_at": None,
+    }
+    if reason is not None or config.key is None:
+        return summary, None
+    key, origin = config.key, config.origin
+    expiry = photos.expiry_for(now)
+
+    def signer(url: str) -> str | None:
+        return photos.proxy_url(key, "m", url, expiry, origin)
+
+    for seq, medium, large in rows:
+        medium_url = photos.proxy_url(key, "m", medium, expiry, origin)
+        if medium_url is None:
+            continue
+        large_url = photos.proxy_url(key, "l", large, expiry, origin) if large else None
+        summary["cover"] = {"seq": seq, "medium": medium_url, "large": large_url}
+        summary["expires_at"] = datetime.fromtimestamp(expiry, UTC).isoformat()
+        break
+    return summary, signer
+
+
+@router.get("/listings.geojson")
+async def listings_geojson(
+    request: Request,
+    bbox: Annotated[str | None, Query(max_length=100)] = None,
+) -> Response:
+    """Return the visible listings as a GeoJSON FeatureCollection. Hidden rows are not in the result.
+
+    The result holds builder plans and out-of-band rows. The web app hides them by default.
+    """
+    box = _bbox(bbox)
+    where = "l.hidden_at IS NULL"
+    params: dict[str, Any] = {}
+    if box:
+        where += " AND l.geom && ST_MakeEnvelope(%(w)s, %(s)s, %(e)s, %(n)s, 4326)::geography"
+        params = dict(zip(("w", "s", "e", "n"), box, strict=True))
+    sql = f"""
+        SELECT json_build_object(
+                 'type', 'FeatureCollection',
+                 'features', coalesce(json_agg(f.feature ORDER BY f.id), '[]'::json))
+          FROM (SELECT l.id, json_build_object(
+                         'type', 'Feature',
+                         'id', l.id,
+                         'geometry', ST_AsGeoJSON(l.geom::geometry, 6)::json,
+                         'properties', {_props_sql(LISTING_FIELDS)}) AS feature
+                  FROM core.listing l
+                  JOIN core.source s ON s.id = l.source_id
+                 WHERE {where}) f
+    """  # noqa: S608 - each name in the text is a module constant. Values are bound.
+    async with get_pools(request).app.connection() as conn:
+        cur = await conn.execute(sql, params)
+        row = await cur.fetchone()
+    return etag_response(
+        request, row[0] if row else {"type": "FeatureCollection", "features": []}, GEOJSON_MEDIA_TYPE
+    )
+
+
+@router.get("/listings/{listing_id}")
+async def listing_detail(listing_id: int, request: Request) -> dict:
+    """Return one visible listing with its detail data, events, portal links and photo summary."""
+    detail_cols = ", ".join(f"'{f}', d.{f}" for f in DETAIL_FIELDS)
+    sql = f"""
+        SELECT l.id, ST_Y(l.geom::geometry) AS lat, ST_X(l.geom::geometry) AS lon,
+               l.in_band AS f_in_band, l.sqft AS f_sqft, l.beds AS f_beds, l.baths AS f_baths,
+               {_props_sql(LISTING_FIELDS + LISTING_DETAIL_FIELDS)} AS properties,
+               CASE WHEN d.listing_id IS NULL THEN NULL ELSE json_build_object({detail_cols}) END AS detail
+          FROM core.listing l
+          JOIN core.source s ON s.id = l.source_id
+          LEFT JOIN core.listing_detail d ON d.listing_id = l.id
+         WHERE l.id = %s AND l.hidden_at IS NULL
+    """  # noqa: S608 - each name in the text is a module constant. Values are bound.
+    config = photos.proxy_config(request)
+    async with get_pools(request).app.connection() as conn:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(sql, (listing_id,))
+            row = await cur.fetchone()
+            if row is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "The listing does not exist.")
+            await cur.execute(
+                """
+                SELECT e.at, e.kind, e.price, e.status, s.slug AS source
+                  FROM core.listing_event e JOIN core.source s ON s.id = e.source_id
+                 WHERE e.listing_id = %s ORDER BY e.at DESC LIMIT 200
+                """,
+                (listing_id,),
+            )
+            events = await cur.fetchall()
+            await cur.execute(
+                """
+                SELECT scheme, portal_path FROM core.listing_external_id
+                 WHERE listing_id = %s ORDER BY scheme, external_id
+                """,
+                (listing_id,),
+            )
+            ids = await cur.fetchall()
+        facts = photos.ListingFacts(
+            in_band=row["f_in_band"], sqft=row["f_sqft"], beds=row["f_beds"], baths=row["f_baths"]
+        )
+        summary, signer = await photo_summary(conn, facts, listing_id, config, datetime.now(UTC))
+    result = {
+        "id": row["id"],
+        "lat": row["lat"],
+        "lon": row["lon"],
+        **row["properties"],
+        "detail": row["detail"],
+        "portal_links": portal_links(ids),
+        "photos": summary,
+        "events": events,
+    }
+    return scrub(result, signer=signer)
