@@ -10,6 +10,14 @@ Adapters:
   The bridge runs each request on the event loop of the egress client.
 - requests_session(): a requests.Session for the Web Push library (pywebpush, requests_session=...).
 - attach_botocore(): a botocore "before-send" hook for the S3 client of R2.
+- GuardedExchange: an optional budget and block hook. Give it to an adapter in place of the egress
+  client. It reserves the credits before each request (scout.egress.budget), settles them after the
+  response and applies the W-01 block rule (HTTP 403 or 429 pauses the provider).
+  Use it for each paid provider, for example the Anthropic SDK.
+
+Timeouts: async_transport() reads the timeout of the SDK from request.extensions["timeout"].
+requests_session() reads the timeout argument of requests. The egress client gets the largest value,
+at most MAX_SDK_TIMEOUT_S. With no value, the egress client uses its own default.
 
 The SDK packages are not dependencies of the image yet. Each adapter imports its SDK only when it runs.
 The package that uses an SDK in production adds the SDK to scout/pyproject.toml.
@@ -20,13 +28,25 @@ from __future__ import annotations
 
 import asyncio
 import io
-from collections.abc import Iterator
+import logging
+from collections.abc import Iterator, Sequence
 from types import ModuleType
-from typing import Any
+from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 import httpx
+from psycopg_pool import AsyncConnectionPool
 
-from scout.egress.http import EgressHttpClient, RawResult
+from scout.egress.allowlist import EgressDenied
+from scout.egress.budget import parse_credits_remaining, release, reserve, settle
+from scout.egress.http import DEFAULT_DOWNLOAD_TIMEOUT_S, RawResult
+from scout.ingest.errors import retry_after_seconds
+from scout.ingest.provider_state import BLOCK_STATUSES, SendRefused, record_block, record_success
+
+log = logging.getLogger("scout.egress")
+
+#: The largest timeout that an SDK can give to the egress client, in seconds.
+MAX_SDK_TIMEOUT_S = DEFAULT_DOWNLOAD_TIMEOUT_S
 
 # Headers that describe the body encoding of the wire. An adapter that gives a decoded body removes them.
 _ENCODING_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding"})
@@ -52,6 +72,135 @@ def _body_bytes(body: Any) -> bytes | None:
     raise TypeError(f"The egress SDK adapter cannot send a body of type {type(body).__name__}.")
 
 
+def sdk_timeout(value: Any) -> float | None:
+    """Return the timeout in seconds for the egress client from an SDK timeout value.
+
+    The value can be a number, a sequence of numbers (requests: connect, read) or a mapping
+    (httpx: connect, read, write, pool). The function returns the largest number, at most
+    MAX_SDK_TIMEOUT_S. It returns None when the value holds no positive number.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        numbers = [value]
+    elif isinstance(value, dict):
+        numbers = [v for v in value.values() if isinstance(v, int | float) and not isinstance(v, bool)]
+    elif isinstance(value, Sequence) and not isinstance(value, str | bytes):
+        numbers = [v for v in value if isinstance(v, int | float) and not isinstance(v, bool)]
+    else:
+        return None
+    positive = [float(v) for v in numbers if v > 0]
+    if not positive:
+        return None
+    return min(max(positive), MAX_SDK_TIMEOUT_S)
+
+
+class ExchangeClient(Protocol):
+    """The interface that an adapter uses: EgressHttpClient or GuardedExchange."""
+
+    async def exchange(
+        self,
+        method: str,
+        url: str,
+        *,
+        provider_key: str,
+        run_id: int | None = None,
+        headers: Sequence[tuple[str, str]] | None = None,
+        content: bytes | None = None,
+        timeout_s: float | None = None,
+        max_bytes: int | None = None,
+    ) -> RawResult: ...
+
+
+class GuardedExchange:
+    """Budget and block hook for an SDK adapter. It wraps the egress client.
+
+    Order of one request:
+    1. budget=True: reserve() reserves the credits and checks the limits of the provider row.
+       A refusal raises BudgetExceeded or ProviderSettingsInvalid. The request does not leave.
+    2. The egress client sends the request (deny list, allowlist, gap, ledger).
+       A refusal of the egress client returns the credits and raises again.
+    3. budget=True: settle() corrects the credits from the vendor balance header.
+    4. block_rule=True: an HTTP 403 or 429 response pauses the provider (record_block).
+       The adapter still returns the response, so the SDK raises its own status error.
+       A response below 400 ends a block sequence (record_success).
+    """
+
+    def __init__(
+        self,
+        pool: AsyncConnectionPool,
+        inner: ExchangeClient,
+        *,
+        container: str = "worker",
+        budget: bool = True,
+        block_rule: bool = True,
+    ) -> None:
+        self._pool = pool
+        self._inner = inner
+        self._container = container
+        self._budget = budget
+        self._block_rule = block_rule
+
+    async def exchange(
+        self,
+        method: str,
+        url: str,
+        *,
+        provider_key: str,
+        run_id: int | None = None,
+        headers: Sequence[tuple[str, str]] | None = None,
+        content: bytes | None = None,
+        timeout_s: float | None = None,
+        max_bytes: int | None = None,
+    ) -> RawResult:
+        reservation = None
+        if self._budget:
+            async with self._pool.connection() as conn:
+                reservation = await reserve(
+                    conn,
+                    provider_key,
+                    run_id=run_id,
+                    host=urlsplit(url).hostname,
+                    method=method,
+                    container=self._container,
+                )
+        try:
+            result = await self._inner.exchange(
+                method,
+                url,
+                provider_key=provider_key,
+                run_id=run_id,
+                headers=headers,
+                content=content,
+                timeout_s=timeout_s,
+                max_bytes=max_bytes,
+            )
+        except (EgressDenied, SendRefused):
+            # The egress client refused the request before it left. Return the credits.
+            if reservation is not None:
+                async with self._pool.connection() as conn:
+                    await release(conn, reservation)
+            raise
+        # Each other error can occur after the request left. The reservation stays (safe side).
+        response_headers = httpx.Headers(result.headers)
+        async with self._pool.connection() as conn:
+            if reservation is not None:
+                await settle(conn, reservation, credits_remaining=parse_credits_remaining(response_headers))
+            if self._block_rule:
+                if result.status_code in BLOCK_STATUSES:
+                    await record_block(
+                        conn, provider_key, result.status_code, retry_after_seconds(response_headers)
+                    )
+                    log.warning(
+                        "The provider %s returned HTTP %s. The block rule paused the provider.",
+                        provider_key,
+                        result.status_code,
+                    )
+                elif result.status_code < 400:
+                    await record_success(conn, provider_key)
+        return result
+
+
 def _text_headers(items: Any) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
     for name, value in items:
@@ -65,7 +214,7 @@ def _text_headers(items: Any) -> list[tuple[str, str]]:
 
 
 def async_transport(
-    egress: EgressHttpClient,
+    egress: ExchangeClient,
     *,
     provider_key: str,
     run_id: int | None = None,
@@ -77,6 +226,9 @@ def async_transport(
         import httpx2
         transport = async_transport(egress, provider_key="anthropic", module=httpx2)
         client = anthropic.AsyncAnthropic(api_key=key, http_client=httpx2.AsyncClient(transport=transport))
+
+    For a paid provider, give a GuardedExchange as egress. The transport passes the SDK timeout of each
+    request to the egress client.
     """
     cls = _TRANSPORT_CLASSES.get(module.__name__)
     if cls is None:
@@ -91,7 +243,7 @@ def _make_transport_class(mod: ModuleType) -> type:
     class EgressAsyncTransport(base):  # type: ignore[misc, valid-type]
         """Async transport of an httpx-like module. Each request goes through the egress client."""
 
-        def __init__(self, egress: EgressHttpClient, provider_key: str, run_id: int | None) -> None:
+        def __init__(self, egress: ExchangeClient, provider_key: str, run_id: int | None) -> None:
             self._egress = egress
             self._provider_key = provider_key
             self._run_id = run_id
@@ -105,6 +257,7 @@ def _make_transport_class(mod: ModuleType) -> type:
                 run_id=self._run_id,
                 headers=_text_headers(request.headers.multi_items()),
                 content=body or None,
+                timeout_s=sdk_timeout(request.extensions.get("timeout")),
             )
             return mod.Response(
                 result.status_code,
@@ -129,7 +282,7 @@ class SyncEgress:
     the loop.
     """
 
-    def __init__(self, egress: EgressHttpClient, loop: asyncio.AbstractEventLoop | None = None) -> None:
+    def __init__(self, egress: ExchangeClient, loop: asyncio.AbstractEventLoop | None = None) -> None:
         self._egress = egress
         self._loop = loop or asyncio.get_running_loop()
 
@@ -201,7 +354,7 @@ def requests_session(bridge: SyncEgress, *, provider_key: str, run_id: int | Non
                 run_id=run_id,
                 headers=_text_headers(request.headers.items()),
                 content=_body_bytes(request.body),
-                timeout_s=timeout if isinstance(timeout, int | float) else None,
+                timeout_s=sdk_timeout(timeout),
             )
             body = result.decoded_body()
             response = requests.Response()
@@ -253,6 +406,9 @@ def attach_botocore(client: Any, bridge: SyncEgress, *, provider_key: str, run_i
     """
     from botocore.awsrequest import AWSResponse
 
+    config = getattr(client.meta, "config", None)
+    timeout_s = sdk_timeout((getattr(config, "connect_timeout", None), getattr(config, "read_timeout", None)))
+
     def before_send(request: Any, **_: Any) -> Any:
         result = bridge.exchange(
             request.method,
@@ -261,6 +417,7 @@ def attach_botocore(client: Any, bridge: SyncEgress, *, provider_key: str, run_i
             run_id=run_id,
             headers=_text_headers(request.headers.items()),
             content=_body_bytes(request.body),
+            timeout_s=timeout_s,
         )
         return AWSResponse(request.url, result.status_code, dict(result.headers), _RawBody(result.raw))
 

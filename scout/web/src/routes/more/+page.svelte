@@ -1,4 +1,4 @@
-<!-- More: Data (explorer) and Settings. Compare comes in phase 7. -->
+<!-- More: Data (explorer), Jobs (L12) and Settings. Compare comes in phase 7. -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
 </script>
@@ -11,6 +11,10 @@
 		<a href={resolve('/data')}>
 			<strong>Data</strong>
 			<span class="muted">Read-only explorer of the database tables</span>
+		</a>
+		<a href={resolve('/jobs')}>
+			<strong>Jobs</strong>
+			<span class="muted">Data providers: credits, forecast, cost, balance, enable switch</span>
 		</a>
 		<a href={resolve('/settings')}>
 			<strong>Settings</strong>

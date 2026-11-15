@@ -5,10 +5,14 @@ The process runs these parts at the same time:
    A long job never runs there, because long jobs use the queue "default".
 2. A Procrastinate worker on the queue "default" with DEFAULT_CONCURRENCY slots.
 3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, agent queue tick (AG-6),
-   and one time each day the removal of old finished queue jobs.
+   journal tick (JRN-01), key state (L12: each hour,
+   the state of the RealtyAPI key file for the Jobs page), alert step (L8: the push of
+   alerts, and each hour the ledger checks E-5 and E-6), push step (MOB-01), one time each day the removal
+   of old finished queue jobs, and last the photo keep step (L10b). The first step runs before the queues
+   start. It does not include the push step and the photo keep step.
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
-cancels them. A cancelled run ends with outcome "error" and keeps no partial data.
+cancels them. A cancelled run ends with outcome "error". It keeps its raw records and no canonical row.
 """
 
 from __future__ import annotations
@@ -27,15 +31,19 @@ import procrastinate
 from procrastinate.worker import Worker
 from psycopg_pool import AsyncConnectionPool
 
-from scout.egress.http import worker_egress
 from scout.ingest.connector import QUEUE_DEFAULT, QUEUE_INTERACTIVE
 from scout.ingest.gate import EgressClient
 from scout.jobs.agents_fire import agents_tick
+from scout.jobs.alerts import AlertTick
 from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
 from scout.jobs.journal import journal_tick
+from scout.jobs.key_state import KeyStateTick
+from scout.jobs.photo_keep import keep_tick
+from scout.jobs.push import PushTick
 from scout.jobs.queue import BlueprintFactory, make_app
 from scout.jobs.recovery import STALLED_AFTER_S, recover
+from scout.jobs.run_budget import budgeted_worker_egress
 from scout.jobs.scheduler import schedule_tick
 from scout.jobs.tasks import DEPS_KEY, WorkerDeps
 
@@ -51,7 +59,9 @@ OLD_JOBS_HOURS = 30 * 24
 OLD_JOBS_EVERY_S = 24 * 3600.0
 
 # Modules that register connectors and schedule kinds. Each connector package adds its module here.
+# Work package L9b: the listing jobs (search refresh, details, OpenAPI watch).
 CONNECTOR_MODULES: tuple[str, ...] = (
+    "scout.jobs.listings",  # L9b
     "scout.connectors.osm_places",  # PLC-02
     "scout.connectors.overture_places",  # PLC-01
     "scout.connectors.ref_layers_utah",  # REF-01
@@ -72,6 +82,14 @@ class RuntimeOptions:
     shutdown_grace_s: float = SHUTDOWN_GRACE_S
     fetch_poll_s: float = FETCH_POLL_S
     run_scheduler: bool = True
+    # Work package L8: queue the push of new alerts, and each hour run the ledger checks E-5 and E-6.
+    run_alerts: bool = True
+    # Work package L12: write the state of the RealtyAPI key file to jobs.provider at start and each hour.
+    run_key_state: bool = True
+    # Work package MOB-01: queue and send Web Push messages for saved searches in each maintenance step.
+    run_push: bool = True
+    # Work package L10b: R2 copies of kept photos. The step runs last and ends after 40 s at most.
+    run_photo_keep: bool = True
     blueprints: Sequence[BlueprintFactory] = ()
     connector_modules: Iterable[str] = field(default_factory=lambda: CONNECTOR_MODULES)
 
@@ -98,8 +116,16 @@ class WorkerRuntime:
         self.pool: AsyncConnectionPool | None = None
         self.app: procrastinate.App | None = None
         self._last_old_jobs = 0.0
+        self._push: PushTick | None = None
+        self._alerts = AlertTick()
+        self._key_state = KeyStateTick()
 
-    async def _maintenance_step(self) -> None:
+    async def _maintenance_step(self, *, initial: bool = False) -> None:
+        """Run one maintenance step.
+
+        The initial step runs before the queues start. It skips the push step and the photo keep step.
+        These steps send requests and can take up to 40 s. They must not delay the start of the queues.
+        """
         pool, app = self.pool, self.app
         assert pool is not None and app is not None
         steps: list[tuple[str, Callable[[], Awaitable[object]]]] = [
@@ -113,6 +139,15 @@ class WorkerRuntime:
             steps.append(("agents", partial(agents_tick, pool, egress=self.egress)))
             # JRN-01: queue the Scouting journal from 21:30 local time.
             steps.append(("journal", partial(journal_tick, pool, app)))
+        if self.options.run_key_state:
+            steps.append(("key state", partial(self._key_state, pool)))
+        if self.options.run_alerts:
+            # Before the push step, so that the push step sends the new alert messages at once.
+            steps.append(("alerts", partial(self._alerts, pool)))
+        if self.options.run_push and not initial:
+            if self._push is None:
+                self._push = PushTick.from_env()
+            steps.append(("push", partial(self._push, pool, self.egress)))
         if time.monotonic() - self._last_old_jobs > OLD_JOBS_EVERY_S or self._last_old_jobs == 0.0:
             steps.append(
                 (
@@ -121,6 +156,8 @@ class WorkerRuntime:
                 )
             )
             self._last_old_jobs = time.monotonic()
+        if self.options.run_photo_keep and not initial:
+            steps.append(("photo keep", partial(keep_tick, pool, self.egress)))
         for name, step in steps:
             try:
                 await step()
@@ -175,7 +212,8 @@ class WorkerRuntime:
                     self._worker("default", QUEUE_DEFAULT, self.options.default_concurrency, deps),
                 ]
                 # The first maintenance step runs before the queues start: recovery, heartbeat, scheduler.
-                await self._maintenance_step()
+                # It skips the push step and the photo keep step. The maintenance loop runs them later.
+                await self._maintenance_step(initial=True)
                 tasks = [asyncio.create_task(w.run(), name=f"queue {w.worker_name}") for w in workers]
                 maintenance = asyncio.create_task(self._maintenance_loop(), name="maintenance")
                 stopper = asyncio.create_task(stop.wait(), name="stop")
@@ -228,7 +266,8 @@ async def _amain() -> int:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     # Work package L3: the egress client of the worker container (scout.egress.http).
-    runtime = WorkerRuntime(settings.conninfo(), egress_factory=worker_egress)
+    # Work package L9b: each run gets the budget of scout.egress.budget first (scout.jobs.run_budget).
+    runtime = WorkerRuntime(settings.conninfo(), egress_factory=budgeted_worker_egress)
     await runtime.run(stop)
     return 0
 

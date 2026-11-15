@@ -2,6 +2,10 @@
 
 1. Same source, same external id, same hash: update last_seen_at and last_run_id only. Add no row.
 2. Changed hash: set is_current = false on the old row and insert a new row.
+3. The runner writes the raw records of each fetched page in a short transaction of their own.
+   A request costs credits, so a run that stops later keeps the raw records (section 3.4 rule 4).
+   A new or changed row gets parse_status 'skipped' and NOT_PARSED_TEXT until normalize() runs on it.
+   The data transaction of the run then sets the real parse result.
 """
 
 from __future__ import annotations
@@ -16,6 +20,11 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
 from scout.ingest.connector import RawItem
+
+# parse_error of a raw record that normalize() did not read yet. The run stopped before its data step.
+NOT_PARSED_TEXT = (
+    "Not parsed. The run stopped before normalize. The next run or a reprocess run sets the parse result."
+)
 
 
 def canonical_json(value: Any) -> bytes:
@@ -50,8 +59,15 @@ async def store_raw(
     run_id: int,
     item: RawItem,
     expires_at: datetime | None = None,
+    seen_at: datetime | None = None,
 ) -> StoredRaw:
-    """Write one raw item with the hash rules. Call it inside the data transaction of the run."""
+    """Write one raw item with the hash rules.
+
+    seen_at: the sighting time of the run. None uses now() of the transaction of conn.
+
+    A new or changed row gets parse_status 'skipped' with NOT_PARSED_TEXT. Call set_parse_result() later.
+    A row with the same hash keeps its parse result.
+    """
     digest = content_hash(item)
     cur = await conn.execute(
         """
@@ -64,8 +80,8 @@ async def store_raw(
     row = await cur.fetchone()
     if row is not None and bytes(row[1]) == digest:
         await conn.execute(
-            "UPDATE raw.record SET last_seen_at = now(), last_run_id = %s WHERE id = %s",
-            (run_id, row[0]),
+            "UPDATE raw.record SET last_seen_at = coalesce(%s, now()), last_run_id = %s WHERE id = %s",
+            (seen_at, run_id, row[0]),
         )
         return StoredRaw(id=row[0], created=False, changed=False)
     if row is not None:
@@ -73,8 +89,9 @@ async def store_raw(
     cur = await conn.execute(
         """
         INSERT INTO raw.record (source_id, external_id, content_hash, payload, payload_text, source_url,
-                                first_run_id, last_run_id, expires_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                first_run_id, last_run_id, expires_at, parse_status, parse_error,
+                                first_seen_at, last_seen_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'skipped', %s, coalesce(%s, now()), coalesce(%s, now()))
         RETURNING id
         """,
         (
@@ -87,6 +104,9 @@ async def store_raw(
             run_id,
             run_id,
             expires_at,
+            NOT_PARSED_TEXT,
+            seen_at,
+            seen_at,
         ),
     )
     new = await cur.fetchone()

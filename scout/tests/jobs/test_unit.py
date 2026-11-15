@@ -63,6 +63,34 @@ def test_pause_length() -> None:
     assert _retry_after_seconds({}) is None
 
 
+@pytest.mark.parametrize("value", ["inf", "Infinity", "-inf", "nan", "NaN"])
+def test_retry_after_ignores_a_value_that_is_not_finite(value: str) -> None:
+    """A bad header must not stop the block rule. The gate ignores it and uses the design pause."""
+    assert _retry_after_seconds({"Retry-After": value}) is None
+    assert ps._pause_length(_retry_after_seconds({"Retry-After": value})) == ps.BLOCK_PAUSE
+
+
+@pytest.mark.parametrize(
+    ("value", "pause"),
+    [
+        ("-5", ps.BLOCK_PAUSE),
+        ("0", ps.BLOCK_PAUSE),
+        ("1e14", ps.MAX_BLOCK_PAUSE),
+        ("1e308", ps.MAX_BLOCK_PAUSE),
+        (" 7200 ", timedelta(hours=2)),
+    ],
+)
+def test_retry_after_gives_a_pause_in_the_limits(value: str, pause: timedelta) -> None:
+    """A very large Retry-After value gives the upper limit. timedelta() must not raise OverflowError."""
+    assert ps._pause_length(_retry_after_seconds({"Retry-After": value})) == pause
+
+
+@pytest.mark.parametrize("seconds", [float("inf"), float("nan"), -5.0, 1e14, 1e308])
+def test_pause_length_accepts_each_float(seconds: float) -> None:
+    """record_block() calls _pause_length() before it writes. A bad value must not raise."""
+    assert ps.BLOCK_PAUSE <= ps._pause_length(seconds) <= ps.MAX_BLOCK_PAUSE
+
+
 def test_worker_settings(tmp_path: Path) -> None:
     with pytest.raises(WorkerConfigError) as exc:
         load_worker_settings({})

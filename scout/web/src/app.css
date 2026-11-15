@@ -15,6 +15,7 @@
 	--listing-legacy: #8a6f5c;
 	--campground: #2f7d32;
 	--cluster: #1f6f5c;
+	--favorite: #c99a06;
 	--shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
 	--radius: 10px;
 	--touch: 44px;
@@ -51,6 +52,7 @@
 	--listing-legacy: #b9a08c;
 	--campground: #66bb6a;
 	--cluster: #5cc3a6;
+	--favorite: #f5c542;
 	--shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
 	color-scheme: dark;
 }

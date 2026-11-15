@@ -43,7 +43,8 @@ PAGE_PATH = "/UT/Salt-Lake-City/{n}-Test-St-84101/home/9{n:07d}"
 PORTAL_IMAGE_MARKERS = ("cdn-redfin.com", "zillowstatic.com", "rdcpix.com", "truliacdn.com")
 
 SEED = """
-INSERT INTO core.source (slug, name, kind) VALUES ('realtyapi-redfin', 'RealtyAPI Redfin (test)', 'api');
+INSERT INTO core.source (slug, name, kind) VALUES ('realtyapi-redfin', 'RealtyAPI Redfin (test)', 'api')
+  ON CONFLICT (slug) DO NOTHING;
 INSERT INTO core.listing (id, address_line, city, state, postal_code, county, address_key, geom, status,
                           list_price, in_band, beds, baths, sqft, property_type, is_builder_plan,
                           listing_kind, photo_count, source_id, created_by, updated_by)

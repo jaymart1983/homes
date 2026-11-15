@@ -1,7 +1,8 @@
 """Run lifecycle of the connector framework (work package W-01).
 
 - Raw store hash rules (proposal-data-first.md section 3.4).
-- A run is one transaction: an interrupted run ends "error" and resumes no partial state.
+- The data steps of a run are one transaction: an interrupted run ends "error" and resumes no partial state.
+- The raw record of each fetched page stays (design 3.4 rule 4). Canonical rows are all or nothing.
 - reprocess sends 0 requests.
 """
 
@@ -19,6 +20,7 @@ import psycopg
 import pytest
 
 from scout.ingest.provider_state import GLOBAL_PAUSE_KEY
+from scout.ingest.raw_store import NOT_PARSED_TEXT
 from scout.ingest.registry import get_connector
 from scout.ingest.runner import INTERRUPTED_TEXT, RunError, execute_run, recover_interrupted_runs
 from tests.jobs import fakes
@@ -151,19 +153,55 @@ def test_a_reprocess_cannot_use_the_network(db: dict[str, str], live: psycopg.Co
     assert asyncio.run(_with_pool(db["worker"], go)).calls == []
 
 
-def test_a_failed_run_keeps_no_partial_data(db: dict[str, str], live: psycopg.Connection) -> None:
+def not_parsed(conn: psycopg.Connection, run_id: object) -> list[tuple[object, ...]]:
+    return conn.execute(
+        "SELECT external_id, parse_status, parse_error, entity_id FROM raw.record "
+        "WHERE first_run_id = %s ORDER BY external_id",
+        (run_id,),
+    ).fetchall()
+
+
+def test_a_failed_run_keeps_raw_records_and_no_canonical_rows(
+    db: dict[str, str], live: psycopg.Connection
+) -> None:
+    """The raw record of a fetched page cost a request. It stays. The canonical rows of the run do not."""
     fakes.STATE["fail_on_request"] = 1
     with pytest.raises(RunError) as exc:
         run_pages(db["worker"], [fakes.page({"id": "a", "value": 1})], pages=2)
     run_id = exc.value.result.run_id
-    outcome, error, complete = live.execute(
-        "SELECT outcome, error, complete_pull FROM jobs.run WHERE id = %s", (run_id,)
+    outcome, error, complete, seen, changed, created = live.execute(
+        "SELECT outcome, error, complete_pull, records_seen, records_changed, rows_created "
+        "FROM jobs.run WHERE id = %s",
+        (run_id,),
     ).fetchone()  # type: ignore[misc]
     assert outcome == "error" and "Test failure in fetch" in error and complete is False
-    assert one(live, "SELECT count(*) FROM raw.record") == 0
+    assert (seen, changed, created) == (1, 1, 0)
+    assert not_parsed(live, run_id) == [("a", "skipped", NOT_PARSED_TEXT, None)]
     assert one(live, "SELECT count(*) FROM public.w01_entity") == 0
     # The ledger row of the sent request stays. It is in its own transaction.
     assert one(live, "SELECT count(*) FROM jobs.request_log WHERE run_id = %s", run_id) == 1
+
+    # The next run starts from the plan again. The same hash adds no raw row. normalize() runs on it.
+    fakes.STATE["fail_on_request"] = None
+    result, egress = run_pages(db["worker"], [fakes.page({"id": "a", "value": 1})], pages=2)
+    assert result.outcome == "ok" and len(egress.calls) == 2
+    assert result.counters.records_changed == 0
+    assert one(live, "SELECT count(*) FROM raw.record") == 1
+    row = live.execute("SELECT parse_status, parse_error, last_run_id FROM raw.record").fetchone()
+    assert row == ("ok", None, result.run_id)
+    assert one(live, "SELECT count(*) FROM public.w01_entity") == 1
+
+
+def test_a_record_in_two_pages_with_a_new_hash(db: dict[str, str], live: psycopg.Connection) -> None:
+    """Page 1 changes the hash of a record of page 0. The run does not wait on its own row lock."""
+    result, _ = run_pages(
+        db["worker"], [fakes.page({"id": "a", "value": 1}), fakes.page({"id": "a", "value": 2})], pages=2
+    )
+    assert result.outcome == "ok"
+    assert (result.counters.records_seen, result.counters.records_changed) == (2, 2)
+    rows = live.execute("SELECT is_current, parse_status FROM raw.record ORDER BY id").fetchall()
+    assert rows == [(False, "ok"), (True, "ok")]
+    assert one(live, "SELECT value FROM public.w01_entity WHERE external_id = 'a'") == 2
 
 
 def test_timeout(db: dict[str, str], live: psycopg.Connection) -> None:
@@ -174,7 +212,7 @@ def test_timeout(db: dict[str, str], live: psycopg.Connection) -> None:
 
 
 def test_a_cancelled_run_ends_error(db: dict[str, str], live: psycopg.Connection) -> None:
-    """A worker stop cancels the job task. The run ends "error" and keeps no partial data."""
+    """A worker stop cancels the job task. The run ends "error". Only the raw record of page 0 stays."""
 
     async def go(pool):  # type: ignore[no-untyped-def]
         started = asyncio.Event()
@@ -194,13 +232,14 @@ def test_a_cancelled_run_ends_error(db: dict[str, str], live: psycopg.Connection
             await task
 
     asyncio.run(_with_pool(db["worker"], go))
-    outcome, error = live.execute("SELECT outcome, error FROM jobs.run").fetchone()  # type: ignore[misc]
+    run_id, outcome, error = live.execute("SELECT id, outcome, error FROM jobs.run").fetchone()  # type: ignore[misc]
     assert outcome == "error" and error == INTERRUPTED_TEXT
-    assert one(live, "SELECT count(*) FROM raw.record") == 0
+    assert not_parsed(live, run_id) == [("a", "skipped", NOT_PARSED_TEXT, None)]
+    assert one(live, "SELECT count(*) FROM public.w01_entity") == 0
 
 
 def test_interrupted_run_after_a_crash(db: dict[str, str], live: psycopg.Connection, tmp_path: Path) -> None:
-    """A SIGKILL during a run: the run ends "error", no partial data stays, the next run starts again."""
+    """A SIGKILL during a run: the run ends "error", no canonical row stays, the next run starts again."""
     ready = tmp_path / "ready"
     env = dict(os.environ, W01_CHILD_DSN=db["worker"], W01_READY_FILE=str(ready))
     child = subprocess.Popen([sys.executable, "-m", "tests.jobs.child", "hang"], cwd=SCOUT_DIR, env=env)
@@ -213,8 +252,9 @@ def test_interrupted_run_after_a_crash(db: dict[str, str], live: psycopg.Connect
         run_id = one(live, "SELECT id FROM jobs.run WHERE finished_at IS NULL")
         # A live run holds its lock. Recovery does not touch it.
         assert asyncio.run(_with_pool(db["worker"], recover_interrupted_runs)) == []
-        # Page 0 is stored in the open transaction only. Other sessions do not see it.
-        assert one(live, "SELECT count(*) FROM raw.record") == 0
+        # The raw records of page 0 are committed. The canonical rows wait for the data transaction.
+        assert one(live, "SELECT count(*) FROM raw.record") == 2
+        assert one(live, "SELECT count(*) FROM public.w01_entity") == 0
         child.send_signal(signal.SIGKILL)
         child.wait(timeout=30)
     finally:
@@ -232,7 +272,10 @@ def test_interrupted_run_after_a_crash(db: dict[str, str], live: psycopg.Connect
     )
     outcome, error, complete, finished = row.fetchone()  # type: ignore[misc]
     assert outcome == "error" and error == INTERRUPTED_TEXT and complete is False and finished is not None
-    assert one(live, "SELECT count(*) FROM raw.record") == 0
+    assert [r[:3] for r in not_parsed(live, run_id)] == [
+        ("a", "skipped", NOT_PARSED_TEXT),
+        ("b", "skipped", NOT_PARSED_TEXT),
+    ]
     assert one(live, "SELECT count(*) FROM public.w01_entity") == 0
     # The next run starts from the plan again with a new run row. It does not continue the old run.
     result, egress = run_pages(
@@ -240,8 +283,10 @@ def test_interrupted_run_after_a_crash(db: dict[str, str], live: psycopg.Connect
     )
     assert result.outcome == "ok" and result.run_id != run_id
     assert len(egress.calls) == 2
-    assert {r[0] for r in live.execute("SELECT DISTINCT first_run_id FROM raw.record").fetchall()} == {
-        result.run_id
-    }
+    # The kept raw records have the same hash. The new run adds no raw row and parses each one.
+    assert result.counters.records_changed == 0
+    rows = live.execute("SELECT first_run_id, last_run_id, parse_status FROM raw.record").fetchall()
+    assert rows == [(run_id, result.run_id, "ok")] * 2
+    assert one(live, "SELECT count(*) FROM public.w01_entity") == 2
     # A second recovery finds nothing.
     assert asyncio.run(_with_pool(db["worker"], recover_interrupted_runs)) == []

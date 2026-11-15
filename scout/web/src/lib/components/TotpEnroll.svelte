@@ -3,6 +3,7 @@
 	The QR code is an inline SVG made in the browser from the otpauth URI. No request leaves the app.
 -->
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { encode } from 'uqr';
 	import { api, errorText } from '../api';
 	import type { User } from '../session.svelte';
@@ -13,22 +14,15 @@
 	}
 	let { password = '', ondone }: Props = $props();
 
-	let pw = $state('');
+	// Fill the password from the login step one time only, when the component starts.
+	// No effect reads the field later, so a field that the user clears stays empty.
+	let pw = $state(untrack(() => password));
 	let start = $state<{ secret: string; otpauth_uri: string; enroll_token: string } | null>(null);
 	let code = $state('');
 	let codes = $state<string[] | null>(null);
 	let user = $state<User | null>(null);
 	let busy = $state(false);
 	let error = $state('');
-
-	// Fill the password from the login step one time only. The user can then clear the field.
-	let filled = false;
-	$effect.pre(() => {
-		if (!filled && password) {
-			pw = password;
-			filled = true;
-		}
-	});
 
 	// Quiet zone of 4 modules on each side, as the QR standard requires.
 	const QUIET = 4;

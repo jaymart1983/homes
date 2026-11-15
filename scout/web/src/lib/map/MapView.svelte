@@ -3,7 +3,7 @@
 	- basemap choice at start (OpenFreeMap, then the local PMTiles file, then no basemap),
 	- a change to the local file when the primary tile host fails during use,
 	- a new map after a lost WebGL context (phones drop the context in the background),
-	- the listing and campground overlays. No layer draws a photo.
+	- the listing and campground overlays (lib/map/layers.ts). No layer draws a photo.
 -->
 <script lang="ts">
 	import * as maplibregl from 'maplibre-gl';
@@ -43,6 +43,7 @@
 		readPlanNoteColors,
 		setPlanNotesData
 	} from './layers/planNotes';
+	import { CLUSTER_MAX_ZOOM, stackIds } from './layers/listings';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
 
@@ -211,23 +212,38 @@
 		const m = map;
 		if (!m) return;
 		const layers = [...PLAN_NOTE_CLICK_LAYERS, ...CLICK_LAYERS].filter((id) => m.getLayer(id));
-		const hits = m.queryRenderedFeatures(e.point, { layers });
-		const hit = hits[0];
+		// A tap target of 44 pixels: query a box around the point, not only the point.
+		const r = 10;
+		const hits = m.queryRenderedFeatures(
+			[
+				[e.point.x - r, e.point.y - r],
+				[e.point.x + r, e.point.y + r]
+			],
+			{ layers }
+		);
+		// The Plan note layers come first. CLICK_LAYERS lists the top layer first.
+		// Take the hit of the first layer that has one.
+		const hit = layers.map((id) => hits.find((h) => h.layer.id === id)).find((h) => h);
 		if (!hit) {
 			onselect(null);
 			return;
 		}
 		if (PLAN_NOTE_CLICK_LAYERS.includes(hit.layer.id)) {
-			const r = await notesAt(m, hit);
-			if ('zoom' in r) m.easeTo({ center: r.center, zoom: r.zoom });
-			else onselect({ kind: 'plan_notes', notes: r.notes });
+			const found = await notesAt(m, hit);
+			if ('zoom' in found) m.easeTo({ center: found.center, zoom: found.zoom });
+			else onselect({ kind: 'plan_notes', notes: found.notes });
 			return;
 		}
 		if (hit.layer.id === 'listings-clusters') {
 			const source = m.getSource(LISTINGS) as GeoJSONSource;
 			const zoom = await source.getClusterExpansionZoom(hit.properties.cluster_id as number);
 			const geom = hit.geometry as unknown as { coordinates: [number, number] };
-			m.easeTo({ center: geom.coordinates, zoom });
+			m.easeTo({ center: geom.coordinates, zoom: Math.min(zoom, CLUSTER_MAX_ZOOM + 1) });
+			return;
+		}
+		if (hit.layer.id === 'listings-stacks') {
+			const key = String(hit.properties.stack_key);
+			onselect({ kind: 'stack', key, ids: stackIds(listings, key) });
 			return;
 		}
 		if (hit.layer.id === 'listings-points') {
@@ -282,10 +298,12 @@
 		setGroupVisible(map, PLAN_NOTE_LAYERS, !!v.planNotes);
 	});
 
-	// Region switch.
+	// Region switch, search result and a listing from a link.
 	$effect(() => {
 		const c = camera;
-		if (c && map) map.flyTo({ center: c.center, zoom: c.zoom, essential: true });
+		if (!c || !map) return;
+		if (c.bounds) map.fitBounds(c.bounds, { padding: 48, maxZoom: 15, essential: true });
+		else if (c.center) map.flyTo({ center: c.center, zoom: c.zoom ?? map.getZoom(), essential: true });
 	});
 
 	// Theme change: the fallback style has a dark flavor. The overlays take new colors.

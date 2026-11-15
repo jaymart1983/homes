@@ -4,219 +4,129 @@
 -- Regenerate: cd scout && uv run python -m scout.connectors.search_parts seed
 -- Load after areas.sql:
 --   psql -X -v ON_ERROR_STOP=1 -d <database> -f scout/db/seeds/search_parts.sql
--- The seed needs no network. It is idempotent. It does not delete a row.
--- It sets enabled only on a new row. It does not change last_rows.
+-- The seed needs no network. It is idempotent. It does not delete a row. It does not change last_rows.
+-- Rules for the switch "enabled":
+--   1. If each plan part has a row with the same area, kind and query, the seed keeps each switch.
+--      A switch of the owner or of a split by the job (section 5.1, rule 2) stays as it is.
+--   2. If the plan adds a part or changes the query of a part, the plan is new. Then the seed sets
+--      each switch of a plan part to the plan value. It turns off each polygon part of the provider
+--      whose label is not in the plan.
+-- At the end, the seed checks the enabled polygon parts of each collection area. They must cover the
+-- area polygon and must not overlap. If a check fails, the transaction rolls back and changes nothing.
 BEGIN;
 SET LOCAL ROLE scout_owner;
 
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-salt-lake-county-t01', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -112.260669, 40.647362, -111.941465, 40.922367, 200.0, 0.001)),
-  663, true
-FROM core.area a WHERE a.slug = 'ut-salt-lake-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-salt-lake-county-t02', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -111.941465, 40.68334, -111.879509, 40.922367, 200.0, 0.001)),
-  664, true
-FROM core.area a WHERE a.slug = 'ut-salt-lake-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-salt-lake-county-t03', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -111.879509, 40.68334, -111.5527, 40.922367, 200.0, 0.001)),
-  663, true
-FROM core.area a WHERE a.slug = 'ut-salt-lake-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-salt-lake-county-t04', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -111.941465, 40.627804, -111.5527, 40.68334, 200.0, 0.001)),
-  663, true
-FROM core.area a WHERE a.slug = 'ut-salt-lake-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-salt-lake-county-t05', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -112.260669, 40.556075, -111.941465, 40.647362, 200.0, 0.001)),
-  663, true
-FROM core.area a WHERE a.slug = 'ut-salt-lake-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-salt-lake-county-t06', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -111.941465, 40.413675, -111.879394, 40.627804, 200.0, 0.001)),
-  664, true
-FROM core.area a WHERE a.slug = 'ut-salt-lake-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-salt-lake-county-t07', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -111.879394, 40.413675, -111.5527, 40.627804, 200.0, 0.001)),
-  663, true
-FROM core.area a WHERE a.slug = 'ut-salt-lake-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-salt-lake-county-t08', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -112.260669, 40.413675, -112.041328, 40.556075, 200.0, 0.001)),
-  663, true
-FROM core.area a WHERE a.slug = 'ut-salt-lake-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-salt-lake-county-t09', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -112.041328, 40.413675, -111.941465, 40.556075, 200.0, 0.001)),
-  663, true
-FROM core.area a WHERE a.slug = 'ut-salt-lake-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-salt-lake-county-location', a.id, 'location',
-  jsonb_build_object('locationName', 'Salt Lake County, UT'),
-  NULL, false
-FROM core.area a WHERE a.slug = 'ut-salt-lake-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-lehi-t01', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -111.945451, 40.354834, -111.814779, 40.472627, 200.0, 0.001)),
-  674, true
-FROM core.area a WHERE a.slug = 'ut-lehi' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'ut-lehi-location', a.id, 'location',
-  jsonb_build_object('locationName', 'Lehi, UT'),
-  NULL, false
-FROM core.area a WHERE a.slug = 'ut-lehi' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'id-ada-county-t01', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -116.514183, 43.701871, -116.422837, 43.807923, 200.0, 0.001)),
-  661, true
-FROM core.area a WHERE a.slug = 'id-ada-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'id-ada-county-t02', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -116.422837, 43.616005, -116.318198, 43.807923, 200.0, 0.001)),
-  656, true
-FROM core.area a WHERE a.slug = 'id-ada-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'id-ada-county-t03', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -116.318198, 43.616005, -115.974345, 43.807923, 200.0, 0.001)),
-  655, true
-FROM core.area a WHERE a.slug = 'id-ada-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'id-ada-county-t04', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -116.514183, 43.616005, -116.422837, 43.701871, 200.0, 0.001)),
-  651, true
-FROM core.area a WHERE a.slug = 'id-ada-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'id-ada-county-t05', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -116.514183, 43.516726, -116.353266, 43.616005, 200.0, 0.001)),
-  656, true
-FROM core.area a WHERE a.slug = 'id-ada-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'id-ada-county-t06', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -116.353266, 43.516726, -115.974345, 43.616005, 200.0, 0.001)),
-  656, true
-FROM core.area a WHERE a.slug = 'id-ada-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'id-ada-county-t07', a.id, 'polygon',
-  jsonb_build_object('polygon', jobs.search_part_ring(a.id, -116.514183, 43.111754, -115.974345, 43.516726, 200.0, 0.001)),
-  656, true
-FROM core.area a WHERE a.slug = 'id-ada-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
-INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
-SELECT 'realtyapi-redfin', 'id-ada-county-location', a.id, 'location',
-  jsonb_build_object('locationName', 'Ada County, ID'),
-  NULL, false
-FROM core.area a WHERE a.slug = 'id-ada-county' AND a.collect
-ON CONFLICT (provider_key, label) DO UPDATE SET
-  area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows
-WHERE (p.area_id, p.kind, p.query, p.test_rows)
-  IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows);
-
--- Stop if a part is missing, for example because its area is not loaded.
-DO $$
+DO $seed$
+DECLARE
+  v_provider constant text := 'realtyapi-redfin';
+  v_count    constant int  := 20;
+  v_plan     jsonb;
+  v_new_plan boolean;
+  v_off      int;
+  r          record;
 BEGIN
-  IF (SELECT count(*) FROM jobs.search_part
-      WHERE provider_key = 'realtyapi-redfin'
-        AND label IN ('ut-salt-lake-county-t01', 'ut-salt-lake-county-t02', 'ut-salt-lake-county-t03', 'ut-salt-lake-county-t04', 'ut-salt-lake-county-t05', 'ut-salt-lake-county-t06', 'ut-salt-lake-county-t07', 'ut-salt-lake-county-t08', 'ut-salt-lake-county-t09', 'ut-salt-lake-county-location', 'ut-lehi-t01', 'ut-lehi-location', 'id-ada-county-t01', 'id-ada-county-t02', 'id-ada-county-t03', 'id-ada-county-t04', 'id-ada-county-t05', 'id-ada-county-t06', 'id-ada-county-t07', 'id-ada-county-location')) <> 20 THEN
-    RAISE EXCEPTION 'A search part is missing. Load areas.sql first.';
+  -- 1. The planned parts with their queries. The query polygon of a tile comes from the area polygon.
+  SELECT coalesce(jsonb_agg(jsonb_build_object(
+           'label', v.label, 'area_id', a.id, 'kind', v.kind, 'test_rows', v.test_rows, 'enabled', v.enabled,
+           'query', CASE v.kind
+                      WHEN 'polygon' THEN jsonb_build_object('polygon',
+                        jobs.search_part_ring(a.id, v.west, v.south, v.east, v.north, 200.0, 0.001))
+                      ELSE jsonb_build_object('locationName', v.location_name)
+                    END)), '[]'::jsonb)
+    INTO v_plan
+    FROM (VALUES
+      ('ut-salt-lake-county-t01'::text, 'ut-salt-lake-county'::text, 'polygon'::text, -112.260669::float8, 40.647362::float8, -111.941465::float8, 40.922367::float8, NULL::text, 663::int, true::boolean),
+      ('ut-salt-lake-county-t02', 'ut-salt-lake-county', 'polygon', -111.941465, 40.68334, -111.879509, 40.922367, NULL, 664, true),
+      ('ut-salt-lake-county-t03', 'ut-salt-lake-county', 'polygon', -111.879509, 40.68334, -111.5527, 40.922367, NULL, 663, true),
+      ('ut-salt-lake-county-t04', 'ut-salt-lake-county', 'polygon', -111.941465, 40.627804, -111.5527, 40.68334, NULL, 663, true),
+      ('ut-salt-lake-county-t05', 'ut-salt-lake-county', 'polygon', -112.260669, 40.556075, -111.941465, 40.647362, NULL, 663, true),
+      ('ut-salt-lake-county-t06', 'ut-salt-lake-county', 'polygon', -111.941465, 40.413675, -111.879394, 40.627804, NULL, 664, true),
+      ('ut-salt-lake-county-t07', 'ut-salt-lake-county', 'polygon', -111.879394, 40.413675, -111.5527, 40.627804, NULL, 663, true),
+      ('ut-salt-lake-county-t08', 'ut-salt-lake-county', 'polygon', -112.260669, 40.413675, -112.041328, 40.556075, NULL, 663, true),
+      ('ut-salt-lake-county-t09', 'ut-salt-lake-county', 'polygon', -112.041328, 40.413675, -111.941465, 40.556075, NULL, 663, true),
+      ('ut-salt-lake-county-location', 'ut-salt-lake-county', 'location', NULL, NULL, NULL, NULL, 'Salt Lake County, UT', NULL, false),
+      ('ut-lehi-t01', 'ut-lehi', 'polygon', -111.945451, 40.354834, -111.814779, 40.472627, NULL, 674, true),
+      ('ut-lehi-location', 'ut-lehi', 'location', NULL, NULL, NULL, NULL, 'Lehi, UT', NULL, false),
+      ('id-ada-county-t01', 'id-ada-county', 'polygon', -116.514183, 43.701871, -116.422837, 43.807923, NULL, 661, true),
+      ('id-ada-county-t02', 'id-ada-county', 'polygon', -116.422837, 43.616005, -116.318198, 43.807923, NULL, 656, true),
+      ('id-ada-county-t03', 'id-ada-county', 'polygon', -116.318198, 43.616005, -115.974345, 43.807923, NULL, 655, true),
+      ('id-ada-county-t04', 'id-ada-county', 'polygon', -116.514183, 43.616005, -116.422837, 43.701871, NULL, 651, true),
+      ('id-ada-county-t05', 'id-ada-county', 'polygon', -116.514183, 43.516726, -116.353266, 43.616005, NULL, 656, true),
+      ('id-ada-county-t06', 'id-ada-county', 'polygon', -116.353266, 43.516726, -115.974345, 43.616005, NULL, 656, true),
+      ('id-ada-county-t07', 'id-ada-county', 'polygon', -116.514183, 43.111754, -115.974345, 43.516726, NULL, 656, true),
+      ('id-ada-county-location', 'id-ada-county', 'location', NULL, NULL, NULL, NULL, 'Ada County, ID', NULL, false)
+    ) AS v(label, area, kind, west, south, east, north, location_name, test_rows, enabled)
+    JOIN core.area a ON a.slug = v.area AND a.collect;
+  IF jsonb_array_length(v_plan) <> v_count THEN
+    RAISE EXCEPTION 'A search part has no collection area. Load areas.sql first.';
   END IF;
-END $$;
+
+  -- 2. The plan is new if a plan part has no row, or a row with a different area, kind or query.
+  SELECT EXISTS (
+           SELECT 1
+             FROM jsonb_to_recordset(v_plan) AS n(label text, area_id int, kind text, query jsonb)
+             LEFT JOIN jobs.search_part p ON p.provider_key = v_provider AND p.label = n.label
+            WHERE p.id IS NULL OR (p.area_id, p.kind, p.query) IS DISTINCT FROM (n.area_id, n.kind, n.query))
+    INTO v_new_plan;
+
+  -- 3. Write the plan parts. A new plan also sets each switch of a plan part to the plan value.
+  INSERT INTO jobs.search_part AS p (provider_key, label, area_id, kind, query, test_rows, enabled)
+  SELECT v_provider, n.label, n.area_id, n.kind, n.query, n.test_rows, n.enabled
+    FROM jsonb_to_recordset(v_plan)
+         AS n(label text, area_id int, kind text, query jsonb, test_rows int, enabled boolean)
+  ON CONFLICT (provider_key, label) DO UPDATE SET
+    area_id = EXCLUDED.area_id, kind = EXCLUDED.kind, query = EXCLUDED.query, test_rows = EXCLUDED.test_rows,
+    enabled = CASE WHEN v_new_plan THEN EXCLUDED.enabled ELSE p.enabled END
+  WHERE (p.area_id, p.kind, p.query, p.test_rows,
+         CASE WHEN v_new_plan THEN EXCLUDED.enabled ELSE p.enabled END)
+    IS DISTINCT FROM (EXCLUDED.area_id, EXCLUDED.kind, EXCLUDED.query, EXCLUDED.test_rows, p.enabled);
+
+  -- 4. A new plan replaces the tiles. Turn off each old tile and each tile of an old split.
+  IF v_new_plan THEN
+    UPDATE jobs.search_part s
+       SET enabled = false
+     WHERE s.provider_key = v_provider
+       AND s.kind = 'polygon'
+       AND s.enabled
+       AND s.label NOT IN (SELECT n.label FROM jsonb_to_recordset(v_plan) AS n(label text));
+    GET DIAGNOSTICS v_off = ROW_COUNT;
+    RAISE NOTICE 'search_parts: the plan is new. The seed set each switch from the plan. %',
+      format('It turned off %s old polygon parts.', v_off);
+  END IF;
+
+  -- 5. Check the enabled polygon parts of each collection area that has one or more.
+  --    The geometry operations use longitude and latitude as plane coordinates, as the tiles do.
+  --    ST_Transform to EPSG:5070 (CONUS Albers) gives an area in square meters.
+  FOR r IN
+    WITH parts AS (
+      SELECT s.area_id, s.label, jobs.search_part_geom(s.query) AS g
+        FROM jobs.search_part s
+       WHERE s.provider_key = v_provider AND s.kind = 'polygon' AND s.enabled
+    ), overlap AS (
+      SELECT x.area_id,
+             max(ST_Area(ST_Transform(ST_CollectionExtract(ST_Intersection(x.g, y.g), 3), 5070))) AS m2
+        FROM parts x JOIN parts y ON y.area_id = x.area_id AND x.label < y.label
+       GROUP BY x.area_id
+    )
+    SELECT a.slug,
+           ST_Covers(ST_Union(p.g), a.geom::geometry) AS covers,
+           coalesce(max(o.m2), 0) AS overlap_m2
+      FROM core.area a
+      JOIN parts p ON p.area_id = a.id
+      LEFT JOIN overlap o ON o.area_id = a.id
+     WHERE a.collect
+     GROUP BY a.slug, a.geom
+  LOOP
+    IF NOT coalesce(r.covers, false) THEN
+      RAISE EXCEPTION 'search_parts: the enabled polygon parts of % do not cover the area.', r.slug
+        USING HINT = 'Read scout/ops/runbooks/search-parts.md.';
+    END IF;
+    IF r.overlap_m2 > 1 THEN
+      RAISE EXCEPTION 'search_parts: two enabled polygon parts of % overlap by % square meters.',
+        r.slug, round(r.overlap_m2::numeric, 1)
+        USING HINT = 'Read scout/ops/runbooks/search-parts.md.';
+    END IF;
+  END LOOP;
+END $seed$;
 
 COMMIT;
