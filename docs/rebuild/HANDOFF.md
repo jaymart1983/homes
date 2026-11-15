@@ -1,0 +1,156 @@
+# Handoff: Mac to Windows build machine (2026-11-15)
+
+This note gives the state of the Scout rebuild at the end of the Mac session.
+A new Claude Code session on the Windows computer starts from this note.
+
+## 1. Read these first
+
+1. `CLAUDE.md` (build rules).
+2. `docs/rebuild/OWNER-DECISIONS.md`.
+3. This note.
+4. `docs/rebuild/records/followups-2026-11-15.md` (637 open items from the build agents, per work package).
+5. The owner memory notes (section 7). They hold the owner preferences.
+
+## 2. State
+
+### 2.1 Code
+
+- All built work is on the branch `rebuild/integration`. Use it as the working branch.
+- `rebuild/integration` contains every other branch: `rebuild/phase-1` to `rebuild/phase-6`, `rebuild/oauth-ui`, `rebuild/review` and `rebuild/extras`.
+- Do not continue work on the old phase branches. They are history.
+- `main` does not have the rebuild yet. A push to `main` starts the image job (GHCR). Merge to `main` only when the owner approves the Unraid production deploy.
+- GitHub CI passed on each phase branch. The last integration commits also ran local checks:
+  - Python checks passed.
+  - Web checks passed.
+  - The app database tests passed (1,401 tests).
+- Every phase package is built: phases 1 to 6, the OAuth UI and the optional parts of PLAN.md section 13.9.
+
+### 2.2 Live app (still on the Mac)
+
+- `https://app.scoutguide.net` runs on the owner's Mac. It uses three containers:
+  - `scout-app-local` (port 55480)
+  - `pg-scout-local` (port 55490, database `scoutguide`)
+  - `scout-tunnel-local` (Cloudflare tunnel "scout", ID b2e80ec6-fa50-43c9-9e61-588290055491)
+- It runs `rebuild/integration`, with all 83 migrations applied (highest 1110).
+- Data:
+  - 13,459 listings.
+  - Redfin search import: 10,968 rows. Redfin detail import: 9,341 details. Both ran with 0 API requests, from saved raw files.
+- No background worker runs on the Mac. Features that need worker jobs show no data yet:
+  - property context and insurance estimates
+  - the Zillow sweep
+  - news, events and journal summaries
+  - cloud agents
+- Deploy command on the Mac (macOS only, it reads the Keychain):
+  `SCOUT_LOCAL_ORIGIN=https://app.scoutguide.net SCOUT_LOCAL_TUNNEL=on scout/ops/local/local-up.sh --app-only`
+- Database backup before the integration deploy: `~/.scout-local/backups/` on the Mac.
+- The Mac keeps the live app until the Unraid production deploy. Do not run a second tunnel with the same token on Windows.
+
+### 2.3 MCP and OAuth
+
+- MCP endpoint: `https://app.scoutguide.net/mcp`.
+- OAuth clients are in Admin > Settings > OAuth Clients.
+- The Claude client is the pinned CIMD public client. It has no secret by design and uses PKCE.
+- The Gemini client `scout-gemini-2ddd6112c74d` is a confidential client.
+  Its Google redirect URI is registered. The owner was about to test the Gemini connection.
+- A client with a secret accepts a Google redirect URI or a known AI app callback at any time. There is no bind window.
+- The Claude connector showed no token at the last check. If it fails, check `/token` in the app log.
+
+## 3. Owner decisions that are open
+
+Ask the owner about these items. Do not decide them yourself.
+
+1. **Cost cuts.** The owner said that the build uses too many tokens and too much CPU for a small app. Proposal:
+   1. Stop the optional packages: Android Auto, phone shells and OPT layers. Do not extend them.
+   2. Review only risky packages: money guards, egress, auth and OAuth, and merge or reconcile rules.
+   3. Agents run only the tests of their own package. GitHub CI runs the full set.
+   4. Run one workflow or agent group at a time.
+2. **Held reviews.** The review of 10 phase-5 packages did not run, because of a model limit: AG-7, CH-1, AG-2, AG-3, AG-4a, AG-4b, AG-12, CH-2, JRN-01, JRN-02. With cut 2, review only AG-4a and AG-4b.
+3. **Unraid production deploy.** This moves the live app and the worker to Unraid. Before you write it, read `scout/ops/runbooks/` and section 5. The owner runs each Unraid step. Agents do not use SSH.
+
+## 4. Open work (in priority order)
+
+1. Help the owner test the Gemini and Claude MCP connections.
+2. Unraid production (after the owner says yes):
+   - GHCR image from `main`.
+   - Owner env files from `scout/ops/env/*.env.example`.
+   - A new tunnel token.
+   - The worker needs `SCOUT_SECRET_STORE_KEY` (the same value as app.env) to read the Claude key from Admin > Settings > AI Service.
+3. Photo Worker `img.scoutguide.net` deploy, then the R2 photo copy: 1,953 houses, 60,326 photos.
+4. Zillow import: run the Z-01 reprocess import of the saved Zillow raw files (0 requests). The raw files are in `.realtyapi-samples/zillow-2026-11-14/` (not in git, see section 6).
+5. Review follow-ups that are not done:
+   - Reset the read-only pool with `pg_advisory_unlock_all`.
+   - Add a migration that revokes `pg_advisory_lock` from PUBLIC.
+   - Fix the lint in the sub01 test.
+   - Egress relay: APNs push has no HTTP/2 path through the relay. This matters only when the relay is on.
+6. Work through `docs/rebuild/records/followups-2026-11-15.md`. Many items are design questions for the owner.
+7. Phone apps (low priority). The iPhone build needs a Mac with Xcode and an Apple account.
+
+## 5. Windows setup (owner steps)
+
+1. Install WSL2 with Ubuntu. Do all Scout work inside WSL, not under `C:\`.
+2. Install Docker Desktop. Turn on WSL integration for Ubuntu.
+3. In Ubuntu, install `git`, `gh`, `uv`, Node.js 22 and `psql`. Then run `gh auth login`.
+4. Clone the repo into the Linux file system, for example `~/code/scout-guide`. Then check out `rebuild/integration`.
+5. Install Claude Code in Ubuntu. Start it in the repo folder. Use Remote Control to follow it from the desktop app or the phone.
+6. Copy the owner memory notes (section 7).
+7. Copy `.realtyapi-samples/` from the Mac checkout to the same place in the Windows checkout. Use your own network share or a USB drive. Do not use a cloud service. The folder holds real listing data.
+8. Put the secrets of section 6 into WSL.
+9. Check the setup:
+   - `scout/ops/ci/python.sh`
+   - `scout/ops/ci/web.sh`
+   - `CI_TAG=win scout/ops/ci/migrations.sh`
+   On x86_64 the pinned PostGIS image runs natively. You do not need `pg-native`.
+
+## 6. Secrets
+
+The owner keeps the human copy of each secret in Bitwarden. Never use 1Password. Agents never print a secret.
+
+| Secret | Mac location | Needed on Windows for |
+|---|---|---|
+| Cloudflare API token (DNS edit, tunnel read) | Keychain `scout-guide-cloudflare-token` | DNS and Worker deploys |
+| App tunnel token | Keychain `scout-guide-app-tunnel-token` | Not needed (the live app stays on the Mac) |
+| Local DB and app keys (SU_PW, OWNER_PW, APP_PW, EXPLORER_PW, READONLY_PW, WORKER_PW, SESSION_KEY, STORE_KEY) | `~/.scout-local/secrets.env` | Only for a local copy of the live app |
+| RealtyAPI key | owner file, do not read | Live API pulls only. Ask the owner. |
+| GitHub | `gh auth` | Push and CI |
+
+On Windows, store machine-read secrets in a file with mode 600 in the WSL home folder, or use `secret-tool`. Do not commit them.
+
+## 7. Owner memory notes
+
+On the Mac the notes are in `~/.claude/projects/-Users-jason-Downloads-Code-scout-guide/memory/`.
+Copy the folder to the matching project folder of the Windows Claude Code install. Claude Code makes this folder name from the repo path.
+Summary:
+
+- Scope: six scope items, a three-container limit, no scraping from the home IP, Salt Lake City focus (with Lehi and Boise).
+- Autonomy: free rein for routine decisions. Do not ask approval questions for those.
+- Models: Fable writes hard code and reviews. Opus does research, planning, merges and CI checks. The Fable weekly limit runs out fast with parallel workflows.
+- UI: headers, labels, buttons and tooltips only. Help text goes in tooltips or help pages. Left nav has a profile icon at the top and a theme toggle at the bottom. Admin has the tabs Settings (default), Data, Jobs and Profile.
+- Secrets: Bitwarden for people, Keychain on the Mac for machine reads. Never 1Password.
+- Production URL only: `app.scoutguide.net`. Do not use `test.scoutguide.net`.
+
+## 8. Build workflow
+
+- Script: `docs/rebuild/workflows/scout-build-phase.js`. Run it with the Workflow tool and `scriptPath`.
+- On Windows, pass `main` (the path of the main checkout) and `wt` (the worktree path) in args.
+- Args:
+  - `phase`, `branch`, `wt`, `section`
+  - `migBase` (start of the migration range), `portBase` (start of the test port range)
+  - `docOnly` (packages with no code), `stages` (list of `{ids, sync}`), `extra` (notes for each package)
+- Model switches:
+  - `fableFrom`: Fable for stages from this index, and for reviews and fixes.
+  - `opusFrom` and `opusTo`: Opus for this range of stages.
+  - `fixOpus`: Opus for the fix agents.
+  - `reviewOpus`: Opus for the listed review IDs.
+- The workflow cache works only on the computer that ran it. A new run on Windows starts fresh.
+
+## 9. Lessons from the Mac session
+
+- Each CI script now removes its test container with `docker rm -f -v`. Before this change, about 340 leftover volumes filled the Docker disk two times.
+- Four parallel phase workflows used about 30 million agent tokens in one day. They used up the Fable weekly limit in about 5 hours.
+- Merge conflicts came from parallel review fixes on the same files. The hot spots:
+  - `core/changesets.py`
+  - `auth/oauth_*.py`
+  - `routes/settings` and `routes/admin`
+  - the CI scripts
+  Merge often.
+- Gemini sends an OAuth `state` value of about 1,036 characters. The limit is now 4,096.
