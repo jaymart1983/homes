@@ -307,7 +307,8 @@ test('event layer: date filter and one pin for a series', async ({ page, context
 	await expect(sheet.getByRole('button', { name: 'Next 30 days' })).toHaveAttribute('aria-pressed', 'true');
 	await expect.poll(() => rendered(page, ['events-points'])).toBeGreaterThan(0);
 	// A series with 3 dates in the window is one pin with its date count.
-	expect(await rendered(page, ['events-count'])).toBeGreaterThan(0);
+	// The count is a symbol layer. MapLibre places symbols after the glyphs load, so poll it.
+	await expect.poll(() => rendered(page, ['events-count'])).toBeGreaterThan(0);
 	// The "Today" filter asks for one day.
 	await sheet.getByRole('button', { name: 'Today' }).click();
 	await expect.poll(() => rec.eventQueries.length).toBe(2);
