@@ -22,7 +22,9 @@ Use a separate connection for each call, not the connection of the run transacti
 A rollback of the run data must not remove a reservation, a ledger row or an alert.
 
 Work package L3 (scout.egress HTTP client) and L8 (error stops) use this module.
-L8 compares the vendor balance change of a run with the counter and stops the provider at a difference.
+L8 compares the vendor balance change of a run with the counter and stops the provider at a difference:
+BudgetedClient adds the correction of each response of a run (the real use minus the reservation).
+A sum of more than scout.ingest.errors.BALANCE_DIFF_LIMIT (2) credits stops the provider after that response.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from scout.egress.allowlist import EgressDenied
+from scout.ingest.errors import BALANCE_DIFF_LIMIT, ProviderStopped, stop_provider
 from scout.ingest.provider_state import SendRefused
 
 log = logging.getLogger(__name__)
@@ -732,6 +735,10 @@ class BudgetedClient:
 
     The order in a run: GatedHttp (switches) -> BudgetedClient (budget) -> egress client of L3
     (deny list, allowlist, gap, ledger). One object serves one run. run_credits counts the credits of the run.
+
+    Balance rule (work package L8, subsystem-listings.md section 8.1, rule 4): balance_difference holds the
+    sum of the corrections of each run (by run id). A sum of more than balance_limit credits stops the
+    provider after that response and raises ProviderStopped.
     """
 
     def __init__(
@@ -741,12 +748,15 @@ class BudgetedClient:
         *,
         run_credit_limit: int | None = None,
         container: str = "worker",
+        balance_limit: int = BALANCE_DIFF_LIMIT,
     ) -> None:
         self._pool = pool
         self._inner = inner
         self._run_credit_limit = run_credit_limit
         self._container = container
+        self._balance_limit = balance_limit
         self.run_credits = 0
+        self.balance_difference: dict[int | None, int] = {}
 
     async def request(
         self, method: str, url: str, *, provider_key: str, run_id: int | None, **kwargs: Any
@@ -775,4 +785,26 @@ class BudgetedClient:
                 conn, reservation, credits_remaining=parse_credits_remaining(response.headers)
             )
         self.run_credits += settlement.credits_used
+        if settlement.correction:
+            await self._check_balance(provider_key, run_id, settlement)
         return response
+
+    async def _check_balance(self, provider_key: str, run_id: int | None, settlement: Settlement) -> None:
+        """Stop the provider when the vendor balance of the run differs from the counter (L8)."""
+        difference = self.balance_difference.get(run_id, 0) + settlement.correction
+        self.balance_difference[run_id] = difference
+        if difference <= self._balance_limit:
+            return
+        async with self._pool.connection() as conn:
+            reason = await stop_provider(
+                conn,
+                provider_key,
+                "balance_mismatch",
+                run_id=run_id,
+                detail={
+                    "difference": difference,
+                    "limit": self._balance_limit,
+                    "vendor_balance": settlement.vendor_balance,
+                },
+            )
+        raise ProviderStopped(provider_key, reason, "balance_mismatch")

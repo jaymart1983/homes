@@ -13,6 +13,7 @@ Rules:
 6. Connector.prepare() runs first in the data transaction of each run. It reads the state for normalize().
 7. normalize() raises SkipRecord for a valid record that the connector does not keep.
    The raw record then gets parse_status 'skipped' and the reason in parse_error.
+8. Connector.finish() runs after the last item of a pull run, in the same data transaction (L7 reconcile).
 """
 
 from __future__ import annotations
@@ -262,6 +263,7 @@ async def _run_body(
                     await _reprocess(conn, connector, ctx)
                 else:
                     await _pull(conn, connector, ctx)
+                    await connector.finish(conn, ctx)
                 await _finish(conn, ctx, "ok", None, keep_counts=True)
         log.info(
             "Run %s of %s ended ok: %s records, %s changed, %s rejects, %s requests.",

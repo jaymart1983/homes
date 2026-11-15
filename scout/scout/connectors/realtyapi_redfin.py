@@ -34,7 +34,19 @@ Rules of normalize():
 5. The address key uses the formula of the legacy import (db/migrate_legacy/listings.sql).
 
 A skip and a reject keep the raw record (parse_status "skipped" or "reject" with the reason).
-Work package L6 writes the candidate to core.listing, core.listing_external_id and core.listing_photo.
+The listing sink of work package L6 (scout.ingest.merge) writes the candidate to core.listing,
+core.listing_external_id, core.listing_photo and core.listing_event. This module imports the sink.
+finish() reconciles the run after the last item (work package L7, scout.ingest.reconcile): it checks
+each collection area, counts the misses and sets off_market.
+
+Snapshot rule (work package L6, subsystem-listings.md section 4.6, rule 2): fetch() gives each raw item a
+hash basis. The basis holds only the values that the strict model reads: ids, price, status codes, sashes,
+beds, baths, sqft, lot, HOA, open houses, photo URLs, agent, address and coordinates. It holds no day
+count and no view count. A row that changes only in such a value thus gives no new raw row.
+
+Error rules (work package L8, scout.ingest.errors): the gate retries, stops and pauses by design section 8.2.
+fetch() skips a part with HTTP 400 or 404 (no part read, so the area is not complete). It reports a part
+with zero rows that had rows, and a schema failure, to the gate with ctx.http.note_failure().
 No text of this module holds a listing value in a log line or an error.
 """
 
@@ -55,6 +67,7 @@ from scout.connectors.models_redfin import (
     DISPLAY_HIDDEN,
     HomeData,
     RedfinSchemaError,
+    SearchSchemaFailure,
     amount_to_int,
     parse_row,
 )
@@ -62,10 +75,13 @@ from scout.connectors.realtyapi_redfin_client import (
     PROVIDER_KEY,
     SOURCE_SLUG,
     ApiKey,
+    RealtyApiHttpError,
     RealtyApiRedfinClient,
 )
 from scout.connectors.search_parts import SearchPart, is_full
 from scout.core import areas_seed
+from scout.ingest import merge as _listing_sink  # noqa: F401 - the import registers the listing sink (L6).
+from scout.ingest import reconcile
 from scout.ingest.connector import AreaRef, Candidate, Connector, RawItem, RejectRecord, SkipRecord
 from scout.ingest.registry import register_connector
 
@@ -492,6 +508,7 @@ def normalize_home(
     return {
         "external_id": home.external_id,
         "id_scheme": ID_SCHEME,
+        "scheme_external_id": home.property_id,
         "redfin_property_id": home.property_id,
         "listing_ref": home.listing_id,
         "portal_path": home.url if home.url and home.url.startswith("/") else None,
@@ -538,6 +555,21 @@ def normalize_home(
     }
 
 
+# ------------------------------------------------------------------------------------------ snapshot rule
+
+#: Version of the hash basis. A new version gives one new raw row for each property, one time.
+HASH_BASIS_VERSION = 1
+
+
+def hash_basis(home: HomeData) -> dict[str, Any]:
+    """Return the hash basis of one search row (subsystem-listings.md section 4.6, rule 2).
+
+    The strict model reads no day count (daysOnMarket.daysOnMarket, timeOnRedfin) and no view count.
+    Its JSON form thus holds only the values that can change a canonical row.
+    """
+    return {"v": HASH_BASIS_VERSION, "home": home.model_dump(mode="json", by_alias=True)}
+
+
 # ------------------------------------------------------------------------------------------ connector
 
 
@@ -555,6 +587,21 @@ class RunStats:
     rejects_on_pages: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
     warnings: Counter[str] = field(default_factory=Counter)
+    #: One read for each part: ids and counts for the reconcile of work package L7.
+    part_reads: dict[int, reconcile.PartRead] = field(default_factory=dict)
+    #: Parts with an HTTP 400 or 404 response (work package L8). They have no part read.
+    #: Thus their area is not complete.
+    bad_request_parts: set[int] = field(default_factory=set)
+    #: Parts with zero rows that had rows in the last complete run (work package L8).
+    #: Each counts as a failure.
+    empty_parts: set[int] = field(default_factory=set)
+
+
+async def _note_failure(ctx: RunContext, reason_code: str, detail: Mapping[str, Any]) -> None:
+    """Report a failure in a valid response to the error rules of the gate (work package L8)."""
+    note = getattr(ctx.http, "note_failure", None)
+    if note is not None:
+        await note(reason_code, detail)
 
 
 @register_connector
@@ -582,8 +629,11 @@ class RealtyApiRedfinConnector(Connector):
         self._parts = list(parts) if parts is not None else None
         self._now = now
         self._planned = 0
+        self.planned_parts: list[SearchPart] = []
         self._seen: set[str] = set()
         self.stats = RunStats()
+        #: The reconcile result of the last pull run (work package L7). None before finish().
+        self.reconcile: reconcile.ReconcileResult | None = None
 
     # -- framework parts
 
@@ -614,7 +664,9 @@ class RealtyApiRedfinConnector(Connector):
         self._now = row[0] if row else datetime.now(UTC)
         self._seen = set()
         self._planned = 0
+        self.planned_parts = []
         self.stats = RunStats()
+        self.reconcile = None
         log.info(
             "Run %s: %s areas, %s collection areas, %s stored Redfin ids, %s enabled search parts.",
             ctx.run_id,
@@ -641,6 +693,7 @@ class RealtyApiRedfinConnector(Connector):
             ids = {int(i) for i in wanted}
             parts = [p for p in parts if p.id in ids]
         self._planned = len(parts)
+        self.planned_parts = list(parts)
         return parts
 
     async def fetch(self, ctx: RunContext, request: SearchPart) -> list[RawItem]:
@@ -652,9 +705,38 @@ class RealtyApiRedfinConnector(Connector):
         client = RealtyApiRedfinClient(ctx.http, self._key())
         items: list[RawItem] = []
         rows = 0
+        source_rows = 0
+        part_ids: list[str] = []
+        pages = 0
         for page_no in range(1, MAX_PAGES + 1):
-            result = await client.search(part, page_no)
+            try:
+                result = await client.search(part, page_no)
+            except SearchSchemaFailure:
+                # Design section 8.3, rule 5: alert at once. The run then stops and writes no canonical row.
+                await _note_failure(ctx, "schema_failure", {"part_id": part.id, "page": page_no})
+                raise
+            except RealtyApiHttpError as exc:
+                if exc.category != "bad_request":
+                    raise
+                # Design section 8.2: no retry. The gate recorded the parameters and stops the run at 5.
+                # The part gets no part read, so its area is not complete and counts no miss.
+                self.stats.bad_request_parts.add(part.id)
+                log.warning(
+                    "Search part %s (%s) page %s returned HTTP %s. The run skips the part.",
+                    part.id,
+                    part.label,
+                    page_no,
+                    exc.status_code,
+                )
+                return items
+            if page_no == 1 and result.row_count == 0 and (part.last_rows or 0) > 0:
+                # Design section 8.2: zero rows for a part that had rows counts as an error.
+                # The reconcile (L7) sees the count change, so no listing changes.
+                self.stats.empty_parts.add(part.id)
+                await _note_failure(ctx, "empty_part", {"part_id": part.id, "last_rows": part.last_rows})
             self.stats.pages += 1
+            pages += 1
+            source_rows += result.row_count
             self.stats.rejects_on_pages += len(result.rejects)
             for code, count in result.warnings.items():
                 self.stats.warnings[f"page:{code}"] += count
@@ -662,16 +744,31 @@ class RealtyApiRedfinConnector(Connector):
             for row in result.rows:
                 self.stats.rows += 1
                 pid = row.home.property_id
+                part_ids.append(pid)
                 if pid in self._seen:
                     self.stats.duplicates += 1
                     continue
                 self._seen.add(pid)
                 self.stats.unique_rows += 1
-                items.append(RawItem(external_id=row.external_id, payload=dict(row.payload)))
+                items.append(
+                    RawItem(
+                        external_id=row.external_id,
+                        payload=dict(row.payload),
+                        hash_basis=hash_basis(row.home),
+                    )
+                )
             if not is_full(result.row_count, result.next_page):
                 break
             self.stats.full_parts.add(part.id)
         self.stats.part_rows[part.id] = self.stats.part_rows.get(part.id, 0) + rows
+        self.stats.part_reads[part.id] = reconcile.PartRead(
+            part_id=part.id,
+            area_id=part.area_id,
+            source_rows=source_rows,
+            property_ids=tuple(part_ids),
+            full=part.id in self.stats.full_parts,
+            pages=pages,
+        )
         self.stats.parts_done += 1
         if part.id in self.stats.full_parts:
             log.warning(
@@ -710,6 +807,17 @@ class RealtyApiRedfinConnector(Connector):
         for warning in data["warnings"]:
             self.stats.warnings[warning.split(":", 1)[0]] += 1
         return [Candidate("listing", data)]
+
+    async def finish(self, conn: AsyncConnection, ctx: RunContext) -> None:
+        """Reconcile the run (work package L7, scout.ingest.reconcile). Send no request."""
+        self.reconcile = await reconcile.reconcile_run(
+            conn,
+            ctx,
+            id_scheme=ID_SCHEME,
+            raw_prefix=f"{ID_SCHEME}:",
+            area_ids={p.area_id for p in self.planned_parts},
+            reads=self.stats.part_reads.values(),
+        )
 
     # -- helpers
 

@@ -4,8 +4,10 @@ The process runs these parts at the same time:
 1. A Procrastinate worker on the queue "interactive" with concurrency 1. This is the reserved slot.
    A long job never runs there, because long jobs use the queue "default".
 2. A Procrastinate worker on the queue "default" with DEFAULT_CONCURRENCY slots.
-3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, push step (MOB-01),
-   one time each day the removal of old finished queue jobs, and last the photo keep step (L10b).
+3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, key state (L12: each hour,
+   the state of the RealtyAPI key file for the Jobs page), alert step (L8: the push of
+   alerts, and each hour the ledger checks E-5 and E-6), push step (MOB-01), one time each day the removal
+   of old finished queue jobs, and last the photo keep step (L10b).
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
 cancels them. A cancelled run ends with outcome "error" and keeps no partial data.
@@ -27,15 +29,17 @@ import procrastinate
 from procrastinate.worker import Worker
 from psycopg_pool import AsyncConnectionPool
 
-from scout.egress.http import worker_egress
 from scout.ingest.connector import QUEUE_DEFAULT, QUEUE_INTERACTIVE
 from scout.ingest.gate import EgressClient
+from scout.jobs.alerts import AlertTick
 from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
+from scout.jobs.key_state import KeyStateTick
 from scout.jobs.photo_keep import keep_tick
 from scout.jobs.push import PushTick
 from scout.jobs.queue import BlueprintFactory, make_app
 from scout.jobs.recovery import STALLED_AFTER_S, recover
+from scout.jobs.run_budget import budgeted_worker_egress
 from scout.jobs.scheduler import schedule_tick
 from scout.jobs.tasks import DEPS_KEY, WorkerDeps
 
@@ -51,7 +55,8 @@ OLD_JOBS_HOURS = 30 * 24
 OLD_JOBS_EVERY_S = 24 * 3600.0
 
 # Modules that register connectors and schedule kinds. Each connector package adds its module here.
-CONNECTOR_MODULES: tuple[str, ...] = ()
+# Work package L9b: the listing jobs (search refresh, details, OpenAPI watch).
+CONNECTOR_MODULES: tuple[str, ...] = ("scout.jobs.listings",)
 
 
 @dataclass
@@ -64,6 +69,10 @@ class RuntimeOptions:
     shutdown_grace_s: float = SHUTDOWN_GRACE_S
     fetch_poll_s: float = FETCH_POLL_S
     run_scheduler: bool = True
+    # Work package L8: queue the push of new alerts, and each hour run the ledger checks E-5 and E-6.
+    run_alerts: bool = True
+    # Work package L12: write the state of the RealtyAPI key file to jobs.provider at start and each hour.
+    run_key_state: bool = True
     # Work package MOB-01: queue and send Web Push messages for saved searches in each maintenance step.
     run_push: bool = True
     # Work package L10b: R2 copies of kept photos. The step runs last and ends after 40 s at most.
@@ -95,6 +104,8 @@ class WorkerRuntime:
         self.app: procrastinate.App | None = None
         self._last_old_jobs = 0.0
         self._push: PushTick | None = None
+        self._alerts = AlertTick()
+        self._key_state = KeyStateTick()
 
     async def _maintenance_step(self) -> None:
         pool, app = self.pool, self.app
@@ -106,6 +117,11 @@ class WorkerRuntime:
         ]
         if self.options.run_scheduler:
             steps.append(("scheduler", partial(schedule_tick, pool, app)))
+        if self.options.run_key_state:
+            steps.append(("key state", partial(self._key_state, pool)))
+        if self.options.run_alerts:
+            # Before the push step, so that the push step sends the new alert messages at once.
+            steps.append(("alerts", partial(self._alerts, pool)))
         if self.options.run_push:
             if self._push is None:
                 self._push = PushTick.from_env()
@@ -227,7 +243,8 @@ async def _amain() -> int:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     # Work package L3: the egress client of the worker container (scout.egress.http).
-    runtime = WorkerRuntime(settings.conninfo(), egress_factory=worker_egress)
+    # Work package L9b: each run gets the budget of scout.egress.budget first (scout.jobs.run_budget).
+    runtime = WorkerRuntime(settings.conninfo(), egress_factory=budgeted_worker_egress)
     await runtime.run(stop)
     return 0
 
