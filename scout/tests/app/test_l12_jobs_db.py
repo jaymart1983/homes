@@ -52,7 +52,8 @@ SEED = """
 INSERT INTO auth.app_user (username, display_name, role)
 VALUES ('anna', 'Anna', 'admin'), ('ben', 'Ben', 'member');
 INSERT INTO core.source (slug, name, kind, provider_key)
-VALUES ('realtyapi-floodinfo', 'RealtyAPI floodInfo (test)', 'api', 'realtyapi-redfin');
+VALUES ('realtyapi-floodinfo', 'RealtyAPI floodInfo (test)', 'api', 'realtyapi-redfin')
+ON CONFLICT (slug) DO NOTHING;  -- The migration 0540_pc_7_insurance.sql adds this source.
 """
 
 

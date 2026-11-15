@@ -20,6 +20,7 @@ from starlette.types import Scope
 
 from scout import __version__
 from scout.api import (
+    area_report,
     changes,
     clusters,
     deeplinks,
@@ -146,6 +147,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(news.router)
     app.include_router(places.router)
     app.include_router(clusters.router)
+    # AI-8a: the area report button, the stored report and its map features.
+    app.include_router(area_report.router)
     app.include_router(map_layers.router)
     app.include_router(listing_ui.router)
     app.include_router(pwa.router)

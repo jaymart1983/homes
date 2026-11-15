@@ -731,19 +731,64 @@ async def _normalize(conn: AsyncConnection, meta: changesets.TableMeta, column: 
 # ---------------------------------------------------------------- hooks
 
 
-# Favorite hook of a send_to_scout mark item (PLAN.md 7.4). AI-8a and AG-12 register their hooks here.
-# Until then the list is empty, so a favorite from a submission queues no job and adds no review item.
+# Favorite hook of a send_to_scout mark item (PLAN.md 7.4, work package AI-8a). A favorite from a
+# submission queues no job (owner decision: no area report and no cloud job through MCP). The hook
+# favorite_review() adds one needs_research review item for a listing. That item has the buttons
+# "Start house research" (AG-12) and "Request area report" (AI-8a). AG-12 uses the same item.
 FavoriteHook = Callable[[ChangeSet, Submission, str, int], Awaitable[None]]
-FAVORITE_HOOKS: list[FavoriteHook] = []
 
 # Feedback hook of a note of kind feedback. AG-12 registers the writer of core.finding_feedback here.
 FeedbackHook = Callable[[ChangeSet, Submission, int, P.ParsedItem], Awaitable[None]]
 FEEDBACK_HOOKS: list[FeedbackHook] = []
 
 # Actions of the needs_research buttons. AG-12 registers "start_house_research". AI-8a registers
-# "request_area_report". Each action queues one job. Until then an accept of that button is refused.
+# "request_area_report" (below). Each action queues one job. An accept of a button with no action is refused.
 ResearchAction = Callable[[ChangeSet, review.ReviewItem], Awaitable[None]]
 RESEARCH_ACTIONS: dict[str, ResearchAction] = {}
+
+
+async def favorite_review(cs: ChangeSet, sub: Submission, etype: str, eid: int) -> None:
+    """Add one needs_research review item for a new favorite listing from a submission. Queue no job.
+
+    An open research item of the same listing stops a second item.
+    """
+    if etype != "listing":
+        return
+    cur = await cs.conn.execute(
+        "SELECT 1 FROM ops.review_item WHERE state = 'open' AND kind = 'needs_research'"
+        " AND refs ->> 'handler' = %s AND refs -> 'target' = %s::jsonb LIMIT 1",
+        (HANDLER_RESEARCH, json.dumps({"type": "listing", "id": int(eid)})),
+    )
+    if await cur.fetchone() is not None:
+        return
+    target = await _record_name(cs.conn, etype, eid)
+    refs: dict[str, Any] = {
+        "handler": HANDLER_RESEARCH,
+        "submission_id": sub.id,
+        "action": "mark",
+        "author_user_id": sub.author_user_id,
+        "client": sub.client,
+        "code": "favorite",
+        "target": {"type": "listing", "id": int(eid)},
+    }
+    summary = f"{sub.person} ({sub.client_label}) marked {target} as a favorite."
+    await review.create(cs.conn, "needs_research", summary, refs)
+
+
+FAVORITE_HOOKS: list[FavoriteHook] = [favorite_review]
+
+
+async def request_area_report(cs: ChangeSet, ritem: review.ReviewItem) -> None:
+    """The "Request area report" button: queue one full report with the button limits (AI-8a)."""
+    from scout.core import area_reports
+
+    try:
+        await area_reports.request_from_review(cs.conn, actor=cs.actor, target=ritem.refs.get("target"))
+    except area_reports.AreaReportError as exc:
+        raise review.ReviewInputError(str(exc)) from exc
+
+
+RESEARCH_ACTIONS[CHOICE_AREA.id] = request_area_report
 
 
 # ---------------------------------------------------------------- apply

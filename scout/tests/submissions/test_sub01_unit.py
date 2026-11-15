@@ -413,8 +413,11 @@ def test_review_handlers_are_registered() -> None:
     assert [c.label for c in research.choices] == ["Start house research", "Request area report"]
 
 
-def test_hooks_are_empty_until_ai8a_and_ag12() -> None:
-    assert H.FAVORITE_HOOKS == [] and H.FEEDBACK_HOOKS == [] and H.RESEARCH_ACTIONS == {}
+def test_hooks_after_ai8a_and_before_ag12() -> None:
+    # AI-8a replaces the no-op: a favorite adds one review item, and "Request area report" has an action.
+    # AG-12 adds the feedback hook and "start_house_research".
+    assert H.FAVORITE_HOOKS == [H.favorite_review] and H.FEEDBACK_HOOKS == []
+    assert H.RESEARCH_ACTIONS == {"request_area_report": H.request_area_report}
 
 
 # ---------------------------------------------------------------- usage of a request with no response
@@ -487,10 +490,18 @@ def test_mark_item_uses_the_rules_of_core_marks_and_not_set_mark(monkeypatch: py
         written.append((user_id, etype, eid, values))
 
     monkeypatch.setattr(H, "_write_mark", fake_write)
+    hooked: list[tuple[str, int]] = []
+
+    async def fake_hook(cs: Any, sub: Any, etype: str, eid: int) -> None:
+        hooked.append((etype, eid))
+
+    # AI-8a: the favorite hook (one review item, no job) runs after the write.
+    monkeypatch.setattr(H, "FAVORITE_HOOKS", [fake_hook])
     sub = type("Sub", (), {"author_user_id": 7})()
     fav = item(action="mark", target_type="listing", target_id=3, mark="favorite", mark_value=True)
     asyncio.run(H._apply_mark(None, sub, fav))  # type: ignore[arg-type]
     assert written == [(7, "listing", 3, {"is_favorite": True, "dismissed": False})]
+    assert hooked == [("listing", 3)]
     no_value = item(action="mark", target_type="listing", target_id=3, mark="rating")
     with pytest.raises(H.ItemRefused) as exc:
         asyncio.run(H._apply_mark(None, sub, no_value))  # type: ignore[arg-type]
