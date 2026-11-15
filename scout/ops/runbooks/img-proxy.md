@@ -62,6 +62,7 @@ Code:
    ```
 
 3. Deploy the Worker. This step also makes a proxied DNS record for the custom domain `img.scoutguide.net`.
+   The Worker binds the private R2 bucket `scout-photos` (row L10b). Make the bucket first with `photo-keep.md` section 3. The deploy fails when the bucket does not exist.
 
    ```
    npx --yes wrangler@4.156.0 deploy
@@ -177,7 +178,8 @@ The breaker rules (design values, estimates):
 1. Do section 4 again to make a new key.
 2. Do step 5.4 with the new key.
 3. Do section 6 with the new key.
-4. Photo URLs that the app signed with the old key stop working at once. The app signs new URLs on the next page load.
+4. Write the new key in `worker.env` too (`photo-keep.md` section 5). Else the keep job stops with the log line "The photo Worker refused a keep URL".
+5. Photo URLs that the app signed with the old key stop working at once. The app signs new URLs on the next page load.
 
 ## 11. Remove the Worker
 

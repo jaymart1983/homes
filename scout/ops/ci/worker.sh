@@ -28,9 +28,9 @@ run_tests() {
   log "Start $name from $POSTGIS_IMAGE on 127.0.0.1:$WORKER_DB_PORT."
   docker run -d --name "$name" --platform linux/amd64 -p "127.0.0.1:$WORKER_DB_PORT:5432" \
     -e POSTGRES_PASSWORD="$pw" "$POSTGIS_IMAGE" >/dev/null
-  # Remove only the container that this script started.
+  # Remove only the container that this script started, with its anonymous data volume.
   # shellcheck disable=SC2064
-  trap "docker rm -f '$name' >/dev/null 2>&1 || true" EXIT
+  trap "docker rm -fv '$name' >/dev/null 2>&1 || true" EXIT
   for i in $(seq 1 120); do
     if docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres 2>/dev/null; then
       ready=1
@@ -46,7 +46,7 @@ run_tests() {
     SCOUT_TEST_PG_URL="postgresql://postgres:$pw@127.0.0.1:$WORKER_DB_PORT/postgres" SCOUT_TEST_REQUIRE_DB=1 \
       uv run --locked pytest tests/jobs -q
   ) || rc=$?
-  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker rm -fv "$name" >/dev/null 2>&1 || true
   trap - EXIT
   [[ $rc -eq 0 ]] || fail "The worker database tests failed."
   log "PASS: the worker database tests (queues, E-10, E-12, interrupted runs, heartbeat, reprocess)."
@@ -92,7 +92,10 @@ run_compose() {
 
   log "C1: without a profile, compose has no worker. With COMPOSE_PROFILES=worker, it has the worker."
   [[ "$(dc config --services | sort | tr '\n' ' ')" == "app db " ]] || fail "C1: the default services are not db and app."
-  COMPOSE_PROFILES=worker dc config --services | grep -qx worker || fail "C1: the profile worker has no worker service."
+  # Keep the full output first. With pipefail, "grep -q" can stop early and cause SIGPIPE in compose.
+  local services
+  services="$(COMPOSE_PROFILES=worker dc config --services)" || fail "C1: compose config failed with the profile worker."
+  grep -qx worker <<<"$services" || fail "C1: the profile worker has no worker service."
   worker_profile_on && fail "C1: worker_profile_on is true with no COMPOSE_PROFILES."
   COMPOSE_PROFILES="mail, worker" worker_profile_on || fail "C1: worker_profile_on does not find the worker profile."
 
@@ -123,7 +126,10 @@ run_compose() {
   id="$(dc ps -q worker)"
   [[ "$(docker inspect -f '{{.Config.User}}' "$id")" == "scout:scout" ]] || fail "C3: the worker does not run as the user scout."
   [[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$id")" == "true" ]] || fail "C3: the root file system is not read-only."
-  log "PASS: C3: $n heartbeat row(s), 2 queue workers, providers disabled, global pause on, 0 ledger rows, E-4."
+  for f in realtyapi_key anthropic_key; do
+    dc exec -T worker test -r "/run/secrets/$f" || fail "C3: the worker cannot read the secret file $f."
+  done
+  log "PASS: C3: $n heartbeat row(s), 2 queue workers, providers disabled, global pause on, 0 ledger rows, E-4, secrets readable."
 
   log "C4: a graceful stop ends the worker in the grace time and unregisters the queue workers."
   dc stop worker >/dev/null

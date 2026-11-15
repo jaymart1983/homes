@@ -18,13 +18,27 @@ and no DNS query occurs:
    The client refuses a portal host name in the query string for each other class.
 10. The caller sends no Cookie header. The client stores no cookie and follows no redirect.
 
+The money guard: refuse_paid_without_run(). The budget layer of the worker (scout.jobs.run_budget)
+calls it for each request with no run id, because such a request gets no credit reservation.
+A provider is paid when its jobs.provider row has billing settings or its key starts with "realtyapi-".
+The guard writes a "budget" row and raises BudgetExceeded (limit "no_run"). One request is exempt:
+the free GET https://redfin.realtyapi.io/openapi.json (FREE_REQUESTS). The guard is not in the admit
+step, because a BudgetedClient can reserve credits for a request with no run id.
+
 The per-host gap: a Postgres advisory lock for each host serializes the gap check in jobs.egress_host.
 Under the lock, the client reads the next free time of the host. When the time has come, it sets the
-next free time to now + jobs.provider.min_gap_ms, writes the "sent" row, commits and sends at once.
+next free time, writes the "sent" row, commits and sends at once.
 Else it releases the lock, waits and tries again. All worker processes thus keep the gap for each host.
-After the response, the next free time moves to at least the end of the response + the gap.
-Limit: the gap is between the request starts. Two requests to one host can overlap when a response takes
-longer than the gap.
+
+Two gap modes:
+1. Class licensed_api (HOLD_CLASSES): one request at a time (subsystem-listings.md section 5.5).
+   At admit, the next free time is now + timeout + gap + HOLD_MARGIN_S. This holds the host while the
+   request is in flight. After the response, the next free time is the end of the response + the gap.
+   A crash frees the host when the hold time ends.
+2. Each other class: the gap is between the request starts. The next free time is now + gap at admit.
+   After the response, it moves to at least the end of the response + the gap. Two requests to one host
+   can overlap when a response takes longer than the gap.
+A request that waits for a held host checks the host again each HOLD_POLL_S seconds.
 
 The ledger: the client writes one jobs.request_log row for each request that it sends or refuses.
 It writes the row of a sent request with outcome "sent" before the request leaves. After the response,
@@ -32,7 +46,7 @@ it changes the row to ok, http_error, network_error or timeout. The ledger store
 path, the query or a header. No log line of this module holds a URL, a header or a body.
 
 The budget (budget.py) is a separate layer: GatedHttp -> BudgetedClient -> EgressHttpClient.
-SDK adapters (sdk.py) call EgressHttpClient.exchange().
+SDK adapters (sdk.py) call EgressHttpClient.exchange(), or GuardedExchange.exchange() for a paid provider.
 """
 
 from __future__ import annotations
@@ -56,6 +70,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from scout.egress.allowlist import EgressDenied
+from scout.egress.budget import BudgetExceeded
 from scout.egress.deny import is_egress_denied_host, portal_hosts_in_text
 from scout.ingest.provider_state import (
     GlobalPauseOn,
@@ -103,6 +118,17 @@ DEFAULT_DOWNLOAD_MAX_BYTES = 4 * 1024 * 1024 * 1024
 DEFAULT_DOWNLOAD_TIMEOUT_S = 3600.0
 # A request waits for its gap slot at most this long. A longer queue refuses the request.
 DEFAULT_MAX_GAP_WAIT_S = 300.0
+# Egress classes that send one request at a time to a host. The host stays held while a request is in flight.
+HOLD_CLASSES = frozenset({"licensed_api"})
+# The hold of a host lasts timeout + gap + this margin. The margin covers the ledger write after a timeout.
+HOLD_MARGIN_S = 5.0
+# A request that waits for a held host checks the host again after this many seconds.
+HOLD_POLL_S = 0.25
+# Key prefix of the paid RealtyAPI providers. Keep it equal to scout.jobs.usage.PAID_PREFIX.
+PAID_KEY_PREFIX = "realtyapi-"
+# Requests with no credit cost: (provider key, host, path). Only GET with no query and the default port.
+# Keep this set equal to scout.jobs.run_budget.FREE_REQUESTS.
+FREE_REQUESTS = frozenset({("realtyapi-redfin", "redfin.realtyapi.io", "/openapi.json")})
 USER_AGENT = "ScoutGuide/2 (personal use)"
 _HOST_MAX = 253
 _BAD_PATH_PARTS = ("%2e", "%2f", "%5c", "\\")
@@ -294,6 +320,29 @@ def check_rule(rule: ProviderRule, url: httpx.URL, host: str) -> None:
         )
 
 
+def is_free_request(method: str, url: httpx.URL, provider_key: str) -> bool:
+    """Return True for a request in FREE_REQUESTS.
+
+    The check is exact: method, scheme, host, port, path and query.
+    """
+    if method.upper() != "GET" or url.scheme != "https" or url.port not in (None, 443):
+        return False
+    if url.query or url.fragment:
+        return False
+    return (provider_key, normalize_host(url.host or ""), raw_path(url)) in FREE_REQUESTS
+
+
+def check_run(provider_key: str, paid: bool, url: httpx.URL, method: str, run_id: int | None) -> None:
+    """Refuse a request with no run id to a paid provider (the money guard). Raise _Refusal on a refusal."""
+    if run_id is not None or not paid or is_free_request(method, url, provider_key):
+        return
+    reason = (
+        f"The provider {provider_key} is paid. A paid provider sends only in a run with a budget. "
+        "The request has no run id and did not leave."
+    )
+    raise _Refusal("budget", reason, BudgetExceeded(provider_key, "no_run", reason))
+
+
 def _check_headers(headers: httpx.Headers, host: str) -> None:
     for name in headers:
         if name.lower() in _HOP_HEADERS:
@@ -311,6 +360,14 @@ def _cookie_jar() -> CookieJar:
 _RULE_SQL = """
 SELECT key, enabled, egress_class, hosts, path_prefixes, min_gap_ms, paused_until, pause_reason,
        coalesce(paused_until > now(), false) AS paused
+  FROM jobs.provider WHERE key = %s
+"""
+
+# A provider is paid when its row has billing settings or its key has the paid prefix.
+_PAID_SQL = """
+SELECT billing_mode <> 'free' OR credit_price_usd IS NOT NULL OR monthly_cap_usd IS NOT NULL
+       OR plan_fee_usd IS NOT NULL OR overage_price_usd IS NOT NULL OR cost_per_request_usd > 0
+       OR starts_with(key, %s)
   FROM jobs.provider WHERE key = %s
 """
 
@@ -362,8 +419,19 @@ async def _write_refusal(
 
 @dataclass(frozen=True)
 class _Slot:
+    """The gap slot of one request. held_until is the hold time of a held host, else None."""
+
     log_id: int
     gap: float
+    held_until: Any = None
+
+
+@dataclass(frozen=True)
+class _Wait:
+    """The host is not free yet. in_flight is True when a request holds the host."""
+
+    seconds: float
+    in_flight: bool
 
 
 async def _admit_once(
@@ -375,12 +443,14 @@ async def _admit_once(
     host: str,
     url: httpx.URL,
     method: str,
-) -> _Slot | float:
+    timeout_s: float,
+) -> _Slot | _Wait:
     """One try: check the switches and the provider row, then take the gap slot of the host.
 
     One transaction. The advisory lock of the host serializes this step for all processes.
     Return the slot when the gap has passed. The slot holds the id of the new "sent" row.
-    Else return the seconds to wait. The caller sends the request at once after the commit.
+    Else return the wait. The caller sends the request at once after the commit.
+    timeout_s is the timeout of the request. A held host stays held for timeout_s + gap + HOLD_MARGIN_S.
     """
     async with conn.transaction():
         if await read_global_pause(conn):
@@ -401,6 +471,7 @@ async def _admit_once(
         check_rule(rule, url, host)
 
         gap = max(0, rule.min_gap_ms) / 1000.0
+        hold = rule.egress_class in HOLD_CLASSES
         await conn.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (GAP_LOCK_NS, host))
         cur = await conn.execute(
             """
@@ -411,15 +482,22 @@ async def _admit_once(
         )
         row = await cur.fetchone()
         if row is not None and row[0] > 0:
-            return float(row[0])
-        await conn.execute(
+            wait = float(row[0])
+            # After a response, the next free time is at most the gap away. A longer wait thus means
+            # that a request holds the host.
+            return _Wait(seconds=wait, in_flight=wait > gap + 0.05)
+        busy_s = timeout_s + gap + HOLD_MARGIN_S if hold else gap
+        cur = await conn.execute(
             """
             INSERT INTO jobs.egress_host (host, next_at)
-            VALUES (%(host)s, clock_timestamp() + %(gap)s * interval '1 second')
+            VALUES (%(host)s, clock_timestamp() + %(busy)s * interval '1 second')
             ON CONFLICT (host) DO UPDATE SET next_at = EXCLUDED.next_at, updated_at = now()
+            RETURNING next_at
             """,
-            {"host": host, "gap": gap},
+            {"host": host, "busy": busy_s},
         )
+        next_row = await cur.fetchone()
+        assert next_row is not None
         cur = await conn.execute(
             """
             INSERT INTO jobs.request_log (at, container, provider_key, run_id, host, method, outcome)
@@ -430,7 +508,7 @@ async def _admit_once(
         )
         id_row = await cur.fetchone()
         assert id_row is not None
-    return _Slot(log_id=int(id_row[0]), gap=gap)
+    return _Slot(log_id=int(id_row[0]), gap=gap, held_until=next_row[0] if hold else None)
 
 
 async def _admit(
@@ -445,6 +523,8 @@ async def _admit(
 
     Each try checks the switches again, so a global pause during the wait stops the request.
     The wait releases the lock and the database connection. Raise _Refusal after max_wait_s.
+    A gap wait that ends after max_wait_s refuses at once. A held host can become free early,
+    so the request checks a held host again each HOLD_POLL_S seconds until max_wait_s.
     """
     deadline = time.monotonic() + max_wait_s
     while True:
@@ -452,13 +532,17 @@ async def _admit(
             result = await _admit_once(conn, provider_key=provider_key, host=host, **kwargs)
         if isinstance(result, _Slot):
             return result
-        if time.monotonic() + result > deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or (not result.in_flight and result.seconds > remaining):
             reason = (
                 f"The gap queue of the host {host} needs more than {max_wait_s:.0f} s. "
                 "The request did not leave."
             )
             raise _Refusal("paused", reason, EgressBusy(provider_key, reason))
-        await asyncio.sleep(result)
+        if result.in_flight:
+            await asyncio.sleep(min(result.seconds, HOLD_POLL_S, remaining))
+        else:
+            await asyncio.sleep(result.seconds)
 
 
 async def _finish(
@@ -471,7 +555,11 @@ async def _finish(
     nbytes: int,
     duration_ms: int,
 ) -> None:
-    """Write the result to the "sent" row. Move the next slot of the host to at least now + gap."""
+    """Write the result to the "sent" row. Set the next free time of the host.
+
+    A held host: the next free time is now + gap, when the hold of this request is still in the row.
+    Else (no hold, or an other request took the host after the hold ended): at least now + gap.
+    """
     try:
         async with pool.connection() as conn, conn.transaction():
             await conn.execute(
@@ -485,14 +573,56 @@ async def _finish(
             await conn.execute(
                 """
                 UPDATE jobs.egress_host
-                   SET next_at = greatest(next_at, clock_timestamp() + %s * interval '1 second'),
+                   SET next_at = CASE
+                         WHEN next_at = %(held)s THEN clock_timestamp() + %(gap)s * interval '1 second'
+                         ELSE greatest(next_at, clock_timestamp() + %(gap)s * interval '1 second')
+                       END,
                        updated_at = now()
-                 WHERE host = %s
+                 WHERE host = %(host)s
                 """,
-                (slot.gap, host),
+                {"held": slot.held_until, "gap": slot.gap, "host": host},
             )
     except Exception:  # noqa: BLE001 - the response is valid. The "sent" row stays as the record.
         log.exception("The egress client could not write the result of ledger row %s.", slot.log_id)
+
+
+async def refuse_paid_without_run(
+    pool: AsyncConnectionPool,
+    method: str,
+    url: str,
+    *,
+    provider_key: str,
+    run_id: int | None,
+    container: str = "worker",
+) -> None:
+    """The money guard. Refuse a request with no run id to a paid provider.
+
+    Call it for each request that gets no credit reservation. The function writes one "budget" row and
+    raises BudgetExceeded (limit "no_run") on a refusal. The free openapi.json request passes.
+    An unknown provider passes here. The egress client refuses it later.
+    """
+    if run_id is not None:
+        return
+    parsed = httpx.URL(url)
+    if is_free_request(method, parsed, provider_key):
+        return
+    async with pool.connection() as conn:
+        cur = await conn.execute(_PAID_SQL, (PAID_KEY_PREFIX, provider_key))
+        row = await cur.fetchone()
+    try:
+        check_run(provider_key, bool(row and row[0]), parsed, method, run_id)
+    except _Refusal as refusal:
+        await _write_refusal(
+            pool,
+            container=container,
+            provider_key=provider_key,
+            run_id=None,
+            host=normalize_host(parsed.host or ""),
+            method=method.upper(),
+            outcome=refusal.outcome,
+        )
+        log.warning("Egress refusal (%s): %s", refusal.outcome, refusal)
+        raise refusal.error from None
 
 
 async def _one_chunk(data: bytes) -> AsyncIterator[bytes]:
@@ -684,6 +814,7 @@ class EgressHttpClient:
     ) -> RawResult:
         method = request.method
         host = normalize_host(request.url.host or "")
+        timeout = self._timeout_s if timeout_s is None else timeout_s
         try:
             host = check_url(request.url, container=self._container)
             _check_headers(request.headers, host)
@@ -695,6 +826,7 @@ class EgressHttpClient:
                 host=host,
                 url=request.url,
                 method=method,
+                timeout_s=timeout,
                 max_wait_s=self._max_gap_wait_s,
             )
         except _Refusal as refusal:
@@ -711,7 +843,6 @@ class EgressHttpClient:
             raise refusal.error from None
 
         limit = self._max_bytes if max_bytes is None else max_bytes
-        timeout = self._timeout_s if timeout_s is None else timeout_s
         started = time.monotonic()
         status_code: int | None = None
         nbytes = 0

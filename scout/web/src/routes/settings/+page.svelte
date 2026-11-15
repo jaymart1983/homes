@@ -1,9 +1,10 @@
-<!-- Settings (phase 0): account, authenticator (TOTP), sessions, theme, basemap. -->
+<!-- Settings: account, authenticator (TOTP), sessions, devices and push (MOB-01), theme, basemap. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, errorText } from '../../lib/api';
 	import TotpEnroll from '../../lib/components/TotpEnroll.svelte';
 	import { date } from '../../lib/format';
+	import PushSettings from '../../lib/push/PushSettings.svelte';
 	import { getBasemapPref, setBasemapPref, type BasemapPref, type ThemePref } from '../../lib/prefs';
 	import { session } from '../../lib/session.svelte';
 	import { theme } from '../../lib/theme.svelte';
@@ -134,6 +135,8 @@
 		</ul>
 		{#if sessionsError}<p class="error" role="alert">{sessionsError}</p>{/if}
 	</section>
+
+	<PushSettings />
 
 	<section class="card" aria-labelledby="theme-h">
 		<h2 id="theme-h">Theme</h2>

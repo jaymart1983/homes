@@ -15,6 +15,7 @@ Each function writes in its own short transaction. A rollback of the run data do
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -155,10 +156,15 @@ async def check_can_send(conn: AsyncConnection, key: str | None) -> ProviderStat
 
 
 def _pause_length(retry_after_s: float | None) -> timedelta:
-    """Return the pause length: the design value, or a longer Retry-After value up to the upper limit."""
+    """Return the pause length: the design value, or a longer Retry-After value up to the upper limit.
+
+    The function never raises. A value that is not finite gives the design value.
+    The function clamps a large value before timedelta(), so timedelta() cannot raise OverflowError.
+    """
     pause = BLOCK_PAUSE
-    if retry_after_s is not None and retry_after_s > 0:
-        pause = max(pause, timedelta(seconds=retry_after_s))
+    if retry_after_s is not None and math.isfinite(retry_after_s) and retry_after_s > 0:
+        seconds = min(float(retry_after_s), MAX_BLOCK_PAUSE.total_seconds())
+        pause = max(pause, timedelta(seconds=seconds))
     return min(pause, MAX_BLOCK_PAUSE)
 
 

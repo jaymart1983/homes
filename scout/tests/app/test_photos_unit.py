@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
@@ -214,6 +215,47 @@ def test_alert_with_large_body_is_refused() -> None:
     client = _client()
     body = b'{"kind":"photo_proxy.test","pad":"' + b"x" * 5000 + b'"}'
     assert client.post("/api/photo-proxy/alert", content=body, headers=_signed(body)).status_code == 413
+
+
+def test_alert_with_large_chunked_body_is_refused() -> None:
+    client = _client()
+    headers = _signed(b"{}")
+    headers[photos.SIGNATURE_HEADER] = "A" * 43
+
+    def chunks():
+        for _ in range(64):
+            yield b"x" * 65536
+
+    resp = client.post("/api/photo-proxy/alert", content=chunks(), headers=headers)
+    assert resp.status_code == 413
+
+
+class _FakeRequest:
+    """Give a request with a counted body stream and no Content-Length."""
+
+    def __init__(self, chunk: bytes, count: int) -> None:
+        self.headers: dict[str, str] = {"transfer-encoding": "chunked"}
+        self.chunk = chunk
+        self.count = count
+        self.sent = 0
+
+    async def stream(self):
+        for _ in range(self.count):
+            self.sent += 1
+            yield self.chunk
+
+
+def test_alert_body_read_stops_at_the_limit() -> None:
+    fake = _FakeRequest(b"x" * 1024, 4096)
+    with pytest.raises(photos.HTTPException) as err:
+        asyncio.run(photos.read_alert_body(fake))  # type: ignore[arg-type]
+    assert err.value.status_code == 413
+    assert fake.sent == photos.ALERT_MAX_BYTES // 1024 + 1
+
+
+def test_alert_body_read_keeps_a_small_chunked_body() -> None:
+    fake = _FakeRequest(b'{"a":1}', 3)
+    assert asyncio.run(photos.read_alert_body(fake)) == b'{"a":1}' * 3  # type: ignore[arg-type]
 
 
 def test_proxy_config_from_env(tmp_path: Path) -> None:

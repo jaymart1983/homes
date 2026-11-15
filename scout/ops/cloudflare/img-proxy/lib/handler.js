@@ -8,7 +8,17 @@
 // - The Worker caches a 200 image for 30 days. It caches 403, 404 and 410 for 5 minutes. It caches nothing else.
 // - The block breaker can stop origin fetches. Cache hits still work during the pause.
 //
+// R2 copy (PLAN.md row L10b, research/photo-strategy.md 8.1 with fix 1):
+// - The binding PHOTOS is the private R2 bucket scout-photos. The R2 key is "<size><path>".
+// - The app signs a "keep" URL only for a listing that it keeps: a favorite, a candidate or the photo filter set.
+// - Each request reads R2 first. A request without "keep" then reads the cache, then the origin.
+//   It writes nothing to R2.
+// - A "keep" request reads R2, then the cache, then the origin. It writes the image to R2.
+//   A cache hit thus fills R2 with no request to the image host (fix 1).
+// - Each "keep" response has the header X-Scout-Kept: stored, exists, none, failed or no_bucket.
+//
 // Dependencies come in through deps, so that the tests can use a mock origin and a fake cache.
+// The R2 binding comes in through env.PHOTOS. The tests give a mock bucket.
 
 import { importKey, verifyUrl } from "./signing.js";
 import { SIZES, groupKey, isPhotoPath, parseRoute, shortHash, sourceUrl } from "./route.js";
@@ -22,6 +32,15 @@ export const ORIGIN_TIMEOUT_MS = 15_000;
 export const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 // The Worker asks the breaker for its status at most once in this time for each isolate.
 export const STATUS_MEMO_MS = 10_000;
+
+// Values of the response header X-Scout-Kept.
+export const KEPT = Object.freeze({
+  STORED: "stored", // The Worker wrote the image to R2 in this request.
+  EXISTS: "exists", // R2 had the image before this request.
+  NONE: "none", // The answer is not an image. Nothing to keep.
+  FAILED: "failed", // The R2 write failed. The Worker still served the image.
+  NO_BUCKET: "no_bucket", // The Worker has no R2 binding.
+});
 
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"]);
 const CACHED_ERRORS = new Set([403, 404, 410]);
@@ -48,10 +67,26 @@ function jsonResponse(status, value) {
   });
 }
 
-function withCacheHeader(response, value, method) {
+function withCacheHeader(response, value, method, kept = null) {
   const headers = new Headers(response.headers);
   headers.set("X-Scout-Cache", value);
+  if (kept !== null) headers.set("X-Scout-Kept", kept);
   return new Response(method === "HEAD" ? null : response.body, { status: response.status, headers });
+}
+
+function imageHeaders(type, length) {
+  return {
+    ...BASE_HEADERS,
+    "Content-Type": type,
+    "Content-Length": String(length),
+    "Cache-Control": `public, max-age=${IMAGE_MAX_AGE}, immutable`,
+  };
+}
+
+/** Return the image type of a content type text, or null when the type is not an allowed image type. */
+function imageType(text) {
+  const type = (text ?? "").split(";")[0].trim().toLowerCase();
+  return IMAGE_TYPES.has(type) ? type : null;
 }
 
 function log(event, fields = {}) {
@@ -66,6 +101,52 @@ function expiryProblem(text, nowSeconds, maxAhead) {
   if (expiry <= nowSeconds) return "expired";
   if (expiry > nowSeconds + maxAhead) return "expiry_too_far";
   return null;
+}
+
+/**
+ * Read one object from R2. Return null on a miss, on an error and when the stored type is not an image.
+ * An R2 error does not stop the request. The request then reads the cache and the origin.
+ * A HEAD request reads only the metadata of the object.
+ */
+async function readR2(bucket, key, method) {
+  if (bucket === null) return null;
+  let object;
+  try {
+    object = method === "HEAD" ? await bucket.head(key) : await bucket.get(key);
+  } catch (error) {
+    log("r2_error", { op: "read", error: String(error?.name ?? "error") });
+    return null;
+  }
+  if (!object) return null;
+  const type = imageType(object.httpMetadata?.contentType);
+  if (type === null || !(object.size > 0) || object.size > MAX_IMAGE_BYTES) {
+    await object.body?.cancel?.();
+    log("r2_error", { op: "read", error: "not_an_image" });
+    return null;
+  }
+  return {
+    respond(kept) {
+      const headers = new Headers(imageHeaders(type, object.size));
+      headers.set("X-Scout-Cache", "r2");
+      if (kept !== null) headers.set("X-Scout-Kept", kept);
+      return new Response(method === "HEAD" ? null : object.body, { status: 200, headers });
+    },
+  };
+}
+
+/** Write one image to R2. Return the value of X-Scout-Kept. An R2 error does not stop the response. */
+async function writeR2(bucket, key, bytes, type) {
+  if (bucket === null) return KEPT.NO_BUCKET;
+  try {
+    await bucket.put(key, bytes, {
+      httpMetadata: { contentType: type, cacheControl: `public, max-age=${IMAGE_MAX_AGE}, immutable` },
+    });
+  } catch (error) {
+    log("r2_error", { op: "write", error: String(error?.name ?? "error") });
+    return KEPT.FAILED;
+  }
+  log("r2_stored", { key, bytes: bytes.byteLength });
+  return KEPT.STORED;
 }
 
 /**
@@ -124,14 +205,34 @@ export function createHandler(deps) {
       log("config_error", { reason: "SIGNING_KEY is not set or too short." });
       return textResponse(500, "The Worker has no signing key.");
     }
+    let keep = false;
     if (!(await verifyUrl(key, "view", size, path, route.expiry, route.signature))) {
-      log("refused", { reason: "signature" });
-      return textResponse(403, "The signature is not correct.");
+      keep = await verifyUrl(key, "keep", size, path, route.expiry, route.signature);
+      if (!keep) {
+        log("refused", { reason: "signature" });
+        return textResponse(403, "The signature is not correct.");
+      }
     }
 
+    // 1. R2. A stored copy needs no cache and no origin.
+    const bucket = env.PHOTOS ?? null;
+    const r2Key = `${size}${path}`;
+    if (bucket === null && keep) log("config_error", { reason: "The R2 binding PHOTOS is not set." });
+    const stored = await readR2(bucket, r2Key, request.method);
+    if (stored !== null) return stored.respond(keep ? KEPT.EXISTS : null);
+
+    // 2. The cache. A keep request copies a cached image to R2 (fix 1).
     const cacheKey = new Request(new URL(`/k/${size}${path}`, request.url).toString(), { method: "GET" });
     const hit = await deps.cache.match(cacheKey);
-    if (hit) return withCacheHeader(hit, "hit", request.method);
+    if (hit) {
+      if (!keep) return withCacheHeader(hit, "hit", request.method);
+      const type = hit.status === 200 ? imageType(hit.headers.get("Content-Type")) : null;
+      if (type === null) return withCacheHeader(hit, "hit", request.method, KEPT.NONE);
+      const bytes = await hit.arrayBuffer();
+      const kept = await writeR2(bucket, r2Key, bytes, type);
+      const headers = imageHeaders(type, bytes.byteLength);
+      return withCacheHeader(new Response(bytes, { status: 200, headers }), "hit", request.method, kept);
+    }
 
     if (await breakerOpen(env, nowMs)) {
       const retry = Math.max(1, Math.ceil((memo.openUntil - nowMs) / 1000));
@@ -139,6 +240,7 @@ export function createHandler(deps) {
         "Retry-After": String(Number.isFinite(retry) ? Math.min(retry, 3600) : 3600),
         "X-Scout-Cache": "miss",
         "X-Scout-Origin": "paused",
+        ...(keep ? { "X-Scout-Kept": KEPT.NONE } : {}),
       });
     }
 
@@ -157,31 +259,32 @@ export function createHandler(deps) {
     } catch (error) {
       report(env, ctx, entry, nowMs);
       log("origin_error", { error: String(error?.name ?? "error") });
-      return textResponse(502, "The image host did not answer.", { "X-Scout-Cache": "miss" });
+      return textResponse(502, "The image host did not answer.", {
+        "X-Scout-Cache": "miss",
+        ...(keep ? { "X-Scout-Kept": KEPT.NONE } : {}),
+      });
     }
     entry.status = origin.status;
     report(env, ctx, entry, nowMs);
     log("origin", { status: origin.status, size, path });
 
+    const missHeaders = { "X-Scout-Cache": "miss", ...(keep ? { "X-Scout-Kept": KEPT.NONE } : {}) };
     if (origin.status === 200) {
-      const type = (origin.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
+      const type = imageType(origin.headers.get("Content-Type"));
       const length = Number(origin.headers.get("Content-Length") ?? "0");
-      if (!IMAGE_TYPES.has(type) || length > MAX_IMAGE_BYTES) {
+      if (type === null || length > MAX_IMAGE_BYTES) {
         await origin.body?.cancel();
-        return textResponse(502, "The image host did not send an image.", { "X-Scout-Cache": "miss" });
+        return textResponse(502, "The image host did not send an image.", missHeaders);
       }
       const bytes = await origin.arrayBuffer();
       if (bytes.byteLength > MAX_IMAGE_BYTES) {
-        return textResponse(502, "The image is too large.", { "X-Scout-Cache": "miss" });
+        return textResponse(502, "The image is too large.", missHeaders);
       }
-      const headers = {
-        ...BASE_HEADERS,
-        "Content-Type": type,
-        "Content-Length": String(bytes.byteLength),
-        "Cache-Control": `public, max-age=${IMAGE_MAX_AGE}, immutable`,
-      };
+      const headers = imageHeaders(type, bytes.byteLength);
       ctx.waitUntil(deps.cache.put(cacheKey, new Response(bytes, { status: 200, headers })));
-      return withCacheHeader(new Response(bytes, { status: 200, headers }), "miss", request.method);
+      // Only a keep request writes R2. The write ends before the response, so X-Scout-Kept is true.
+      const kept = keep ? await writeR2(bucket, r2Key, bytes, type) : null;
+      return withCacheHeader(new Response(bytes, { status: 200, headers }), "miss", request.method, kept);
     }
 
     await origin.body?.cancel();
@@ -193,10 +296,12 @@ export function createHandler(deps) {
       };
       const text = "The image host has no photo at this path.\n";
       ctx.waitUntil(deps.cache.put(cacheKey, new Response(text, { status: origin.status, headers })));
-      return withCacheHeader(new Response(text, { status: origin.status, headers }), "miss", request.method);
+      const kept = keep ? KEPT.NONE : null;
+      return withCacheHeader(new Response(text, { status: origin.status, headers }), "miss", request.method, kept);
     }
     // Redirects, 429 and server errors: no cache entry. The Worker follows no redirect.
-    return textResponse(502, "The image host gave an error.", { "X-Scout-Cache": "miss" });
+    // X-Scout-Origin gives the origin status to the keep job. The job slows down on 429.
+    return textResponse(502, "The image host gave an error.", { ...missHeaders, "X-Scout-Origin": String(origin.status) });
   }
 
   async function handleAdmin(request, env, route) {

@@ -214,8 +214,9 @@ def test_e10_pause_during_a_run_stops_the_next_request(
     assert result.outcome == "blocked"
     assert len(egress.calls) == 1
     assert ledger_rows(superuser) == 1
-    # The run is one transaction. The stored page 0 is gone.
-    assert one(superuser, "SELECT count(*) FROM raw.record") == 0
+    # The raw record of page 0 stays. The data transaction of the run rolled back, so no canonical row exists.
+    assert one(superuser, "SELECT count(*) FROM raw.record") == 1
+    assert one(superuser, "SELECT count(*) FROM public.w01_entity") == 0
     assert one(superuser, "SELECT requests_made FROM jobs.run WHERE id = %s", result.run_id) == 1
 
 
@@ -300,6 +301,32 @@ def test_retry_after_sets_a_longer_pause(db: dict[str, str], superuser: psycopg.
     asyncio.run(_run_pages(db["worker"], [fakes.page(status=429, Retry_After="7200")]))
     left = one(superuser, "SELECT paused_until - now() FROM jobs.provider WHERE key = %s", fakes.PROVIDER)
     assert timedelta(hours=1, minutes=59) < left <= timedelta(hours=2)  # type: ignore[operator]
+
+
+@pytest.mark.parametrize(
+    ("header", "low", "high"),
+    [
+        ("inf", timedelta(minutes=59), timedelta(hours=1)),
+        ("nan", timedelta(minutes=59), timedelta(hours=1)),
+        ("-5", timedelta(minutes=59), timedelta(hours=1)),
+        ("1e14", timedelta(days=6, hours=23), timedelta(days=7)),
+    ],
+)
+def test_a_bad_retry_after_still_pauses_the_provider(
+    db: dict[str, str], superuser: psycopg.Connection, header: str, low: timedelta, high: timedelta
+) -> None:
+    """A bad Retry-After header must not stop the block rule. The run ends "blocked", not "error"."""
+    enable(superuser)
+    result, egress = asyncio.run(
+        _run_pages(db["worker"], [fakes.page(status=429, Retry_After=header)], pages=2)
+    )
+    assert result.outcome == "blocked"
+    assert len(egress.calls) == 1
+    blocks, left = superuser.execute(
+        "SELECT block_count, paused_until - now() FROM jobs.provider WHERE key = %s", (fakes.PROVIDER,)
+    ).fetchone()  # type: ignore[misc]
+    assert blocks == 1
+    assert low < left <= high
 
 
 def test_three_blocks_in_sequence_disable_the_provider(
