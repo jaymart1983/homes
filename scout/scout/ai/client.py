@@ -6,6 +6,9 @@ No function of this module logs the key or puts it in an error text.
 
 A feature gets a ClaudeCall. The call takes the keyword arguments of client.beta.messages.create() and
 returns the response. Tests give a fake call or the real call on an egress client with a mock transport.
+
+CH-5: the call refuses a Haiku request with a prompt above 100,000 tokens before the send
+(budget.guard_haiku_request, PLAN.md section 8.1).
 """
 
 from __future__ import annotations
@@ -48,6 +51,10 @@ def egress_call(egress: Any, *, api_key: str, run_id: int | None = None) -> Clau
     from scout.egress.anthropic_sdk import beta_messages_create
 
     async def call(request: Mapping[str, Any]) -> Any:
+        from scout.ai import budget
+
+        # Money guard. A Haiku prompt above 100,000 tokens costs 5 times more.
+        budget.guard_haiku_request(request)
         return await beta_messages_create(egress, api_key=api_key, request=request, run_id=run_id)
 
     return call

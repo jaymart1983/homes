@@ -23,8 +23,11 @@ from scout.api import (
     agent_manifest,
     candidates,
     changes,
+    chat_cards,
+    cloud_jobs,
     criteria,
     deeplinks,
+    events,
     jobs,
     listing_ui,
     listings,
@@ -34,6 +37,7 @@ from scout.api import (
     profile,
     pwa,
     read,
+    settings_ai,
     threads,
     wellknown,
 )
@@ -119,6 +123,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ):
                 yield
         finally:
+            # CH-3: stop the event listener and end each event stream before the pools close.
+            await events.shutdown(app)
             await pools.close()
             app.state.pools = None
 
@@ -169,8 +175,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(oauth_settings.admin_router)
     app.include_router(plan.router)
     app.include_router(threads.router)
+    # CH-3: the event stream of the shared chat (SSE).
+    app.include_router(events.router)
+    # CH-7: the Start, Cancel and Try again taps of the cloud job cards.
+    app.include_router(cloud_jobs.router)
+    # CH-4: the Save and Not now taps of the proposal cards of the chat tools.
+    app.include_router(chat_cards.router)
     # JRN-02: the Journal and Profile tabs of the Plan destination.
     app.include_router(profile.router)
+    # CH-5: Settings > AI cost. The caps of the AI features and their settings.
+    app.include_router(settings_ai.router)
     app.include_router(tiles.router)
     # DL-01: the deep link views and the two app-link documents of the phone shells.
     app.include_router(deeplinks.router)

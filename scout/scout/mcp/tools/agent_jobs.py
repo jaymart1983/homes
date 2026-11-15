@@ -261,6 +261,20 @@ async def _used_today(conn: AsyncConnection, now: datetime) -> tuple[int, int]:
     return (int(row[0]), int(row[1])) if row else (0, 0)
 
 
+async def _job_scope(conn: AsyncConnection, job_id: int) -> tuple[int | None, bool]:
+    """Return (search id, manual) from jobs.agent_job.params of the claimed job.
+
+    A job with no valid search_id has no search limit. manual is True for the reason "manual".
+    """
+    cur = await conn.execute("SELECT params FROM jobs.agent_job WHERE id = %s", (job_id,))
+    row = await cur.fetchone()
+    params = row[0] if row and isinstance(row[0], Mapping) else {}
+    sid = params.get("search_id")
+    if isinstance(sid, bool) or not isinstance(sid, int) or sid < 1:
+        sid = None
+    return sid, params.get("reason") == "manual"
+
+
 async def _run_items(conn: AsyncConnection, run_id: int) -> list[dict[str, Any]]:
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
@@ -307,6 +321,13 @@ async def claim_screen_batch(claim_token: str, max_items: int) -> Any:
         )
         search_ids = await live_searches(conn)
         main_room = max(0, min(caps.main_daily - main_used, total_room))
+        # CH-7: a scan that a person started in the chat names its search in the job row. The session
+        # passes no input for it. Such a scan uses the full room that the other runs of the day left.
+        only_search, manual = await _job_scope(conn, claim.job_id)
+        if only_search is not None:
+            search_ids = [sid for sid in search_ids if sid == only_search]
+        if manual:
+            main_room = total_room
         queues_main: dict[int, list[Mapping[str, Any]]] = {}
         queues_backlog: dict[int, list[Mapping[str, Any]]] = {}
         async with conn.cursor(row_factory=dict_row) as cur:

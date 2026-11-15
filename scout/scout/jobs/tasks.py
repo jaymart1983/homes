@@ -117,6 +117,11 @@ def build_blueprint() -> procrastinate.Blueprint:
     from scout.jobs.submission_parse import add_tasks as add_submission_tasks
 
     add_submission_tasks(bp)
+
+    # CH-4: the AI turn of the shared chat. The import is late to avoid an import cycle.
+    from scout.jobs.chat_turn import add_tasks as add_chat_tasks
+
+    add_chat_tasks(bp)
     return bp
 
 
