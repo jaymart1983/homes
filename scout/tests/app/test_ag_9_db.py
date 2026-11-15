@@ -35,7 +35,8 @@ from psycopg.types.json import Jsonb
 from scout.api.app import create_app
 from scout.api.config import Settings, load_settings
 from scout.core import candidates as cand
-from tests.app.conftest import ORIGIN, ROLE_PASSWORD, apply_migrations, make_env
+from scout.ingest.photo_keys import photo_set_hash
+from tests.app.conftest import ORIGIN, ROLE_PASSWORD, apply_migrations, make_env, make_user
 from tests.app.test_aud01_db import Person, _csrf, _person, _skip_without_db
 
 SEARCH = 501
@@ -99,6 +100,13 @@ def _one(conn: psycopg.Connection, query: str, params: Any = None) -> Any:
 
 def _seed_results(su: psycopg.Connection) -> dict[str, Any]:
     src = _one(su, "SELECT id FROM core.source WHERE slug = 'user'")
+    # The agent tables refer to core.saved_search (AG-1 foreign keys). The search needs a person.
+    searcher = _one(su, "SELECT id FROM auth.app_user WHERE username = %s", (make_user(su),))
+    su.execute(
+        "INSERT INTO core.saved_search (id, user_id, name, filters, created_via) OVERRIDING SYSTEM VALUE"
+        " VALUES (%s, %s, 'AG-9 search', '{}', 'ui')",
+        (SEARCH, searcher),
+    )
     crit = {}
     for key, importance, weight, sort in (("big_windows", "must", 4, 1), ("mountain_view", "nice", 3, 2)):
         crit[key] = _one(
@@ -413,7 +421,7 @@ def test_favorite_writes_a_mark_and_one_job(owner: Person, wife: Person, su: psy
     assert audit == [(f"user:{wife.id}", "state", "new", "favorite")]
     # The second person adds a mark and no job.
     again = _state(owner, 1, "favorite").json()
-    assert again["job"]["created"] is False and again["job"]["job_id"] == body["job"]["job_id"]
+    assert again["job"] is None and again["research"]["code"] == "queued"
     assert len(_jobs(su, 1)) == 1 and _note(su, 1, owner.id) == (True, False, "ui")
     fav = owner.get("/api/candidates", list="favorite").json()
     assert sorted(_ids(fav)) == [1, 5]
@@ -483,6 +491,60 @@ def test_put_mark_runs_the_favorite_hook(owner: Person, su: psycopg.Connection) 
     # A mark that is not a favorite queues nothing.
     _put(owner, "/api/marks/listing/6", {"visited": True})
     assert _jobs(su, 6) == []
+
+
+def _finish_with_report(su: psycopg.Connection, listing_id: int, photo_set: str) -> None:
+    """Set the open research job of the listing to done and add its report."""
+    job = _one(
+        su,
+        "UPDATE jobs.agent_job SET state = 'done', fired_at = now(), finished_at = now()"
+        " WHERE listing_id = %s AND kind = 'favorite_research' AND state = 'queued' RETURNING id",
+        (listing_id,),
+    )
+    su.execute(
+        "INSERT INTO core.research_report"
+        " (listing_id, job_id, model, photo_set, items, word_count, source_count)"
+        " VALUES (%s, %s, 'claude-opus-5-5', %s, '[]', 0, 0)",
+        (listing_id, job, photo_set),
+    )
+
+
+def test_favorite_after_a_report_adds_no_job(owner: Person, wife: Person, su: psycopg.Connection) -> None:
+    # Design 3.2: a favorite from the second person adds no job, also after the first job is done.
+    # A new automatic job needs a changed photo set or a report older than 30 days.
+    lid = 5
+    assert _put(wife, f"/api/marks/listing/{lid}", {"is_favorite": True}).status_code == 200
+    assert len(_jobs(su, lid)) == 1
+    _finish_with_report(su, lid, photo_set_hash([]))
+    assert _put(owner, f"/api/marks/listing/{lid}", {"is_favorite": True}).status_code == 200
+    assert len(_jobs(su, lid)) == 1
+    # One person only: "Back to New" and a new favorite with the same photo set add no job.
+    _put(wife, f"/api/marks/listing/{lid}", {"is_favorite": False})
+    _put(owner, f"/api/marks/listing/{lid}", {"is_favorite": False})
+    _put(owner, f"/api/marks/listing/{lid}", {"is_favorite": True})
+    assert len(_jobs(su, lid)) == 1
+    # A changed photo set queues a new job.
+    su.execute(
+        "INSERT INTO core.listing_photo (listing_id, seq, url_medium, photo_key, source_id, created_by,"
+        " updated_by) VALUES (%s, 0, %s, 'k5_a', (SELECT id FROM core.source WHERE slug = 'user'),"
+        " 'x:1', 'x:1')",
+        (lid, PHOTO.format(n=lid, i=0)),
+    )
+    _put(owner, f"/api/marks/listing/{lid}", {"is_favorite": False})
+    _put(owner, f"/api/marks/listing/{lid}", {"is_favorite": True})
+    assert [j[:2] for j in _jobs(su, lid)] == [("favorite", "done"), ("favorite", "queued")]
+    _finish_with_report(su, lid, photo_set_hash(["k5_a"]))
+    _put(owner, f"/api/marks/listing/{lid}", {"is_favorite": False})
+    _put(owner, f"/api/marks/listing/{lid}", {"is_favorite": True})
+    assert len(_jobs(su, lid)) == 2
+    # A report older than 30 days queues a new job.
+    su.execute(
+        "UPDATE core.research_report SET created_at = now() - interval '31 days' WHERE listing_id = %s",
+        (lid,),
+    )
+    _put(owner, f"/api/marks/listing/{lid}", {"is_favorite": False})
+    _put(owner, f"/api/marks/listing/{lid}", {"is_favorite": True})
+    assert [j[1] for j in _jobs(su, lid)] == ["done", "done", "queued"]
 
 
 # Feedback -------------------------------------------------------------------------------------------
@@ -603,6 +665,14 @@ def test_research_again_queues_one_job(owner: Person, su: psycopg.Connection) ->
     # The older report stays ready during the new job.
     assert owner.get("/api/listings/8/research").json()["status"]["report_ready"] is True
     assert owner.post("/api/listings/7/research").status_code == 404
+
+
+def test_start_research_needs_a_favorite_or_a_report(owner: Person, su: psycopg.Connection) -> None:
+    # Listing 4 has no report and no favorite. A tap must not start a cloud session.
+    assert _note(su, 4, owner.id) is None
+    r = owner.post("/api/listings/4/research")
+    assert r.status_code == 409, r.text
+    assert _jobs(su, 4) == []
 
 
 # Settings > AI agents -------------------------------------------------------------------------------

@@ -6,10 +6,11 @@ The process runs these parts at the same time:
 2. A Procrastinate worker on the queue "default" with DEFAULT_CONCURRENCY slots.
 3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, agent queue tick (AG-6),
    journal tick (JRN-01), key state (L12: each hour, the state of the RealtyAPI key file for the Jobs page),
-   alert step (L8: the push of alerts, and each hour the ledger checks E-5 and E-6), push step (MOB-01),
-   one time each day the iPhone build age (MOB-02: a system alert at day 60, 80 and 90 of the build),
-   one time each day the removal of old finished queue jobs, and last the photo keep step (L10b). The first
-   step runs before the queues start. It does not include the push step and the photo keep step.
+   alert step (L8: the push of alerts, and each hour the ledger checks E-5 and E-6), push rules (CH-10),
+   push step (MOB-01), one time each day the iPhone build age (MOB-02: a system alert at day 60, 80 and 90
+   of the build), one time each day the removal of old finished queue jobs, and last the photo keep step
+   (L10b). The first step runs before the queues start. It does not include the push step and the photo
+   keep step.
 4. Only when the mail ingest is on (work package M3, scout.jobs.mail): a Procrastinate worker on the queue
    "mail" with one slot, and a timer that queues one ingest job each 30 seconds.
    When SCOUT_MAIL_INGEST is on, the maintenance loop also runs the mail watch step. That step writes an
@@ -57,6 +58,7 @@ from scout.jobs.mail import (
 )
 from scout.jobs.photo_keep import keep_tick
 from scout.jobs.push import PushTick
+from scout.jobs.push_rules import rules_tick as push_rules_tick
 from scout.jobs.queue import BlueprintFactory, make_app
 from scout.jobs.recovery import STALLED_AFTER_S, recover
 from scout.jobs.run_budget import budgeted_worker_egress
@@ -196,6 +198,8 @@ class WorkerRuntime:
         if self.options.run_push and not initial:
             if self._push is None:
                 self._push = PushTick.from_env()
+            # CH-10: the push rules of the chat write the push rows. The push step then sends them.
+            steps.append(("push rules", partial(push_rules_tick, pool)))
             steps.append(("push", partial(self._push, pool, self.egress)))
         if time.monotonic() - self._last_old_jobs > OLD_JOBS_EVERY_S or self._last_old_jobs == 0.0:
             steps.append(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -156,3 +157,100 @@ def test_replace_never_deletes_a_folder_without_run_json(tmp_path: Path) -> None
     fake = FakeFetcher(make_manifest())
     assert fetch_manifest.main([MANIFEST_URL, "--work", str(other), "--replace"], fetcher=fake) == 2
     assert (other / "keep.txt").is_file()
+
+
+# Cut photo lists (the server cuts the photo lists of a manifest over 1 MB) -------------------------------
+
+
+def _cut_manifest(full: int = 12, cap: int = 4) -> tuple[dict, dict[int, dict]]:
+    """Give a manifest with cut photo lists and the listing manifest of each listing."""
+    data = make_manifest(listings=3, photos=full)
+    pages = {}
+    for listing in data["listings"]:
+        listing["photo_count"] = full
+        page = copy.deepcopy(data)
+        page["listings"] = [copy.deepcopy(listing)]
+        pages[listing["listing_id"]] = page
+        listing["photos"] = listing["photos"][:cap]
+    return data, pages
+
+
+def _fake(data: dict, pages: dict[int, dict]) -> FakeFetcher:
+    fake = FakeFetcher(data)
+    for lid, page in pages.items():
+        fake.responses[f"{MANIFEST_URL}/{lid}"] = sc.Response(200, "application/json", json.dumps(page).encode("utf-8"))
+    return fake
+
+
+def test_cut_manifest_follows_the_contract() -> None:
+    data, pages = _cut_manifest()
+    validate_manifest(data)
+    for page in pages.values():
+        validate_manifest(page)
+
+
+def test_cut_photo_lists_get_the_listing_manifest(work: Path) -> None:
+    data, pages = _cut_manifest()
+    # The second listing is not cut. The script does not download its listing manifest.
+    second = data["listings"][1]
+    second["photos"] = pages[second["listing_id"]]["listings"][0]["photos"]
+    fake = _fake(data, pages)
+    assert fetch_manifest.main([MANIFEST_URL, "--work", str(work)], fetcher=fake) == 0
+    assert fake.calls == [MANIFEST_URL, f"{MANIFEST_URL}/5001", f"{MANIFEST_URL}/5003"]
+    run = json.loads((work / "run.json").read_text(encoding="utf-8"))
+    assert run["cut_photo_listing_ids"] == [5001, 5003]
+    for lid in (5001, 5002, 5003):
+        listing = json.loads((work / str(lid) / "listing.json").read_text(encoding="utf-8"))
+        assert [p["seq"] for p in listing["photos"]] == list(range(12))
+        assert listing["photo_count"] == 12
+        urls = json.loads((work / str(lid) / "photo_urls.json").read_text(encoding="utf-8"))
+        assert len(urls) == 12
+
+
+def test_manifest_without_photo_count_needs_no_listing_manifest(work: Path) -> None:
+    data = make_manifest()
+    fake = FakeFetcher(data)
+    assert fetch_manifest.main([MANIFEST_URL, "--work", str(work)], fetcher=fake) == 0
+    assert fake.calls == [MANIFEST_URL]
+    assert json.loads((work / "run.json").read_text(encoding="utf-8"))["cut_photo_listing_ids"] == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        # The listing manifest is of another run.
+        lambda pages: pages[5001].update(run_id=78),
+        lambda pages: pages[5001].update(kind="favorite_research", searches=[]),
+        # The listing manifest holds another listing, or more than one listing.
+        lambda pages: pages[5001]["listings"][0].update(listing_id=5002),
+        lambda pages: pages[5001]["listings"].append(copy.deepcopy(pages[5002]["listings"][0])),
+        # The listing manifest is cut too.
+        lambda pages: pages[5001]["listings"][0].update(photos=pages[5001]["listings"][0]["photos"][:2]),
+        # A photo URL of the listing manifest is not a proxy URL.
+        lambda pages: pages[5001]["listings"][0]["photos"][0].update(
+            medium_url="https://ssl.cdn-redfin.com/photo/48/x.jpg"
+        ),
+    ],
+)
+def test_bad_listing_manifest_gives_exit_3(change, work: Path) -> None:
+    data, pages = _cut_manifest()
+    change(pages)
+    assert fetch_manifest.main([MANIFEST_URL, "--work", str(work)], fetcher=_fake(data, pages)) == 3
+    assert not (work / "run.json").exists()
+
+
+def test_refused_listing_manifest_gives_exit_3(work: Path) -> None:
+    data, pages = _cut_manifest()
+    fake = _fake(data, pages)
+    fake.responses[f"{MANIFEST_URL}/5002"] = sc.Response(
+        403, "application/json", b'{"error":{"code":"limit_reached","message":"x"}}'
+    )
+    assert fetch_manifest.main([MANIFEST_URL, "--work", str(work)], fetcher=fake) == 3
+    assert not (work / "run.json").exists()
+
+
+@pytest.mark.parametrize("count", [-1, 2, 201, "12", True])
+def test_bad_photo_count_gives_exit_3(count, work: Path) -> None:
+    data = make_manifest()
+    data["listings"][0]["photo_count"] = count
+    assert fetch_manifest.main([MANIFEST_URL, "--work", str(work)], fetcher=FakeFetcher(data)) == 3

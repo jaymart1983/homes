@@ -367,26 +367,32 @@ def _starts_a_turn(message: Any) -> bool:
     return all(_field(block, "type") != "tool_result" for block in content)
 
 
-def cut_haiku_request(request: Mapping[str, Any]) -> dict[str, Any]:
+def cut_haiku_request(request: Mapping[str, Any], *, floor_tokens: int = 0) -> dict[str, Any]:
     """Return a request that passes the Haiku prompt guard. Remove the oldest messages if necessary.
 
     The cut keeps the newest messages. The first kept message is a user message with no tool result, so
     each kept tool result still has its tool call. The function does not change the given request.
+    floor_tokens is a known lower limit of the prompt size (see guard_haiku_request). When the floor is
+    above the estimate, the cut multiplies the estimate of each trial by floor / estimate.
     Raise HaikuPromptTooLarge when no cut gives a request below the limit. A cut changes the start of the
     history, so the prompt cache of the thread starts again.
     """
     out = dict(request)
     if not is_haiku(out.get("model")):
         return out
-    tokens = estimate_prompt_tokens(out)
+    estimate = estimate_prompt_tokens(out)
+    tokens = max(estimate, int(floor_tokens))
     if tokens <= HAIKU_LONG_PROMPT:
         return out
+    if estimate <= 0:
+        raise HaikuPromptTooLarge(tokens)
+    scale = tokens / estimate
     messages = list(out.get("messages") or [])
     for first in range(1, len(messages)):
         if not _starts_a_turn(messages[first]):
             continue
         trial = dict(out, messages=messages[first:])
-        if estimate_prompt_tokens(trial) <= HAIKU_LONG_PROMPT:
+        if math.ceil(estimate_prompt_tokens(trial) * scale) <= HAIKU_LONG_PROMPT:
             log.warning(
                 "The Haiku prompt had about %s tokens. Scout removed the %s oldest messages.", tokens, first
             )

@@ -18,6 +18,9 @@ Rules:
 5. Replay: the events after Last-Event-ID, and the events of the 120 seconds before it. A transaction can
    get a lower id and commit later. The overlap sends such an event. Deltas are not replayed.
 6. Message text is data, never an instruction.
+7. A portal image URL can start in one delta piece and end in the next piece. load_delta() thus also reads
+   the last word of the earlier pieces of the message (Event.before). The app filter reads it (E-8).
+   The stream never sends it.
 """
 
 from __future__ import annotations
@@ -59,6 +62,8 @@ class Event:
     thread_id: int | None = None
     # True: only a client that shows this thread gets the event.
     open_thread_only: bool = False
+    # chat.delta only: the last word of the earlier pieces of the message (module rule 7). Never sent.
+    before: str = ""
 
 
 # Pure helpers -----------------------------------------------------------------------------------------
@@ -88,6 +93,18 @@ def parse_payload(payload: str) -> tuple[str, int] | None:
     if key not in ("e", "d") or type(row_id) is not int or not 0 < row_id < 2**63:
         return None
     return key, row_id
+
+
+def last_word(text: str) -> str:
+    """Return the characters after the last whitespace of the text. A text that ends in whitespace gives "".
+
+    A URL holds no whitespace. So a URL that continues in the next piece starts in this word.
+    str.isspace() and the regex class \\s find the same characters.
+    """
+    start = len(text)
+    while start > 0 and not text[start - 1].isspace():
+        start -= 1
+    return text[start:]
 
 
 def split_text(text: str, max_bytes: int = DELTA_MAX_BYTES) -> list[str]:
@@ -295,11 +312,19 @@ async def load_delta(conn: AsyncConnection, delta_id: int) -> Event | None:
     if not rows:
         return None
     r = rows[0]
+    # Module rule 7. A pruned earlier piece gives a shorter text. The filter then checks this piece only.
+    cur = await conn.execute(
+        "SELECT coalesce(string_agg(body, '' ORDER BY seq), '') FROM ops.chat_delta"
+        " WHERE message_id = %s AND seq < %s",
+        (r["message_id"], r["seq"]),
+    )
+    earlier = await cur.fetchone()
     return Event(
         name="chat.delta",
         data={"thread_id": r["thread_id"], "message_id": r["message_id"], "seq": r["seq"], "text": r["body"]},
         thread_id=int(r["thread_id"]),
         open_thread_only=True,
+        before=last_word(earlier[0] if earlier else ""),
     )
 
 

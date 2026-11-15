@@ -43,6 +43,7 @@ AG6_CLEAN_SQL = """
 DELETE FROM jobs.agent_run;
 DELETE FROM jobs.agent_job_watch;
 DELETE FROM jobs.agent_job;
+DELETE FROM jobs.request_log WHERE provider_key = 'anthropic-agents';
 DELETE FROM core.note WHERE via = 'ui' AND tags = '{ag6}';
 DELETE FROM ops.setting WHERE key IN ('agents.candidates_paused', 'agents.caps');
 INSERT INTO ops.setting (key, value, updated_by) VALUES
@@ -50,7 +51,7 @@ INSERT INTO ops.setting (key, value, updated_by) VALUES
   ('agents.plan', '"ultra"', 'test')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = 'test', updated_at = now();
 UPDATE ops.setting SET value = 'false' WHERE key = 'egress.global_pause';
-UPDATE jobs.provider SET enabled = true WHERE key = 'anthropic-agents';
+UPDATE jobs.provider SET enabled = true, daily_request_budget = 60 WHERE key = 'anthropic-agents';
 INSERT INTO auth.app_user (username, display_name, role) VALUES ('ag6-person', 'AG6 person', 'member')
 ON CONFLICT (username) DO NOTHING;
 """
@@ -378,6 +379,191 @@ def test_network_error_keeps_the_job_queued(ag6: dict[str, str], su: psycopg.Con
     assert row["state"] == "queued"
     assert row["not_before"] == NOW + af.NETWORK_RETRY
     assert report.deferred[fav] == "network_error"
+    # The request can have started a session. The fire counts as an attempt and as a fire.
+    assert row["attempts"] == 1
+    assert row["fired_at"] == NOW
+
+
+# ---------------------------------------------------------------- fire limits
+
+
+@pytest.mark.parametrize(
+    "answer", [FireResponse(500), FireResponse(502), FireResponse(503), TimeoutError("read timeout")]
+)
+def test_a_fire_with_no_clear_answer_repeats_at_most_3_times(
+    ag6: dict[str, str], su: psycopg.Connection, answer: FireResponse | Exception
+) -> None:
+    fav, listing = fav_job(su)
+    mock = MockFire([answer])
+    reports = [tick(ag6["worker"], mock, now=NOW + timedelta(minutes=6 * i)) for i in range(12)]
+    assert mock.job_texts() == [f"job:{fav}"] * af.MAX_ATTEMPTS
+    row = job(su, fav)
+    assert row["state"] == "failed"
+    assert row["attempts"] == af.MAX_ATTEMPTS
+    assert row["finished_at"] is not None
+    assert "no clear answer" in row["error"]
+    assert sum(fav in r.failed for r in reports) == 1
+    (notice,) = [n for n in notices(su) if n["kind"] == "agents.job_failed"]
+    assert notice["refs"]["job_id"] == fav
+    assert notice["refs"]["listing_id"] == listing
+
+
+def test_429_does_not_count_as_an_attempt(ag6: dict[str, str], su: psycopg.Connection) -> None:
+    fav, _ = fav_job(su)
+    mock = MockFire([FireResponse(429, {"Retry-After": "60"})])
+    for i in range(5):
+        tick(ag6["worker"], mock, now=NOW + timedelta(minutes=2 * i))
+    row = job(su, fav)
+    assert (row["state"], row["attempts"], row["fired_at"]) == ("queued", 0, None)
+    assert len(mock.calls) == 5
+
+
+class LedgerMockFire(MockFire):
+    """MockFire that writes one ledger row for each request, as scout.egress does."""
+
+    def __init__(self, su: psycopg.Connection, responses: Sequence[FireResponse | Exception] | None = None):
+        super().__init__(responses)
+        self.su = su
+        self.now = NOW
+
+    async def request(
+        self, method: str, url: str, *, provider_key: str, run_id: int | None, **kwargs: Any
+    ) -> FireResponse:
+        self.su.execute(
+            """
+            INSERT INTO jobs.request_log (at, container, provider_key, host, method, outcome)
+            VALUES (%s, 'worker', %s, 'api.anthropic.com', 'POST', 'ok')
+            """,
+            (self.now, provider_key),
+        )
+        return await super().request(method, url, provider_key=provider_key, run_id=run_id, **kwargs)
+
+
+def ledger_row(su: psycopg.Connection, at: datetime, outcome: str = "ok") -> None:
+    su.execute(
+        """
+        INSERT INTO jobs.request_log (at, container, provider_key, host, method, outcome)
+        VALUES (%s, 'worker', 'anthropic-agents', 'api.anthropic.com', 'POST', %s)
+        """,
+        (at, outcome),
+    )
+
+
+def test_the_daily_request_budget_of_the_provider_stops_the_fires(
+    ag6: dict[str, str], su: psycopg.Connection
+) -> None:
+    su.execute("UPDATE jobs.provider SET daily_request_budget = 3 WHERE key = 'anthropic-agents'")
+    # Yesterday and refused requests do not count. One request of today counts.
+    ledger_row(su, af.day_start(NOW) - timedelta(minutes=1))
+    ledger_row(su, NOW - timedelta(hours=1), "budget")
+    ledger_row(su, NOW - timedelta(hours=1), "denied")
+    ledger_row(su, NOW - timedelta(hours=1), "paused")
+    ledger_row(su, NOW - timedelta(hours=1), "timeout")
+    jobs = [fav_job(su, not_before=NOW - timedelta(minutes=10 - i))[0] for i in range(4)]
+    mock = LedgerMockFire(su)
+    report = tick(ag6["worker"], mock)
+    assert mock.job_texts() == [f"job:{jobs[0]}", f"job:{jobs[1]}"]
+    assert report.skipped == "daily_budget"
+    assert report.deferred[jobs[2]] == "daily_budget"
+    assert job(su, jobs[2])["state"] == "queued"
+    # The next tick of the same day sends nothing and writes no second notice.
+    mock.now = NOW + timedelta(minutes=1)
+    tick(ag6["worker"], mock, now=mock.now)
+    assert len(mock.calls) == 2
+    limit_notices = [n for n in notices(su) if n["kind"] == "agents.daily_fire_limit"]
+    assert len(limit_notices) == 1
+    assert limit_notices[0]["refs"]["limit"] == 3
+    # The next local day fires again. The two fired jobs end first, so that no repair fires them again.
+    su.execute(
+        "UPDATE jobs.agent_job SET state = 'done', finished_at = %s WHERE id = ANY(%s)", (NOW, jobs[:2])
+    )
+    mock.now = af.day_start(NOW) + timedelta(days=1, minutes=1)
+    tick(ag6["worker"], mock, now=mock.now)
+    assert mock.job_texts()[2:] == [f"job:{jobs[2]}", f"job:{jobs[3]}"]
+
+
+def test_the_daily_budget_counts_the_fires_of_the_tick_without_a_ledger(
+    ag6: dict[str, str], su: psycopg.Connection
+) -> None:
+    su.execute("UPDATE jobs.provider SET daily_request_budget = 2 WHERE key = 'anthropic-agents'")
+    for i in range(4):
+        fav_job(su, not_before=NOW - timedelta(minutes=10 - i))
+    mock = MockFire()
+    report = tick(ag6["worker"], mock)
+    assert len(mock.calls) == 2
+    assert report.skipped == "daily_budget"
+
+
+def test_a_null_daily_budget_uses_the_code_limit(ag6: dict[str, str], su: psycopg.Connection) -> None:
+    su.execute("UPDATE jobs.provider SET daily_request_budget = NULL WHERE key = 'anthropic-agents'")
+    for _ in range(af.DEFAULT_DAILY_FIRE_LIMIT):
+        ledger_row(su, NOW - timedelta(hours=1))
+    fav, _ = fav_job(su)
+    mock = MockFire()
+    report = tick(ag6["worker"], mock)
+    assert mock.calls == []
+    assert report.deferred[fav] == "daily_budget"
+
+
+# ---------------------------------------------------------------- fired_at after an early claim
+
+
+class ClaimingMockFire(MockFire):
+    """MockFire whose cloud session claims the job before the 200 response arrives."""
+
+    def __init__(self, su: psycopg.Connection) -> None:
+        super().__init__()
+        self.su = su
+
+    async def request(
+        self, method: str, url: str, *, provider_key: str, run_id: int | None, **kwargs: Any
+    ) -> FireResponse:
+        job_id = int(kwargs["json"]["text"].split(":", 1)[1])
+        self.su.execute(
+            """
+            UPDATE jobs.agent_job SET state = 'claimed', claimed_at = %s, lease_until = %s,
+                   claim_token_hash = %s
+             WHERE id = %s AND state = 'queued'
+            """,
+            (NOW, NOW + timedelta(hours=2), secrets.token_bytes(32), job_id),
+        )
+        return await super().request(method, url, provider_key=provider_key, run_id=run_id, **kwargs)
+
+
+def test_an_early_claim_keeps_fired_at_and_the_weekly_limit_counts_it(
+    ag6: dict[str, str], su: psycopg.Connection
+) -> None:
+    su.execute(
+        "INSERT INTO ops.setting (key, value, updated_by) VALUES ('agents.caps', %s, 'test')",
+        (Jsonb({"favorite_weekly": 1}),),
+    )
+    first, _ = fav_job(su)
+    report = tick(ag6["worker"], ClaimingMockFire(su))
+    assert report.fired == [first]
+    row = job(su, first)
+    assert row["state"] == "claimed"
+    assert row["fired_at"] == NOW
+    assert row["session_url"].startswith("https://claude.ai/code/session_")
+    # The weekly limit of 1 is used. The next favorite job waits until Monday.
+    second, _ = fav_job(su)
+    mock = MockFire()
+    report = tick(ag6["worker"], mock, now=NOW + timedelta(minutes=1))
+    assert mock.calls == []
+    assert report.deferred[second] == "weekly_limit"
+
+
+def test_an_early_claim_counts_for_the_daily_candidate_run(
+    ag6: dict[str, str], su: psycopg.Connection
+) -> None:
+    first = add_job(su, "candidate_screen")
+    tick(ag6["worker"], ClaimingMockFire(su))
+    assert job(su, first)["fired_at"] == NOW
+    su.execute("UPDATE jobs.agent_job SET state = 'done', finished_at = %s WHERE id = %s", (NOW, first))
+    second = add_job(su, "candidate_screen", not_before=NOW)
+    mock = MockFire()
+    report = tick(ag6["worker"], mock, now=NOW + timedelta(minutes=1))
+    assert mock.calls == []
+    assert report.deferred[second] == "daily_run_limit"
 
 
 # ---------------------------------------------------------------- repair rules

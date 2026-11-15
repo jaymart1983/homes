@@ -4,6 +4,7 @@ Covered checks (subsystem-shared-chat.md section 11 row CH-6b, sections 7.3 and 
 - list_threads and get_thread have their annotations (read only, closed world).
 - Each message body is in untrusted_body, also AI replies and job_result text. No field "body" exists.
 - With mcp.threads_visible_to_gemini off, a Gemini token does not see the two tools. A Claude token sees them.
+  The gate is fail safe: each client kind except claude (also mcp_other and an unknown kind) is hidden.
 - The agent endpoint /mcp/agent does not have the two tools.
 - The request body check finds each tool name of a tools/call request.
 """
@@ -86,7 +87,12 @@ def test_agent_endpoint_has_no_thread_tool() -> None:
         ("gemini", True, False),
         ("claude", False, False),
         ("claude", True, False),
-        ("mcp_other", False, False),
+        ("mcp_other", False, True),
+        ("mcp_other", True, False),
+        ("agent", False, True),
+        ("", False, True),
+        ("Claude", False, True),
+        ("new_kind", False, True),
     ],
 )
 def test_hidden_for(kind: str, visible: bool, hidden: bool) -> None:
@@ -144,6 +150,12 @@ def test_gemini_does_not_see_the_tools_and_claude_sees_them() -> None:
     assert calls == ["gemini", "claude"]
 
 
+def test_mcp_other_does_not_see_the_tools() -> None:
+    """An mcp_other token can have a Google redirect URI. The gate hides the tools from it (fail safe)."""
+    server = _gated_server(False, [])
+    assert not _list_as(server, "mcp_other") & set(tt.TOOL_NAMES)
+
+
 def test_gemini_sees_the_tools_when_the_setting_is_on() -> None:
     server = _gated_server(True, [])
     assert set(tt.TOOL_NAMES) <= _list_as(server, "gemini")
@@ -163,8 +175,9 @@ def test_a_gate_that_fails_hides_the_gated_tools() -> None:
         def app(self) -> Any:
             raise RuntimeError("no database")
 
-    ctx = base.RequestContext(caller=_caller("gemini"), pools=BrokenPools(), settings=None)  # type: ignore[arg-type]
-    assert asyncio.run(tt.tool_gate(ctx)) == frozenset(tt.TOOL_NAMES)
+    for kind in ("gemini", "mcp_other"):
+        ctx = base.RequestContext(caller=_caller(kind), pools=BrokenPools(), settings=None)  # type: ignore[arg-type]
+        assert asyncio.run(tt.tool_gate(ctx)) == frozenset(tt.TOOL_NAMES), kind
     # A Claude token needs no database read.
     ctx = base.RequestContext(caller=_caller("claude"), pools=BrokenPools(), settings=None)  # type: ignore[arg-type]
     assert asyncio.run(tt.tool_gate(ctx)) == frozenset()

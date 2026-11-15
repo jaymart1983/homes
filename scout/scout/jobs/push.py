@@ -577,6 +577,8 @@ async def _claim(
                                            THEN (x.payload->>'subscription_id')::bigint END
                          WHERE x.channel = 'push' AND x.state IN ('pending', 'failed')
                            AND x.next_attempt_at <= now()
+                           -- CH-10: a row with no phone waits for the push rules (scout.jobs.push_rules).
+                           AND jsonb_exists(x.payload, 'subscription_id')
                            AND (s.platform = ANY(%(platforms)s) OR (s.id IS NULL AND %(orphans)s))
                          ORDER BY x.id
                          LIMIT %(limit)s
@@ -613,6 +615,8 @@ async def _end_old(conn: AsyncConnection, platforms: Sequence[str]) -> int:
                                    THEN (x.payload->>'subscription_id')::bigint END
                  WHERE x.channel = 'push' AND x.state IN ('pending', 'failed')
                    AND x.next_attempt_at <= now()
+                   -- CH-10: a row with no phone waits for the push rules. This step does not end it.
+                   AND jsonb_exists(x.payload, 'subscription_id')
                    AND (now() - x.created_at > %(max_age)s
                         OR s.id IS NULL
                         OR (NOT s.platform = ANY(%(platforms)s)

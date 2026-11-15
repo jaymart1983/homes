@@ -939,3 +939,119 @@ def test_worker_step_updates_the_cards(ch7_db: dict, su, anna: Person, ids: dict
 
     assert asyncio.run(main()).updated == [out["status_message_id"]]
     assert message(su, out["status_message_id"])["body"] == "Running"
+
+
+# Lock order of the taps and the card sync ------------------------------------------------------------
+# Each tap and each card sync takes the card lock (cj.lock_cards) first, before a row lock.
+# The tests hold a lock in a third session, so the two sessions meet in the bad order each time.
+# Postgres aborts one side of a deadlock after deadlock_timeout (1 second by default).
+# The session that holds the lock opens last, so it closes first after an error. Then no test waits forever.
+LOCK_TEST_SECONDS = 120
+
+
+async def _wait_for_lock_waits(watch: psycopg.AsyncConnection, count: int) -> None:
+    """Wait until count sessions of the test database wait for a lock."""
+    for _ in range(200):
+        cur = await watch.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        row = await cur.fetchone()
+        if row is not None and int(row[0]) >= count:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"Fewer than {count} sessions wait for a lock after 10 seconds.")
+
+
+def test_two_start_taps_on_one_card_give_one_job(
+    ch7_db: dict, su, anna: Person, jason: Person, ids: dict
+) -> None:
+    """A double tap, or two persons on one card: one tap queues the job, the other gets card_closed."""
+    thread_id, card = research_card(ch7_db, anna, ids["listing_school"])
+
+    async def tap(conn: psycopg.AsyncConnection, user_id: int) -> Any:
+        try:
+            out = await cj.start_from_card(conn, user_id=user_id, thread_id=thread_id, message_id=card)
+            await conn.commit()
+            return out.status
+        except ChatError as exc:
+            await conn.rollback()
+            return exc.code
+
+    async def main() -> list[Any]:
+        async with (
+            await psycopg.AsyncConnection.connect(ch7_db["dsn"], autocommit=True) as watch,
+            await psycopg.AsyncConnection.connect(ch7_db["app"]) as c1,
+            await psycopg.AsyncConnection.connect(ch7_db["app"]) as c2,
+            await psycopg.AsyncConnection.connect(ch7_db["dsn"]) as blocker,
+        ):
+            # The blocker holds the thread. Both taps wait, then continue at the same time.
+            await blocker.execute("SELECT id FROM core.chat_thread WHERE id = %s FOR UPDATE", (thread_id,))
+            t1 = asyncio.create_task(tap(c1, anna.id))
+            t2 = asyncio.create_task(tap(c2, jason.id))
+            await _wait_for_lock_waits(watch, 2)
+            await blocker.commit()
+            return list(await asyncio.gather(t1, t2))
+
+    assert sorted(asyncio.run(asyncio.wait_for(main(), LOCK_TEST_SECONDS))) == ["card_closed", "queued"]
+    assert len(jobs(su)) == 1 and len(watches(su)) == 1
+    assert message(su, card)["proposal_state"] == "done"
+
+
+def test_cancel_tap_and_card_sync_do_not_deadlock(ch7_db: dict, su, anna: Person, ids: dict) -> None:
+    """The worker sync holds the card lock and then locks the pending cards. A Cancel tap overlaps it."""
+    thread_id, card = research_card(ch7_db, anna, ids["listing_school"])
+    status_id = start(anna, thread_id, card)["status_message_id"]
+
+    async def main() -> tuple[dict[str, Any], cj.SyncReport]:
+        async with (
+            await psycopg.AsyncConnection.connect(ch7_db["dsn"], autocommit=True) as watch,
+            await psycopg.AsyncConnection.connect(ch7_db["app"]) as app,
+            await psycopg.AsyncConnection.connect(ch7_db["worker"]) as worker,
+        ):
+            await cj.lock_cards(worker)
+            cancel = asyncio.create_task(
+                cj.cancel_job(app, user_id=anna.id, thread_id=thread_id, message_id=status_id)
+            )
+            await _wait_for_lock_waits(watch, 1)
+            # The sync locks each pending card (FOR UPDATE OF m) while it holds the card lock.
+            report = await cj.sync_cards(worker)
+            await worker.commit()
+            view = await cancel
+            await app.commit()
+            return view, report
+
+    view, report = asyncio.run(asyncio.wait_for(main(), LOCK_TEST_SECONDS))
+    assert view["job_state"] == "cancelled"
+    assert report.results == []
+    assert jobs(su)[0]["state"] == "cancelled"
+    assert (message(su, status_id)["body"], message(su, status_id)["state"]) == ("Cancelled", "stopped")
+
+
+def test_start_tap_and_a_result_in_the_same_thread_do_not_deadlock(
+    ch7_db: dict, su, anna: Person, ids: dict
+) -> None:
+    """The worker sync holds the card lock and writes a job_result in the thread of a Start tap."""
+    thread_id, card = research_card(ch7_db, anna, ids["listing_school"])
+
+    async def main() -> cj.StartResult:
+        async with (
+            await psycopg.AsyncConnection.connect(ch7_db["dsn"], autocommit=True) as watch,
+            await psycopg.AsyncConnection.connect(ch7_db["app"]) as app,
+            await psycopg.AsyncConnection.connect(ch7_db["worker"]) as worker,
+        ):
+            await cj.lock_cards(worker)
+            tap = asyncio.create_task(
+                cj.start_from_card(app, user_id=anna.id, thread_id=thread_id, message_id=card)
+            )
+            await _wait_for_lock_waits(watch, 1)
+            # A new result message moves last_message_at of its thread (cj._insert_message).
+            await worker.execute(
+                "UPDATE core.chat_thread SET last_message_at = now() WHERE id = %s", (thread_id,)
+            )
+            await worker.commit()
+            out = await tap
+            await app.commit()
+            return out
+
+    assert asyncio.run(asyncio.wait_for(main(), LOCK_TEST_SECONDS)).status == "queued"
+    assert len(jobs(su)) == 1 and len(watches(su)) == 1

@@ -54,11 +54,27 @@ def _readonly_names() -> set[str]:
     return names
 
 
-def test_ag_1_has_one_migration_file_in_its_range() -> None:
+def test_ag_1_has_two_migration_files_in_its_range() -> None:
     files = _ag_1_files()
-    assert len(files) == 1, f"AG-1 must have exactly one migration file. Found: {files}"
-    version = int(files[0].name.split("_", 1)[0])
-    assert 810 <= version <= 819, f"AG-1 must use a version from 0810 to 0819. Found: {files[0].name}"
+    assert len(files) == 2, f"AG-1 must have two migration files (tables, saved search keys). Found: {files}"
+    for f in files:
+        version = int(f.name.split("_", 1)[0])
+        assert 810 <= version <= 819, f"AG-1 must use a version from 0810 to 0819. Found: {f.name}"
+
+
+def test_saved_search_keys_have_no_delete_action() -> None:
+    """Criteria, pool items and candidates must stay. Thus no key cascades or clears the search id."""
+    fk_file = _ag_1_files()[1]
+    assert not _created_tables(fk_file), "The saved search key file must create no table."
+    up = _up_part(fk_file.read_text())
+    for table in ("core.photo_criterion", "core.screen_item", "core.candidate"):
+        assert re.search(
+            rf"ALTER TABLE {re.escape(table)}\s+ADD CONSTRAINT \w+\s+"
+            r"FOREIGN KEY \(saved_search_id\) REFERENCES core\.saved_search\(id\);",
+            up,
+        ), f"{table}.saved_search_id needs a foreign key to core.saved_search with no ON DELETE action."
+    code = "\n".join(line.split("--", 1)[0] for line in up.splitlines())
+    assert "ON DELETE" not in code.upper(), "The saved search keys must have no ON DELETE action."
 
 
 def test_ag_1_creates_exactly_its_tables() -> None:

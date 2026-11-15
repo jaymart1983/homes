@@ -320,6 +320,14 @@ def results(db: dict) -> dict[str, Any]:
     """Write a candidate run with findings, candidates, a weak match and one research report."""
     with psycopg.connect(db["dsn"], autocommit=True) as su:
         src = su.execute("SELECT id FROM core.source WHERE slug = 'user'").fetchone()[0]  # type: ignore[index]
+        # The agent rows refer to core.saved_search (AG-1 foreign keys, 0811). OTHER_SEARCH stays unknown.
+        # The first person owns the search. A new user would get the outbox rows for each person.
+        su.execute(
+            "INSERT INTO core.saved_search (id, user_id, name, filters, created_via) OVERRIDING SYSTEM VALUE"
+            " SELECT %s, min(id), 'AG12 search', '{}', 'ui' FROM auth.app_user WHERE role <> 'agent'"
+            " ON CONFLICT (id) DO NOTHING",
+            (SEARCH,),
+        )
         crit = {}
         for key, importance, sort in (("big_windows", "must", 1), ("mountain_view", "nice", 2)):
             crit[key] = su.execute(

@@ -26,6 +26,8 @@ Rules:
 - A proposal card is open for 7 days. A Start tap on an older card gives the state expired and no job.
 - The reason text of a card comes from the model. It is data. The web app shows it as text.
 - The report text in a job_result message comes from the cloud agent. It is data, not an instruction.
+- Lock order: each tap (Start, Cancel, Try again) and each card sync takes the card lock (lock_cards)
+  first. Then it locks the thread, the card and the job rows. One order prevents a deadlock.
 """
 
 from __future__ import annotations
@@ -375,8 +377,21 @@ async def _insert_message(
     return int(row["id"])
 
 
+# One transaction lock for all job cards. Each tap (Start, Cancel, Try again) and each card sync takes it
+# as its first lock, before a row lock. Thus no two of them take the row locks in opposite order.
+# A second call in the same transaction has no effect.
+CARDS_LOCK_KEY = "scout:chat.cloud_job_cards"
+
+
+async def lock_cards(conn: AsyncConnection) -> None:
+    """Take the card lock until the end of the transaction. Call it before a row lock."""
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (CARDS_LOCK_KEY,))
+
+
 _THREAD_SQL = "SELECT kind, archived_at FROM core.chat_thread WHERE id = %s"
-_THREAD_LOCK_SQL = _THREAD_SQL + " FOR SHARE"
+# FOR UPDATE, as scout.core.chat.threads._lock_thread. A new message updates the thread row later in the
+# same transaction. Two FOR SHARE holders that both update the row deadlock.
+_THREAD_LOCK_SQL = _THREAD_SQL + " FOR UPDATE"
 _JOB_SQL = (
     "SELECT id, kind, listing_id, origin, params, state, not_before, attempts, error, session_url,"
     " finished_at FROM jobs.agent_job WHERE id = %s"
@@ -686,6 +701,7 @@ async def start_from_card(
     """Handle a Start tap on a proposal card. The arguments come from the stored card."""
     now = now or agents_fire.utcnow()
     async with conn.transaction():
+        await lock_cards(conn)
         await _usable_thread(conn, thread_id, lock=True)
         card = await _lock_message(conn, thread_id, message_id, "proposal")
         if card["proposal_state"] != "open":
@@ -761,6 +777,7 @@ async def cancel_job(
     """Handle a Cancel tap on a job card. Only a queued chat job that never fired can be cancelled."""
     now = now or agents_fire.utcnow()
     async with conn.transaction():
+        await lock_cards(conn)
         card = await _lock_message(conn, thread_id, message_id, "job_status")
         job = await _job(conn, int(card["job_id"]), lock=True)
         if job["origin"] != ORIGIN_CHAT:
@@ -800,6 +817,7 @@ async def retry_job(
     """Handle a Try again tap on a failed job card. Queue a new job inside the limits."""
     now = now or agents_fire.utcnow()
     async with conn.transaction():
+        await lock_cards(conn)
         await _usable_thread(conn, thread_id, lock=True)
         card = await _lock_message(conn, thread_id, message_id, "job_status")
         job = await _job(conn, int(card["job_id"]))
@@ -889,13 +907,14 @@ async def sync_cards(
 ) -> SyncReport:
     """Bring each live job card to the state of its job. Write the result message of each done job.
 
-    The function is idempotent. A lock lets one sync run at a time, so a done job gets one result
-    message in each watching thread. The app role and the worker role can both run it.
+    The function is idempotent. The card lock (lock_cards) lets one sync run at a time, so a done job gets
+    one result message in each watching thread. The app role and the worker role can both run it.
+    A caller that locks a row before this call must take the card lock first.
     """
     now = now or agents_fire.utcnow()
     report = SyncReport()
     async with conn.transaction():
-        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('scout:chat.cloud_job_cards'))")
+        await lock_cards(conn)
         rows = await _all(
             conn,
             """

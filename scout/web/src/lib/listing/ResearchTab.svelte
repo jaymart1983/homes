@@ -13,6 +13,7 @@
 	import { date } from '../format';
 	import { loadEvidence, type ProxyPhoto } from '../gallery/evidence';
 	import { proxyImage } from './links';
+	import { listingMarks } from './marks.svelte';
 
 	interface Props {
 		listingId: number;
@@ -27,6 +28,8 @@
 	let error = $state('');
 	let busy = $state(false);
 	let nonce = $state(0);
+	// "Start research" shows only for a favorite. Each job starts a cloud session and uses a weekly slot.
+	let favorite = $derived(listingMarks.of(listingId).some((m) => m.is_favorite));
 
 	$effect(() => {
 		const id = listingId;
@@ -97,7 +100,8 @@
 		{#if view.agents_paused && view.status && view.status.code !== 'ready'}<p class="muted small" title="The owner paused the cloud agents. Queued jobs wait.">Agents paused</p>{/if}
 		{#if !view.report}
 			<p class="muted" data-testid="research-none">No report yet.</p>
-			<button disabled={busy || (view.status !== null && view.status.code !== 'failed' && view.status.code !== 'ready')} onclick={again}>Start research</button>
+			<!-- The server refuses research for a listing with no report and no favorite (design 3.2). -->
+			{#if favorite}<button data-testid="research-start" disabled={busy || (view.status !== null && view.status.code !== 'failed' && view.status.code !== 'ready')} onclick={again}>Start research</button>{/if}
 		{:else}
 			{@const rep = view.report}
 			<header class="head">

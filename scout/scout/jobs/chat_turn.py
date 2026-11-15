@@ -9,6 +9,8 @@ Steps of one turn:
    the AI, the job ends. So an AI message, a job card or a result message never starts a turn.
 3. Check the chat gate of CH-5 (cap, daily limit, budget mode). A paused gate sends no request.
 4. If the history is too long, Haiku writes a summary of the older turns. The summary clears digest_sent.
+   The kept turns use half of the token limit or less. So the next summary comes only after some turns
+   (hysteresis), and the prompt cache resets one time for each summary.
 5. Build the notes digest and the open-card states. Store them in core.chat_turn before the first request.
    A later request thus sends the same text for this turn again (prompt cache, "append only").
 6. Run 4 rounds or fewer. A round is one request. Rounds 1 to 3 can run tools. The request of round 4
@@ -20,6 +22,9 @@ Rules:
 - A read tool runs immediately as the person who asked. A write tool only writes a proposal card.
 - A refusal gives the state failed with the reason. The stop reason is read before the content.
 - A request error after the send can be billed. The job then writes one estimated usage row.
+  Only an egress refusal and an HTTP error status (400 or more) write no row.
+- Each <message> and <scout_event> wrapper has the message id. The context lists the last AI replies with
+  their ids. So the model can give a real message_id to pin_message.
 - The job has no retry. A person asks again.
 - The API key is a file secret of the worker. This module never reads or logs it.
 
@@ -32,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import logging
 import os
 import re
@@ -66,7 +72,10 @@ MAX_ROUNDS = 4
 FLUSH_S = 0.15
 BODY_MAX = 16000
 HISTORY_TOKEN_LIMIT = 12_000
-KEEP_RECENT_TURNS = 4
+#: A summary keeps at least this number of the newest turns.
+MIN_RECENT_TURNS = 1
+#: The number of AI replies in the <recent_replies> block of the context.
+RECENT_REPLIES = 3
 CHARS_PER_TOKEN = 4
 SUMMARY_MAX_CHARS = 16000
 ORIGIN_ENV = "SCOUT_PUBLIC_ORIGIN"
@@ -152,6 +161,11 @@ def keep_chips(
     return CHIP_RE.sub(swap, text), refs
 
 
+def turn_tokens(turn: cp.HistoryTurn) -> int:
+    """Return the estimated tokens of one earlier turn."""
+    return (len(turn.user_text) + len(turn.assistant_text or "")) // CHARS_PER_TOKEN
+
+
 def estimate_tokens(history: Sequence[cp.HistoryTurn], summary: str | None = None) -> int:
     chars = len(summary or "")
     for turn in history:
@@ -159,11 +173,47 @@ def estimate_tokens(history: Sequence[cp.HistoryTurn], summary: str | None = Non
     return chars // CHARS_PER_TOKEN
 
 
-def split_for_summary(history: Sequence[Any], keep: int = KEEP_RECENT_TURNS) -> tuple[list[Any], list[Any]]:
-    """Return (turns for the summary, turns that stay). The last keep turns stay."""
-    if len(history) <= keep:
-        return [], list(history)
-    return list(history[:-keep]), list(history[-keep:])
+def keep_budget() -> int:
+    """Return the token budget of the turns that a summary keeps: half of the history limit."""
+    return HISTORY_TOKEN_LIMIT // 2
+
+
+def split_for_summary(
+    history: Sequence[Any],
+    budget_tokens: int,
+    size: Callable[[Any], int],
+    min_keep: int = MIN_RECENT_TURNS,
+) -> tuple[list[Any], list[Any]]:
+    """Return (turns for the summary, turns that stay).
+
+    The newest turns stay while their total size is budget_tokens or less. At least min_keep turns stay.
+    The kept turns are thus well under the limit, and the next turns do not start a summary again.
+    """
+    kept = 0
+    total = 0
+    for item in reversed(history):
+        cost = size(item)
+        if kept >= min_keep and total + cost > budget_tokens:
+            break
+        total += cost
+        kept += 1
+    cut = len(history) - kept
+    return list(history[:cut]), list(history[cut:])
+
+
+def maybe_billed(exc: BaseException) -> bool:
+    """Return True when a failed chat request can be billed, but no usage arrived.
+
+    The request can fail after the HTTP response started, for example when the SDK cannot parse a
+    streamed tool input. The API billed that response in full. So each error is billed, with two exceptions:
+    - an egress refusal: the request did not leave.
+    - an HTTP error status of 400 or more: the API refused the request before the model ran.
+    This module cannot import the SDK (CI check E-2). It reads the status_code value of the error.
+    """
+    if claude_api.classify_error(exc) == "egress_refused":
+        return False
+    status = getattr(exc, "status_code", None)
+    return not (isinstance(status, int) and status >= 400)
 
 
 def join_text(parts: Sequence[str]) -> str:
@@ -193,6 +243,7 @@ class TurnPlan:
     think_harder: bool
     history: list[StoredTurn] = field(default_factory=list)
     persons: tuple[str, str] = ("the first person", "the second person")
+    recent_replies: list[dict[str, Any]] = field(default_factory=list)
 
 
 _MESSAGE_SQL = """
@@ -210,10 +261,30 @@ def _wrap(row: Mapping[str, Any]) -> str | None:
     if row["deleted_at"] is not None:
         return None
     if row["author_kind"] == "person" and row["kind"] == "text":
-        return claude_chat.render_message(row["person"] or "A person", row["created_at"], row["body"])
+        return claude_chat.render_message(
+            row["person"] or "A person", row["created_at"], row["body"], message_id=int(row["id"])
+        )
     if row["kind"] == "job_result":
-        return claude_chat.render_event("job_result", row["created_at"], row["body"])
+        return claude_chat.render_event(
+            "job_result", row["created_at"], row["body"], message_id=int(row["id"])
+        )
     return None
+
+
+_RECENT_REPLIES_SQL = """
+SELECT id, left(body, 400) AS head
+  FROM core.chat_message
+ WHERE thread_id = %s AND author_kind = 'ai' AND kind = 'text' AND state IN ('done', 'stopped')
+   AND deleted_at IS NULL AND btrim(body) <> ''
+ ORDER BY id DESC
+ LIMIT %s
+"""
+
+
+async def recent_replies(conn: AsyncConnection, thread_id: int) -> list[dict[str, Any]]:
+    """Return the last AI text replies of the thread, oldest first: the id and the start of the text."""
+    rows = await pn.fetch_dicts(conn, _RECENT_REPLIES_SQL, (thread_id, RECENT_REPLIES))
+    return [{"message_id": int(r["id"]), "start": claude_chat.reply_start(r["head"])} for r in reversed(rows)]
 
 
 async def collect(conn: AsyncConnection, thread_id: int) -> TurnPlan | str:
@@ -291,6 +362,7 @@ async def collect(conn: AsyncConnection, thread_id: int) -> TurnPlan | str:
         think_harder=any(bool(m["think_harder"]) for m in persons),
         history=history,
         persons=(pair[0], pair[1]),
+        recent_replies=await recent_replies(conn, thread_id),
     )
 
 
@@ -351,7 +423,7 @@ async def maybe_summarize(pool: AsyncConnectionPool, provider: cp.ChatProvider, 
     """
     if estimate_tokens([s.turn for s in plan.history], plan.thread["summary"]) <= HISTORY_TOKEN_LIMIT:
         return
-    old, recent = split_for_summary(plan.history, KEEP_RECENT_TURNS)
+    old, recent = split_for_summary(plan.history, keep_budget(), lambda s: turn_tokens(s.turn))
     if not old:
         return
     parts = []
@@ -366,7 +438,7 @@ async def maybe_summarize(pool: AsyncConnectionPool, provider: cp.ChatProvider, 
         result = await provider.summarize(SUMMARY_SYSTEM, text, max_tokens=claude_chat.SUMMARY_MAX_TOKENS)
     except Exception as exc:  # noqa: BLE001 - the turn continues with the full history.
         log.warning("Thread %s: the summary request failed (%s).", plan.thread["id"], type(exc).__name__)
-        if claude_api.maybe_billed(exc):
+        if maybe_billed(exc):
             estimate = budget.estimate_attempt(
                 claude_chat.SUMMARY_MODEL, len(text) + len(SUMMARY_SYSTEM), claude_chat.SUMMARY_MAX_TOKENS
             )
@@ -555,8 +627,8 @@ async def _turn(
 
     holder = {"gate": gate}
 
-    def prepare(request: Mapping[str, Any]) -> dict[str, Any]:
-        return chat_budget.prepare_request(holder["gate"], request)
+    def prepare(request: Mapping[str, Any], *, floor_tokens: int = 0) -> dict[str, Any]:
+        return chat_budget.prepare_request(holder["gate"], request, floor_tokens=floor_tokens)
 
     tools = tools or await tool_adapter.default_tools()
     try:
@@ -591,7 +663,9 @@ async def _with_provider(
             sent = plan.thread["digest_sent"] if isinstance(plan.thread["digest_sent"], dict) else {}
             digest = chat_digest.Digest(sent=dict(sent))
         cards = await proposals.open_cards(conn, thread_id, when)
-        context = claude_chat.render_context(when, cards, digest.entries, think_harder=plan.think_harder)
+        context = claude_chat.render_context(
+            when, cards, digest.entries, recent_replies=plan.recent_replies, think_harder=plan.think_harder
+        )
         try:
             async with conn.transaction():
                 # The gate with the lock: two turns at the same time cannot both pass the daily limit.
@@ -654,7 +728,9 @@ async def _with_provider(
                     kind,
                     type(exc).__name__,
                 )
-                if claude_api.maybe_billed(exc):
+                # The error can come after the response started, for example a parse error of a streamed
+                # tool input. That response is billed. Count a high estimate.
+                if maybe_billed(exc):
                     estimate = budget.estimate_attempt(turn.model, session.request_chars(), turn.max_tokens)
                     await record_usage(
                         pool, FEATURE, [estimate], message_id=message_id, tool_rounds=round_no, estimated=True
@@ -795,7 +871,7 @@ async def live_check(conninfo: str) -> int:
 
         reads: list[int] = []
         history: list[cp.HistoryTurn] = []
-        async with default_provider(pool, lambda r: chat_budget.prepare_request(gate, r)) as provider:
+        async with default_provider(pool, functools.partial(chat_budget.prepare_request, gate)) as provider:
             for text in (first, first.replace("ready", "warm")):
                 turn = cp.TurnInput(
                     model=str(gate.model),

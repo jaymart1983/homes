@@ -6,10 +6,11 @@
 -- It adds photo_key and room_tag to core.listing_photo. It adds the setting agents.paused (on).
 -- The role agent (auth.app_user.role) and the source ai-agent (core.source) come from P0-03.
 --
--- Foreign keys that this file cannot add, because the target table belongs to a later package:
+-- Foreign keys that this file does not add:
 --   1. saved_search_id (core.photo_criterion, core.screen_item, core.candidate) to core.saved_search (UI-01).
+--      0811_ag_1_saved_search_fk.sql adds these keys.
 --   2. jobs.agent_job_watch.thread_id to core.chat_thread and message_id to core.chat_message (CH-1).
--- The package that creates the target table adds the foreign key in its own migration.
+--      CH-1 creates the target tables after this file and adds these keys in its own migration.
 SET LOCAL ROLE scout_owner;
 
 -- Photo keys -----------------------------------------------------------------------------------------

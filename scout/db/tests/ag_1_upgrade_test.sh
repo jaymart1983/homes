@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Upgrade test of work package AG-1 (subsystem-ai-agents.md section 12, check "applies on a migrated copy").
-# The test applies each migration before AG-1, writes rows, and then applies the AG-1 migration.
-# Then it runs scout/db/tests/ag_1_checks.sql, the down step and the up step again.
+# The test applies each migration before AG-1, writes rows, and then applies the first AG-1 migration (0810).
+# It checks that the foreign key migration (0811) refuses an orphan agent row. Then it applies 0811.
+# Then it runs scout/db/tests/ag_1_checks.sql, the down steps and the up steps again.
 #
 # Usage:
 #   scout/db/tests/ag_1_upgrade_test.sh
@@ -21,8 +22,11 @@ PG_PASSWORD="ci-only-$RANDOM$RANDOM"
 WORK_DIR="$(mktemp -d)"
 DB=scoutguide
 
-AG_1_FILE="$(cd "$SCOUT_DIR/db/migrations" && ls -- *_ag_1_*.sql)"
-[[ -n "$AG_1_FILE" ]] || fail "No AG-1 migration file exists in scout/db/migrations."
+AG_1_FILES=()
+while IFS= read -r f; do AG_1_FILES+=("$f"); done < <(cd "$SCOUT_DIR/db/migrations" && ls -- *_ag_1_*.sql)
+[[ ${#AG_1_FILES[@]} -eq 2 ]] || fail "AG-1 must have two migration files in scout/db/migrations."
+AG_1_FILE="${AG_1_FILES[0]}"
+AG_1_FK_FILE="${AG_1_FILES[1]}"
 
 cleanup() {
   docker rm -f -v "$PG_NAME" "dbmate-$CI_TAG" >/dev/null 2>&1 || true
@@ -90,6 +94,8 @@ SELECT l.id, 0, 'https://ssl.cdn-redfin.com/photo/92/mbphoto/291/genMid.2196291_
        (SELECT id FROM core.source WHERE slug = 'legacy-redfin'), 'migration:legacy', 'migration:legacy'
 FROM core.listing l WHERE l.address_line LIKE 'up row %';
 INSERT INTO auth.app_user (username, display_name, role) VALUES ('up-person', 'Up person', 'member');
+INSERT INTO core.saved_search (user_id, name, filters, created_via)
+SELECT id, 'up search', '{}', 'ui' FROM auth.app_user WHERE username = 'up-person';
 SQL
 
 # Step 3: apply AG-1 on the database with rows.
@@ -102,12 +108,39 @@ expect_one "SELECT count(*) = 4 AND bool_and(photo_key IS NULL AND room_tag IS N
   "Existing photo rows keep their data and get null photo_key and room_tag"
 expect_one "SELECT value = 'true'::jsonb FROM ops.setting WHERE key = 'agents.paused'" "The agents are paused after install"
 
+# Step 3b: an orphan agent row stops the foreign key migration. Without the orphan, the migration applies.
+psql_db <<'SQL'
+INSERT INTO core.candidate (listing_id, saved_search_id, score, first_reviewed_at, last_reviewed_at)
+SELECT min(id), (SELECT max(id) + 1000 FROM core.saved_search), 1, now(), now() FROM core.listing;
+INSERT INTO core.candidate (listing_id, saved_search_id, score, first_reviewed_at, last_reviewed_at)
+SELECT max(l.id), s.id, 2, now(), now() FROM core.listing l, core.saved_search s WHERE s.name = 'up search' GROUP BY s.id;
+SQL
+cp "$SCOUT_DIR/db/migrations/$AG_1_FK_FILE" "$WORK_DIR/migrations/"
+log "Apply $AG_1_FK_FILE with one orphan candidate. The migration must fail."
+if dbmate_run migrate --strict; then
+  fail "$AG_1_FK_FILE applied with an orphan candidate."
+fi
+log "OK: $AG_1_FK_FILE refuses an orphan candidate"
+# The superuser deletes the orphan. No app role can delete a candidate.
+psql_db -c "DELETE FROM core.candidate WHERE saved_search_id NOT IN (SELECT id FROM core.saved_search)"
+log "Apply $AG_1_FK_FILE without the orphan."
+dbmate_run migrate --strict
+expect_one "SELECT count(*) = 1 FROM core.candidate" "The foreign key migration keeps the valid candidate"
+expect_one "SELECT count(*) = 3 FROM pg_constraint WHERE contype = 'f' AND confrelid = 'core.saved_search'::regclass
+            AND conrelid IN ('core.photo_criterion'::regclass, 'core.screen_item'::regclass, 'core.candidate'::regclass)" \
+  "The foreign key migration adds three keys to core.saved_search"
+psql_db -c "DELETE FROM core.candidate"
+
 # Step 4: run the AG-1 database checks on the upgraded database.
 log "Run the checks in ag_1_checks.sql."
 psql_db -o /dev/null <"$SCOUT_DIR/db/tests/ag_1_checks.sql" || fail "The checks in ag_1_checks.sql failed."
 
 # Step 5: write one agent job, then the down step and the up step again.
 psql_db -c "INSERT INTO jobs.agent_job (kind, listing_id, requested_by) SELECT 'favorite_research', min(id), 'user:1' FROM core.listing"
+log "Roll back $AG_1_FK_FILE."
+dbmate_run rollback
+expect_one "SELECT NOT EXISTS (SELECT 1 FROM pg_constraint WHERE contype = 'f' AND confrelid = 'core.saved_search'::regclass
+            AND conrelid = 'core.candidate'::regclass)" "The down step of $AG_1_FK_FILE removes the foreign keys"
 log "Roll back $AG_1_FILE."
 dbmate_run rollback
 expect_one "SELECT to_regclass('jobs.agent_job') IS NULL AND to_regclass('core.finding_feedback') IS NULL
@@ -116,9 +149,12 @@ expect_one "SELECT to_regclass('jobs.agent_job') IS NULL AND to_regclass('core.f
             AND NOT EXISTS (SELECT 1 FROM ops.setting WHERE key = 'agents.paused')" \
   "The down step removes the AG-1 tables, columns and setting"
 expect_one "SELECT count(*) = 4 FROM core.listing_photo" "The down step keeps the photo rows"
-log "Apply $AG_1_FILE again."
+log "Apply $AG_1_FILE and $AG_1_FK_FILE again."
 dbmate_run migrate --strict
 expect_one "SELECT to_regclass('jobs.agent_job') IS NOT NULL AND to_regclass('core.finding_feedback') IS NOT NULL" \
   "The up step works again after the down step"
+expect_one "SELECT count(*) = 3 FROM pg_constraint WHERE contype = 'f' AND confrelid = 'core.saved_search'::regclass
+            AND conrelid IN ('core.photo_criterion'::regclass, 'core.screen_item'::regclass, 'core.candidate'::regclass)" \
+  "The foreign keys exist again after the down step and the up step"
 
 log "The AG-1 upgrade test passed."
