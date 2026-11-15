@@ -3,13 +3,10 @@
 A mark is a favorite, "not for us" (dismissed), visited, want to go or a rating from 1 to 5.
 The table core.note holds one row for each person and record. A connector never writes it.
 
-Two write paths share the rules of this module (planned_values() and revive_values()):
-- set_mark(): the listing panel and the place card through the API (scout/scout/api/listing_ui.py).
-  Use it with the role scout_app only. Its last SELECT reads auth.app_user for the display name.
-  It writes its own audit rows. A change_set_id from the caller links them to that change set.
-- write_mark_in_change_set(): the "mark" item of the Scout AI submission processing (SUB-01) and the
-  Scout chat card. It writes through a ChangeSet (scout.core.changesets) and does not read the schema
-  auth, so the role scout_worker can use it. One AUD-01 undo reverses the change.
+Callers:
+- The listing panel and the place card through the API (scout/scout/api/listing_ui.py).
+- The "mark" item of the Scout AI submission processing (SUB-01) and the Scout chat card.
+  They call set_mark() with their own "via" value and their change set id.
 
 Rules:
 1. A rating is allowed on a listing only. A rating on a place, an event, an area or a news item is
@@ -18,14 +15,10 @@ Rules:
 3. A person changes only his or her own mark row.
 4. Each changed field gets one ops.audit_log row with the old and the new value.
 5. A mark on a record that does not exist is refused (trigger core.note_target_check).
-6. A hidden mark row (deleted_at is set, for example by an AUD-01 undo) comes back with no old mark.
-   Each mark field starts from the clear state. Then the new values apply. The unhide gets one audit row
-   (action unhide), and each field that changes from its stored value gets one audit row.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Annotated, Any
 
 import psycopg
@@ -33,20 +26,10 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from scout.core.changesets import ChangeSet
-
 ENTITY_TYPES = ("listing", "place", "event", "area", "news_item")
 RATING_ENTITY_TYPES = frozenset({"listing"})
 FLAG_FIELDS = ("is_favorite", "dismissed", "visited", "want_to_go")
 MARK_FIELDS = (*FLAG_FIELDS, "rating")
-# The value of each mark field on a row with no mark (rule 6).
-CLEAR_STATE: dict[str, Any] = {
-    "is_favorite": False,
-    "dismissed": False,
-    "visited": False,
-    "want_to_go": False,
-    "rating": None,
-}
 # Value of core.note.via, and the audit channel of each value.
 VIA_CHANNEL = {
     "ui": "ui",
@@ -131,17 +114,6 @@ def planned_values(entity_type: str, change: MarkChange) -> dict[str, Any]:
     return values
 
 
-def revive_values(values: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the values for a hidden mark row that comes back (rule 6).
-
-    Each mark field starts from CLEAR_STATE. Then the planned values apply.
-    """
-    unknown = set(values) - set(MARK_FIELDS)
-    if unknown:
-        raise MarkRefused("The values hold a field that is not a mark: " + ", ".join(sorted(unknown)) + ".")
-    return {**CLEAR_STATE, **values}
-
-
 _SELECT = """
     SELECT n.id, n.entity_type, n.entity_id, n.author_user_id AS user_id, u.display_name AS user_name,
            n.is_favorite, n.dismissed, n.visited, n.want_to_go, n.rating, n.via, n.updated_at
@@ -167,7 +139,6 @@ async def set_mark(
 ) -> dict[str, Any]:
     """Apply a mark change for one person. Return the mark row after the change.
 
-    Use this function with the role scout_app only (see the module text).
     The function runs in one transaction (a savepoint when the caller has a transaction).
     """
     values = planned_values(entity_type, change)
@@ -187,8 +158,7 @@ async def set_mark(
             inserted = await cur.fetchone()
             await cur.execute(
                 """
-                SELECT id, is_favorite, dismissed, visited, want_to_go, rating, deleted_at,
-                       to_jsonb(deleted_at) AS deleted_at_json
+                SELECT id, is_favorite, dismissed, visited, want_to_go, rating, deleted_at
                   FROM core.note
                  WHERE entity_type = %s AND entity_id = %s AND author_user_id = %s
                    FOR UPDATE
@@ -198,11 +168,8 @@ async def set_mark(
             old = await cur.fetchone()
             if old is None:  # pragma: no cover - the insert or the conflict row always exists.
                 raise MarkError("The mark row is missing after the insert.")
-            hidden = old["deleted_at"] is not None
-            # Rule 6: a hidden row starts from the clear state, not from its old marks.
-            target = revive_values(values) if hidden else values
-            changed = {k: v for k, v in target.items() if old[k] != v}
-            if changed or hidden:
+            changed = {k: v for k, v in values.items() if old[k] != v}
+            if changed or old["deleted_at"] is not None:
                 sets = ", ".join(f"{name} = %({name})s" for name in changed)
                 sets = (sets + ", " if sets else "") + "via = %(via)s, updated_at = now(), deleted_at = NULL"
                 await cur.execute(
@@ -211,20 +178,6 @@ async def set_mark(
                 )
             if inserted is not None:
                 await _audit(cur, actor, channel, route, old["id"], "insert", None, None, None, change_set_id)
-            if hidden:
-                # The same audit form as ChangeSet.unhide(). An AUD-01 undo hides the row again.
-                await _audit(
-                    cur,
-                    actor,
-                    channel,
-                    route,
-                    old["id"],
-                    "unhide",
-                    None,
-                    {"deleted_at": old["deleted_at_json"]},
-                    {"deleted_at": None},
-                    change_set_id,
-                )
             for name, new in changed.items():
                 await _audit(
                     cur, actor, channel, route, old["id"], "update", name, old[name], new, change_set_id
@@ -265,62 +218,11 @@ async def _audit(
             str(row_id),
             action,
             field,
-            None if field is None and old is None else Jsonb(old),
-            None if field is None and new is None else Jsonb(new),
+            None if field is None else Jsonb(old),
+            None if field is None else Jsonb(new),
             change_set_id,
         ),
     )
-
-
-async def write_mark_in_change_set(
-    cs: ChangeSet,
-    *,
-    user_id: int,
-    entity_type: str,
-    entity_id: int,
-    change: MarkChange,
-    via: str,
-) -> dict[str, Any]:
-    """Apply a mark change for one person through a change set. Return the planned values.
-
-    The function does not read the schema auth. The role scout_worker can use it.
-    The caller owns the transaction. After MarkTargetMissing or MarkRefused, roll back the transaction.
-    The caller must make sure that user_id is the person that asked for the change (rule 3).
-    """
-    values = planned_values(entity_type, change)
-    if via not in VIA_CHANNEL:
-        raise MarkRefused(f"The channel {via!r} is not known.")
-    try:
-        cur = await cs.conn.execute(
-            "SELECT id, deleted_at FROM core.note"
-            " WHERE entity_type = %s AND entity_id = %s AND author_user_id = %s FOR UPDATE",
-            (entity_type, entity_id, user_id),
-        )
-        row = await cur.fetchone()
-        if row is None:
-            await cs.insert(
-                "core.note",
-                {
-                    "entity_type": entity_type,
-                    "entity_id": entity_id,
-                    "author_user_id": user_id,
-                    "via": via,
-                    **values,
-                },
-            )
-            return values
-        key = {"id": int(row[0])}
-        target = values
-        if row[1] is not None:
-            # Rule 6: the unhide gets its own audit row. The update starts from the clear state.
-            await cs.unhide("core.note", key)
-            target = revive_values(values)
-        await cs.update("core.note", key, {**target, "via": via}, lock=False)
-    except psycopg.errors.ForeignKeyViolation:
-        raise MarkTargetMissing(f"The {entity_type} with id {entity_id} does not exist.") from None
-    except psycopg.errors.CheckViolation:
-        raise MarkRefused(RATING_REFUSED) from None
-    return values
 
 
 async def list_marks(

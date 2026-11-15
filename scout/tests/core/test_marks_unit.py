@@ -80,22 +80,3 @@ def test_actor_text_for_each_channel() -> None:
     assert marks.actor_text(4, "scout_parser") == "ai:4:scout_parser"
     with pytest.raises(MarkRefused):
         marks.actor_text(4, "email")
-
-
-def test_a_hidden_row_comes_back_with_no_old_mark() -> None:
-    # Review finding: a hidden row must not bring back an undone favorite or rating.
-    assert marks.revive_values({"visited": True}) == {
-        "is_favorite": False,
-        "dismissed": False,
-        "visited": True,
-        "want_to_go": False,
-        "rating": None,
-    }
-    revived = marks.revive_values(planned_values("listing", MarkChange(is_favorite=True, rating=3)))
-    assert revived["is_favorite"] is True and revived["dismissed"] is False and revived["rating"] == 3
-    assert set(revived) == set(marks.MARK_FIELDS)
-
-
-def test_revive_values_refuses_a_field_that_is_not_a_mark() -> None:
-    with pytest.raises(MarkRefused):
-        marks.revive_values({"via": "ui"})

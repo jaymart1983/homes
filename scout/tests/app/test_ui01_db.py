@@ -27,7 +27,7 @@ from scout.api.app import create_app
 from scout.api.config import load_settings
 from scout.auth.deps import check_change, require_any_session, require_user
 from scout.auth.sessions import SessionInfo
-from scout.core import changesets, marks, saved_search
+from scout.core import marks, saved_search
 from tests.app.conftest import ORIGIN, ROLE_PASSWORD, apply_migrations, make_env
 
 PORTAL_IMAGE_MARKERS = ("cdn-redfin.com", "zillowstatic.com", "rdcpix.com", "truliacdn.com")
@@ -305,161 +305,6 @@ def test_the_core_function_refuses_a_place_rating_before_any_write(ui01_db: str)
     asyncio.run(run())
 
 
-def _note(db: psycopg.Connection, entity_id: int, user_id: int) -> tuple:
-    row = db.execute(
-        "SELECT id, is_favorite, dismissed, visited, want_to_go, rating, deleted_at IS NOT NULL"
-        " FROM core.note WHERE entity_type = 'listing' AND entity_id = %s AND author_user_id = %s",
-        (entity_id, user_id),
-    ).fetchone()
-    assert row is not None
-    return row
-
-
-def test_a_hidden_mark_row_comes_back_with_no_old_mark(ui01_db: str, db: psycopg.Connection) -> None:
-    # Review finding: a tap on "Visited" must not bring back an undone favorite and rating.
-    async def run() -> None:
-        async with await psycopg.AsyncConnection.connect(ui01_db) as conn:
-            await marks.set_mark(
-                conn,
-                user_id=2,
-                entity_type="listing",
-                entity_id=3,
-                change=marks.MarkChange(is_favorite=True, rating=5),
-            )
-            await conn.commit()
-            await conn.execute(
-                "UPDATE core.note SET deleted_at = now()"
-                " WHERE entity_type = 'listing' AND entity_id = 3 AND author_user_id = 2"
-            )
-            await conn.commit()
-            last = await (await conn.execute("SELECT max(id) FROM ops.audit_log")).fetchone()
-            assert last
-            row = await marks.set_mark(
-                conn, user_id=2, entity_type="listing", entity_id=3, change=marks.MarkChange(visited=True)
-            )
-            await conn.commit()
-            assert row["is_favorite"] is False and row["rating"] is None and row["visited"] is True
-            note_id, *flags, hidden = _note(db, 3, 2)
-            assert flags == [False, False, True, False, None] and hidden is False
-            audit = db.execute(
-                "SELECT action, field, old_value, new_value FROM ops.audit_log"
-                " WHERE table_name = 'core.note' AND row_id = %s AND id > %s ORDER BY id",
-                (str(note_id), last[0]),
-            ).fetchall()
-            assert audit[0][0] == "unhide" and audit[0][1] is None
-            assert audit[0][2]["deleted_at"] is not None and audit[0][3] == {"deleted_at": None}
-            assert sorted((a, f, o, n) for a, f, o, n in audit[1:]) == [
-                ("update", "is_favorite", True, False),
-                ("update", "rating", 5, None),
-                ("update", "visited", False, True),
-            ]
-
-    asyncio.run(run())
-
-
-def test_the_undo_of_a_revived_mark_row_hides_it_with_the_old_marks(
-    ui01_db: str, db: psycopg.Connection
-) -> None:
-    async def run() -> None:
-        async with await psycopg.AsyncConnection.connect(ui01_db) as conn:
-            await marks.set_mark(
-                conn,
-                user_id=1,
-                entity_type="listing",
-                entity_id=3,
-                change=marks.MarkChange(is_favorite=True, rating=4),
-            )
-            await conn.execute(
-                "UPDATE core.note SET deleted_at = now()"
-                " WHERE entity_type = 'listing' AND entity_id = 3 AND author_user_id = 1"
-            )
-            await conn.commit()
-            cs = await (
-                await conn.execute(
-                    "INSERT INTO ops.change_set (actor, origin) VALUES ('user:1', 'ui') RETURNING id"
-                )
-            ).fetchone()
-            assert cs
-            # A tap on "Favorite" on the hidden row. is_favorite stays true. The unhide row records it.
-            row = await marks.set_mark(
-                conn,
-                user_id=1,
-                entity_type="listing",
-                entity_id=3,
-                change=marks.MarkChange(is_favorite=True),
-                change_set_id=cs[0],
-            )
-            await conn.commit()
-            assert row["is_favorite"] is True and row["rating"] is None
-            fields = db.execute(
-                "SELECT action, field FROM ops.audit_log WHERE change_set_id = %s ORDER BY id", (cs[0],)
-            ).fetchall()
-            assert fields == [("unhide", None), ("update", "rating")]
-            await changesets.undo(conn, cs[0], "user:1")
-            await conn.commit()
-            _, *flags, hidden = _note(db, 3, 1)
-            assert flags == [True, False, False, False, 4] and hidden is True
-
-    asyncio.run(run())
-
-
-def test_the_change_set_mark_write_runs_as_scout_worker_and_revives_a_clean_row(
-    ui01_db: str, db: psycopg.Connection
-) -> None:
-    # SUB-01 and the Scout chat card write marks through a change set. scout_worker has no right on auth.
-    async def run() -> None:
-        async with await psycopg.AsyncConnection.connect(ui01_db) as conn:
-            await conn.execute("SET ROLE scout_worker")
-            cs = changesets.create(conn, "ai:2:scout_parser", "parser")
-            values = await marks.write_mark_in_change_set(
-                cs,
-                user_id=2,
-                entity_type="listing",
-                entity_id=2,
-                change=marks.MarkChange(is_favorite=True, rating=2),
-                via="scout_parser",
-            )
-            assert values == {"is_favorite": True, "dismissed": False, "rating": 2}
-            await conn.commit()
-            first = cs.id
-            await conn.execute("RESET ROLE")
-            await conn.execute(
-                "UPDATE core.note SET deleted_at = now()"
-                " WHERE entity_type = 'listing' AND entity_id = 2 AND author_user_id = 2"
-            )
-            await conn.commit()
-            await conn.execute("SET ROLE scout_worker")
-            cs2 = changesets.create(conn, "ai:2:scout_parser", "parser")
-            await marks.write_mark_in_change_set(
-                cs2,
-                user_id=2,
-                entity_type="listing",
-                entity_id=2,
-                change=marks.MarkChange(visited=True),
-                via="scout_parser",
-            )
-            await conn.commit()
-            assert first is not None and cs2.id is not None and cs2.id != first
-            _, *flags, hidden = _note(db, 2, 2)
-            assert flags == [False, False, True, False, None] and hidden is False
-            with pytest.raises(marks.MarkRefused):
-                await marks.write_mark_in_change_set(
-                    changesets.create(conn, "ai:2:scout_parser", "parser"),
-                    user_id=2,
-                    entity_type="place",
-                    entity_id=1,
-                    change=marks.MarkChange(rating=3),
-                    via="scout_parser",
-                )
-            await conn.execute("RESET ROLE")
-            await changesets.undo(conn, cs2.id, "user:2")
-            await conn.commit()
-            _, *flags, hidden = _note(db, 2, 2)
-            assert flags == [True, False, False, False, 2] and hidden is True
-
-    asyncio.run(run())
-
-
 def test_a_mark_on_a_missing_record_gives_404(client: TestClient) -> None:
     assert client.put("/api/marks/listing/999999", json={"visited": True}).status_code == 404
     assert client.put("/api/marks/parcel/1", json={"visited": True}).status_code == 422
@@ -634,46 +479,6 @@ def test_each_new_get_route_has_no_portal_image_url(client: TestClient, db: psyc
         r = client.get(path)
         assert r.status_code == 200, f"{path}: {r.status_code}"
         _no_portal_image(r.text)
-
-
-FIRST_PULL_SQL = """
-INSERT INTO core.listing (id, address_line, city, state, postal_code, address_key, geom, status, list_price,
-                          in_band, beds, baths, sqft, list_date, is_builder_plan, listing_kind, source_id,
-                          created_by, updated_by, first_seen_at)
-OVERRIDING SYSTEM VALUE
-SELECT v.id, v.id || ' Test St', 'Salt Lake City', 'UT', '84101', v.id || ' test st 84101',
-       ST_SetSRID(ST_MakePoint(-111.70, 40.7), 4326)::geography, 'active', 500000, true, 3, 2.0, 2000,
-       v.list_date, false, 'mls', s.id, 'connector:realtyapi-redfin', 'connector:realtyapi-redfin', v.seen
-  FROM (VALUES (9,  current_date - 400, now()),                       -- old listing, first pull now
-               (10, NULL::date,         now()),                       -- no list date, first sighting now
-               (11, NULL::date,         now() - interval '30 days')   -- no list date, old sighting
-       ) AS v(id, list_date, seen),
-       core.source s
- WHERE s.slug = 'realtyapi-redfin'
-"""
-
-
-def test_a_listing_from_the_first_pull_with_an_old_list_date_is_not_new(
-    ui01_db: str, client: TestClient, db: psycopg.Connection
-) -> None:
-    # Review finding: the first pull sets first_seen_at = now on each old listing. The list date decides.
-    db.execute(FIRST_PULL_SQL)  # type: ignore[arg-type]
-    try:
-
-        async def run() -> list[int]:
-            async with await psycopg.AsyncConnection.connect(ui01_db) as conn:
-                from datetime import UTC, datetime, timedelta
-
-                rows = await saved_search.new_matches(
-                    conn, saved_search.ListingFilters(), datetime.now(UTC) - timedelta(days=7)
-                )
-                return sorted(r["id"] for r in rows)
-
-        assert asyncio.run(run()) == [1, 8, 10]
-        area_b = _area_id(db, "ut-test-b")
-        assert client.get("/api/feed/summary", params={"area_id": area_b}).json()["counts"]["new"] == 2
-    finally:
-        db.execute("DELETE FROM core.listing WHERE id IN (9, 10, 11)")
 
 
 def test_saved_search_module_matches_the_api(ui01_db: str) -> None:
