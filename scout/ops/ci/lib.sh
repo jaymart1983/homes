@@ -15,5 +15,14 @@ SHELLCHECK_IMAGE="koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea
 PIP_AUDIT_VERSION="2.10.1"
 export POSTGIS_IMAGE DBMATE_IMAGE GITLEAKS_IMAGE SHELLCHECK_IMAGE PIP_AUDIT_VERSION
 
+# Local tests on an arm64 Mac use the native image scout-pg-native:16-3.6 (ops/ci/pg-native), when it exists.
+# The pinned image above is amd64 only. GitHub CI (CI is set) always uses the pinned image.
+PG_PLATFORM="linux/amd64"
+if [[ -z "${CI:-}" && "$(uname -m)" == "arm64" ]] && docker image inspect scout-pg-native:16-3.6 >/dev/null 2>&1; then
+  POSTGIS_IMAGE="scout-pg-native:16-3.6"
+  PG_PLATFORM="linux/arm64"
+fi
+export POSTGIS_IMAGE PG_PLATFORM
+
 log() { printf '[ci] %s\n' "$*"; }
 fail() { printf '[ci] FAILED: %s\n' "$*" >&2; exit 1; }
