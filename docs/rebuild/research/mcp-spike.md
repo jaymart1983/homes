@@ -48,6 +48,7 @@ Status: the server part is built and tested on the build computer. The real-app 
 10. **Resource.** A token is valid only for `https://app.scoutguide.net/mcp`. If the client sends no `resource`, Scout uses that URL.
 11. **Host check.** The SDK host check permits only the host of `SCOUT_PUBLIC_ORIGIN`. Another host gets 421.
 12. **CORS.** Only the metadata documents and `/token` send `Access-Control-Allow-Origin: *`, for browser clients such as the MCP Inspector. These routes use no cookie. `/authorize` and `/mcp` send no CORS header.
+14. **Popup opener.** Each other route sends `Cross-Origin-Opener-Policy: same-origin`. The pages of `/authorize` (consent, error and return page) send `unsafe-none`. Claude or Gemini on the web can open the consent step in a popup. The client callback page then needs `window.opener` to report the result. `frame-ancestors 'none'` and `X-Frame-Options: DENY` stay on these pages. No test with a real client confirmed the popup behavior yet (step 6 and step 7).
 13. **Audit.** Each `get_overview` call writes one `ops.mcp_call` row with the user, the client and `client_kind`. The row holds no argument text.
 
 ## 4. Local test results (2026-11-14, build computer)
@@ -166,6 +167,7 @@ The list is empty before the first connection.
 4. If the dialog shows a choice for the client registration, select "Use Claude's published identity". Do not select "Register automatically". `/register` is closed.
 5. Select Connect. The Scout consent page opens.
 6. Check that the page shows "App: Claude" and the redirect URI `https://claude.ai/api/mcp/auth_callback`. Type your Scout user name, password and a TOTP code. Select Approve.
+   After Approve, the Scout page goes to claude.ai. If the Scout page opened in a popup, the popup must close and Claude must show Scout as connected. If the popup stays open, or Claude does not show the connection, write this in section 7 (troubleshooting item 9).
 7. Open the Claude app on the Android phone. Start a new chat. Tap "+", then Connectors. Turn on Scout.
 8. Type: "Use Scout. Call get_overview and tell me the listing counts."
 9. If Claude asks for permission, tap "Allow once". Check that the answer shows the counts and your Scout name.
@@ -185,6 +187,7 @@ Do steps 1 to 4 in one sitting. The bind window is 15 minutes.
 2. The person opens Safari on the iPhone and goes to gemini.google.com. She signs in with her own Google account. Keep Activity must be on.
 3. Tap Menu, then Settings, then Connected Apps (or Connectors, then "+ Custom"). Tap "Add a custom app". Type the URL `https://app.scoutguide.net/mcp`. Open "Advanced features" ("Show more"). Type the client ID and the client secret. Tap Next.
 4. The Scout consent page opens. Check that it shows "First use of this client" and a redirect URI that starts with `https://oauth-redirect.googleusercontent.com/`. Type the Scout user name, the password and a TOTP code. Tap Approve.
+   After Approve, the Scout page goes to the Google redirect URI. If the Scout page opened in a popup or a new tab, it must close and Gemini must show Scout as connected. If the popup stays open, or Gemini does not show the connection, write this in section 7 (troubleshooting item 9).
 5. Open the Gemini app on the iPhone. Type: "@Scout give me the Scout overview with the listing counts."
 6. Check that the answer shows the counts and her Scout name. Write the result in section 7. Also write if Gemini asked for a confirmation tap.
 7. If the bind window closed before step 4, the page says so. Run `python -m scout.auth.oauth_admin rebind <client ID> --bind-minutes 15` and do steps 3 and 4 again.
@@ -223,6 +226,7 @@ Do steps 1 to 4 in one sitting. The bind window is 15 minutes.
 6. **Gemini uses a redirect host other than `oauth-redirect.googleusercontent.com`.** The bind refuses it. Write the host in section 7. MCP-01 can add the host to the rule.
 7. **"Too many failed attempts".** Wait 15 minutes. The limit counts failures for each user name and each address.
 8. **The tool call fails after one hour.** The client must refresh the token. Write the error in section 7.
+9. **The popup stays open after Approve.** The Scout OAuth pages send `Cross-Origin-Opener-Policy: unsafe-none`, so the popup keeps its link to the Claude or Gemini window. Check the header: `curl -s -D - -o /dev/null 'https://app.scoutguide.net/authorize?client_id=x&client_id=y' | grep -i cross-origin-opener`. Expected: `unsafe-none`. If the header is correct and the popup still stays open, close the popup and reload the connector page. Write the browser and the result in section 7.
 
 ## 9. Open items for MCP-01
 

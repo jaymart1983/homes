@@ -7,6 +7,8 @@ Rules:
 - Each redirect URI must pass the redirect URI rules of oauth_config. Scout stores the exact URIs.
 - The client kind comes from the redirect URIs, never from client_name.
 - Google redirect URIs give a client with no refresh rotation. Other clients rotate.
+- A client with a Google redirect URI must use a secret. Its refresh tokens do not rotate, so a public
+  client of this kind has no protection against a leaked refresh token (OAuth 2.1 section 4.3.1).
 - A confidential client gets a secret. Scout stores it encrypted with the secret store key.
 """
 
@@ -86,6 +88,12 @@ def check_metadata(body: Any) -> ClientMetadata:
     method = body.get("token_endpoint_auth_method", "client_secret_basic")
     if method not in AUTH_METHODS:
         raise _bad("invalid_client_metadata", "token_endpoint_auth_method is not supported.")
+    if method == "none" and not cfg.rotates_refresh(unique):
+        raise _bad(
+            "invalid_client_metadata",
+            "A client with a Google redirect URI must use a client secret. Use client_secret_basic or "
+            "client_secret_post.",
+        )
     grants = body.get("grant_types", ["authorization_code"])
     if not isinstance(grants, list) or not grants or any(g not in GRANT_TYPES for g in grants):
         raise _bad(

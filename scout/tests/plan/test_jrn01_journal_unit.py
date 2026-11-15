@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from scout.ai import budget
 from scout.ai import client as ai_client
 from scout.ai import journal as jr
+from scout.ai import journal_budget as budget
 from scout.core import preferences as prefs
 from scout.jobs import journal as job
 

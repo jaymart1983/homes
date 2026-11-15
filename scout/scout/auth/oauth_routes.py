@@ -286,8 +286,16 @@ async def validate_auth_request(conn, public_origin: str, params: dict[str, str]
     )
 
 
+# Claude on the web or Gemini on the web can open /authorize in a popup. The callback page of the client
+# then uses window.opener to report the result. COOP same-origin cuts that link, so these pages send
+# unsafe-none. SecurityHeadersMiddleware keeps this value.
+# The pages keep frame-ancestors 'none' and X-Frame-Options DENY.
+PAGE_HEADERS = dict(NO_STORE, **{"Cross-Origin-Opener-Policy": "unsafe-none"})
+
+
 def _html(content: str, status: int = 200) -> HTMLResponse:
-    return HTMLResponse(content, status_code=status, headers=NO_STORE)
+    """Return a consent page, an error page or a return page of /authorize."""
+    return HTMLResponse(content, status_code=status, headers=PAGE_HEADERS)
 
 
 def _client_label(client: OAuthClient) -> str:

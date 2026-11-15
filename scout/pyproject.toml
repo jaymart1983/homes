@@ -5,7 +5,7 @@ description = "Scout Guide rebuild: one Python package for the app and worker im
 requires-python = ">=3.12,<3.13"
 # Pin each dependency to an exact version that is 14 days old or more.
 dependencies = [
-    # JRN-01: the Claude API SDK of the Scout AI features. Only scout/scout/egress/ imports it.
+    # JRN-01 and SUB-01: the Claude API SDK of the Scout AI features. Only scout/scout/egress/ imports it.
     "anthropic==2.3.0",
     "argon2-cffi==25.1.0",
     "cryptography==50.0.2",
@@ -35,6 +35,8 @@ dev = [
     "jsonschema==4.26.0",
     "pytest==9.2.0",
     "pywebpush==2.5.0",
+    # MCP-T: the test of tests/mcp/prompt_set.yaml reads the YAML file.
+    "pyyaml==6.0.3",
     "ruff==0.17.3",
 ]
 

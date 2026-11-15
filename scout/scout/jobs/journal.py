@@ -41,8 +41,8 @@ from psycopg import AsyncConnection, errors
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
-from scout.ai import budget
 from scout.ai import journal as jr
+from scout.ai import journal_budget as budget
 from scout.ai.client import ClaudeCall, ClaudeKeyMissing, egress_call, read_api_key
 from scout.core import preferences
 from scout.ingest.connector import QUEUE_DEFAULT

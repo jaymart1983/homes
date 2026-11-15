@@ -19,7 +19,21 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from scout import __version__
-from scout.api import changes, criteria, jobs, listing_ui, listings, news, photos, plan, pwa, read, threads
+from scout.api import (
+    changes,
+    criteria,
+    deeplinks,
+    jobs,
+    listing_ui,
+    listings,
+    news,
+    photos,
+    plan,
+    pwa,
+    read,
+    threads,
+    wellknown,
+)
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
@@ -48,10 +62,15 @@ class SpaStaticFiles(StaticFiles):
     index.html has "no-cache", so that a phone gets the new asset names after a deploy.
     """
 
-    _NO_FALLBACK = ("api", "_app", "map")
+    _NO_FALLBACK = ("api", "_app", "map", ".well-known")
+    # DL-01: the deep link /map?c=... is a client route. Only the files under map/ get no fallback.
+    _CLIENT_ROUTES = ("map",)
 
     def _no_fallback(self, path: str) -> bool:
-        first = path.replace("\\", "/").lstrip("/").split("/", 1)[0]
+        clean = path.replace("\\", "/").strip("/")
+        if clean in self._CLIENT_ROUTES:
+            return False
+        first = clean.split("/", 1)[0]
         return first in self._NO_FALLBACK
 
     async def get_response(self, path: str, scope: Scope):  # type: ignore[override]
@@ -146,6 +165,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(plan.router)
     app.include_router(threads.router)
     app.include_router(tiles.router)
+    # DL-01: the deep link views and the two app-link documents of the phone shells.
+    app.include_router(deeplinks.router)
+    app.include_router(wellknown.router)
 
     web_dir = Path(settings.web_dir if settings else os.environ.get("SCOUT_WEB_DIR", "/opt/scout/web"))
     if web_dir.is_dir() and (web_dir / "index.html").is_file():

@@ -1,380 +1,380 @@
-"""AI cost rows and caps of each billing cycle (PLAN.md section 8.1, subsystem-shared-chat.md 4.5 and 8).
-
-Work package JRN-01 adds this module with the journal cap. SUB-01 and CH-5 use the same functions for
-the parser cap and the chat cap.
+"""Cost and caps of the Scout AI features (PLAN.md section 8.1, subsystem-shared-chat.md sections 4.5 and 8).
 
 Rules:
 1. Each Claude API attempt writes one ops.ai_usage row. The cost comes from the price row of the model of
-   that attempt. A server-side fallback attempt with another model writes a second row (attempt 2).
-2. An unknown model uses the Opus 5.5 price row and gets price_known = false.
-3. A Haiku 5.5 prompt over 100,000 tokens (cache reads and cache writes included) costs 5 times more.
-4. Each cap counts its own features only. The parser cap cannot use the reserved journal cap.
-5. The caps count by the billing cycle. The setting ai.billing_cycle_day (1 to 28) gives the first day of
-   each cycle in America/Denver. The setting ai.route_b_active selects the lower caps.
-6. A request starts only when the spent cost plus the estimate of the request stays at or below the cap.
-7. A bad setting value fails closed: a bad route B value counts as active (the lower caps apply).
+   that attempt. A server-side fallback attempt with another model writes a second row.
+2. An unknown model uses the Opus 5.5 price row (the highest known row). The row gets price_known = false.
+   Scout also writes one admin notice.
+3. Each cap counts the rows of its own features from the start of the billing cycle (setting
+   ai.billing_cycle_day, America/Denver). The cycle start is that day of the month at 00:00.
+4. Caps (USD list cost of each billing cycle, the second value applies while route B is active):
+   - parser: 10 (6). Features parser and parser_summary.
+   - journal: 5 (4), reserved. Feature journal.
+   The parser counts only parser rows. So the parser cannot use the reserved journal cap, and the journal
+   cannot use the parser cap. Work package CH-5 adds the chat cap to CAPS.
+5. A feature checks its cap before each request. It never starts a request above the cap.
+   A request that passes the cap during the request finishes.
+6. A request that can be billed but gives no usage (a timeout or a lost connection after the send) writes
+   one estimated row (estimate_attempt). The row has price_known = false and the model of the request.
+   Its cost is the prompt estimate plus the full max_tokens output. So the cap counts the request.
+
+Prices are USD for each million tokens (research/shared-ai-chat.md, verification claim 6).
+Cache writes: 1.25 times the input price for the 5-minute TTL, 2 times for the 1-hour TTL.
+Haiku 5.5: a prompt over 100,000 tokens (cache reads and cache writes included) uses the long row.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-from collections.abc import Iterable, Mapping
+import math
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("scout.ai.budget")
 
 LOCAL_TZ = ZoneInfo("America/Denver")
-FEATURES = frozenset({"chat", "chat_summary", "parser", "parser_summary", "journal"})
-
-CYCLE_DAY_KEY = "ai.billing_cycle_day"
-ROUTE_B_KEY = "ai.route_b_active"
-
 MILLION = Decimal(1_000_000)
-HAIKU_LONG_PROMPT_TOKENS = 100_000
-HAIKU_LONG_PROMPT_FACTOR = Decimal(5)
-# A rough token count of a text for the estimate: 3 characters for each token (a high count).
-CHARS_PER_TOKEN = 3
+HAIKU_LONG_PROMPT = 100_000
+
+SETTING_CYCLE_DAY = "ai.billing_cycle_day"
+SETTING_ROUTE_B = "ai.route_b_active"
 
 
 @dataclass(frozen=True)
-class PriceRow:
-    """List prices in USD for each million tokens (research/shared-ai-chat.md, verification item 6)."""
+class Price:
+    """USD for each million tokens."""
 
     input: Decimal
     output: Decimal
-    cache_write_5m: Decimal
-    cache_write_1h: Decimal
     cache_read: Decimal
 
+    @property
+    def cache_write_5m(self) -> Decimal:
+        return self.input * Decimal("1.25")
 
-def _row(inp: str, out: str, read: str) -> PriceRow:
-    i = Decimal(inp)
-    # Cache writes: 1.25 times the input price for the 5-minute TTL, 2 times for the 1-hour TTL.
-    return PriceRow(i, Decimal(out), i * Decimal("1.25"), i * 2, Decimal(read))
+    @property
+    def cache_write_1h(self) -> Decimal:
+        return self.input * 2
 
 
-PRICES: dict[str, PriceRow] = {
-    "claude-opus-5-5": _row("4", "20", "0.20"),
-    "claude-sonnet-5-5": _row("2", "10", "0.10"),
-    "claude-sonnet-5": _row("2", "10", "0.20"),
-    "claude-haiku-5-5": _row("0.10", "0.50", "0.01"),
+def _p(i: str, o: str, r: str) -> Price:
+    return Price(Decimal(i), Decimal(o), Decimal(r))
+
+
+OPUS_5_5 = "claude-opus-5-5"
+SONNET_5_5 = "claude-sonnet-5-5"
+HAIKU_5_5 = "claude-haiku-5-5"
+
+PRICES: dict[str, Price] = {
+    OPUS_5_5: _p("4", "20", "0.20"),
+    SONNET_5_5: _p("2", "10", "0.10"),
+    HAIKU_5_5: _p("0.10", "0.50", "0.01"),
+    # A server-side fallback of Sonnet 5.5 can use Sonnet 5 (claude-api reference).
+    "claude-sonnet-5": _p("2", "10", "0.20"),
 }
-FALLBACK_PRICE_MODEL = "claude-opus-5-5"
+HAIKU_LONG = _p("0.50", "2.50", "0.05")
+UNKNOWN_MODEL_ROW = OPUS_5_5
+
+FEATURES = frozenset({"chat", "chat_summary", "parser", "parser_summary", "journal"})
 
 
 @dataclass(frozen=True)
 class Cap:
-    """One cap: the features that it counts, and its limits in USD."""
+    """One cap: the features that it counts, and the USD value without and with route B."""
 
-    key: str
-    features: frozenset[str]
-    normal_usd: Decimal
-    route_b_usd: Decimal
+    features: tuple[str, ...]
+    usd: Decimal
+    usd_route_b: Decimal
 
 
 CAPS: dict[str, Cap] = {
-    "chat": Cap("chat", frozenset({"chat", "chat_summary"}), Decimal(50), Decimal(20)),
-    "journal": Cap("journal", frozenset({"journal"}), Decimal(5), Decimal(4)),
-    "parser": Cap("parser", frozenset({"parser", "parser_summary"}), Decimal(10), Decimal(6)),
+    "parser": Cap(("parser", "parser_summary"), Decimal("10"), Decimal("6")),
+    "journal": Cap(("journal",), Decimal("5"), Decimal("4")),
 }
 
 
-class CapReached(Exception):
-    """The cap of the feature does not allow the request. No request was sent."""
+class CapReached(RuntimeError):
+    """The cap of the feature is used up for this billing cycle. No request was sent."""
 
-    def __init__(self, status: CapStatus, estimate: Decimal) -> None:
+    def __init__(self, state: CapState) -> None:
         super().__init__(
-            f"The {status.cap.key} cap is {status.limit} USD for the cycle from "
-            f"{status.cycle_start.date().isoformat()}. Spent: {status.spent} USD. "
-            f"The request estimate is {estimate} USD. The request did not start."
+            f"The {state.group} cap of {state.cap_usd} USD is used up ({state.spent_usd} USD since "
+            f"{state.cycle_start.isoformat()}). Scout sends no {state.group} request until the next cycle."
         )
-        self.status = status
-        self.estimate = estimate
+        self.state = state
 
 
 @dataclass(frozen=True)
-class UsageCounts:
-    """Token counts of one attempt."""
-
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cache_read_tokens: int = 0
-    cache_write_5m_tokens: int = 0
-    cache_write_1h_tokens: int = 0
+class CapState:
+    group: str
+    cap_usd: Decimal
+    spent_usd: Decimal
+    cycle_start: date
+    route_b_active: bool
 
     @property
-    def cache_write_tokens(self) -> int:
-        return self.cache_write_5m_tokens + self.cache_write_1h_tokens
+    def allowed(self) -> bool:
+        return self.spent_usd < self.cap_usd
 
     @property
-    def prompt_tokens(self) -> int:
-        return self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
+    def left_usd(self) -> Decimal:
+        return max(Decimal(0), self.cap_usd - self.spent_usd)
 
 
 @dataclass(frozen=True)
 class Attempt:
-    """One billed attempt of a response: the model and its token counts."""
+    """Token use of one model attempt."""
 
     model: str
-    counts: UsageCounts
-
-
-@dataclass(frozen=True)
-class UsageRecord:
-    id: int
-    model: str
-    attempt: int
-    cost_usd: Decimal
-    price_known: bool
-
-
-@dataclass(frozen=True)
-class CapStatus:
-    cap: Cap
-    limit: Decimal
-    spent: Decimal
-    cycle_start: datetime
-    route_b_active: bool
+    input_tokens: int
+    output_tokens: int
+    cache_write_5m: int = 0
+    cache_write_1h: int = 0
+    cache_read: int = 0
+    attempt: int = 1
 
     @property
-    def remaining(self) -> Decimal:
-        return max(Decimal(0), self.limit - self.spent)
+    def prompt_tokens(self) -> int:
+        return self.input_tokens + self.cache_write_5m + self.cache_write_1h + self.cache_read
 
 
-# Prices --------------------------------------------------------------------------------------------------
+# ---------------------------------------------------------------- pure functions
 
 
-def price_row(model: str) -> tuple[PriceRow, bool]:
-    """Return the price row of a model and True. Return the Opus 5.5 row and False for an unknown model."""
-    name = (model or "").strip().lower()
-    if name in PRICES:
-        return PRICES[name], True
-    # A response can name a model with a date suffix, for example claude-sonnet-5-5-20261101.
-    for key in sorted(PRICES, key=len, reverse=True):
-        if name.startswith(key + "-") and name[len(key) + 1 :].isdigit():
-            return PRICES[key], True
-    return PRICES[FALLBACK_PRICE_MODEL], False
+def price_for(model: str, prompt_tokens: int = 0) -> tuple[Price, bool]:
+    """Return the price row of a model and True when the model is known.
+
+    An unknown model gets the Opus 5.5 row and False.
+    """
+    if model == HAIKU_5_5 and prompt_tokens > HAIKU_LONG_PROMPT:
+        return HAIKU_LONG, True
+    row = PRICES.get(model)
+    if row is None:
+        return PRICES[UNKNOWN_MODEL_ROW], False
+    return row, True
 
 
-def cost_usd(model: str, counts: UsageCounts) -> tuple[Decimal, bool]:
-    """Return the list cost of one attempt in USD (5 decimals) and price_known."""
-    row, known = price_row(model)
+def cost_usd(a: Attempt) -> tuple[Decimal, bool]:
+    """Return the list cost of one attempt in USD (5 decimals) and True when the price is known."""
+    row, known = price_for(a.model, a.prompt_tokens)
     total = (
-        Decimal(counts.input_tokens) * row.input
-        + Decimal(counts.output_tokens) * row.output
-        + Decimal(counts.cache_read_tokens) * row.cache_read
-        + Decimal(counts.cache_write_5m_tokens) * row.cache_write_5m
-        + Decimal(counts.cache_write_1h_tokens) * row.cache_write_1h
+        Decimal(a.input_tokens) * row.input
+        + Decimal(a.output_tokens) * row.output
+        + Decimal(a.cache_write_5m) * row.cache_write_5m
+        + Decimal(a.cache_write_1h) * row.cache_write_1h
+        + Decimal(a.cache_read) * row.cache_read
     ) / MILLION
-    if row is PRICES["claude-haiku-5-5"] and counts.prompt_tokens > HAIKU_LONG_PROMPT_TOKENS:
-        total *= HAIKU_LONG_PROMPT_FACTOR
     return total.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP), known
 
 
-def estimate_usd(models: Iterable[str], prompt_chars: int, max_output_tokens: int) -> Decimal:
-    """Return a high estimate of one request: the most expensive model of the list, all input new."""
-    tokens_in = prompt_chars // CHARS_PER_TOKEN + 1
-    best = Decimal(0)
-    for model in models:
-        cost, _ = cost_usd(model, UsageCounts(input_tokens=tokens_in, output_tokens=max_output_tokens))
-        best = max(best, cost)
-    return best
+# A token is about 4 characters of English text. 3 characters for each token gives a high estimate.
+ESTIMATE_CHARS_PER_TOKEN = 3
 
 
-def _get(obj: Any, name: str, default: Any = None) -> Any:
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
+def estimate_attempt(model: str, request_chars: int, max_tokens: int) -> Attempt:
+    """Return a high estimate of one attempt that gave no usage.
 
-
-def _int(value: Any) -> int:
-    try:
-        number = int(value or 0)
-    except (TypeError, ValueError):
-        return 0
-    return max(0, number)
-
-
-def _counts(usage: Any) -> UsageCounts:
-    write_total = _int(_get(usage, "cache_creation_input_tokens"))
-    detail = _get(usage, "cache_creation")
-    write_1h = _int(_get(detail, "ephemeral_1h_input_tokens")) if detail is not None else 0
-    write_1h = min(write_1h, write_total)
-    return UsageCounts(
-        input_tokens=_int(_get(usage, "input_tokens")),
-        output_tokens=_int(_get(usage, "output_tokens")),
-        cache_read_tokens=_int(_get(usage, "cache_read_input_tokens")),
-        cache_write_5m_tokens=write_total - write_1h,
-        cache_write_1h_tokens=write_1h,
+    request_chars is the length of the request body (system prompt, tools and messages).
+    The output is the full max_tokens value.
+    """
+    return Attempt(
+        model=model,
+        input_tokens=max(1, math.ceil(max(0, request_chars) / ESTIMATE_CHARS_PER_TOKEN)),
+        output_tokens=max(0, max_tokens),
     )
 
 
-def attempts_of(message: Any) -> list[Attempt]:
-    """Return the billed attempts of a response, in order.
+def cycle_start(today: date, cycle_day: int) -> date:
+    """Return the first day of the billing cycle that holds today.
 
-    A response with usage.iterations (server-side fallback or a server tool loop) gives one attempt for
-    each "message" or "fallback_message" entry. Other responses give one attempt from the top-level usage.
+    cycle_day is 1 to 28. A value out of range uses 1.
     """
-    usage = _get(message, "usage")
-    top_model = str(_get(message, "model") or "")
-    if usage is None:
-        return [Attempt(top_model, UsageCounts())]
+    day = cycle_day if 1 <= cycle_day <= 28 else 1
+    if today.day >= day:
+        return today.replace(day=day)
+    first = today.replace(day=1)
+    prev = first - timedelta(days=1)
+    return prev.replace(day=day)
+
+
+def cap_for(group: str, route_b_active: bool) -> Decimal:
+    cap = CAPS[group]
+    return cap.usd_route_b if route_b_active else cap.usd
+
+
+def group_of(feature: str) -> str | None:
+    """Return the cap group of a feature, or None when no cap counts the feature yet."""
+    for name, cap in CAPS.items():
+        if feature in cap.features:
+            return name
+    return None
+
+
+def _field(obj: Any, name: str) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def _cache_split(usage: Any) -> tuple[int, int]:
+    """Return (5-minute writes, 1-hour writes). Without a breakdown, all writes count as 5-minute writes."""
+    detail = _field(usage, "cache_creation")
+    if detail is not None:
+        five = int(_field(detail, "ephemeral_5m_input_tokens") or 0)
+        hour = int(_field(detail, "ephemeral_1h_input_tokens") or 0)
+        return five, hour
+    return int(_field(usage, "cache_creation_input_tokens") or 0), 0
+
+
+def attempts_from_usage(usage: Any, *, request_model: str, response_model: str | None) -> list[Attempt]:
+    """Split the usage of one response into attempts.
+
+    With a server-side fallback, usage.iterations has one entry for each model attempt.
+    Entries of type "message" and "fallback_message" become attempts. Without iterations, the
+    top-level usage is one attempt of the response model.
+    """
+    iterations = _field(usage, "iterations") or []
     out: list[Attempt] = []
-    for entry in _get(usage, "iterations") or []:
-        if _get(entry, "type") not in ("message", "fallback_message"):
+    for entry in iterations:
+        kind = _field(entry, "type")
+        if kind not in ("message", "fallback_message"):
             continue
-        out.append(Attempt(str(_get(entry, "model") or top_model), _counts(entry)))
-    return out or [Attempt(top_model, _counts(usage))]
+        five, hour = _cache_split(entry)
+        out.append(
+            Attempt(
+                model=str(_field(entry, "model") or request_model),
+                input_tokens=int(_field(entry, "input_tokens") or 0),
+                output_tokens=int(_field(entry, "output_tokens") or 0),
+                cache_write_5m=five,
+                cache_write_1h=hour,
+                cache_read=int(_field(entry, "cache_read_input_tokens") or 0),
+                attempt=len(out) + 1,
+            )
+        )
+    if out:
+        return out
+    five, hour = _cache_split(usage)
+    return [
+        Attempt(
+            model=str(response_model or request_model),
+            input_tokens=int(_field(usage, "input_tokens") or 0),
+            output_tokens=int(_field(usage, "output_tokens") or 0),
+            cache_write_5m=five,
+            cache_write_1h=hour,
+            cache_read=int(_field(usage, "cache_read_input_tokens") or 0),
+        )
+    ]
 
 
-# Settings and cycle --------------------------------------------------------------------------------------
+# ---------------------------------------------------------------- database
 
 
 async def _setting(conn: AsyncConnection, key: str) -> Any:
     cur = await conn.execute("SELECT value FROM ops.setting WHERE key = %s", (key,))
     row = await cur.fetchone()
-    if row is None:
-        return None
-    value = row[0]
-    if isinstance(value, str):
-        try:
-            return json.loads(value)
-        except ValueError:
-            return value
-    return value
+    return row[0] if row else None
 
 
-async def read_cycle_day(conn: AsyncConnection) -> int:
-    """Return the setting ai.billing_cycle_day. A missing or bad value gives 1."""
-    value = await _setting(conn, CYCLE_DAY_KEY)
-    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 28:
-        return value
-    if value is not None:
-        log.warning("The setting %s is not a number from 1 to 28. Scout uses day 1.", CYCLE_DAY_KEY)
-    return 1
+async def read_cycle(conn: AsyncConnection, now: datetime | None = None) -> tuple[date, bool]:
+    """Return the start day of the current billing cycle and True while route B is active."""
+    raw_day = await _setting(conn, SETTING_CYCLE_DAY)
+    try:
+        day = int(raw_day) if raw_day is not None else 1
+    except (TypeError, ValueError):
+        day = 1
+    route_b = (await _setting(conn, SETTING_ROUTE_B)) is True
+    today = (now or datetime.now(LOCAL_TZ)).astimezone(LOCAL_TZ).date()
+    return cycle_start(today, day), route_b
 
 
-async def read_route_b_active(conn: AsyncConnection) -> bool:
-    """Return the setting ai.route_b_active. A missing value gives False. A bad value gives True."""
-    value = await _setting(conn, ROUTE_B_KEY)
-    if value is None:
-        return False
-    if isinstance(value, bool):
-        return value
-    log.warning("The setting %s is not true or false. Scout uses the lower route B caps.", ROUTE_B_KEY)
-    return True
-
-
-def cycle_start(now: datetime, day: int) -> datetime:
-    """Return the start of the billing cycle that holds now: 00:00 local time on the cycle day."""
-    if now.tzinfo is None:
-        raise ValueError("now must have a time zone.")
-    local = now.astimezone(LOCAL_TZ)
-    year, month = local.year, local.month
-    if local.day < day:
-        year, month = (year - 1, 12) if month == 1 else (year, month - 1)
-    return datetime(year, month, day, tzinfo=LOCAL_TZ)
-
-
-async def spent_usd(conn: AsyncConnection, features: Iterable[str], since: datetime) -> Decimal:
+async def cap_state(conn: AsyncConnection, group: str, now: datetime | None = None) -> CapState:
+    """Return the cap, the spend of the cycle and the cycle start of one cap group."""
+    if group not in CAPS:
+        raise ValueError(f"The cap group {group!r} is not known.")
+    start, route_b = await read_cycle(conn, now)
+    since = datetime.combine(start, time(0), LOCAL_TZ)
     cur = await conn.execute(
         "SELECT coalesce(sum(cost_usd), 0) FROM ops.ai_usage WHERE feature = ANY(%s) AND created_at >= %s",
-        (sorted(features), since),
+        (list(CAPS[group].features), since),
     )
     row = await cur.fetchone()
-    return Decimal(row[0] if row else 0)
+    spent = Decimal(row[0]) if row else Decimal(0)
+    return CapState(group, cap_for(group, route_b), spent, start, route_b)
 
 
-async def cap_status(conn: AsyncConnection, cap_key: str, *, now: datetime | None = None) -> CapStatus:
-    """Return the limit and the spent cost of a cap in the current billing cycle."""
-    cap = CAPS[cap_key]
-    now = now or datetime.now(UTC)
-    start = cycle_start(now, await read_cycle_day(conn))
-    route_b = await read_route_b_active(conn)
-    limit = cap.route_b_usd if route_b else cap.normal_usd
-    return CapStatus(cap, limit, await spent_usd(conn, cap.features, start), start, route_b)
-
-
-async def require_room(
-    conn: AsyncConnection, cap_key: str, estimate: Decimal, *, now: datetime | None = None
-) -> CapStatus:
-    """Raise CapReached when the spent cost plus the estimate is above the cap. Else return the status."""
-    status = await cap_status(conn, cap_key, now=now)
-    if status.spent + estimate > status.limit:
-        raise CapReached(status, estimate)
-    return status
-
-
-# Usage rows ----------------------------------------------------------------------------------------------
+async def require_room(conn: AsyncConnection, group: str, now: datetime | None = None) -> CapState:
+    """Return the cap state. Raise CapReached when the cap is used up. Call this before each request."""
+    state = await cap_state(conn, group, now)
+    if not state.allowed:
+        raise CapReached(state)
+    return state
 
 
 async def record_usage(
     conn: AsyncConnection,
     feature: str,
-    model: str,
-    counts: UsageCounts,
+    attempts: Sequence[Attempt] | Iterable[Attempt],
     *,
-    attempt: int = 1,
     effort: str | None = None,
-    message_id: int | None = None,
     tool_rounds: int = 0,
-) -> UsageRecord:
-    """Write one ops.ai_usage row. Return its id and cost."""
+    estimated: bool = False,
+) -> list[int]:
+    """Write one ops.ai_usage row for each attempt. Return the row ids in attempt order.
+
+    An unknown model also writes one admin notice (ops.notification with no user).
+    estimated=True marks an estimate from estimate_attempt(): the row gets price_known = false.
+    """
     if feature not in FEATURES:
         raise ValueError(f"The AI feature {feature!r} is not known.")
-    cost, known = cost_usd(model, counts)
-    model_text = (model or "unknown")[:120]
-    cur = await conn.execute(
-        """
-        INSERT INTO ops.ai_usage (feature, message_id, model, attempt, effort, input_tokens,
-                                  cache_write_tokens, cache_read_tokens, output_tokens, tool_rounds, cost_usd,
-                                  price_known)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id
-        """,
-        (
-            feature,
-            message_id,
-            model_text,
-            attempt,
-            effort,
-            counts.input_tokens,
-            counts.cache_write_tokens,
-            counts.cache_read_tokens,
-            counts.output_tokens,
-            tool_rounds,
-            cost,
-            known,
-        ),
-    )
-    row = await cur.fetchone()
-    assert row is not None
-    if not known:
-        log.warning("The model %r has no price row. Scout counted the Opus 5.5 price.", model_text)
-    return UsageRecord(int(row[0]), model_text, attempt, cost, known)
-
-
-async def record_message_usage(
-    conn: AsyncConnection, feature: str, message: Any, *, effort: str | None = None
-) -> list[UsageRecord]:
-    """Write one ops.ai_usage row for each billed attempt of a response. The last row is the served one."""
-    out = []
-    for n, att in enumerate(attempts_of(message), start=1):
-        out.append(
-            await record_usage(conn, feature, att.model, att.counts, attempt=min(n, 32767), effort=effort)
+    ids: list[int] = []
+    for a in attempts:
+        cost, known = cost_usd(a)
+        if estimated:
+            log.warning(
+                "The %s request gave no usage. Scout wrote an estimated cost of %s USD for the model %r.",
+                feature,
+                cost,
+                a.model,
+            )
+        cur = await conn.execute(
+            """
+            INSERT INTO ops.ai_usage (feature, model, attempt, effort, input_tokens, cache_write_tokens,
+                                      cache_read_tokens, output_tokens, tool_rounds, cost_usd, price_known)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                feature,
+                a.model,
+                a.attempt,
+                effort,
+                a.input_tokens,
+                a.cache_write_5m + a.cache_write_1h,
+                a.cache_read,
+                a.output_tokens,
+                tool_rounds,
+                cost,
+                known and not estimated,
+            ),
         )
-    return out
-
-
-def next_cycle_start(now: datetime, day: int) -> datetime:
-    """Return the start of the next billing cycle."""
-    start = cycle_start(now, day)
-    probe = (start + timedelta(days=32)).replace(day=1)
-    return datetime(probe.year, probe.month, day, tzinfo=LOCAL_TZ)
+        row = await cur.fetchone()
+        assert row is not None
+        ids.append(int(row[0]))
+        if not known:
+            log.warning("The model %r has no price row. Scout used the Opus 5.5 row.", a.model)
+            await conn.execute(
+                "INSERT INTO ops.notification (user_id, kind, severity, title, body)"
+                " VALUES (NULL, 'ai.unknown_model', 'warning', %s, %s)",
+                (
+                    "Unknown AI model price",
+                    f"The {feature} request used the model {a.model[:80]}. Scout has no price row for it. "
+                    "Scout counted the Opus 5.5 price. Add the price row in scout/scout/ai/budget.py.",
+                ),
+            )
+    return ids

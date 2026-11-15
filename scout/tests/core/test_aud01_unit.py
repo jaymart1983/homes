@@ -130,6 +130,26 @@ def test_hide_columns() -> None:
     assert m.hide_columns == ["hidden_at", "hidden_by"]
 
 
+def test_person_rows_have_owner_columns() -> None:
+    assert changesets.OWNER_COLUMNS["core.note"] == "author_user_id"
+    assert changesets.OWNER_COLUMNS["core.scouting_note"] == "author_user_id"
+    assert changesets.OWNER_COLUMNS["core.saved_search"] == "user_id"
+    assert issubclass(changesets.NotOwner, changesets.ChangeSetError)
+
+
+def test_other_owner() -> None:
+    cols = frozenset({"user_id"})
+    assert changesets.other_owner({"user_id": 2}, cols, 1)
+    assert not changesets.other_owner({"user_id": 1}, cols, 1)
+    # A null person column means a shared row.
+    assert not changesets.other_owner({"user_id": None}, cols, 1)
+    # A table with no person column has no owner.
+    assert not changesets.other_owner({"user_id": 2}, frozenset(), 1)
+    # Each person column must name the person.
+    both = frozenset({"user_id", "author_user_id"})
+    assert changesets.other_owner({"user_id": 1, "author_user_id": 2}, both, 1)
+
+
 def test_parse_choices() -> None:
     assert parse_choices("CHECK ((status = ANY (ARRAY['active'::text, 'pending'::text])))") == [
         "active",

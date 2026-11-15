@@ -2,6 +2,8 @@
 	One row of the explorer: edit, hide, provenance and change history (proposal-data-first.md 9.4).
 	Each value is Svelte text. A URL stays plain text: no link element and no image element (E-9).
 	The save sends the shown values as "expected". The server refuses the save when the row changed.
+	The server shows each portal image URL in a safe text form (hxxps://host[.]com/...). A save of a changed
+	field that still holds this form writes the safe form, not the original URL. The panel warns first.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
@@ -45,6 +47,8 @@
 	let message = $state('');
 	let lastChangeSet = $state<number | null>(null);
 	let history = $state<AuditRow[]>([]);
+	// True after the person saw the safe-form warning. The next save goes on.
+	let safeFormAck = $state(false);
 
 	let key = $derived(rowKey(table, current));
 	let rowId = $derived(auditRowId(table, current));
@@ -53,6 +57,9 @@
 	let hidden = $derived(hideCol ? current[hideCol] !== null && current[hideCol] !== undefined : false);
 	let locked = $derived(Array.isArray(current.locked_fields) ? (current.locked_fields as string[]) : []);
 	let dirty = $derived(table.columns.filter((c) => editable(c) && draft[c.name] !== toText(c, current[c.name])));
+	// The server gives "hxxp" and "[.]" only in the safe form of a portal image URL (output_filter.defang).
+	const SAFE_FORM = /hxxps?:|\[\.\]/i;
+	let safeForm = $derived(dirty.filter((c) => SAFE_FORM.test(draft[c.name] ?? '')).map((c) => c.name));
 
 	$effect(() => {
 		const r = row;
@@ -66,6 +73,7 @@
 		for (const c of table.columns) d[c.name] = toText(c, r[c.name]);
 		draft = d;
 		error = '';
+		safeFormAck = false;
 		loadHistory();
 	}
 
@@ -129,6 +137,11 @@
 		if (!key || dirty.length === 0) return;
 		error = '';
 		message = '';
+		if (safeForm.length && !safeFormAck) {
+			// Stop the first save. The warning below the fields tells the person what the save writes.
+			safeFormAck = true;
+			return;
+		}
 		const values: Record<string, unknown> = {};
 		const expected: Record<string, unknown> = {};
 		try {
@@ -251,9 +264,16 @@
 		</dl>
 		{#if canEdit}
 			<p class="muted small">Leave a field empty to clear it. Each save is one change with an undo.</p>
+			{#if safeForm.length}
+				<p class="warn" role="alert">
+					These changed fields hold the safe text form of a portal image URL ("hxxp" or "[.]"):
+					{safeForm.join(', ')}. A save writes this safe form, not the original URL. Remove the URL from the
+					field, or select Discard.{safeFormAck ? ' Select "Save anyway" to save the safe form.' : ''}
+				</p>
+			{/if}
 			<div class="actions">
 				<button class="primary" disabled={busy || dirty.length === 0}>
-					Save{dirty.length ? ` (${dirty.length})` : ''}
+					{safeForm.length && safeFormAck ? 'Save anyway' : 'Save'}{dirty.length ? ` (${dirty.length})` : ''}
 				</button>
 				{#if dirty.length}<button type="button" disabled={busy} onclick={() => reset(current)}>Discard</button>{/if}
 				{#if info?.can_hide}
@@ -388,6 +408,14 @@
 	}
 	.small {
 		font-size: 0.85rem;
+	}
+	.warn {
+		margin: 8px 0;
+		padding: 8px;
+		border-radius: var(--radius);
+		background: var(--warn-bg);
+		color: var(--warn-text);
+		overflow-wrap: anywhere;
 	}
 	.link {
 		min-height: 0;

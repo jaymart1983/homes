@@ -34,6 +34,7 @@
 		type FeatureCollection,
 		type SourceData
 	} from './layers';
+	import { CLUSTER_MAX_ZOOM, stackIds } from './layers/listings';
 	import {
 		addPlanNotesLayer,
 		notesAt,
@@ -43,7 +44,6 @@
 		readPlanNoteColors,
 		setPlanNotesData
 	} from './layers/planNotes';
-	import { CLUSTER_MAX_ZOOM, stackIds } from './layers/listings';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
 
@@ -134,8 +134,8 @@
 	function currentView() {
 		if (!map) {
 			// A camera request before the first map (for example a deep link) sets the start view.
-			if (camera) return { center: camera.center, zoom: camera.zoom, bearing: 0, pitch: 0 };
 			const r = REGIONS[0];
+			if (camera?.center) return { center: camera.center, zoom: camera.zoom ?? r.zoom, bearing: 0, pitch: 0 };
 			return { center: r.center, zoom: r.zoom, bearing: 0, pitch: 0 };
 		}
 		const c = map.getCenter();
@@ -221,8 +221,7 @@
 			],
 			{ layers }
 		);
-		// The Plan note layers come first. CLICK_LAYERS lists the top layer first.
-		// Take the hit of the first layer that has one.
+		// The layer list holds the top layer first. Take the hit of the first layer that has one.
 		const hit = layers.map((id) => hits.find((h) => h.layer.id === id)).find((h) => h);
 		if (!hit) {
 			onselect(null);

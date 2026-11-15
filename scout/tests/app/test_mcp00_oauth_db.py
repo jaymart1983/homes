@@ -212,8 +212,11 @@ def test_claude_cimd_flow_and_get_overview(client: TestClient, superuser, db_set
     assert CLAUDE_REDIRECT in r.text
     assert 'name="password"' in r.text and 'name="totp"' in r.text
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    # A client popup keeps its link to the opener window (COOP unsafe-none on the OAuth pages).
+    assert r.headers["cross-origin-opener-policy"] == "unsafe-none"
     r = approve(client, params, username, PASSWORD, code_now(secret))
     assert r.status_code == 200
+    assert r.headers["cross-origin-opener-policy"] == "unsafe-none"
     q = query_of(return_url(r))
     assert q["state"] == params["state"]
     assert q["iss"] == ORIGIN
@@ -243,14 +246,16 @@ def test_claude_cimd_flow_and_get_overview(client: TestClient, superuser, db_set
     assert r.status_code == 200, r.text
     init = r.json()["result"]
     assert init["serverInfo"]["name"] == "scout"
-    assert "get_overview" in init["instructions"]
+    assert "get_scout_context" in init["instructions"]
 
     r = mcp_call(client, tok["access_token"], "tools/list", rid=2)
     assert r.status_code == 200, r.text
     tools = r.json()["result"]["tools"]
-    assert [t["name"] for t in tools][0] == "get_overview"
-    assert tools[0]["annotations"]["readOnlyHint"] is True
-    assert tools[0]["annotations"]["openWorldHint"] is False
+    assert "get_overview" in [t["name"] for t in tools]
+    for tool in tools:
+        if tool["name"] != "send_to_scout":
+            assert tool["annotations"]["readOnlyHint"] is True, tool["name"]
+            assert tool["annotations"]["openWorldHint"] is False, tool["name"]
 
     overview = call_overview(client, tok["access_token"])
     # conftest seeds 250 listings, one of them hidden.

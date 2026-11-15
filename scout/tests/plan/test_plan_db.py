@@ -177,10 +177,9 @@ def test_daily_limits_through_the_service(database: dict) -> None:
         with pytest.raises(pn.PlanNoteError) as e:
             await pn.create_note(conn, ai(ids["jason"], "claude"), pn.NoteInput(title="AI note 21"))
         assert e.value.code == "daily_limit"
-        # A session summary still goes in. A typed note and a pin as note 21 are accepted.
-        res = await pn.create_note(
-            conn, ai(ids["jason"], "claude"), pn.NoteInput(title="Summary", kind="session_summary")
-        )
+        # A session summary from the parser still goes in. A typed note and a pin as note 21 are accepted.
+        parser = pn.Actor(user_id=ids["jason"], client="claude", ai=True, channel="parser")
+        res = await pn.create_note(conn, parser, pn.NoteInput(title="Summary", kind="session_summary"))
         assert res.status == "saved"
         res = await pn.create_note(conn, pn.Actor(user_id=ids["jason"]), pn.NoteInput(title="Typed note 21"))
         assert res.status == "saved"
@@ -193,6 +192,30 @@ def test_daily_limits_through_the_service(database: dict) -> None:
         assert await cur.fetchone() == ("pinned_message", "scout_chat")
 
     run(database["app"], go)
+
+
+def test_session_summary_is_refused_for_an_actor_that_is_not_the_parser(database: dict) -> None:
+    ids = database["ids"]
+
+    async def go(conn: psycopg.AsyncConnection) -> int:
+        actors = (
+            ai(ids["jason"], "claude"),  # MCP client
+            pn.Actor(user_id=ids["jason"], client="scout_chat", ai=True, channel="agent"),
+            pn.Actor(user_id=ids["jason"]),  # typed in the app
+            pn.Actor(user_id=ids["jason"], client="ui", ai=False, channel="parser"),
+        )
+        for actor in actors:
+            with pytest.raises(pn.PlanNoteError) as e:
+                await pn.create_note(conn, actor, pn.NoteInput(title="Not a summary", kind="session_summary"))
+            assert e.value.code == "invalid", actor
+        cur = await conn.execute(
+            "SELECT count(*) FROM core.scouting_note WHERE author_user_id = %s AND title = 'Not a summary'",
+            (ids["jason"],),
+        )
+        row = await cur.fetchone()
+        return int(row[0]) if row else -1
+
+    assert run(database["app"], go) == 0
 
 
 def test_unknown_topic_and_missing_link_are_refused(database: dict) -> None:
