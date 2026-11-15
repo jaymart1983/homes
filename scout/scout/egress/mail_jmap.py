@@ -13,10 +13,13 @@ when one of these conditions is true:
    example the cloud metadata address 169.254.169.254), a multicast address and 0.0.0.0 are refused.
 
 Other rules:
-- The transport sends only POST to the configured API URL and GET to the session URL of the same server.
+- The transport sends only POST to the configured API URL, GET to the session URL of the same server and
+  POST to the upload path /jmap/upload/<account id>/ of the same server (work package M7a).
+  The upload path comes from this module, not from the session object of the server.
 - It follows no redirect, sends no cookie, reads no proxy variable and stores no response header.
 - It allows at most 4 requests at the same time for each key (the Stalwart default for each account).
 - It refuses a request body above 10 MB (the Stalwart default) and stops a response read at 16 MB.
+- It refuses an upload above 18 MiB. The compose limit of scout.mail.compose is below this value.
 - The API key goes only into the Authorization header. No log line, no error and no repr holds the key,
   a URL path, a header or a body.
 """
@@ -40,11 +43,18 @@ DEFAULT_API_URL = "http://172.30.240.2:8080/jmap/"
 SESSION_PATH = "/jmap/session"
 MAX_REQUEST_BYTES = 10 * 1024 * 1024
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+UPLOAD_PATH = "/jmap/upload/{account}/"
+MAX_UPLOAD_BYTES = 18 * 1024 * 1024
+UPLOAD_TIMEOUT_S = 120.0
 MAX_CONCURRENT_PER_KEY = 4
 DEFAULT_TIMEOUT_S = 20.0
 # A Stalwart API key has the form "API_" plus base64url text. Accept each printable token form.
 # CR, LF, space and other control characters are refused, so the key cannot change the header block.
 _KEY_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{8,1024}$")
+# The JMAP Id syntax (RFC 8620 section 1.2). The account ID goes into the upload path.
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,255}$")
+# A media type with no parameter, for example "application/pdf".
+_TYPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$")
 
 
 class MailJmapError(RuntimeError):
@@ -161,17 +171,42 @@ class JmapTransport:
         """GET the JMAP session object of the key."""
         return await self._send("GET", self.session_url, key, None)
 
-    async def _send(self, method: str, url: str, key: str, body: bytes | None) -> dict[str, Any]:
+    async def upload(self, key: str, account_id: str, content_type: str, data: bytes) -> dict[str, Any]:
+        """POST one file to the upload path of the account. Return the answer (blobId, type, size)."""
+        if not isinstance(account_id, str) or not _ID_RE.fullmatch(account_id):
+            raise MailRequestRefused(
+                "The JMAP account ID has a form that is not valid. The upload did not leave."
+            )
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise MailRequestRefused("The upload is larger than 18 MiB. The upload did not leave.")
+        if not isinstance(content_type, str) or not _TYPE_RE.fullmatch(content_type):
+            content_type = "application/octet-stream"
+        parts = urlsplit(self.api_url)
+        url = urlunsplit((parts.scheme, parts.netloc, UPLOAD_PATH.format(account=account_id), "", ""))
+        return await self._send(
+            "POST", url, key, data, content_type=content_type, timeout=httpx.Timeout(UPLOAD_TIMEOUT_S)
+        )
+
+    async def _send(
+        self,
+        method: str,
+        url: str,
+        key: str,
+        body: bytes | None,
+        *,
+        content_type: str = "application/json",
+        timeout: httpx.Timeout | None = None,
+    ) -> dict[str, Any]:
         check_key(key)
         headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
         if body is not None:
-            headers["Content-Type"] = "application/json"
+            headers["Content-Type"] = content_type
         async with self._gate(key):
             try:
                 async with (
                     httpx.AsyncClient(
                         transport=self._transport,
-                        timeout=self._timeout,
+                        timeout=timeout or self._timeout,
                         follow_redirects=False,
                         trust_env=False,
                     ) as client,

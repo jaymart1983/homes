@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 USING_MAIL = ("urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail")
+USING_SUBMISSION = (*USING_MAIL, "urn:ietf:params:jmap:submission")
 # The JMAP Id syntax (RFC 8620 section 1.2). The API checks each ID from the browser with it.
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,255}$")
 
@@ -25,6 +26,8 @@ class Transport(Protocol):
     async def post(self, key: str, payload: dict[str, Any]) -> dict[str, Any]: ...
 
     async def session(self, key: str) -> dict[str, Any]: ...
+
+    async def upload(self, key: str, account_id: str, content_type: str, data: bytes) -> dict[str, Any]: ...
 
 
 class JmapProtocolError(RuntimeError):
@@ -101,6 +104,11 @@ class JmapClient:
             if not (isinstance(item, list) and len(item) == 3 and isinstance(item[1], dict)):
                 raise JmapProtocolError("A JMAP method response does not have the form [name, args, id].")
             name, args, call_id = item
+            if str(call_id) in by_id:
+                # A call can add more responses, for example the implicit Email/set call of
+                # onSuccessUpdateEmail (RFC 8621 section 7.5). Only the first response is the result of
+                # the call. An error in a later response does not change that result.
+                continue
             if name == "error":
                 method = next((c[0] for c in method_calls if c[2] == call_id), "unknown")
                 error_type = args.get("type")
@@ -119,3 +127,11 @@ class JmapClient:
     async def session(self, key: str) -> dict[str, Any]:
         """Return the JMAP session object of the key."""
         return await self.transport.session(key)
+
+    async def upload(self, account: JmapAccount, content_type: str, data: bytes) -> dict[str, Any]:
+        """Upload one file into the account. Return the answer of the server (blobId, type, size)."""
+        try:
+            return await self.transport.upload(account.key, account.account_id, content_type, data)
+        except Exception as exc:
+            exc.account_slot = account.slot  # type: ignore[attr-defined]
+            raise

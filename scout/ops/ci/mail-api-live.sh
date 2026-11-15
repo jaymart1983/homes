@@ -8,6 +8,10 @@
 #   3. Make one JMAP API key for each account. Each key works only from the runner address.
 #      The key file has the form of apply-config.sh (MAIL_JMAP_KEY_<SLOT>, MAIL_JMAP_ACCOUNT_<SLOT>).
 #   4. Run scout/tests/mail/live_check.py in the app image at the runner address.
+#   5. Work package M7a: start the mock relay of scout/tests/mailrelay/mock_relay.py on the same network
+#      and run scout/tests/mail/live_send_check.py. The route smarthost of the test plan points to the mock.
+#      The mock has no certificate from a public authority, so the test route sets allowInvalidCerts=true.
+#      The real plan keeps allowInvalidCerts=false (scout/ops/ci/mail.sh, checks M4-S1 and M4-R2).
 # The network is internal. No container of this script can reach the internet.
 #
 # Environment:
@@ -31,6 +35,10 @@ PG="pg-$CI_TAG"
 MAIL="mail-$CI_TAG"
 MAIL_IP="$PREFIX.5"
 RUNNER_IP="$PREFIX.10"
+RELAY_IP="$PREFIX.37"
+RELAY="relay-$CI_TAG"
+# The pin of scout/ops/ci/mail.sh. Python 3.12 slim.
+PYTHON_IMAGE="$(sed -n 's/^PYTHON_IMAGE="\(.*\)"$/\1/p' "$(dirname "$0")/mail.sh" | head -1)"
 # Colima shares only the home folder with the Docker VM. So the work folder is under $HOME.
 WORK="${MAIL_TEST_WORK_BASE:-$HOME/.cache/scout-mail-tests}/$CI_TAG"
 rm -rf "$WORK"
@@ -39,10 +47,12 @@ WORK="$(cd "$WORK" && pwd)"
 PG_PASSWORD="$(openssl rand -hex 16)"
 STALWART_DB_PASSWORD="$(openssl rand -hex 24)"
 STALWART_PASSWORD="$(openssl rand -hex 24)"
-export STALWART_DB_PASSWORD STALWART_PASSWORD
+# Test token of the mock relay. It is not a real token.
+STALWART_RELAY_SECRET="cfut$(openssl rand -hex 20)"
+export STALWART_DB_PASSWORD STALWART_PASSWORD STALWART_RELAY_SECRET
 
 cleanup() {
-  docker rm -f "$MAIL" "$PG" >/dev/null 2>&1 || true
+  docker rm -f "$MAIL" "$PG" "$RELAY" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -79,7 +89,7 @@ start_mail() {
   [[ "$1" == "recovery" ]] && extra+=(-e STALWART_RECOVERY_MODE=1)
   docker rm -f "$MAIL" >/dev/null 2>&1 || true
   docker run -d --name "$MAIL" --network "$NET" --ip "$MAIL_IP" -v "$WORK/etc:/etc/stalwart:ro" \
-    -e STALWART_DB_PASSWORD -e STALWART_RECOVERY_ADMIN="admin:$STALWART_PASSWORD" "${extra[@]}" \
+    -e STALWART_DB_PASSWORD -e STALWART_RELAY_SECRET -e STALWART_RECOVERY_ADMIN="admin:$STALWART_PASSWORD" "${extra[@]}" \
     "$STALWART_IMAGE" >/dev/null
   for _ in $(seq 1 90); do
     docker exec "$MAIL" curl -sf -o /dev/null http://127.0.0.1:8080/healthz/live 2>/dev/null && return 0
@@ -107,6 +117,13 @@ start_mail recovery
 sed -n '1,3p' "$MAILCFG/plan.ndjson.tmpl" |
   sed -e 's/@@DOMAIN@@/scoutguide.net/g' -e 's/@@HOSTNAME@@/mail.scoutguide.net/g' \
     -e 's/@@OWNER@@/owner/g' -e 's/@@WIFE@@/wife/g' >"$WORK/plan/plan.ndjson"
+# M7a: the relay route and the route rule of the plan. The host is the mock relay of this test.
+grep -E '"object":"(MtaRoute|MtaOutboundStrategy)"' "$MAILCFG/plan.ndjson.tmpl" |
+  sed -e "s/\"host\":\"[^\"]*\"/\"host\":\"$RELAY_IP\"/" -e 's/"allowInvalidCerts":false/"allowInvalidCerts":true/' \
+    -e 's/@@RELAY_USER_JSON@@/"api_token"/' \
+    -e 's/@@RELAY_SECRET_JSON@@/{"@type":"EnvironmentVariable","variableName":"STALWART_RELAY_SECRET"}/' \
+    >>"$WORK/plan/plan.ndjson"
+[[ "$(grep -c "\"host\":\"$RELAY_IP\"" "$WORK/plan/plan.ndjson")" == "1" ]] || fail "The test plan has no relay route to the mock."
 chmod 644 "$WORK/plan/plan.ndjson"
 grep -q '@@' "$WORK/plan/plan.ndjson" && fail "The test plan has a placeholder with no value."
 cli apply --file /work/plan.ndjson --quiet >&2
@@ -140,6 +157,35 @@ docker run --rm --network "$NET" --ip "$RUNNER_IP" --read-only \
   --entrypoint python "$APP_IMAGE" /src/tests/mail/live_check.py /secrets/mail_jmap_app |
   tee "$WORK/live.log"
 tail -1 "$WORK/live.log" | grep -qx 'LIVE PASS' || fail "The M5a live check failed. Read the LIVE FAIL line above."
+
+if [[ -f "$SCOUT_DIR/tests/mail/live_send_check.py" ]]; then
+  log "M7a: start the mock relay ($RELAY) at $RELAY_IP and run the live send check."
+  [[ -n "$PYTHON_IMAGE" ]] || fail "The Python image pin is missing in mail.sh."
+  mkdir -p "$WORK/relay/out"
+  chmod 755 "$WORK/relay"
+  chmod 777 "$WORK/relay/out"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj "/CN=mock-relay.test" \
+    -addext "subjectAltName=DNS:mock-relay.test,IP:$RELAY_IP" \
+    -keyout "$WORK/relay/relay.key" -out "$WORK/relay/relay.crt" >/dev/null 2>&1 || fail "openssl cannot make the mock certificate."
+  chmod 644 "$WORK/relay/relay.key"
+  MOCK_RELAY_TOKEN="$STALWART_RELAY_SECRET" docker run -d --name "$RELAY" --user "$(id -u):$(id -g)" \
+    --network "$NET" --ip "$RELAY_IP" -e MOCK_RELAY_TOKEN \
+    -v "$SCOUT_DIR/tests/mailrelay:/mock:ro" -v "$WORK/relay:/relay" \
+    "$PYTHON_IMAGE" python -I /mock/mock_relay.py --port 465 --cert /relay/relay.crt --key /relay/relay.key \
+    --out /relay/out --domain scoutguide.net >/dev/null || fail "The mock relay did not start."
+  docker run --rm --network "$NET" --ip "$RUNNER_IP" --read-only \
+    -v "$SCOUT_DIR:/src:ro" -v "$WORK/secrets:/secrets:ro" -v "$WORK/relay/out:/relay:ro" \
+    -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e SCOUT_MAIL_JMAP_URL="http://$MAIL_IP:8080/jmap/" \
+    --entrypoint python "$APP_IMAGE" /src/tests/mail/live_send_check.py /secrets/mail_jmap_app /relay |
+    tee "$WORK/live-send.log"
+  tail -1 "$WORK/live-send.log" | grep -qx 'LIVE PASS' || {
+    docker logs --tail 40 "$MAIL" >&2 || true
+    fail "The M7a live send check failed. Read the LIVE FAIL line above."
+  }
+  if grep -rqF -- "$STALWART_RELAY_SECRET" "$WORK/live-send.log" "$WORK/live.log"; then
+    fail "The relay token is in the output of a live check."
+  fi
+fi
 
 log "Check that a key does not work from another address."
 other="$(printf '{"using":["urn:ietf:params:jmap:core"],"methodCalls":[]}' |
