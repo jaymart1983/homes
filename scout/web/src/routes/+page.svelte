@@ -493,7 +493,7 @@
 		{/key}
 	{:else if selection?.kind === 'events'}
 		<EventCard pins={eventPins(selection.pins)} onclose={() => (selection = null)} />
-	{:else if selection}
+	{:else if selection?.kind === 'campground' || selection?.kind === 'plan_notes'}
 		<!-- CH-9: DetailPanel shows a campground and the notes of a Plan notes pin. -->
 		<DetailPanel {selection} onclose={() => (selection = null)} />
 	{/if}

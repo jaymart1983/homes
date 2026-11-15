@@ -602,6 +602,8 @@ class PoolBuildReport:
     job_id: int | None = None
     job_created: bool = False
     build_id: int | None = None
+    # Pool items of each built search after the build (CH-7: the chat scan reads its search).
+    pool_by_search: dict[int, int] = field(default_factory=dict)
 
 
 _LISTING_SQL = """
@@ -915,10 +917,20 @@ async def build_pool(
     searches: Sequence[PoolSearch] | None = None,
     requested_by: str = "schedule",
     origin: str = "schedule",
+    search_id: int | None = None,
+    queue_job: bool = True,
+    record: bool = True,
 ) -> PoolBuildReport:
     """Run one pool build in one transaction. searches replaces the saved searches (tests only).
 
     The build reads and writes the database only. It sends no outbound request.
+
+    Arguments for the chat scan (work package CH-7, subsystem-shared-chat.md section 5b.2):
+    - search_id: build only this AI-screened search. A search that is not AI-screened gives no_search.
+    - queue_job: False writes no candidate_screen job. The caller then writes its own job.
+    - record: False writes no jobs.agent_pool_build row. The app role cannot write that table. A build
+      without a row also does not move the start time of the next scheduled build, so that build still
+      finds each new listing of the other searches.
     """
     now = now or utcnow()
     report = PoolBuildReport()
@@ -939,6 +951,8 @@ async def build_pool(
             report.outcome = "detail_filter_not_valid"
         else:
             found = list(searches) if searches is not None else await load_ai_searches(conn)
+            if search_id is not None:
+                found = [s for s in found if s.id == search_id]
             if not found:
                 report.outcome = "no_search"
             for search in found[:MAX_SEARCHES]:
@@ -947,7 +961,20 @@ async def build_pool(
         cur = await conn.execute("SELECT count(*) FROM core.screen_item WHERE state = 'pool'")
         row = await cur.fetchone()
         report.pool_size = int(row[0]) if row else 0
-        if report.pool_size > 0 and report.outcome != "detail_filter_not_valid":
+        if report.searches:
+            cur = await conn.execute(
+                """
+                SELECT saved_search_id, count(*) FROM core.screen_item
+                 WHERE state = 'pool' AND saved_search_id = ANY(%s)
+                 GROUP BY saved_search_id
+                """,
+                (list(report.searches),),
+            )
+            counts = {int(r[0]): int(r[1]) for r in await cur.fetchall()}
+            report.pool_by_search = {sid: counts.get(sid, 0) for sid in report.searches}
+        if not record:
+            return report
+        if queue_job and report.pool_size > 0 and report.outcome != "detail_filter_not_valid":
             queued = await queue_agent_job(
                 conn, KIND_CANDIDATES, requested_by=requested_by, origin=origin, now=now
             )

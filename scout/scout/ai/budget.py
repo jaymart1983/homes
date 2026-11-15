@@ -10,8 +10,9 @@ Rules:
 4. Caps (USD list cost of each billing cycle, the second value applies while route B is active):
    - parser: 10 (6). Features parser and parser_summary.
    - journal: 5 (4), reserved. Feature journal.
-   The parser counts only parser rows. So the parser cannot use the reserved journal cap, and the journal
-   cannot use the parser cap. Work package CH-5 adds the chat cap to CAPS.
+   - chat: 50 (20). Features chat and chat_summary (work package CH-5).
+   Each cap counts only the rows of its own features. So the parser cannot use the reserved journal cap,
+   and a used parser cap or chat cap cannot stop the journal.
 5. A feature checks its cap before each request. It never starts a request above the cap.
    A request that passes the cap during the request finishes.
 6. A request that can be billed but gives no usage (a timeout or a lost connection after the send) writes
@@ -21,13 +22,20 @@ Rules:
 Prices are USD for each million tokens (research/shared-ai-chat.md, verification claim 6).
 Cache writes: 1.25 times the input price for the 5-minute TTL, 2 times for the 1-hour TTL.
 Haiku 5.5: a prompt over 100,000 tokens (cache reads and cache writes included) uses the long row.
+
+7. Haiku prompt guard (CH-5, PLAN.md section 8.1): Scout sends no Haiku request with a prompt above
+   100,000 tokens. guard_haiku_request() refuses such a request. cut_haiku_request() removes the oldest
+   messages first and refuses the request when the cut is not possible. The call function of
+   scout/ai/client.py runs the guard before each send.
+8. A bad value of the setting ai.route_b_active counts as true. The lower caps then apply (fail closed).
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -96,6 +104,7 @@ class Cap:
 CAPS: dict[str, Cap] = {
     "parser": Cap(("parser", "parser_summary"), Decimal("10"), Decimal("6")),
     "journal": Cap(("journal",), Decimal("5"), Decimal("4")),
+    "chat": Cap(("chat", "chat_summary"), Decimal("50"), Decimal("20")),
 }
 
 
@@ -203,6 +212,12 @@ def cycle_start(today: date, cycle_day: int) -> date:
     return prev.replace(day=day)
 
 
+def next_cycle_start(start: date) -> date:
+    """Return the first day of the billing cycle after the cycle that starts on the given day."""
+    # A cycle has 28 to 31 days and its day is 28 or lower. So 32 days later is in the next cycle.
+    return cycle_start(start + timedelta(days=32), start.day)
+
+
 def cap_for(group: str, route_b_active: bool) -> Decimal:
     cap = CAPS[group]
     return cap.usd_route_b if route_b_active else cap.usd
@@ -272,6 +287,102 @@ def attempts_from_usage(usage: Any, *, request_model: str, response_model: str |
     ]
 
 
+# ---------------------------------------------------------------- Haiku prompt guard
+
+
+class HaikuPromptTooLarge(RuntimeError):
+    """A Haiku request has a prompt above 100,000 tokens. No request was sent."""
+
+    def __init__(self, prompt_tokens: int) -> None:
+        super().__init__(
+            f"The Haiku prompt has about {prompt_tokens} tokens. The limit is {HAIKU_LONG_PROMPT} tokens, "
+            "because a larger prompt costs 5 times more. Scout did not send the request."
+        )
+        self.prompt_tokens = prompt_tokens
+
+
+def is_haiku(model: Any) -> bool:
+    """Return True for each Haiku model name, also with a date suffix."""
+    return isinstance(model, str) and "haiku" in model.lower()
+
+
+# The parts of a request that the API counts as prompt tokens.
+_PROMPT_PARTS = ("system", "tools", "messages")
+
+
+def _plain(obj: Any) -> Any:
+    """Return the JSON form of an SDK object (for example a thinking block of the tool loop)."""
+    dump = getattr(obj, "model_dump", None)
+    if callable(dump):
+        return dump()
+    return str(obj)
+
+
+def estimate_prompt_tokens(request: Mapping[str, Any]) -> int:
+    """Return a high estimate of the prompt tokens of a request.
+
+    The estimate is one token for each 3 bytes of the JSON text of system, tools and messages.
+    The API counts all of them as input: new input, cache reads and cache writes.
+    """
+    size = 0
+    for part in _PROMPT_PARTS:
+        value = request.get(part)
+        if value:
+            text = json.dumps(value, default=_plain, ensure_ascii=False, separators=(",", ":"))
+            size += len(text.encode("utf-8", "replace"))
+    return math.ceil(size / ESTIMATE_CHARS_PER_TOKEN)
+
+
+def guard_haiku_request(request: Mapping[str, Any], *, floor_tokens: int = 0) -> None:
+    """Raise HaikuPromptTooLarge when a Haiku request has a prompt above 100,000 tokens.
+
+    floor_tokens is a known lower limit of the prompt size. In a tool loop, give the prompt tokens of
+    the last response of the turn (input plus cache reads plus cache writes). Other models pass.
+    """
+    if not is_haiku(request.get("model")):
+        return
+    tokens = max(estimate_prompt_tokens(request), int(floor_tokens))
+    if tokens > HAIKU_LONG_PROMPT:
+        raise HaikuPromptTooLarge(tokens)
+
+
+def _starts_a_turn(message: Any) -> bool:
+    """Return True for a user message with no tool result. A request can start with such a message."""
+    if _field(message, "role") != "user":
+        return False
+    content = _field(message, "content")
+    if isinstance(content, str) or content is None:
+        return True
+    return all(_field(block, "type") != "tool_result" for block in content)
+
+
+def cut_haiku_request(request: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a request that passes the Haiku prompt guard. Remove the oldest messages if necessary.
+
+    The cut keeps the newest messages. The first kept message is a user message with no tool result, so
+    each kept tool result still has its tool call. The function does not change the given request.
+    Raise HaikuPromptTooLarge when no cut gives a request below the limit. A cut changes the start of the
+    history, so the prompt cache of the thread starts again.
+    """
+    out = dict(request)
+    if not is_haiku(out.get("model")):
+        return out
+    tokens = estimate_prompt_tokens(out)
+    if tokens <= HAIKU_LONG_PROMPT:
+        return out
+    messages = list(out.get("messages") or [])
+    for first in range(1, len(messages)):
+        if not _starts_a_turn(messages[first]):
+            continue
+        trial = dict(out, messages=messages[first:])
+        if estimate_prompt_tokens(trial) <= HAIKU_LONG_PROMPT:
+            log.warning(
+                "The Haiku prompt had about %s tokens. Scout removed the %s oldest messages.", tokens, first
+            )
+            return trial
+    raise HaikuPromptTooLarge(tokens)
+
+
 # ---------------------------------------------------------------- database
 
 
@@ -288,7 +399,13 @@ async def read_cycle(conn: AsyncConnection, now: datetime | None = None) -> tupl
         day = int(raw_day) if raw_day is not None else 1
     except (TypeError, ValueError):
         day = 1
-    route_b = (await _setting(conn, SETTING_ROUTE_B)) is True
+    raw_route_b = await _setting(conn, SETTING_ROUTE_B)
+    if raw_route_b is not None and not isinstance(raw_route_b, bool):
+        log.warning(
+            "The setting %s is not true or false. Scout uses the lower route B caps.", SETTING_ROUTE_B
+        )
+    # A missing row means that route B is off. A bad value counts as on (fail closed).
+    route_b = raw_route_b is not None and raw_route_b is not False
     today = (now or datetime.now(LOCAL_TZ)).astimezone(LOCAL_TZ).date()
     return cycle_start(today, day), route_b
 

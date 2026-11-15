@@ -184,6 +184,22 @@ jobs:
         env:
           CI_TAG: sub-${{ github.run_id }}
 
+  chat-db:
+    # CH-4: the AI turn of the shared chat with a scripted model, the proposal cards and the digest.
+    name: Chat AI turn tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/chat-db-tests.sh
+        env:
+          CI_TAG: chat-${{ github.run_id }}
+
   egress:
     # L2: provider budget and counter, parallel reservations, credit correction, E-11.
     name: Egress tests on postgis 16-3.6 (budget, E-11)

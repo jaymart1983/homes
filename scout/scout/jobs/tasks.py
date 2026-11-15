@@ -118,6 +118,11 @@ def build_blueprint() -> procrastinate.Blueprint:
 
     add_submission_tasks(bp)
 
+    # CH-4: the AI turn of the shared chat. The import is late to avoid an import cycle.
+    from scout.jobs.chat_turn import add_tasks as add_chat_tasks
+
+    add_chat_tasks(bp)
+
     # Work package AI-4: the area report task (queue "interactive"). The import is here, because
     # scout.jobs.area_report reads the worker dependencies of this module.
     from scout.jobs.area_report import register_tasks

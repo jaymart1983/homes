@@ -32,6 +32,7 @@ import procrastinate
 from procrastinate.worker import Worker
 from psycopg_pool import AsyncConnectionPool
 
+from scout.core.chat.cloud_jobs import cards_tick
 from scout.ingest.connector import QUEUE_DEFAULT, QUEUE_INTERACTIVE
 from scout.ingest.gate import EgressClient
 from scout.jobs.agents_fire import agents_tick
@@ -161,6 +162,8 @@ class WorkerRuntime:
             steps.append(("scheduler", partial(schedule_tick, pool, app)))
             # AG-6: the repair rules and the fires of the agent queue.
             steps.append(("agents", partial(agents_tick, pool, egress=self.egress)))
+            # CH-7: update the job cards of the chat. Write the result message of each done job.
+            steps.append(("chat job cards", partial(cards_tick, pool)))
             # JRN-01: queue the Scouting journal from 21:30 local time.
             steps.append(("journal", partial(journal_tick, pool, app)))
         if self.options.run_key_state:

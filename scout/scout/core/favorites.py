@@ -100,6 +100,20 @@ def unregister_favorite_listener(name: str) -> None:
     _LISTENERS.pop(name, None)
 
 
+async def run_favorite_listeners(conn: AsyncConnection, listing_id: int, user_id: int) -> None:
+    """Run each listener for a listing that gets a research job. A bad listener does not stop the caller.
+
+    The favorite hook calls it for a UI favorite. The chat card "Start" (work package CH-7) also calls it,
+    so that the code collectors run before the research agent.
+    """
+    for name, listener in list(_LISTENERS.items()):
+        try:
+            async with conn.transaction():
+                await listener(conn, listing_id, user_id)
+        except Exception:  # noqa: BLE001 - a bad listener must not stop the favorite.
+            log.exception("The favorite listener %r failed. The favorite stays.", name)
+
+
 def _check_id(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise FavoriteError(f"The {name} must be a positive integer.")
@@ -196,11 +210,7 @@ async def after_mark_change(
             origin="favorite",
             listing_id=listing_id,
         )
-        for name, listener in list(_LISTENERS.items()):
-            try:
-                await listener(conn, listing_id, user_id)
-            except Exception:  # noqa: BLE001 - a bad listener must not stop the favorite.
-                log.exception("The favorite listener %r failed. The favorite stays.", name)
+        await run_favorite_listeners(conn, listing_id, user_id)
         return HookResult("job", job_id=queued.job_id, job_created=queued.created)
     if via in VIA_SUBMISSION:
         item_id = await add_research_review_item(
