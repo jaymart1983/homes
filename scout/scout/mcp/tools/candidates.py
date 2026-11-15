@@ -38,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from scout.auth import oauth_config as cfg
 from scout.auth import oauth_resources as res
-from scout.core import criteria
+from scout.core import criteria, links
 from scout.jobs import agents_fire
 from scout.mcp.output_filter import OutputFilterError, filter_result
 from scout.mcp.server import RequestContext, current
@@ -286,7 +286,7 @@ def listing_view(row: dict[str, Any], origin: str) -> dict[str, Any]:
         "lot_sqft": row.get("lot_sqft"),
         "year_built": row.get("year_built"),
         "property_type": row.get("property_type"),
-        "scout_url": f"{origin}/l/{lid}",
+        "scout_url": links.listing_url(lid, origin),
     }
 
 
@@ -615,7 +615,7 @@ def job_view(r: dict[str, Any], origin: str, now: datetime) -> dict[str, Any]:
     }
     if r["listing_id"] is not None:
         out["listing"] = listing_view(r, origin)
-        out["scout_url"] = f"{origin}/l/{int(r['listing_id'])}"
+        out["scout_url"] = links.listing_url(int(r["listing_id"]), origin)
     else:
         out["listing"] = None
         out["scout_url"] = f"{origin}/feed/candidates"
@@ -692,7 +692,7 @@ async def _report_body(
             {"report_id": int(v["id"]), "created_at": _iso(v["created_at"]), "word_count": v["word_count"]}
             for v in versions
         ],
-        "scout_url": f"{origin}/l/{lid}?tab=research",
+        "scout_url": links.listing_url(lid, origin) + "?tab=research",
         "how_to_use": HOW_TO_USE,
     }
     if not found:

@@ -133,5 +133,12 @@ def test_mcp_has_no_criteria_write_tool() -> None:
             assert wire.get("readOnlyHint") is True, f"The MCP tool {t.name} must be read-only."
     mcp_dir = Path(criteria.__file__).resolve().parents[1] / "mcp"
     assert not (mcp_dir / "tools" / "criteria.py").exists()
+    from scout.mcp.tools import read_tools
+
+    # The deny list of the read tools names the write tool. That entry blocks the tool, so it is permitted.
+    assert "save_screen_criterion" in read_tools.FORBIDDEN_TOOLS
     for path in mcp_dir.rglob("*.py"):
-        assert "save_screen_criterion" not in path.read_text(encoding="utf-8"), path
+        text = path.read_text(encoding="utf-8")
+        if path.name == "read_tools.py":
+            text = text.replace('"save_screen_criterion",', "", 1)
+        assert "save_screen_criterion" not in text, path

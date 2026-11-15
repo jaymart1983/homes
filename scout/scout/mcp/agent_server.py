@@ -28,6 +28,7 @@ from scout.api.db import Pools
 from scout.auth import oauth_config as cfg
 from scout.auth import oauth_resources as res
 from scout.auth.oauth_store import Caller
+from scout.core import links
 from scout.mcp.server import McpEndpoint
 
 AGENT_INSTRUCTIONS = (
@@ -135,7 +136,7 @@ def build_agent_server() -> MCPServer:
         title="Scout Agent",
         instructions=AGENT_INSTRUCTIONS,
         version=__version__,
-        website_url="https://app.scoutguide.net",
+        website_url=links.DEFAULT_ORIGIN,
     )
     register_agent_tools(server)
     return server
