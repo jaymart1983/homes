@@ -15,6 +15,13 @@ Rules:
   at 2 for Google and at 19 for both together. So the news feed sends fewer than 20 requests each day.
 - No retry and no redirect. A redirect writes the new address to the feed row. The admin changes the URL.
 - XML safety: the parser refuses a document with a DOCTYPE or an ENTITY declaration.
+  The XML parser itself reports the declaration, so a comment in the prolog cannot hide it.
+- Publisher block: an HTTP 403 or 429 from one feed pauses the provider (framework rule) and stops the
+  feed loop. The run keeps the items of the feeds that it read before the block. The feed row shows the
+  status. The next run reads a feed with a block status last, so one feed cannot stop the other feeds
+  each day.
+- Google News rows expire after 30 days. The publisher run and the Google run each start the purge,
+  so the purge does not depend on the Google provider switch.
 - URL scheme check: each item link must be http or https with a host name and no user name.
   A link with another scheme (for example javascript:) is a reject. A link to a listing portal is a reject.
   An image URL must be https and not on a portal host. Else the item gets no image.
@@ -39,7 +46,8 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
 from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
-from xml.etree import ElementTree as ET  # noqa: S405 - the parser refuses DOCTYPE and ENTITY first.
+from xml.etree import ElementTree as ET  # noqa: S405 - parse_feed() refuses DOCTYPE and ENTITY.
+from xml.parsers import expat  # noqa: S407 - parse_feed() refuses DOCTYPE and ENTITY.
 
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
@@ -49,7 +57,7 @@ from scout.egress.deny import is_denied_host
 from scout.egress.http import EgressNetworkError
 from scout.ingest.connector import Candidate, Connector, RawItem, RejectRecord
 from scout.ingest.context import RunContext
-from scout.ingest.provider_state import SendRefused
+from scout.ingest.provider_state import BLOCK_STATUSES, ProviderBlocked, SendRefused
 from scout.ingest.registry import register_connector
 from scout.ingest.sinks import SinkResult, register_sink
 from scout.jobs.kinds import register_schedule_kind
@@ -200,9 +208,8 @@ _HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]
 _TAG_RE = re.compile(r"<[^>]*>")
 _SPACE_RE = re.compile(r"\s+")
 _CONTROL_RE = re.compile(r"[\x00-\x20\x7f]")
-_UNSAFE_XML = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.I)
-#: The first start tag: a "<" that does not start a declaration, a comment or a processing instruction.
-_ROOT_START = re.compile(rb"<(?![?!])")
+#: The HTTP status in the pause reason of a block (scout.ingest.provider_state.record_block).
+_BLOCK_STATUS_RE = re.compile(r"\bHTTP (\d{3})\b")
 
 
 def google_feed_url(region: str) -> str:
@@ -387,23 +394,48 @@ class FeedEntry:
     categories: tuple[str, ...]
 
 
+def _refuse_declaration(*_args: Any) -> None:
+    raise FeedParseError("The feed has a DOCTYPE or an ENTITY declaration. The parser refuses it.")
+
+
+def _qname(name: str) -> str:
+    """Return the ElementTree form of an expat name: "{namespace}local" or "local"."""
+    return "{" + name if "}" in name else name
+
+
+def _parse_xml(body: bytes) -> ET.Element:
+    """Parse the body. Raise FeedParseError at the first DOCTYPE or ENTITY declaration.
+
+    The expat parser calls the handlers when it finds the declaration. The check thus does not depend
+    on a text search of the prolog. The parser stops before it expands an entity.
+    The function uses expat directly, because the ElementTree parser of CPython does not give its handlers.
+    """
+    builder = ET.TreeBuilder()
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.buffer_text = True
+    parser.StartDoctypeDeclHandler = _refuse_declaration
+    parser.EntityDeclHandler = _refuse_declaration
+    parser.UnparsedEntityDeclHandler = _refuse_declaration
+    parser.StartElementHandler = lambda name, attrs: builder.start(
+        _qname(name), {_qname(k): v for k, v in attrs.items()}
+    )
+    parser.EndElementHandler = lambda name: builder.end(_qname(name))
+    parser.CharacterDataHandler = builder.data
+    try:
+        parser.Parse(body, True)
+        return builder.close()
+    except expat.ExpatError as exc:
+        raise FeedParseError(f"The feed is not valid XML: {exc}") from None
+
+
 def parse_feed(body: bytes, *, max_items: int = MAX_ITEMS_PER_FEED) -> list[FeedEntry]:
     """Parse an RSS 2.0, RSS 1.0 or Atom document. Return the items in feed order.
 
     The function refuses a document with a DOCTYPE or an ENTITY declaration (entity expansion).
     """
     if b"\x00" in body[:4096]:
-        # A UTF-16 or UTF-32 body can hide a DOCTYPE from the byte check below.
         raise FeedParseError("The feed is not UTF-8 or a one-byte encoding. The parser refuses it.")
-    # A DOCTYPE (and thus each ENTITY declaration) can only come before the root element.
-    root_start = _ROOT_START.search(body)
-    prolog = body[: root_start.start()] if root_start else body
-    if _UNSAFE_XML.search(prolog):
-        raise FeedParseError("The feed has a DOCTYPE or an ENTITY declaration. The parser refuses it.")
-    try:
-        root = ET.fromstring(body)  # noqa: S314 - DOCTYPE and ENTITY are refused above.
-    except ET.ParseError as exc:
-        raise FeedParseError(f"The feed is not valid XML: {exc}") from None
+    root = _parse_xml(body)
     if _local(root.tag) not in ("rss", "rdf", "feed"):
         raise FeedParseError(f"The document is not an RSS or Atom feed (root element {_local(root.tag)!r}).")
     entries: list[FeedEntry] = []
@@ -616,7 +648,10 @@ def _no_query(url: str) -> str:
 
 
 async def fetch_feed(ctx: RunContext, url: str) -> FetchResult:
-    """Read one feed through ctx.http. Return the result. A switch refusal (SendRefused) propagates."""
+    """Read one feed through ctx.http. Return the result.
+
+    A switch refusal (SendRefused) propagates. An HTTP 403 or 429 propagates as ProviderBlocked.
+    """
     try:
         response = await ctx.http.get(
             url,
@@ -648,8 +683,18 @@ async def fetch_feed(ctx: RunContext, url: str) -> FetchResult:
 
 _FEEDS_SQL = """
 SELECT id, name, feed_url, region, category, area_filter, match_terms
-  FROM core.news_feed WHERE enabled ORDER BY id
+  FROM core.news_feed WHERE enabled
+ ORDER BY (last_status = 'http_error' AND last_http_status IN (403, 429)) IS TRUE, id
 """
+# A feed with a block status (HTTP 403 or 429) at its last read comes last. A block stops the feed loop,
+# so this order lets the run read each other feed first.
+
+
+def _block_status(exc: ProviderBlocked) -> int | None:
+    """Return the HTTP status of a block from its pause reason, or None."""
+    found = _BLOCK_STATUS_RE.search(exc.reason or "")
+    code = int(found.group(1)) if found else None
+    return code if code in BLOCK_STATUSES else None
 
 
 async def _write_feed_status(
@@ -678,6 +723,8 @@ class NewsRssConnector(Connector):
     max_duration_s: ClassVar[float] = 1800.0
 
     async def fetch(self, ctx: RunContext, request: Any) -> Iterable[RawItem]:
+        # The Google News rows expire also when the Google provider is off.
+        await purge_expired_google(ctx)
         async with ctx.http.pool.connection() as conn:
             cur = await conn.execute(_FEEDS_SQL)
             feeds = await cur.fetchall()
@@ -686,6 +733,7 @@ class NewsRssConnector(Connector):
             feeds = [f for f in feeds if f[0] == only]
         items: list[RawItem] = []
         sent = 0
+        read_ok = 0
         for index, (feed_id, name, feed_url, region, category, area_filter, terms) in enumerate(
             feeds[:MAX_ENABLED_FEEDS]
         ):
@@ -703,7 +751,31 @@ class NewsRssConnector(Connector):
                 log.warning("The daily request limit stopped the feed read after %s feeds.", sent)
                 break
             sent += 1
-            result = await fetch_feed(ctx, feed_url)
+            try:
+                result = await fetch_feed(ctx, feed_url)
+            except ProviderBlocked as exc:
+                # The framework paused the provider. No more request can leave in this run.
+                code = _block_status(exc)
+                await _write_feed_status(
+                    ctx,
+                    feed_id,
+                    "http_error",
+                    code,
+                    None,
+                    f"The publisher blocked the read (HTTP {code or 'unknown'}). The worker paused the "
+                    "news provider. The next run reads this feed last. Disable the feed if the block stays.",
+                )
+                log.warning(
+                    "Feed %s (%s) blocked the read. The feed read stopped after %s requests.",
+                    feed_id,
+                    name,
+                    sent,
+                )
+                if read_ok == 0:
+                    # No feed gave data. The run ends "blocked".
+                    raise
+                # Keep the items of the feeds that the run read before the block.
+                break
             if result.status != "ok" or result.body is None:
                 log.warning("Feed %s (%s) failed: %s.", feed_id, name, result.status)
                 await _write_feed_status(ctx, feed_id, result.status, result.http_status, None, result.error)
@@ -723,6 +795,7 @@ class NewsRssConnector(Connector):
                 feed_id=int(feed_id),
             )
             items.extend(raw_items(entries, config, datetime.now(UTC)))
+            read_ok += 1
             await _write_feed_status(ctx, feed_id, "ok", result.http_status, len(entries), None)
         log.info("The publisher feed read sent %s requests and found %s items.", sent, len(items))
         return items
@@ -779,8 +852,17 @@ async def purge_expired_google(ctx: RunContext) -> int:
     """Delete the Google News rows and raw records older than the retention time. Return the row count.
 
     The delete runs in its own transaction. A failed run thus still removes the expired rows.
+    The function finds the source by its slug. The publisher run calls it also, so the rows expire
+    when the Google News provider or its schedule is off.
     """
     async with ctx.http.pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT id FROM core.source WHERE slug = %s", (GoogleNewsConnector.source_slug,)
+        )
+        source = await cur.fetchone()
+        if source is None:
+            return 0
+        source_id = int(source[0])
         cur = await conn.execute(
             """
             WITH gone AS (
@@ -790,7 +872,7 @@ async def purge_expired_google(ctx: RunContext) -> int:
               RETURNING id)
             SELECT count(*) FROM gone
             """,
-            {"src": ctx.source_id, "days": GOOGLE_RETENTION_DAYS},
+            {"src": source_id, "days": GOOGLE_RETENTION_DAYS},
         )
         row = await cur.fetchone()
         await conn.execute(
@@ -798,7 +880,7 @@ async def purge_expired_google(ctx: RunContext) -> int:
             DELETE FROM raw.record
              WHERE source_id = %s AND last_seen_at < now() - make_interval(days => %s)
             """,
-            (ctx.source_id, GOOGLE_RETENTION_DAYS),
+            (source_id, GOOGLE_RETENTION_DAYS),
         )
     count = int(row[0]) if row else 0
     if count:

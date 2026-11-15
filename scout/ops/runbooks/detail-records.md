@@ -50,4 +50,7 @@ outside 1990 to 2100.
 
 - A column that a person locked keeps its value. A hidden row stays hidden.
 - A year that a newer response no longer has keeps its row. The worker role cannot delete a tax row.
+- A value that a newer response no longer has keeps its stored value. This applies to the APN, the tax paid,
+  the land value and the improvement value. A value outside the range of its column counts as no value.
+  To remove a wrong stored value, correct the row by hand.
 - The request ledger `jobs.request_log` gets no row from this module.

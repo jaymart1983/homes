@@ -9,7 +9,7 @@ with the same name. The providers and the schedules are off after install.
 
 | Connector and provider | Schedule kind | Host | Requests in one run (estimate) |
 |---|---|---|---|
-| `ref-fema` | `ref_layers.fema` | `hazards.fema.gov` | about 190 (3,721 polygons, 20 in each request) |
+| `ref-fema` | `ref_layers.fema` | `hazards.fema.gov` | about 750 (3,721 polygons, 5 in each request) |
 | `ref-ugs` | `ref_layers.ugs` | `services.arcgis.com` | about 5 |
 | `ref-ugrc` | `ref_layers.ugrc` | `services1.arcgis.com` | about 10 |
 | `ref-ffsl` | `ref_layers.ffsl` | `services.arcgis.com` | about 3 |
@@ -20,7 +20,8 @@ No host is a listing portal. Each request goes through `scout.egress` with a gap
 
 ## Before you start
 
-1. Deploy the release that has the migration `0370_ref_01_ref_layers.sql` (see `deploy.md`).
+1. Deploy the release that has the migrations `0370_ref_01_ref_layers.sql` and `0371_ref_01_fema_budget.sql`
+   (see `deploy.md`). The second migration sets the daily budget of `ref-fema` to 2,400 requests.
 2. Make sure that the image has the file `/opt/scout/data/ref_layers.yaml`. Run this command:
 
    ```sh
@@ -37,7 +38,7 @@ Do these steps for one connector at a time. Start with `ref-uta`, because it is 
 2. Enable the provider (for example `ref-uta`). Do not change the gap or the daily budget.
 3. Enable the schedule with the same name (for example `ref_layers.uta`).
    The schedule has no due time, so the scheduler starts the first run within one minute.
-4. Wait until the run ends. The FEMA run can take 30 minutes or more.
+4. Wait until the run ends. The FEMA run can take 45 minutes or more.
 5. Do the checks below. Then do the steps for the next connector.
 
 If the Jobs page cannot change a provider, use the explorer SQL console as the admin:
@@ -46,6 +47,24 @@ If the Jobs page cannot change a provider, use the explorer SQL console as the a
 UPDATE jobs.provider SET enabled = true, updated_at = now() WHERE key = 'ref-uta';
 UPDATE jobs.schedule SET enabled = true, updated_at = now() WHERE kind = 'ref_layers.uta';
 ```
+
+## Watch the worker memory during the first FEMA run
+
+The run keeps each fetched feature in memory until it writes the data. The FEMA layer has 3,721 polygons.
+The worker can use much memory during this run.
+
+1. Start the `ref-fema` run last, when no other large run is active.
+2. Run this command each 5 minutes during the run:
+
+   ```sh
+   docker stats --no-stream "$(docker compose -p scoutv2 ps -q worker)"
+   ```
+
+3. If the memory use goes above 80 % of the container limit, disable the schedule `ref_layers.fema`.
+   Then tell the build lead. Do not raise the container limit by yourself.
+4. If the container stops for lack of memory, the run has outcome `error` after the worker starts again.
+   The old features stay. Disable the schedule `ref_layers.fema` and tell the build lead.
+5. Record the largest memory value in `docs/rebuild/phase-3-report.md`.
 
 ## Check each run
 
@@ -99,11 +118,16 @@ UPDATE jobs.schedule SET enabled = true, updated_at = now() WHERE kind = 'ref_la
 
 - Outcome `blocked`: the server answered HTTP 403 or 429. The worker paused the provider.
   After 3 blocks in sequence, the worker disables the provider. Wait one day. Then enable the provider again.
-- Outcome `error` with "allow_shrink": a layer has less than half of its earlier features.
+- Outcome `error` with "allow_shrink": a layer has less than half of its earlier features, or no feature.
   The run kept the old features. Look at the source page of the layer. If the change is correct,
   start one run with the params `{"allow_shrink": true}`.
-- Outcome `ok`, but the run is not complete: the source returned fewer features than ids.
+- Outcome `ok`, but the run is not complete: the source returned fewer usable features than ids.
+  A feature with no geometry or with a wrong geometry type is not usable. The run counts it as a reject.
   The run kept the old features and the old import time of that layer. The next run tries again.
+- Outcome `error` with "is not an object id list": the id answer of the server had an unknown shape.
+  The run kept the old features. Open the layer URL in a browser and look at the service state.
+- Outcome `error` with "larger than the response limit": one feature alone is too large.
+  Set a larger `max_offset_deg` for the layer in `scout/data/ref_layers.yaml` and deploy again.
 - Outcome `error` with "HTTP 5xx" or "no complete response": the worker tries again 2 times, 5 minutes apart.
 
 ## Licence and display

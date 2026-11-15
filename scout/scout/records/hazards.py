@@ -10,7 +10,9 @@ Rules (decide):
    A covering NFHL layer with no polygon at the point gives "unknown", not "X". No covering layer gives
    "unknown" too, with no source.
 3. Wildfire (wui_flag): true inside a polygon of the Utah FFSL boundary, the Ada County WUI or the Boise WUI.
-   False when a WUI layer covers the point and no polygon contains it. None when no WUI layer covers it.
+   False only when each WUI layer of one region (WUI_GROUPS) covers the point and no polygon contains it.
+   Ada County has two WUI layers with the same box. One of them alone cannot give "false".
+   None when no WUI layer covers the point, or when only a part of a region group covers it.
    The WUI field of the matched Salt Lake City parcel can set true. A "no" value sets false only when no
    layer covers the point. It never clears a true value of a polygon.
 4. Liquefaction (Utah only): the highest SGID class at the point, or None.
@@ -19,6 +21,12 @@ Rules (decide):
 7. National Risk Index (Boise area): the tract at the point gives the tract id, the wildfire rating,
    the overall rating and the version. A text that is not a known rating is not stored.
 8. value_sources holds the core.source id of each hazard column that has a value from a layer.
+
+Callers:
+- The worker job hazards.compute (scout/scout/jobs/hazard_flags.py) calls compute_stale_hazards() on a
+  schedule. It calculates each listing that is new, that moved, that got a parcel match, or that is inside
+  the box of a layer with a newer complete import. No manual step is necessary.
+- compute_all_hazards() calculates each listing. The owner can use it from the runbook.
 
 The SQL is in hazards.sql next to this file.
 """
@@ -46,7 +54,11 @@ _NAME_RE = re.compile(r"^-- name: ([a-z_]+)\s*$", re.M)
 
 # Layer groups. Each key is a layer of scout/data/ref_layers.yaml or scout/data/ref_layers_idaho.yaml.
 FLOOD_LAYERS: tuple[str, ...] = (utah.FLOOD_LAYER, idaho.FLOOD_LAYER)
-WUI_LAYERS: tuple[str, ...] = (utah.WUI_LAYER, idaho.ADA_WUI_LAYER, idaho.BOISE_WUI_LAYER)
+IDAHO_WUI_LAYERS: tuple[str, ...] = (idaho.ADA_WUI_LAYER, idaho.BOISE_WUI_LAYER)
+# One group for each region. The layers of one group have the same import box.
+# A point gets wui_flag = false only when each layer of one group covers it.
+WUI_GROUPS: tuple[tuple[str, ...], ...] = ((utah.WUI_LAYER,), IDAHO_WUI_LAYERS)
+WUI_LAYERS: tuple[str, ...] = tuple(key for group in WUI_GROUPS for key in group)
 LIQUEFACTION_LAYERS: tuple[str, ...] = (utah.LIQUEFACTION_LAYER,)
 RUPTURE_LAYERS: tuple[str, ...] = (utah.RUPTURE_LAYER,)
 NRI_LAYERS: tuple[str, ...] = (idaho.NRI_TRACT_LAYER,)
@@ -249,14 +261,20 @@ def decide(facts: HazardFacts) -> HazardFlags:
 
     # Rule 3: wildfire.
     wui: bool | None = None
+    wui_polygons = inside(WUI_LAYERS)
     wui_layer = _first_covering(covered, WUI_LAYERS)
-    if wui_layer is not None:
-        polygons = inside(WUI_LAYERS)
-        wui = bool(polygons)
-        sources["wui_flag"] = polygons[0].source_id if polygons else covered[wui_layer]
+    if wui_polygons:
+        wui = True
+        sources["wui_flag"] = wui_polygons[0].source_id
+    else:
+        # "False" needs each layer of one region group. A group with a missing layer gives no answer.
+        full_group = next((g for g in WUI_GROUPS if all(key in covered for key in g)), None)
+        if full_group is not None:
+            wui = False
+            sources["wui_flag"] = covered[full_group[0]]
     parcel = parcel_wui_value(facts.parcel_wui)
     if facts.parcel_source_id is not None and (
-        (parcel is True and wui is not True) or (parcel is False and wui is None)
+        (parcel is True and wui is not True) or (parcel is False and wui_layer is None)
     ):
         wui = parcel
         sources["wui_flag"] = facts.parcel_source_id
@@ -389,10 +407,17 @@ async def compute_hazards(conn: AsyncConnection, listing_ids: Sequence[int]) -> 
     return flags
 
 
-async def compute_all_hazards(conn: AsyncConnection, *, batch_size: int = DEFAULT_BATCH) -> int:
-    """Calculate the hazard flags of each listing in batches. Return the count of listings.
+async def compute_stale_hazards(
+    conn: AsyncConnection, *, force: bool = False, batch_size: int = DEFAULT_BATCH
+) -> int:
+    """Calculate the hazard flags of each listing whose flags are missing or old. Return the count.
 
-    Use it after a reference import. The caller commits. Each batch runs in one savepoint.
+    The flags of a listing are old when one of these inputs is newer than hazards_at (statement "stale"):
+    1. The listing row (a new listing, or a listing that moved).
+    2. The context row or the matched parcel (store_match of PC-2 wrote a parcel match).
+    3. A complete import of a hazard layer whose import box contains the point.
+    force = True calculates each listing. The caller commits. Each batch runs in one savepoint.
+    The function sends no request.
     """
     if batch_size < 1:
         raise ValueError("The batch size must be 1 or more.")
@@ -400,7 +425,8 @@ async def compute_all_hazards(conn: AsyncConnection, *, batch_size: int = DEFAUL
     last = 0
     while True:
         cur = await conn.execute(
-            "SELECT id FROM core.listing WHERE id > %s ORDER BY id LIMIT %s", (last, batch_size)
+            _STATEMENTS["stale"],
+            {"after": last, "force": force, "layer_keys": list(ALL_LAYERS), "limit": batch_size},
         )
         ids = [int(r[0]) for r in await cur.fetchall()]
         if not ids:
@@ -408,3 +434,12 @@ async def compute_all_hazards(conn: AsyncConnection, *, batch_size: int = DEFAUL
         await compute_hazards(conn, ids)
         total += len(ids)
         last = ids[-1]
+
+
+async def compute_all_hazards(conn: AsyncConnection, *, batch_size: int = DEFAULT_BATCH) -> int:
+    """Calculate the hazard flags of each listing in batches. Return the count of listings.
+
+    The job hazards.compute does this work by itself for each changed input. Use this function to
+    calculate each listing again. The caller commits. Each batch runs in one savepoint.
+    """
+    return await compute_stale_hazards(conn, force=True, batch_size=batch_size)

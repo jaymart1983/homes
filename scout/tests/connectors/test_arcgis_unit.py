@@ -411,6 +411,70 @@ def test_exceeded_with_no_features_stops() -> None:
     assert len(http.calls) == 1
 
 
+def _features_body(ids: Sequence[int], *, exceeded: bool, with_oid: bool) -> bytes:
+    features = []
+    for i in ids:
+        attributes: dict[str, Any] = {"pin": 17000 + i, "project_name": f"Project {i}"}
+        if with_oid:
+            attributes["OBJECTID"] = i
+        features.append({"attributes": attributes, "geometry": {"paths": [[[i, 0], [i, 1]]]}})
+    data: dict[str, Any] = {"features": features}
+    if with_oid:
+        data["objectIdFieldName"] = "OBJECTID"
+    if exceeded:
+        data["exceededTransferLimit"] = True
+    return json.dumps(data).encode()
+
+
+@pytest.mark.parametrize("with_oid", [True, False])
+def test_a_server_that_ignores_result_offset_gives_truncated_with_no_repeated_feature(
+    with_oid: bool,
+) -> None:
+    # The server sends the same 2 features for each offset. OBJECTID is not in the allowlist, so the
+    # second case has no object id and the client compares a hash of the full feature.
+    body = _features_body([1, 2], exceeded=True, with_oid=with_oid)
+    http = FakeHttp(lambda _params: (200, body))
+    result = _run(http, _layer("udot_projects"), radius_query(LON, LAT, 1609))
+    assert result.outcome == "truncated"
+    # The client stops after the first repeated page. It does not send page 3.
+    assert len(http.calls) == 2 and result.requests_made == 2 and result.pages == 2
+    assert result.item_count == 2
+    assert [f.attributes["pin"] for f in result.features] == [17001, 17002]
+    assert "does not page" in (result.error_text or "")
+    assert "2 features" in (result.error_text or "")
+
+
+@pytest.mark.parametrize("with_oid", [True, False])
+def test_pages_that_overlap_drop_the_repeated_features_and_keep_the_raw_offset(with_oid: bool) -> None:
+    # The server order is not stable: page 2 repeats feature 2 and adds feature 3.
+    pages = {
+        None: _features_body([1, 2], exceeded=True, with_oid=with_oid),
+        "2": _features_body([2, 3], exceeded=True, with_oid=with_oid),
+        "4": _features_body([4], exceeded=False, with_oid=with_oid),
+    }
+    http = FakeHttp(lambda params: (200, pages[params.get("resultOffset")]))
+    result = _run(http, _layer("udot_projects"), radius_query(LON, LAT, 1609))
+    # The offset is the count of the received rows, not the count of the kept features.
+    assert [params.get("resultOffset") for _, params in http.calls] == [None, "2", "4"]
+    assert result.outcome == "ok"
+    assert [f.attributes["pin"] for f in result.features] == [17001, 17002, 17003, 17004]
+
+
+def test_equal_rows_in_one_page_stay() -> None:
+    # Two rows of one page with equal allowlist values and no object id are two records.
+    body = _features_body([1, 1], exceeded=False, with_oid=False)
+    result = _run(FakeHttp([(200, body)]), _layer("udot_projects"), radius_query(LON, LAT, 1609))
+    assert result.outcome == "ok" and result.item_count == 2
+
+
+def test_the_identity_of_a_feature_holds_no_raw_value() -> None:
+    layer = _layer("slc_parcels")
+    body = json.dumps({"features": [SLC_PARCEL_FEATURE]}).encode()
+    page = parse_page(layer, 200, body)
+    assert len(page.identities) == 1 and page.identities[0].startswith("sha:")
+    assert "SYNTHETIC" not in repr(page)
+
+
 def test_max_pages_is_a_parameter() -> None:
     http = FakeHttp(_paged())
     result = _run(http, _layer("udot_projects"), radius_query(LON, LAT, 1609), max_pages=1)
@@ -428,6 +492,15 @@ SLC_PARCEL_FEATURE: dict[str, Any] = {
         "ZONING": "R-2 ",
         "OVERLAYS": "",
         "Lot": "1 & 44",
+        "FP100YR": "N",
+        # Fields that match no strip pattern and no personal pattern. They are not in the keep list.
+        "TAXPAYER": "SYNTHETIC TAXPAYER",
+        "GRANTEE": "SYNTHETIC GRANTEE",
+        "NAME": "SYNTHETIC NAME",
+        "MAIL_ADDR": "SYNTHETIC MAIL",
+        "BUYER": "SYNTHETIC BUYER",
+        "RESIDENT": "SYNTHETIC RESIDENT",
+        "NEW_FIELD_2027": "SYNTHETIC NEW",
         "OWN_NAME": "SYNTHETIC OWNER NAME",
         "OWN_ADDR": "SYNTHETIC MAIL ADDRESS",
         "own_city": "SYNTHETIC",
@@ -447,16 +520,62 @@ def test_strip_fields_are_removed_before_the_function_returns() -> None:
     result = _run(FakeHttp([(200, body)]), layer, apn_query("15134280190000"))
     assert result.outcome == "ok"
     feature = result.features[0]
+    # OBJECTID is not in the keep list. The feature keeps it in object_id.
     assert feature.attributes == {
-        "OBJECTID": 77,
         "PARCEL_PIN": "15134280190000",
         "ZONING": "R-2",
         "OVERLAYS": None,
         "Lot": "1 & 44",
+        "FP100YR": "N",
     }
     assert feature.object_id == "77"
     # No synthetic personal value is anywhere in the result.
     assert "SYNTHETIC" not in repr(result)
+
+
+def test_wildcard_layer_keeps_only_the_keep_list() -> None:
+    layer = _layer("slc_parcels")
+    # The keep list is row P6 of design section 5.1. It holds each source field of the field map.
+    keep = layer.keep_names
+    assert set(keep) == {name.lower() for name in arcgis.WILDCARD_KEEP_FIELDS["slc_parcels"]}
+    sources = [v for v in CATALOG.layer("slc_parcels").field_map.values() if isinstance(v, str)]
+    assert sources and all(source.lower() in keep for source in sources)
+    for name in ("TAXPAYER", "GRANTEE", "NAME", "MAIL_ADDR", "BUYER", "RESIDENT", "SOME_NEW_FIELD"):
+        assert filter_attributes(layer, {name: "SYNTHETIC", "ZONING": "R-2"}) == {"ZONING": "R-2"}
+    # The compare ignores the case. The result has the field name of the server.
+    assert filter_attributes(layer, {"landmark_site": "N", "LOT": "7"}) == {"landmark_site": "N", "LOT": "7"}
+    # Each field of the 2026-11-14 metadata that passes is in the keep list.
+    metadata = json.loads(
+        (Path(__file__).parents[1] / "records/fixtures/gis_layer_metadata_2026-11-14.json").read_text()
+    )
+    names = [f["name"] for f in metadata["layers"][layer.url]["fields"]]
+    passed = filter_attributes(layer, dict.fromkeys(names, "x"))
+    assert len(names) > 100 and passed and len(passed) <= len(keep)
+    assert all(name.lower() in keep for name in passed)
+
+
+def test_wildcard_layer_with_no_keep_list_keeps_only_the_id_field() -> None:
+    url = "https://services1.arcgis.com/WHM6qC35aMtyAAlN/ArcGIS/rest/services/X/FeatureServer/0"
+    bare = ArcgisLayer("t_wild", "arcgis-services1", url, ("*",), strip_fields=("OWN_*",), id_field="PIN")
+    assert filter_attributes(bare, {"PIN": "1", "ZONING": "R-2", "TAXPAYER": "SYNTHETIC"}) == {"PIN": "1"}
+    given = ArcgisLayer(
+        "t_wild", "arcgis-services1", url, ("*",), strip_fields=("OWN_*",), keep_fields=("ZONING",)
+    )
+    assert filter_attributes(given, {"PIN": "1", "ZONING": "R-2", "OWN_X": "SYNTHETIC"}) == {"ZONING": "R-2"}
+    # A row value keep_fields replaces the list of the module.
+    row = {
+        "key": "slc_parcels",
+        "provider_key": "slc-gis",
+        "url": url,
+        "out_fields": ["*"],
+        "strip_fields": ["OWN_*"],
+        "keep_fields": ["ZONING"],
+    }
+    assert set(ArcgisLayer.from_row(row).keep_names) == {"zoning"}
+    with pytest.raises(ValueError):
+        ArcgisLayer("t_bad", "arcgis-services1", url, ("*",), strip_fields=("OWN_*",), keep_fields=("OWN_X",))
+    with pytest.raises(ValueError):
+        ArcgisLayer("t_bad", "arcgis-services1", url, ("RecordID",), keep_fields=("RecordID",))
 
 
 def test_allowlist_layer_keeps_only_the_allowlisted_fields() -> None:

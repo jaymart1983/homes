@@ -164,21 +164,21 @@ def test_status_text_of_a_calibrated_area() -> None:
 
 
 def test_rule_3_keeps_the_model_as_the_primary_value() -> None:
-    v = view(row(redfin_estimate=1039), area=_area(3))
+    v = view(row(redfin_estimate=1039, k_area=Decimal("1.08")), area=_area(3))
     assert (v["primary"], v["label"]) == ("model", None)
     assert v["model"]["shown"] is True and v["redfin"]["role"] == "second"
     assert v["headline"] == v["model"]["range_short"]
 
 
 def test_rule_2_makes_redfin_the_primary_value() -> None:
-    v = view(row(redfin_estimate=1039), area=_area(2))
+    v = view(row(redfin_estimate=1039, k_area=Decimal("1.08")), area=_area(2))
     assert (v["primary"], v["label"]) == ("redfin", None)
     assert v["redfin"]["role"] == "primary" and v["model"]["role"] == "second"
     assert v["headline"] == "Redfin estimate: 1,039 USD (method not published)"
 
 
 def test_rule_2_with_no_detail_shows_the_model_as_second_value() -> None:
-    v = view(row(), area=_area(2))
+    v = view(row(k_area=Decimal("1.08")), area=_area(2))
     assert (v["primary"], v["label"]) == ("model", "second value")
     assert v["model"]["shown"] is True
     assert v["redfin"]["text"] == "Redfin estimate: not available"
@@ -186,7 +186,7 @@ def test_rule_2_with_no_detail_shows_the_model_as_second_value() -> None:
 
 def test_rule_1_shows_only_the_quotes_and_the_fallback_values() -> None:
     quotes = [{"id": 7, "line": "ho3", "carrier": "Test Mutual", "premium": 1500.0}]
-    v = view(row(redfin_estimate=1039), area=_area(1), quotes=quotes)
+    v = view(row(redfin_estimate=1039, k_area=Decimal("1.08")), area=_area(1), quotes=quotes)
     assert (v["primary"], v["label"]) == ("quotes", "low confidence")
     assert v["model"] is None
     assert v["quotes"] == quotes
@@ -195,7 +195,7 @@ def test_rule_1_shows_only_the_quotes_and_the_fallback_values() -> None:
 
 
 def test_rule_4_labels_the_model_low_confidence() -> None:
-    v = view(row(), area=_area(4))
+    v = view(row(k_area=Decimal("1.08")), area=_area(4))
     assert (v["primary"], v["label"]) == ("model", "low confidence")
     assert v["model"]["shown"] is True
 
@@ -203,6 +203,51 @@ def test_rule_4_labels_the_model_low_confidence() -> None:
 def test_an_area_that_is_not_calibrated_has_no_rule() -> None:
     v = view(row(), area={"state": "not_calibrated", "quotes": 2, "rule": None})
     assert v["status"] == "Not calibrated" and (v["primary"], v["label"]) == ("model", None)
+    assert v["recalculation_pending"] is False
+
+
+# The setting insurance.calibration changes before the job insurance.estimate writes the rows again.
+# In this interval the stored values do not agree with the calibration of the area.
+
+
+@pytest.mark.parametrize("rule", [1, 2, 3, 4])
+def test_calibrated_area_with_a_row_that_is_not_calibrated_applies_no_rule(rule: int) -> None:
+    v = view(row(redfin_estimate=1039), area=_area(rule))
+    assert v["status"] == "Calibrated with 3 quotes, 2026-12. Recalculation pending"
+    assert v["recalculation_pending"] is True
+    # The check of section 6.5 used the calibrated model. Thus no rule applies to these values.
+    assert (v["primary"], v["label"]) == ("model", None)
+    assert v["model"]["shown"] is True and v["model"]["role"] == "primary"
+    assert v["redfin"]["role"] == "second"
+    assert v["calibrated"] is False and v["k_area"] is None
+
+
+def test_a_row_with_a_different_factor_applies_no_rule() -> None:
+    v = view(row(redfin_estimate=1039, k_area=Decimal("1.2")), area=_area(2))
+    assert v["status"] == "Calibrated with 3 quotes, 2026-12. Recalculation pending"
+    assert v["recalculation_pending"] is True
+    assert (v["primary"], v["label"]) == ("model", None)
+
+
+@pytest.mark.parametrize("area", [None, {"state": "not_calibrated", "quotes": 2, "rule": None}])
+def test_calibrated_row_in_an_area_that_is_not_calibrated(area: dict[str, Any] | None) -> None:
+    # Example: a quote is hidden, so the area has fewer than 3 quotes.
+    v = view(row(k_area=Decimal("1.08")), area=area)
+    assert v["status"] == "Not calibrated. Recalculation pending"
+    assert v["recalculation_pending"] is True
+    assert (v["primary"], v["label"]) == ("model", None)
+
+
+def test_a_row_with_no_value_is_not_pending() -> None:
+    v = view(row(sqft=None), area=_area(2))
+    assert v["model"] is None
+    assert v["status"] == "Calibrated with 3 quotes, 2026-12" and v["recalculation_pending"] is False
+
+
+def test_the_factor_of_the_row_agrees_with_the_stored_factor_of_the_area() -> None:
+    v = view(row(k_area=Decimal("1.0800")), area=_area(3, k_area=1.08))
+    assert v["recalculation_pending"] is False
+    assert v["quote_count"] == 0
 
 
 # ------------------------------------------------------------------------------------------ no estimate

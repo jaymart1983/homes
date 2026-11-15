@@ -218,6 +218,48 @@ BEGIN
   END IF;
 END $$;
 
+-- 8. The seed upsert sets loaded_at on a changed row only (the stale query of PC-7 reads loaded_at).
+-- The statement below is a copy of the generated statement for the row k_region.
+-- The test test_the_database_check_runs_the_generated_statement keeps the copy equal to the generator.
+CREATE FUNCTION pg_temp.pc1_k_region_upsert() RETURNS void LANGUAGE sql AS $q$
+INSERT INTO ref.insurance_param AS t (version, key, value, unit, basis, source_url, note) VALUES
+  ('2026.1', 'k_region', 1.0, 'factor', 'design_value', NULL, 'Regional factor of the ICC cost. 1.0 at the start.')
+ON CONFLICT (version, key) DO UPDATE SET
+  value = EXCLUDED.value,
+  unit = EXCLUDED.unit,
+  basis = EXCLUDED.basis,
+  source_url = EXCLUDED.source_url,
+  note = EXCLUDED.note,
+  loaded_at = now()
+WHERE (t.value, t.unit, t.basis, t.source_url, t.note)
+  IS DISTINCT FROM (EXCLUDED.value, EXCLUDED.unit, EXCLUDED.basis, EXCLUDED.source_url, EXCLUDED.note);
+$q$;
+
+DO $$
+DECLARE
+  old_time CONSTANT timestamptz := TIMESTAMPTZ '2000-01-01 00:00:00+00';
+  v numeric;
+  t timestamptz;
+BEGIN
+  UPDATE ref.insurance_param SET loaded_at = old_time WHERE version = '2026.1' AND key = 'k_region';
+  -- A load with no change writes nothing.
+  PERFORM pg_temp.pc1_k_region_upsert();
+  SELECT loaded_at INTO t FROM ref.insurance_param WHERE version = '2026.1' AND key = 'k_region';
+  IF t IS DISTINCT FROM old_time THEN
+    RAISE EXCEPTION 'Check failed: a seed load with no change wrote loaded_at (%).', t;
+  END IF;
+  -- A load after a value change writes the seed value and a new load time.
+  UPDATE ref.insurance_param SET value = value + 0.25 WHERE version = '2026.1' AND key = 'k_region';
+  PERFORM pg_temp.pc1_k_region_upsert();
+  SELECT value, loaded_at INTO v, t FROM ref.insurance_param WHERE version = '2026.1' AND key = 'k_region';
+  IF v <> 1.0 THEN
+    RAISE EXCEPTION 'Check failed: the seed load did not put back the value of k_region (%).', v;
+  END IF;
+  IF t IS NULL OR t <= old_time THEN
+    RAISE EXCEPTION 'Check failed: the seed load changed a row and loaded_at is not newer (%).', t;
+  END IF;
+END $$;
+
 ROLLBACK;
 
 \echo PC-1 database checks passed.

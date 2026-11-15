@@ -14,11 +14,17 @@ Checks of design row AI-9:
 - Lehi layer 51 counts apartment units. Hotel rooms and storage units are not housing units.
 - The Ada is_res count is within 2 % of the distinct PARCEL values of resichar.dbf.
 - The request limits: 80, 30 and 12 each day, and 230 or fewer for one import of all sources.
+
+Checks of the review of AI-9:
+- The row count of the layer: a short answer or new object ids hold the import, also the first import.
+- Two runs of one source at the same time: the second run sends no request.
+- A B3 run reads 30 pages or fewer. A cycle that reaches its request limit is held (kind limit).
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from collections.abc import Callable, Iterator
 from datetime import date
@@ -49,7 +55,8 @@ AI9_CLEAN_SQL = """
 DELETE FROM core.parcel_point;
 UPDATE jobs.parcel_point_import
    SET state = 'idle', cycle_first_run_id = NULL, cycle_started_at = NULL, cursor_value = 0, pages_done = 0,
-       rows_done = 0, rows_skipped = 0, hold_reason = NULL, completed_at = NULL, completed_run_id = NULL,
+       rows_done = 0, rows_skipped = 0, hold_reason = NULL, hold_kind = NULL, completed_at = NULL,
+       completed_run_id = NULL,
        point_count = NULL, res_count = NULL, unit_sum = NULL, as_of = NULL;
 """
 
@@ -60,7 +67,7 @@ UPDATE jobs.provider SET enabled = true, min_gap_ms = 0
 UPDATE jobs.provider SET daily_request_budget = 80 WHERE key = 'slco-res-units';
 DELETE FROM jobs.egress_host;
 INSERT INTO jobs.schedule (kind, provider_key, area_id, params, run_interval, enabled)
-VALUES ('parcel_points.slco', 'slco-res-units', NULL, '{}', interval '1 day', false),
+VALUES ('parcel_points.slco', 'slco-res-units', NULL, '{}', interval '12 hours', false),
        ('parcel_points.lehi', 'lehi-res-units', NULL, '{}', interval '1 day', false),
        ('parcel_points.ada',  'ada-res-units',  NULL, '{}', interval '1 day', false)
 ON CONFLICT (kind, area_id) DO NOTHING;
@@ -108,7 +115,7 @@ def test_migration_seeds(database: dict[str, str]) -> None:  # noqa: F811
         assert "scout_readonly" not in by_role
 
 
-def test_migration_schedules_are_off_and_daily(database: dict[str, str]) -> None:  # noqa: F811
+def test_migration_schedules_are_off(database: dict[str, str]) -> None:  # noqa: F811
     with psycopg.connect(database["dsn"], autocommit=True, row_factory=dict_row) as conn:
         rows = conn.execute(
             "SELECT kind, enabled, run_interval FROM jobs.schedule WHERE kind LIKE 'parcel_points.%'"
@@ -116,7 +123,10 @@ def test_migration_schedules_are_off_and_daily(database: dict[str, str]) -> None
     if not rows:
         pytest.skip("An other test module emptied jobs.schedule before this test.")
     assert {r["kind"] for r in rows} == {"parcel_points.slco", "parcel_points.lehi", "parcel_points.ada"}
-    assert all(not r["enabled"] and r["run_interval"].days == 1 for r in rows)
+    assert all(not r["enabled"] for r in rows)
+    hours = {r["kind"]: r["run_interval"].total_seconds() / 3600 for r in rows}
+    # A B3 run reads 30 pages or fewer. Two runs each day keep the import at 3 days.
+    assert hours == {"parcel_points.slco": 12, "parcel_points.lehi": 24, "parcel_points.ada": 24}
 
 
 @pytest.fixture
@@ -194,7 +204,11 @@ def test_slco_import_over_two_runs(db: dict[str, str], su: psycopg.Connection) -
     assert totals(su)["points"] == 100
 
     second = run_slco(db, layer)
-    assert second.outcome == "ok" and second.requests_made == 2 and second.complete_pull is True
+    # 2 pages and the row count of the layer.
+    assert second.outcome == "ok" and second.requests_made == 3 and second.complete_pull is True
+    assert [r.url.params["where"] for r in layer.count_requests] == ["num_housing_units > 0"]
+    end = su.execute("SELECT payload FROM raw.record WHERE external_id = 'slco#done'").fetchone()
+    assert end is not None and end["payload"]["count"] == 156
     done = state(su)
     assert done["state"] == "idle" and done["cycle_first_run_id"] is None and done["pages_done"] == 4
     assert (
@@ -223,7 +237,7 @@ def test_slco_import_over_two_runs(db: dict[str, str], su: psycopg.Connection) -
     assert all(r["land_use"] for r in rows)
 
     # The ledger has one row for each request. The schedule moved about 365 days forward.
-    assert su.execute("SELECT count(*) AS n FROM jobs.request_log WHERE outcome = 'ok'").fetchone()["n"] == 4  # type: ignore[index]
+    assert su.execute("SELECT count(*) AS n FROM jobs.request_log WHERE outcome = 'ok'").fetchone()["n"] == 5  # type: ignore[index]
     due = su.execute(
         "SELECT (next_due_at - now()) AS wait FROM jobs.schedule WHERE kind = 'parcel_points.slco'"
     ).fetchone()
@@ -264,7 +278,7 @@ def test_slco_fresh_import_sends_no_request(db: dict[str, str], su: psycopg.Conn
     # refresh_days is the age that permits a new import. An import of today is too young.
     assert run_slco(db, layer, refresh_days=30).requests_made == 0
     su.execute("UPDATE jobs.parcel_point_import SET completed_at = now() - interval '31 days'")
-    assert run_slco(db, layer, refresh_days=30).requests_made == 1
+    assert run_slco(db, layer, refresh_days=30).requests_made == 2
 
 
 def test_slco_restart_removes_old_points_and_old_raw_pages(
@@ -325,7 +339,7 @@ def test_slco_shrink_guard_holds_the_import(
 def test_slco_empty_source_never_removes_the_points(db: dict[str, str], su: psycopg.Connection) -> None:
     run_slco(db, slco_layer(page_size=2000))
     empty = run_slco(db, slco_layer([], page_size=2000), restart=True)
-    assert empty.outcome == "ok" and empty.requests_made == 1
+    assert empty.outcome == "ok" and empty.requests_made == 2
     assert state(su)["state"] == "held" and totals(su)["points"] == 156
 
 
@@ -341,7 +355,7 @@ def test_slco_daily_limit(db: dict[str, str], su: psycopg.Connection) -> None:
     # The next day: the old ledger rows do not count.
     su.execute("UPDATE jobs.request_log SET at = at - interval '2 days'")
     last = run_slco(db, layer)
-    assert last.outcome == "ok" and last.requests_made == 1 and state(su)["state"] == "idle"
+    assert last.outcome == "ok" and last.requests_made == 2 and state(su)["state"] == "idle"
     assert totals(su)["points"] == 156
 
 
@@ -360,9 +374,33 @@ def test_slco_code_limit_is_80_each_day(db: dict[str, str], su: psycopg.Connecti
         for i in range(1, 91)
     ]
     layer = slco_layer(features, page_size=1)
-    result = run_slco(db, layer)
+    result = run_slco(db, layer, max_pages=1000)
     assert result.outcome == "ok" and result.requests_made == 80 and result.complete_pull is False
     assert state(su)["pages_done"] == 80 and state(su)["state"] == "running"
+    # The limit of the day also stops the row count. Day 2: 10 pages, then no request is left for the count.
+    su.execute("UPDATE jobs.request_log SET at = at - interval '1 day'")
+    su.execute("UPDATE jobs.provider SET daily_request_budget = 10 WHERE key = 'slco-res-units'")
+    day2 = run_slco(db, layer, max_pages=1000)
+    assert day2.outcome == "ok" and day2.requests_made == 10 and day2.complete_pull is False
+    assert state(su)["pages_done"] == 90 and state(su)["state"] == "running" and not layer.count_requests
+    # Day 3: the empty last page and the row count.
+    su.execute("UPDATE jobs.request_log SET at = at - interval '1 day'")
+    day3 = run_slco(db, layer)
+    assert day3.outcome == "ok" and day3.requests_made == 2 and day3.complete_pull is True
+    assert state(su)["state"] == "idle" and state(su)["point_count"] == 90
+
+
+def test_slco_run_reads_30_pages_or_fewer(db: dict[str, str], su: psycopg.Connection) -> None:
+    """One lost run then costs 30 requests or fewer. Two runs stay below the limit of the day."""
+    layer = slco_layer(page_size=1)
+    first = run_slco(db, layer)
+    assert first.outcome == "ok" and first.requests_made == 30 and state(su)["pages_done"] == 30
+    second = run_slco(db, layer)
+    assert second.requests_made == 30 and state(su)["pages_done"] == 60
+    third = run_slco(db, layer)
+    # The third run of the day gets the 20 requests that are left.
+    assert third.requests_made == 20 and state(su)["pages_done"] == 80
+    assert run_slco(db, layer).outcome == "budget" and len(layer.requests) == 80
 
 
 def test_slco_cycle_limit(
@@ -377,6 +415,180 @@ def test_slco_cycle_limit(
     with pytest.raises(RunError) as error:
         run_slco(db, layer)
     assert "limit of one import is 3" in str(error.value) and len(layer.requests) == 3
+    # The cycle is held with the kind limit. The pages of the first run stay. The admins get one notice.
+    st = state(su)
+    assert (
+        st["state"] == "held"
+        and st["hold_kind"] == "limit"
+        and "limit of one import is 3" in st["hold_reason"]
+    )
+    assert st["pages_done"] == 3 and st["cycle_first_run_id"] == first.run_id and totals(su)["points"] == 90
+    notes = su.execute("SELECT refs FROM ops.notification WHERE kind = 'parcel_points.held'").fetchall()
+    assert [n["refs"] for n in notes] == [{"source": "slco-res-units", "run": first.run_id}]
+    # A later run sends no request and shows no error.
+    quiet = run_slco(db, layer)
+    assert quiet.outcome == "ok" and quiet.requests_made == 0 and state(su)["state"] == "held"
+    # allow_shrink cannot accept a cycle that did not read all pages. No point is removed.
+    kept = run_slco(db, layer, allow_shrink=True)
+    assert kept.outcome == "ok" and kept.requests_made == 0 and len(layer.requests) == 3
+    assert state(su)["state"] == "held" and totals(su)["points"] == 90
+    assert len(su.execute("SELECT 1 FROM ops.notification WHERE kind = 'parcel_points.held'").fetchall()) == 1
+    # restart starts a new cycle.
+    again = run_slco(db, layer, restart=True)
+    st = state(su)
+    assert again.outcome == "ok" and again.requests_made == 3
+    assert st["state"] == "running" and st["hold_kind"] is None and st["hold_reason"] is None
+    assert st["cycle_first_run_id"] == again.run_id and st["pages_done"] == 3
+
+
+def test_slco_short_answer_holds_the_first_import(db: dict[str, str], su: psycopg.Connection) -> None:
+    """The server ends the pages early. The first import has no earlier count for the shrink guard."""
+    layer = slco_layer(page_size=50)
+    layer.cut_after = 120
+    held = run_slco(db, layer)
+    # 3 pages (50, 50 and 20 rows with no "more rows" flag) and the row count.
+    assert held.outcome == "ok" and held.requests_made == 4 and len(layer.requests) == 3
+    st = state(su)
+    assert st["state"] == "held" and st["hold_kind"] == "result" and st["completed_at"] is None
+    assert "read 120 rows" in st["hold_reason"] and "has 156 rows" in st["hold_reason"]
+    assert st["point_count"] is None and st["rows_done"] == 120
+    notes = su.execute("SELECT body FROM ops.notification WHERE kind = 'parcel_points.held'").fetchall()
+    assert len(notes) == 1 and "has 156 rows" in notes[0]["body"]
+    # The schedule did not move 365 days forward.
+    due = su.execute(
+        "SELECT (next_due_at - now()) AS wait FROM jobs.schedule WHERE kind = 'parcel_points.slco'"
+    ).fetchone()
+    assert due is not None and (due["wait"] is None or due["wait"].days < 2)
+    # A held import sends no request. A restart with a complete answer ends the import.
+    assert run_slco(db, layer).requests_made == 0
+    layer.cut_after = None
+    done = run_slco(db, layer, restart=True)
+    assert done.outcome == "ok" and done.complete_pull
+    st = state(su)
+    assert st["state"] == "idle" and st["hold_kind"] is None and st["point_count"] == 156
+
+
+def test_slco_short_answer_removes_no_old_point(db: dict[str, str], su: psycopg.Connection) -> None:
+    """A later import loses 25 % of the rows. The shrink guard (50 %) does not see it. The count does."""
+    run_slco(db, slco_layer(page_size=2000))
+    layer = slco_layer(page_size=50)
+    layer.cut_after = 117
+    held = run_slco(db, layer, restart=True)
+    assert held.outcome == "ok"
+    st = state(su)
+    assert st["state"] == "held" and st["hold_kind"] == "result" and st["point_count"] == 156
+    assert totals(su)["points"] == 156
+    # The admin can accept the result.
+    released = run_slco(db, layer, allow_shrink=True)
+    assert released.outcome == "ok" and released.requests_made == 0
+    assert state(su)["state"] == "idle" and totals(su)["points"] == 117
+
+
+def test_slco_renumbered_layer_holds_the_import(db: dict[str, str], su: psycopg.Connection) -> None:
+    """The layer gets new object ids between two runs of one import (a layer reload)."""
+    features = fx.load_features("slco_sugar_house.json")
+    layer = slco_layer(features, page_size=50)
+    first = run_slco(db, layer, max_pages=2)
+    assert first.requests_made == 2 and state(su)["rows_done"] == 100
+    # The new ids have the opposite order. The rows after the stored position are rows of the first run.
+    ordered = sorted(features, key=lambda f: f["attributes"]["OBJECTID"])
+    ids = [f["attributes"]["OBJECTID"] for f in ordered]
+    renumbered = copy.deepcopy(ordered)
+    for feature, new_id in zip(renumbered, reversed(ids), strict=True):
+        feature["attributes"]["OBJECTID"] = new_id
+    second = run_slco(db, slco_layer(renumbered, page_size=50))
+    # The second run read 56 rows. The sum is 156 rows, equal to the row count, but only 100 parcels.
+    assert second.outcome == "ok" and second.requests_made == 3
+    st = state(su)
+    assert st["state"] == "held" and st["hold_kind"] == "result" and st["rows_done"] == 156
+    assert "56 of them are parcels that the import read before" in st["hold_reason"]
+    assert totals(su)["points"] == 100 and st["completed_at"] is None
+    assert len(su.execute("SELECT 1 FROM ops.notification WHERE kind = 'parcel_points.held'").fetchall()) == 1
+
+
+def test_slco_shifted_object_ids_hold_the_import(db: dict[str, str], su: psycopg.Connection) -> None:
+    """All new object ids are larger than the stored position. The second run reads each row again."""
+    features = fx.load_features("slco_sugar_house.json")
+    run_slco(db, slco_layer(features, page_size=50), max_pages=2)
+    shifted = copy.deepcopy(features)
+    for feature in shifted:
+        feature["attributes"]["OBJECTID"] += 10_000_000
+    run_slco(db, slco_layer(shifted, page_size=50))
+    st = state(su)
+    assert st["state"] == "held" and "read 256 rows" in st["hold_reason"]
+
+
+def test_slco_no_row_count_keeps_the_pages(db: dict[str, str], su: psycopg.Connection) -> None:
+    layer = slco_layer(page_size=50)
+    layer.count_status = 500
+    partial = run_slco(db, layer)
+    # 4 pages and the count request that failed.
+    assert partial.outcome == "ok" and partial.requests_made == 5 and partial.complete_pull is False
+    st = state(su)
+    assert st["state"] == "running" and st["pages_done"] == 4 and totals(su)["points"] == 156
+    # The next run has no stored page. The same error is then the error of the run.
+    with pytest.raises(RunError):
+        run_slco(db, layer)
+    assert state(su)["state"] == "running" and len(layer.requests) == 5
+    # A count answer with no count is an error too.
+    layer.count_status, layer.count = 200, -1
+    with pytest.raises(RunError):
+        run_slco(db, layer)
+    layer.count = None
+    done = run_slco(db, layer)
+    # The empty last page and the row count.
+    assert done.outcome == "ok" and done.requests_made == 2 and done.complete_pull
+    st = state(su)
+    assert st["state"] == "idle" and st["point_count"] == 156 and st["pages_done"] == 4
+
+
+def test_slco_second_run_at_the_same_time_sends_no_request(
+    db: dict[str, str], su: psycopg.Connection
+) -> None:
+    """A schedule run and a manual run overlap. The second run must not read the same pages again."""
+    layer = slco_layer(page_size=50)
+
+    async def one(handler: Any) -> Any:
+        pool = fakes.worker_pool(db["worker"])
+        await pool.open(wait=True)
+        client = EgressHttpClient(pool, container="worker", transport=httpx.MockTransport(handler))
+        try:
+            return await execute_run(pool, get_connector(pp.SLCO.connector_key), egress=client, params={})
+        finally:
+            await client.aclose()
+            await pool.close()
+
+    async def go() -> tuple[Any, Any, int]:
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(request: httpx.Request) -> httpx.Response:
+            # The first run waits in its first request until the second run ended.
+            started.set()
+            await release.wait()
+            return layer.handler(request)
+
+        first_task = asyncio.create_task(one(slow))
+        await asyncio.wait_for(started.wait(), 60)
+        second = await one(layer.handler)
+        seen = len(layer.requests)
+        release.set()
+        return await first_task, second, seen
+
+    first, second, seen = asyncio.run(go())
+    assert second.outcome == "blocked" and second.requests_made == 0 and seen == 0
+    assert "Another run of slco-res-units is in progress" in second.error
+    assert first.outcome == "ok" and first.complete_pull and first.requests_made == 5
+    # Each page left one time: 4 pages and 1 row count.
+    assert len(layer.requests) == 4 and len(layer.count_requests) == 1
+    sent = su.execute("SELECT count(*) AS n FROM jobs.request_log").fetchone()
+    assert sent is not None and sent["n"] == 5
+    assert state(su)["state"] == "idle" and totals(su)["points"] == 156
+    run_row = su.execute("SELECT outcome FROM jobs.run WHERE id = %s", (second.run_id,)).fetchone()
+    assert run_row is not None and run_row["outcome"] == "blocked"
+    # The lock ended with the first run. A later run gets it.
+    assert run_slco(db, layer, restart=True).outcome == "ok"
+    # A reprocess run needs no lock and sends no request.
+    assert run(db["worker"], pp.SLCO.connector_key, layer.handler, reprocess=True).outcome == "ok"
 
 
 def test_slco_error_after_a_page_keeps_the_pages(db: dict[str, str], su: psycopg.Connection) -> None:
@@ -469,7 +681,9 @@ def test_lehi_counts_apartment_units_and_no_hotel_rooms(db: dict[str, str], su: 
     features = fx.load_features("lehi_units.json")
     layer = fx.MockLayer(LEHI_HOST, LEHI_PATH, features, page_size=20)
     result = run(db["worker"], pp.LEHI.connector_key, layer.handler)
-    assert result.outcome == "ok" and result.requests_made == 2 and result.complete_pull
+    # 2 pages and the row count of the layer.
+    assert result.outcome == "ok" and result.requests_made == 3 and result.complete_pull
+    assert [r.url.params["where"] for r in layer.count_requests] == ["TOTAL_UNIT_COUNT > 0"]
     assert all(r.url.params["returnCentroid"] == "true" for r in layer.requests)
     assert all(r.url.params["returnGeometry"] == "false" for r in layer.requests)
     result_totals = totals(su, "lehi-res-units")

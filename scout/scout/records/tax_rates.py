@@ -156,6 +156,8 @@ COUNTY_NAMES: dict[str, dict[str, str | None]] = {
 RATE_UNITS = {"fraction": Decimal(1), "percent": Decimal(100)}
 RATE_PLACES = Decimal("0.0000000001")  # ref.tax_rate.rate is numeric(12,10).
 RATE_LIMIT = Decimal("0.1")  # The database check: rate < 0.1.
+# A total rate of a tax area is 0.001 or more. A smaller value shows a fraction file with the unit percent.
+RATE_FLOOR = Decimal("0.001")
 CODE_RE = re.compile(r"^[A-Z0-9-]{1,32}$")
 NUMBER_RE = re.compile(r"^[0-9]*\.?[0-9]+$|^[0-9]+\.$")
 LEADING_ZEROS_RE = re.compile(r"^0+(?=[0-9])")
@@ -255,9 +257,14 @@ def parse_rate(raw: str, unit: str = "fraction") -> Decimal:
     if value <= 0:
         raise TaxRateError(f"The rate {raw!r} is not more than 0.")
     value = value.quantize(RATE_PLACES, rounding=ROUND_HALF_EVEN)
-    if value >= RATE_LIMIT or value <= 0:
+    if value >= RATE_LIMIT:
         raise TaxRateError(
             f"The rate {raw!r} gives {value} as a fraction. A tax rate is less than 0.1. Check the rate unit."
+        )
+    if value < RATE_FLOOR:
+        raise TaxRateError(
+            f"The rate {raw!r} gives {format(value, 'f')} as a fraction. "
+            "A total tax rate is 0.001 or more. Check the rate unit."
         )
     # Remove the trailing zeros. The value is less than 0.1, so the text always keeps "0.".
     return Decimal(format(value, "f").rstrip("0"))

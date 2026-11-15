@@ -166,10 +166,10 @@ async def test_reprocess_corrects_a_changed_value_and_keeps_locked_and_hidden_ro
         conn.execute(
             "UPDATE core.tax_history SET taxes_due = 1 WHERE listing_id = %s AND roll_year = 2020", (lid,)
         )
-        # A person corrected and locked the value of 2021.
+        # A person corrected and locked the tax value of 2015. The land value is wrong and has no lock.
         conn.execute(
             "UPDATE core.tax_history SET taxes_due = 7777.77, land_value = 5, locked_fields = '{taxes_due}', "
-            "updated_by = 'user:1' WHERE listing_id = %s AND roll_year = 2021",
+            "updated_by = 'user:1' WHERE listing_id = %s AND roll_year = 2015",
             (lid,),
         )
         # A person hid the row of 2022.
@@ -188,11 +188,11 @@ async def test_reprocess_corrects_a_changed_value_and_keeps_locked_and_hidden_ro
     assert (stats.rows_inserted, stats.rows_updated, stats.rows_unchanged) == (0, 2, 10)
     rows = {r[0]: r for r in tax_rows(l9, lid)}
     assert rows[2020][1] == Decimal("1897.75")
-    assert (rows[2021][1], rows[2021][2]) == (Decimal("7777.77"), None)
+    assert (rows[2015][1], rows[2015][2]) == (Decimal("7777.77"), 95_000)
     assert rows[2022][1] == Decimal("3.00")
     assert rows[2013][1] == Decimal("1200.00")
     by = dict(q(l9["dsn"], "SELECT roll_year, updated_by FROM core.tax_history WHERE listing_id = %s", lid))
-    assert by[2020] == nr.REPROCESS_ACTOR and by[2021] == nr.REPROCESS_ACTOR and by[2022] == ACTOR
+    assert by[2020] == nr.REPROCESS_ACTOR and by[2015] == nr.REPROCESS_ACTOR and by[2022] == ACTOR
     actions = q(
         l9["dsn"],
         "SELECT action, actor FROM ops.audit_log WHERE table_name = 'core.tax_history' AND row_id = %s "
@@ -310,3 +310,45 @@ async def test_write_tax_history_is_the_same_for_a_newer_sighting(l9: dict[str, 
         lid,
     )
     assert rows == [(later, True, ACTOR)]
+
+
+async def test_a_response_with_no_value_keeps_the_stored_value(l9: dict[str, Any]) -> None:  # noqa: F811
+    """Write rule 6: a null value of a newer response does not replace a stored value."""
+    (lid,) = await detail_run(l9, "990930024")
+    stored = "SELECT raw_record_id FROM core.listing_detail WHERE listing_id = %s"
+    ((payload,),) = q(l9["dsn"], f"SELECT payload FROM raw.record WHERE id = ({stored})", lid)
+    public = payload["belowTheFold"]["publicRecordsInfo"]
+    years = {item["rollYear"]: item for item in public["allTaxInfo"]}
+    # The newer response has no APN.
+    del public["basicInfo"]["apn"]
+    # The year 2014 has no tax value. Its other values are the same.
+    del years[2014]["taxesDue"]
+    # The range rule sets the land value of 2015 to null.
+    years[2015]["taxableLandValue"] = nr.INT_MAX + 1
+    # The year 2016 has a new tax value and no improvement value.
+    years[2016]["taxesDue"] = 1500.5
+    del years[2016]["taxableImprovementValue"]
+    update = f"UPDATE raw.record SET payload = %s WHERE id = ({stored}) RETURNING id"
+    q(l9["dsn"], update, Jsonb(payload), lid)
+    before = requests_logged(l9)
+    stats = await reprocess(l9, listing_ids=[lid])
+    assert requests_logged(l9) == before
+    assert (stats.rows_inserted, stats.rows_updated, stats.rows_unchanged) == (0, 1, 11)
+    rows = {r[0]: r for r in tax_rows(l9, lid)}
+    assert {r[4] for r in rows.values()} == {"99887776660000"}
+    assert rows[2014][:4] == (2014, Decimal("1294.75"), 90_000, 160_000)
+    assert rows[2015][:4] == (2015, Decimal("1395.25"), 95_000, 167_000)
+    assert rows[2016][:4] == (2016, Decimal("1500.50"), 100_000, 174_000)
+    src = l9["detail_source"]
+    meta = {
+        r[0]: r[1:]
+        for r in q(
+            l9["dsn"],
+            "SELECT roll_year, updated_by, field_source FROM core.tax_history WHERE listing_id = %s",
+            lid,
+        )
+    }
+    full = {"apn_norm": src, "taxes_due": src, "land_value": src, "improvement_value": src}
+    assert meta[2014] == (ACTOR, full)
+    assert meta[2015] == (ACTOR, full)
+    assert meta[2016] == (nr.REPROCESS_ACTOR, full)

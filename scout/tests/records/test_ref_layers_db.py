@@ -375,6 +375,98 @@ def test_incomplete_layer_keeps_the_old_features(db: dict[str, str]) -> None:
     assert lines > before[0]
 
 
+def _trax_state(db: dict[str, str]) -> tuple[Any, ...]:
+    layer = rows(db, "SELECT imported_at, feature_count FROM core.ref_layer WHERE key = 'uta_trax_stations'")
+    count = rows(db, "SELECT count(*) FROM core.ref_feature WHERE layer_key = 'uta_trax_stations'")[0][0]
+    return (*layer[0], count)
+
+
+def test_layer_with_only_rejected_features_keeps_the_old_features(db: dict[str, str]) -> None:
+    mock = ArcGISMock()
+    assert run(db, mock, "ref-uta").outcome == "ok"
+    before = _trax_state(db)
+    assert before[1:] == (58, 58)
+    mock.features["uta_trax_stations"] = [
+        {**f, "geometry": None} for f in mock.layer_features("uta_trax_stations")
+    ]
+    result = run(db, mock, "ref-uta")
+    assert result.outcome == "ok" and not result.complete_pull
+    assert result.counters.rejects == 58
+    assert _trax_state(db) == before
+    # The other layers of the run are complete. They have a new import time.
+    assert rows(db, "SELECT imported_at FROM core.ref_layer WHERE key = 'uta_trax_lines'")[0][0] > before[0]
+
+
+def test_sink_counts_the_written_features_not_the_fetched_items(
+    db: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sink does not trust the counts of the layer end record. It counts the rows that the run wrote."""
+    mock = ArcGISMock()
+    assert run(db, mock, "ref-uta").outcome == "ok"
+    before = _trax_state(db)
+    mock.features["uta_trax_stations"] = [
+        {**f, "geometry": None} for f in mock.layer_features("uta_trax_stations")
+    ]
+    # The connector counts each feature as usable. Thus the layer end record says "complete".
+    monkeypatch.setattr(rl.ArcGISRefLayerConnector, "_usable", lambda self, layer, feature: True)
+    result = run(db, mock, "ref-uta")
+    assert result.outcome == "ok" and not result.complete_pull
+    assert result.counters.rejects == 58
+    assert _trax_state(db) == before
+    # A part of the features is rejected: the same result, and the good features have the new values.
+    stations = _fixture("uta_trax_stations")["features"]
+    mock.features["uta_trax_stations"] = [{**f, "geometry": None} for f in stations[:40]] + stations[40:]
+    result = run(db, mock, "ref-uta")
+    assert result.outcome == "ok" and not result.complete_pull and result.counters.rejects == 40
+    assert _trax_state(db) == before
+
+
+def test_small_layer_that_becomes_empty_stops_the_run(db: dict[str, str]) -> None:
+    mock = ArcGISMock()
+    assert run(db, mock, "ref-uta").outcome == "ok"
+    # The shrink guard of the ratio applies to 10 features or more. The layer uta_trax_lines has 4.
+    mock.features["uta_trax_lines"] = []
+    with pytest.raises(RunError) as err:
+        run(db, mock, "ref-uta")
+    assert err.value.result.outcome == "error" and "allow_shrink" in (err.value.result.error or "")
+    assert rows(db, "SELECT count(*) FROM core.ref_feature WHERE layer_key = 'uta_trax_lines'")[0][0] == 4
+    # A small layer that loses a part of its features is not an error.
+    mock.features["uta_trax_lines"] = _fixture("uta_trax_lines")["features"][:1]
+    assert run(db, mock, "ref-uta").outcome == "ok"
+    assert rows(db, "SELECT count(*) FROM core.ref_feature WHERE layer_key = 'uta_trax_lines'")[0][0] == 1
+    mock.features["uta_trax_lines"] = []
+    ok = run(db, mock, "ref-uta", params={"allow_shrink": True, "layers": ["uta_trax_lines"]})
+    assert ok.outcome == "ok" and ok.complete_pull
+    assert rows(db, "SELECT feature_count FROM core.ref_layer WHERE key = 'uta_trax_lines'")[0][0] == 0
+
+
+def test_bad_id_answer_keeps_the_old_features(db: dict[str, str]) -> None:
+    mock = ArcGISMock()
+    assert run(db, mock, "ref-uta").outcome == "ok"
+    before = _trax_state(db)
+
+    class NoIds(ArcGISMock):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if b"returnIdsOnly" in request.url.query:
+                return httpx.Response(200, json={})
+            return super().__call__(request)
+
+    with pytest.raises(RunError) as err:
+        run(db, NoIds(), "ref-uta")
+    assert err.value.result.outcome == "error"
+    assert _trax_state(db) == before
+    assert rows(db, "SELECT count(*) FROM core.ref_feature WHERE layer_key = 'uta_trax_lines'")[0][0] == 4
+
+
+def test_fema_budget_covers_three_tries_of_one_run(db: dict[str, str]) -> None:
+    budget = rows(db, "SELECT daily_request_budget FROM jobs.provider WHERE key = 'ref-fema'")[0][0]
+    layer = CATALOG.get("fema_flood_zones")
+    assert layer is not None
+    # 3,721 polygons were in the box on 2026-11-14. The worker tries a failed run 3 times in all.
+    requests_in_one_run = 1 + -(-3721 // layer.chunk_size)
+    assert budget >= 3 * requests_in_one_run
+
+
 def test_shrink_guard_stops_the_run(db: dict[str, str]) -> None:
     mock = ArcGISMock()
     assert run(db, mock, "ref-uta").outcome == "ok"

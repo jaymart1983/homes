@@ -7,6 +7,9 @@ floodInfo rule:
    in a FEMA A or V zone, or that a person saved (a favorite mark).
 2. The batch takes the APN from the detail response (core.listing_detail.parcel_apn). If there is no detail,
    it takes the APN from the matched county parcel. A listing with no APN or no known county gets no request.
+   The batch sends the APN as the source gives it. The APN can have letters, digits, spaces, dots, dashes,
+   colons and slashes (Utah County shows a serial as 13:023:0112). The selection refuses another APN in
+   the SQL filter, so such a listing does not use a place of the run.
 3. Each call costs 1 credit. A monthly cap of FLOOD_INFO_MONTHLY_CAP (200) calls stops the batch.
    The month is the calendar month in America/Denver time. The calls of the month are the requests of the
    runs of the source realtyapi-floodinfo (the same count as the Jobs page, scout.api.jobs).
@@ -16,8 +19,13 @@ floodInfo rule:
 
 Run (connector realtyapi-floodinfo, run kind "enrich", provider realtyapi-redfin):
 1. prepare() takes the provider lock. It plans no request when another run of the provider holds the lock
-   or has not finished (for example the daily search run). It reads the budget room of the provider, as the
-   detail job does (scout.connectors.realtyapi_redfin_detail.run_size()).
+   or has not finished (for example the daily search run or the detail run of each hour). The run does not
+   wait, because the detail run stops when it sees another open run of the provider. Instead, the run makes
+   the schedule insurance.floodinfo due again after BUSY_RETRY_MINUTES, when the schedule is on and is not
+   due sooner. Thus a busy provider moves the batch by minutes, not by 1 day. The daily time of the schedule
+   then moves to the time of the retry.
+   prepare() reads the budget room of the provider, as the detail job does
+   (scout.connectors.realtyapi_redfin_detail.run_size()).
 2. fetch() sends GET /floodInfo with fipsCode, apn, lat and lng through ctx.http (scout.egress).
    The response of each listing becomes one raw record (external_id listing:<id>:floodinfo). The framework
    commits it at once, so a later stop of the run keeps the paid result.
@@ -95,7 +103,12 @@ DATA_KEYS: tuple[str, ...] = (
     "ffLink",
 )
 _EXTERNAL_RE = re.compile(r"^listing:([0-9]{1,18}):floodinfo$")
-_APN_RE = re.compile(r"^[A-Za-z0-9 .\-]{1,40}$")
+#: The APN rule (module rule 2). The same pattern is valid in Python and in PostgreSQL.
+#: A colon is in the Utah County serial. A slash is in some county forms. Each one is safe in a query value.
+APN_PATTERN = r"^[A-Za-z0-9 .:/-]{1,40}$"
+_APN_RE = re.compile(APN_PATTERN)
+#: Minutes until the schedule is due again, after a run that found the provider busy (module run rule 1).
+BUSY_RETRY_MINUTES = 15
 
 # NFHL zone codes of group A (zones A and V). The same rule as scout.records.insurance.zone_group().
 ZONE_A_PATTERN = insurance.ZONE_A_PATTERN
@@ -148,6 +161,11 @@ def external_id(listing_id: int) -> str:
 def listing_id_of(external: str) -> int | None:
     match = _EXTERNAL_RE.match(external)
     return int(match.group(1)) if match else None
+
+
+def apn_valid(apn: str) -> bool:
+    """Return True when the APN has only the permitted characters and 1 to 40 of them."""
+    return _APN_RE.fullmatch(apn) is not None
 
 
 def max_calls_param(params: Mapping[str, Any]) -> int:
@@ -206,6 +224,7 @@ def raw_payload(task: FloodTask, body: Any) -> dict[str, Any]:
 #: Listings with no floodInfo result: saved listings, or zone A or V listings (module rule 1).
 #: The county FIPS code is the code of the matched parcel, else the code of the state and the county name
 #: (the same rule as scout.records.insurance.county_of()).
+#: The APN filter is in the query. Thus a refused APN does not use a place of the LIMIT.
 _CANDIDATES_SQL = r"""
 SELECT l.id, k.fips, k.apn, ST_X(l.geom::geometry), ST_Y(l.geom::geometry), s.saved
   FROM core.listing l
@@ -227,6 +246,7 @@ SELECT l.id, k.fips, k.apn, ST_X(l.geom::geometry), ST_Y(l.geom::geometry), s.sa
                          AND m.is_favorite AND m.deleted_at IS NULL) AS saved) s
  WHERE k.fips IN ('49035', '49049', '16001')
    AND k.apn IS NOT NULL
+   AND k.apn ~ %(apn_re)s
    AND NOT EXISTS (SELECT 1 FROM raw.record r
                     WHERE r.source_id = %(source_id)s AND r.is_current
                       AND r.external_id = 'listing:' || l.id || ':floodinfo')
@@ -264,15 +284,39 @@ async def candidates(conn: AsyncConnection, source_id: int, *, saved: bool, limi
         return []
     cur = await conn.execute(
         _CANDIDATES_SQL,
-        {"source_id": source_id, "saved": saved, "limit": int(limit), "zone_a": ZONE_A_PATTERN},
+        {
+            "source_id": source_id,
+            "saved": saved,
+            "limit": int(limit),
+            "zone_a": ZONE_A_PATTERN,
+            "apn_re": APN_PATTERN,
+        },
     )
     out: list[FloodTask] = []
     for lid, fips, apn, lon, lat, is_saved in await cur.fetchall():
-        if not _APN_RE.match(str(apn)):
+        if not apn_valid(str(apn)):
+            # The SQL filter applies the same rule. This check is a second guard before a paid call.
             log.warning("Listing %s: the APN has characters that are not valid. No floodInfo call.", lid)
             continue
-        out.append(FloodTask(int(lid), str(fips), str(apn).strip(), float(lon), float(lat), bool(is_saved)))
+        out.append(FloodTask(int(lid), str(fips), str(apn), float(lon), float(lat), bool(is_saved)))
     return out
+
+
+_RETRY_SQL = """
+UPDATE jobs.schedule
+   SET next_due_at = clock_timestamp() + make_interval(mins => %(minutes)s), updated_at = now()
+ WHERE kind = %(kind)s AND area_id IS NULL AND enabled
+   AND (next_due_at IS NULL OR next_due_at > clock_timestamp() + make_interval(mins => %(minutes)s))
+"""
+
+
+async def retry_soon(conn: AsyncConnection) -> bool:
+    """Make the schedule due again after BUSY_RETRY_MINUTES (module run rule 1). Return True if it moved.
+
+    A schedule that is off, or that is due sooner, does not change.
+    """
+    cur = await conn.execute(_RETRY_SQL, {"kind": SCHEDULE_KIND, "minutes": BUSY_RETRY_MINUTES})
+    return cur.rowcount > 0
 
 
 # ------------------------------------------------------------------------------------------ sink
@@ -351,14 +395,10 @@ class RealtyApiFloodInfoConnector(Connector):
             return
         max_calls = max_calls_param(ctx.params)
         if not await take_provider_lock(conn, wait=False):
-            log.warning(
-                "Run %s: another run of the provider holds the provider lock. No floodInfo call.", ctx.run_id
-            )
+            await self._busy(conn, ctx, "another run of the provider holds the provider lock")
             return
         if await listing_run_open(conn, ctx.run_id):
-            log.warning(
-                "Run %s: another run of the provider has not finished. No floodInfo call.", ctx.run_id
-            )
+            await self._busy(conn, ctx, "another run of the provider has not finished")
             return
         used, days_left = await month_used(conn, ctx.source_id)
         self.stats.used_before = used
@@ -486,6 +526,19 @@ class RealtyApiFloodInfoConnector(Connector):
         )
 
     # -- helpers
+
+    async def _busy(self, conn: AsyncConnection, ctx: RunContext, cause: str) -> None:
+        """Record a busy provider. Make the schedule due again soon (module run rule 1)."""
+        self.stats.stop_reason = "provider_busy"
+        moved = await retry_soon(conn)
+        log.warning(
+            "Run %s: %s. No floodInfo call. %s",
+            ctx.run_id,
+            cause,
+            f"The schedule is due again in {BUSY_RETRY_MINUTES} minutes."
+            if moved
+            else "The schedule did not change.",
+        )
 
     def _error_item(self, task: FloodTask, reason: str) -> RawItem:
         """Return a raw record with no data. The listing then has a result and gets no new call."""

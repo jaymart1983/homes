@@ -10,6 +10,8 @@ Covered checks (subsystem-property-context.md section 10, row PC-8, and sections
 - The stored rule of section 6.5 is the rule of the pure functions.
 - The estimate of PC-7 applies the stored factor.
 - Each route needs a session. Each change needs the CSRF token. No route sends a request.
+- Review fixes: a calculation takes the calibration lock before it reads the quotes. A failed calculation
+  does not fail the save of a quote. The form refuses a duplicate quote.
 
 Each quote value is a test value.
 """
@@ -452,10 +454,137 @@ def test_an_undo_of_the_entry_hides_the_quote(
     assert setting(su, "insurance.k_area") == {}
 
 
+# ------------------------------------------------------------------------------------------ review fixes
+
+
+def _insert_quote(pc8_db: dict, n: int, premium: str, limit: int) -> tuple[str, tuple[Any, ...]]:
+    return (
+        "INSERT INTO core.insurance_quote (listing_id, carrier, quoted_on, line, dwelling_limit, premium,"
+        " created_by, updated_by) VALUES (%s, %s, '2026-11-10', 'ho3', %s, %s, 'user:1', 'user:1')",
+        (pc8_db["listing"][n], f"Test Carrier {n}", limit, premium),
+    )
+
+
+def test_a_calculation_takes_the_lock_before_it_reads_the_quotes(
+    pc8_db: dict, su: psycopg.Connection, clean: None
+) -> None:
+    """Two calculations at the same time: the second one must read the quotes after the first one ends.
+
+    The test holds the calibration lock, starts a calculation and then stores the third quote.
+    The calculation must wait for the lock. Thus its snapshot includes the third quote.
+    No setting row exists at the start, so a row lock can lock nothing.
+    """
+    for n, premium, limit in THREE[:2]:
+        su.execute(*_insert_quote(pc8_db, n, premium, limit))
+    assert setting(su, "insurance.calibration") is None
+
+    async def go() -> None:
+        dsn = pc8_db["dsn"]
+        async with (
+            await psycopg.AsyncConnection.connect(dsn) as holder,
+            await psycopg.AsyncConnection.connect(dsn, autocommit=True) as worker,
+        ):
+            await cal.take_calibration_lock(holder)
+            task = asyncio.create_task(cal.recalculate(worker, "user:1"))
+            waits = False
+            for _ in range(200):
+                cur = await holder.execute(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                )
+                row = await cur.fetchone()
+                if row and row[0]:
+                    waits = True
+                    break
+                if task.done():
+                    break
+                await asyncio.sleep(0.05)
+            if not waits:
+                task.cancel()
+                pytest.fail("The calculation did not wait for the calibration lock.")
+            n, premium, limit = THREE[2]
+            await holder.execute(*_insert_quote(pc8_db, n, premium, limit))
+            await holder.commit()
+            await asyncio.wait_for(task, timeout=30)
+
+    asyncio.run(go())
+    area = setting(su, "insurance.calibration")["areas"]["49035"]
+    assert area["state"] == "calibrated" and area["quotes"] == 3
+    assert area["k_area"] == pytest.approx(float(expected_k(pc8_db)), abs=0.0002)
+    assert setting(su, "insurance.k_area") == {"49035": area["k_area"]}
+
+
+def test_a_failed_calculation_does_not_fail_the_save(
+    owner: Person, pc8_db: dict, su: psycopg.Connection, clean: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(conn: Any, actor: str) -> Any:
+        raise ins.InsuranceModelError("The table ref.insurance_param has no row (test).")
+
+    monkeypatch.setattr(cal, "recalculate", broken)
+    body = quote(pc8_db, 1, "1500.00", 500_000)
+    r = owner.post(BASE, body)
+    # The quote is stored. The page must close the form, so the status is 201.
+    assert r.status_code == 201, r.text
+    made = r.json()
+    assert made["calibration_error"] == "The table ref.insurance_param has no row (test)."
+    assert "quotes" not in made and "calibration" not in made
+    row = su.execute("SELECT id FROM core.insurance_quote").fetchall()
+    assert row == [(made["id"],)]
+    audit = su.execute(
+        "SELECT count(*) FROM ops.audit_log WHERE change_set_id = %s", (made["change_set_id"],)
+    ).fetchone()
+    assert audit == (1,)
+    # A second Save of the same form does not store the quote again.
+    assert owner.post(BASE, body).status_code == 409
+    assert su.execute("SELECT count(*) FROM core.insurance_quote").fetchone() == (1,)
+    # The other routes keep status 503, because a second call of them changes nothing.
+    assert owner.post(f"{BASE}/recalculate").status_code == 503
+    assert owner.post(f"{BASE}/{made['id']}/hide").status_code == 503
+
+
+def test_the_form_refuses_a_duplicate_quote(
+    owner: Person, wife: Person, pc8_db: dict, su: psycopg.Connection, clean: None
+) -> None:
+    def count() -> int:
+        return su.execute("SELECT count(*) FROM core.insurance_quote").fetchone()[0]  # type: ignore[index]
+
+    first = owner.post(BASE, quote(pc8_db, 1, "1500.00", 500_000))
+    assert first.status_code == 201, first.text
+    sets = su.execute("SELECT count(*) FROM ops.change_set").fetchone()
+    # Same listing, carrier, date and line: refused, also with other values and from the other person.
+    r = owner.post(BASE, quote(pc8_db, 1, "1500.00", 500_000))
+    assert r.status_code == 409
+    assert str(first.json()["id"]) in r.json()["detail"]
+    assert wife.post(BASE, quote(pc8_db, 1, "1650.00", 520_000)).status_code == 409
+    other_case = quote(pc8_db, 1, "1500.00", 500_000, carrier="  test CARRIER 1 ")
+    assert owner.post(BASE, other_case).status_code == 409
+    assert count() == 1
+    # A refused quote makes no change set.
+    assert su.execute("SELECT count(*) FROM ops.change_set").fetchone() == sets
+    # A different carrier, date, line or listing is a different quote.
+    assert owner.post(BASE, quote(pc8_db, 1, "1500.00", 500_000, carrier="Other Carrier")).status_code == 201
+    assert owner.post(BASE, quote(pc8_db, 1, "1500.00", 500_000, quoted_on="2026-11-09")).status_code == 201
+    assert owner.post(BASE, quote(pc8_db, 1, "700.00", None, line="flood")).status_code == 201
+    assert owner.post(BASE, quote(pc8_db, 2, "1500.00", 500_000, carrier="Test Carrier 1")).status_code == 201
+    assert count() == 5
+    # A hidden quote does not block a new entry.
+    assert owner.post(f"{BASE}/{first.json()['id']}/hide").status_code == 200
+    again = owner.post(BASE, quote(pc8_db, 1, "1510.00", 500_000))
+    assert again.status_code == 201, again.text
+    # The hidden quote cannot come back while the new quote shows.
+    r = owner.post(f"{BASE}/{first.json()['id']}/unhide")
+    assert r.status_code == 409
+    assert su.execute(
+        "SELECT hidden_at IS NOT NULL FROM core.insurance_quote WHERE id = %s", (first.json()["id"],)
+    ).fetchone() == (True,)
+    assert count() == 6
+
+
 # ------------------------------------------------------------------------------------------ roles
 
 
-def test_only_the_app_role_can_store_the_calibration(pc8_db: dict, clean: None) -> None:
+def test_only_the_app_role_can_store_the_calibration(
+    pc8_db: dict, su: psycopg.Connection, clean: None
+) -> None:
     def dsn(role: str) -> str:
         return make_conninfo(
             host=pc8_db["host"], port=pc8_db["port"], dbname=pc8_db["name"], user=role, password=ROLE_PASSWORD
@@ -465,8 +594,13 @@ def test_only_the_app_role_can_store_the_calibration(pc8_db: dict, clean: None) 
         await cal.recalculate(conn, "user:1")
 
     _arun(dsn("scout_app"), go)
+    stored = setting(su, "insurance.calibration")
+    assert stored is not None
+    # The calibration lock needs no write grant. A calculation with a value to store needs the grant.
+    su.execute("DELETE FROM ops.setting WHERE key = 'insurance.calibration'")
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         _arun(dsn("scout_explorer"), go)
+    assert setting(su, "insurance.calibration") is None
 
 
 def test_the_module_imports_no_http_client() -> None:

@@ -53,7 +53,8 @@ An automated read of Google News RSS can conflict with the terms of that site. D
 2. If you accept the risk, enable the provider `news-google` on the Jobs page.
    Do not change the daily budget (2).
 3. Enable the schedule `news.google`. The interval is 1 day.
-4. Google News rows expire after 30 days. Each Google run removes the expired rows first.
+4. Google News rows expire after 30 days. Each Google run and each publisher run removes the expired rows first.
+   The rows thus expire also when the Google News provider is off.
 5. When a publisher feed has the same story, the publisher row wins. The tile then links to the publisher.
 
 ## Check the first run
@@ -80,6 +81,9 @@ An automated read of Google News RSS can conflict with the terms of that site. D
 - Feed status `parse_error`: the address is not an RSS or Atom feed, or the feed has a DOCTYPE.
   Find the correct feed address.
 - Feed status `denied`: the egress rules refused the address. Check the URL.
+- Feed status `http_error` with HTTP 403 or 429: the publisher blocked the read. The run keeps the items of the
+  feeds that it read before the block. The worker pauses the provider for 1 hour and reads this feed last in the next runs.
+  Turn the feed off when the block stays.
 - Feed status `skipped_limit`: the daily request limit stopped the read. Do not raise the limit.
 - Run outcome `budget`: the news providers sent their requests for today. The next daily run continues.
 - Run outcome `blocked`: a provider is off or paused. An HTTP 403 or 429 pauses the provider for 1 hour.

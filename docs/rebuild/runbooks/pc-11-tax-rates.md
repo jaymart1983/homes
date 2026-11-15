@@ -62,6 +62,7 @@ uv run python -m scout.records.tax_rates load /path/utah-2025.csv --state UT --y
 - For a file with percent values, add `--rate-unit percent`.
 - The command lists each error with its line number. Correct the file and run the check again.
 - A rate of 0.1 or more is an error. Check the rate unit.
+- A rate below 0.001 is an error. This occurs when a file with fraction values has `--rate-unit percent`. Check the rate unit.
 - Two codes that give the same key with two different rates are an error. Tell the developer. The format map needs a change.
 
 ## 5. Load the file

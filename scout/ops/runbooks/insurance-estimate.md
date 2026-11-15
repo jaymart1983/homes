@@ -29,12 +29,16 @@ The floodInfo batch sends RealtyAPI requests (1 credit each). It is off after in
    - each listing that a person saved (favorite), first, and
    - each active listing in a FEMA A or V zone (`core.listing_context.flood_zone`, from PC-5).
 2. It needs an APN (from the detail, else from the matched parcel) and a known county. Other listings get no call.
+   The batch sends the APN as the source gives it. An APN can have letters, digits, spaces, dots, dashes,
+   colons and slashes, and 40 characters at most. A listing with another APN gets no call.
 3. It stops at 200 calls in the month. The zone backfill takes at most the rest of the cap divided by the days
    that remain in the month. Saved listings do not wait for this pace.
 4. An HTTP 400 or 404 gives a stored record with no data. That listing gets no second call.
 5. Each result goes to `raw.record` (source `realtyapi-floodinfo`, `external_id` `listing:<id>:floodinfo`).
    The batch then writes `core.listing_context.flood_factor` and the estimate of the listing.
 6. A tap in the app or an MCP tool never starts a call.
+7. When another run of `realtyapi-redfin` is open (search, details), the run sends no call and ends "ok".
+   The schedule is then due again after 15 minutes. The daily time of the schedule moves to that time.
 
 ## Before the first use
 
@@ -121,6 +125,28 @@ The next estimate run writes each estimate again, because the setting is newer t
 - Roof age: "known" only when the MLS roof text names a new or replaced roof, or a year. Else the high value is
   multiplied by 1.15.
 - The floodInfo prices are probably USD each year. The unit is not confirmed.
+- The APN form that RealtyAPI accepts for Utah County (Lehi) is not verified. No Lehi detail response was tested.
+  Utah County shows a serial as `13:023:0112`. The parcel layer has `130230112`. The batch sends the APN
+  with no change. After the first batch with a Lehi listing, do this check:
+
+  ```sql
+  SELECT r.payload -> 'query' ->> 'apn' AS apn, r.payload ->> 'error' AS error, r.parse_status
+    FROM raw.record r JOIN core.source s ON s.id = r.source_id
+   WHERE s.slug = 'realtyapi-floodinfo' AND r.payload -> 'query' ->> 'fipsCode' = '49049';
+  ```
+
+  If each Lehi row has the error `http_404` or `no_data`, tell the build agent. The batch must then send the
+  digits-only APN.
+- These listings have an APN that the batch refuses. The count is 0 in the usual case:
+
+  ```sql
+  SELECT count(*)
+    FROM core.listing l
+    LEFT JOIN core.listing_detail d ON d.listing_id = l.id
+    LEFT JOIN core.listing_context c ON c.listing_id = l.id
+    LEFT JOIN core.parcel p ON p.id = c.parcel_id
+   WHERE coalesce(nullif(btrim(d.parcel_apn), ''), nullif(btrim(p.apn_raw), '')) !~ '^[A-Za-z0-9 .:/-]{1,40}$';
+  ```
 - The OpenFEMA values are costs of existing policies. They are not a price for a new buyer.
 - A zone that is unknown or D gives no OpenFEMA flood line.
 - Condos get the HO-3 model too. An HO-6 model does not exist.

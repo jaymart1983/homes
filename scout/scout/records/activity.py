@@ -25,6 +25,10 @@ Part 2, storage (inside the data transaction of the report job):
 - store_items() writes one raw.record for each item, writes the item row and links it to the listing with
   the distance and the band. PostGIS computes the distance from the listing point to the nearest part
   of the item geometry.
+  A radius query gives only the features inside the radius of one listing, and an item is shared between
+  listings. Thus the geometry of an item of more than one feature (a layer with a group field, or two
+  or more features with one id) keeps its stored parts and gets the new parts, up to 2,000 parts.
+  The geometry of each other item is replaced. A part that the source removed stays in a merged geometry.
 - copy_cached_links() copies the links of an earlier report for a layer that the cache serves.
 
 The module imports no HTTP library. It sends no request.
@@ -68,6 +72,8 @@ CONTAINS_TOLERANCE_M = 25.0
 # Plan items with a start year after today plus 5 years go to the long-range group (design value).
 LONG_RANGE_YEARS = 5
 ACTOR = "connector:area_report"
+# The largest count of parts in a merged item geometry (store_items(), items of more than one feature).
+MAX_GEOM_PARTS = 2000
 ITEM_TABLES = ("permit", "activity_item", "plan_item")
 MAX_TITLE = 300
 MAX_REJECT_TEXT = 300
@@ -480,6 +486,8 @@ class MappedItem:
     geometry: Mapping[str, Any] | None
     raw_rows: tuple[Mapping[str, Any], ...]
     source_stale: bool = False
+    # The count of features that gave this item.
+    feature_count: int = 1
 
     def summary(self) -> dict[str, Any]:
         """Return the short JSON form of an unplaced item for the report summary."""
@@ -599,6 +607,7 @@ def map_layer_features(layer: LayerSpec, features: Sequence[ArcgisFeature], *, t
             geometry=merge_geometries([m.geometry for m in members]),
             raw_rows=tuple(raw_rows),
             source_stale=layer.stale,
+            feature_count=len(members),
         )
         if mapped.geometry is None and layer.item_table != "permit":
             unplaced.append(mapped)
@@ -624,19 +633,39 @@ class StoreCount:
 _GEOM_SQL = "ST_SetSRID(ST_GeomFromGeoJSON(%(geom)s), 4326)::geography"
 
 
+# The parts of the stored geometry and of the new geometry, with no part two times. The stored parts
+# come first. When the stored geometry has each new part, the result is the stored geometry, so a report
+# that brings no new part changes nothing. Above MAX_GEOM_PARTS the new geometry replaces the stored one.
+_MERGED_GEOM_SQL = f"""(
+    SELECT CASE WHEN bool_and(u.old) THEN t.geom
+                WHEN count(*) > {MAX_GEOM_PARTS} THEN EXCLUDED.geom
+                ELSE ST_Collect(u.g ORDER BY u.old DESC, u.path)::geography END
+      FROM (SELECT DISTINCT ON (ST_AsEWKB(d.g)) d.g, d.old, d.path
+              FROM (SELECT o.geom AS g, true AS old, o.path FROM ST_Dump(t.geom::geometry) o
+                    UNION ALL
+                    SELECT n.geom, false, n.path FROM ST_Dump(EXCLUDED.geom::geometry) n) d
+             ORDER BY ST_AsEWKB(d.g), d.old DESC) u)"""  # noqa: S608 - the limit is a constant of this module.
+
+# The geometry after an upsert. A locked geometry stays. An item of more than one feature keeps its
+# stored parts and gets the new parts (%(merge_geom)s). Each other item gets the new geometry.
+_NEW_GEOM_SQL = f"""CASE
+    WHEN 'geom' = ANY (t.locked_fields) THEN t.geom
+    WHEN %(merge_geom)s AND t.geom IS NOT NULL AND EXCLUDED.geom IS NOT NULL THEN {_MERGED_GEOM_SQL}
+    ELSE EXCLUDED.geom END"""
+
+
 def _upsert_sql(table: str) -> str:
     columns = TABLE_COLUMNS[table]
     names = ", ".join(columns)
     values = ", ".join(f"%({c})s" for c in columns)
     keep = ",\n  ".join(
-        f"{c} = CASE WHEN '{c}' = ANY (t.locked_fields) THEN t.{c} ELSE EXCLUDED.{c} END"
-        for c in (*columns, "geom")
+        f"{c} = CASE WHEN '{c}' = ANY (t.locked_fields) THEN t.{c} ELSE EXCLUDED.{c} END" for c in columns
     )
     old = ", ".join(f"t.{c}" for c in columns)
     new = ", ".join(f"EXCLUDED.{c}" for c in columns)
     changed = (
         f"(({old}) IS DISTINCT FROM ({new}) "
-        "OR ST_AsBinary(t.geom) IS DISTINCT FROM ST_AsBinary(EXCLUDED.geom))"
+        f"OR ST_AsBinary(t.geom) IS DISTINCT FROM ST_AsBinary({_NEW_GEOM_SQL}))"
     )
     return f"""
 INSERT INTO core.{table} AS t (layer_key, external_id, {names}, geom,
@@ -645,6 +674,7 @@ VALUES (%(layer_key)s, %(external_id)s, {values}, {_GEOM_SQL},
         %(source_id)s, %(run_id)s, %(actor)s, %(actor)s)
 ON CONFLICT (layer_key, external_id) DO UPDATE SET
   {keep},
+  geom = {_NEW_GEOM_SQL},
   last_seen_at = now(),
   last_run_id = EXCLUDED.last_run_id,
   updated_at = CASE WHEN {changed} THEN now() ELSE t.updated_at END,
@@ -689,6 +719,9 @@ def _row_params(layer: LayerSpec, item: MappedItem, run_id: int | None) -> dict[
         source_id=layer.source_id,
         run_id=run_id,
         actor=ACTOR,
+        # A radius query gives only the features inside the radius of one listing. The item is shared
+        # between listings. Thus an item of more than one feature keeps the parts of earlier reports.
+        merge_geom=bool(layer.group_field) or item.feature_count > 1,
     )
     return params
 

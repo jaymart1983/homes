@@ -221,6 +221,81 @@ def test_button_creates_one_report_row_and_one_job_and_sends_no_request(
     assert one(su, "SELECT count(*) FROM core.listing_report") == 1 and len(jobs(su)) == 1
 
 
+def test_old_open_report_with_no_job_does_not_stop_a_new_request(
+    world: dict[str, Any],
+    su: psycopg.Connection,
+    member: tuple[TestClient, int, str],
+    admin: tuple[TestClient, int, str],
+) -> None:
+    """An open report that is older than its age limit is no cover (review finding of AI-8a).
+
+    The queue job of such a report failed before the claim. The task never retries.
+    """
+    c, _, _ = member
+    lid = world["listings"]["main"]
+    first = post(c, lid, parts=["house_permit", "activity"]).json()["report"]["report_id"]
+    su.execute("DELETE FROM jobs.procrastinate_jobs")
+
+    # Inside the age limit, the open report is the cover.
+    su.execute("UPDATE core.listing_report SET requested_at = now() - interval '59 minutes'")
+    r = post(c, lid, parts=["activity"])
+    assert r.status_code == 200 and r.json()["created"] is False
+    assert r.json()["report"]["report_id"] == first
+    favorite(c, lid)
+    assert one(su, "SELECT count(*) FROM core.listing_report") == 1
+
+    # After the age limit, each trigger gets a new report: button, favorite and refresh.
+    su.execute("UPDATE core.listing_report SET requested_at = now() - interval '61 minutes'")
+    r = post(c, lid, parts=["activity"])
+    assert r.status_code == 202 and r.json()["created"] is True, r.text
+    second = r.json()["report"]["report_id"]
+    assert second != first
+    assert jobs(su) == [("interactive", AREA_REPORT_TASK, second, "todo")]
+
+    su.execute("DELETE FROM jobs.procrastinate_jobs")
+    su.execute("UPDATE core.listing_report SET requested_at = now() - interval '61 minutes'")
+    favorite(admin[0], lid)
+    assert one(su, "SELECT count(*) FROM core.listing_report WHERE trigger = 'favorite'") == 1
+    su.execute("UPDATE core.listing_report SET requested_at = now() - interval '61 minutes'")
+    r = post(c, lid, parts=["activity"], refresh=True)
+    assert r.status_code == 202 and r.json()["created"] is True, r.text
+
+    # A running report has the same age limit. Its age starts at the request time.
+    su.execute("DELETE FROM jobs.procrastinate_jobs")
+    su.execute(
+        "UPDATE core.listing_report SET state = 'running', started_at = now() - interval '61 minutes',"
+        " requested_at = now() - interval '61 minutes'"
+    )
+    r = post(c, lid, parts=["activity"])
+    assert r.status_code == 202 and r.json()["created"] is True, r.text
+
+
+def test_queued_next_day_report_is_the_cover_for_36_hours(
+    world: dict[str, Any], su: psycopg.Connection, member: tuple[TestClient, int, str]
+) -> None:
+    c, _, _ = member
+    lid = world["listings"]["main"]
+    fill_day(su, world["listings"]["filler"])
+    favorite(c, lid)
+    assert one(su, "SELECT state FROM core.listing_report WHERE listing_id = %s", lid) == "queued_next_day"
+    # The job of the next day can wait for more than 1 hour. The report stays the cover.
+    su.execute(
+        "UPDATE core.listing_report SET requested_at = now() - interval '35 hours' WHERE listing_id = %s",
+        (lid,),
+    )
+    favorite(c, lid, False)
+    favorite(c, lid, True)
+    assert one(su, "SELECT count(*) FROM core.listing_report WHERE listing_id = %s", lid) == 1
+    su.execute(
+        "UPDATE core.listing_report SET requested_at = now() - interval '37 hours' WHERE listing_id = %s",
+        (lid,),
+    )
+    su.execute("DELETE FROM core.listing_report WHERE listing_id <> %s", (lid,))
+    favorite(c, lid, False)
+    favorite(c, lid, True)
+    assert one(su, "SELECT count(*) FROM core.listing_report WHERE listing_id = %s", lid) == 2
+
+
 def test_button_default_is_the_full_report_with_one_mile(
     world: dict[str, Any], su: psycopg.Connection, admin: tuple[TestClient, int, str]
 ) -> None:

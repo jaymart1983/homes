@@ -238,6 +238,15 @@ def test_a_vacant_shop_votes_closed() -> None:
     assert (d["category"], d["match_names"]) == ("grocery", ["Old Market"])
 
 
+def test_a_lifecycle_element_with_no_name_gives_a_vote_candidate_with_no_match_name() -> None:
+    # The sink gives this vote only to the place that the element has a link to (review finding 2).
+    d = one({"disused:amenity": "restaurant"})
+    assert (d["status_osm"], d["lifecycle"], d["category"]) == ("closed", True, "restaurant")
+    assert d["match_names"] == [] and d["name"] is None
+    d = one({"shop": "vacant"})
+    assert (d["status_osm"], d["category"], d["match_names"]) == ("closed", "shopping", [])
+
+
 def test_a_current_tag_wins_over_a_lifecycle_tag() -> None:
     d = one({"amenity": "cafe", "name": "New Cafe", "was:amenity": "bar", "was:name": "Old Bar"})
     assert (d["status_osm"], d["category"], d["match_names"]) == ("open", "coffee", ["New Cafe"])
@@ -253,7 +262,7 @@ def test_a_campground_needs_a_name_with_letters() -> None:
 def test_elements_with_no_target_or_no_name_give_no_candidate() -> None:
     assert osm.normalize_element(element({"amenity": "bank", "name": "Bank"})) == []
     assert osm.normalize_element(element({"amenity": "restaurant"})) == []
-    assert osm.normalize_element(element({"disused:amenity": "restaurant"})) == []
+    assert osm.normalize_element(element({"disused:amenity": "bank"})) == []
     # A brand is a name for a current place.
     assert one({"amenity": "fast_food", "brand": "Cafe Rio"})["name"] == "Cafe Rio"
 

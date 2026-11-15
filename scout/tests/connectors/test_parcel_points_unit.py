@@ -329,6 +329,59 @@ def test_page_params_have_no_owner_field_and_a_keyset_filter() -> None:
         pp.page_params(pp.ADA, 0)
 
 
+def test_count_params_use_the_filter_of_the_pages() -> None:
+    assert pp.count_params(pp.SLCO) == {
+        "where": "num_housing_units > 0",
+        "returnCountOnly": "true",
+        "f": "json",
+    }
+    assert pp.count_params(pp.LEHI)["where"] == "TOTAL_UNIT_COUNT > 0"
+    for spec in (pp.SLCO, pp.LEHI):
+        assert pp.page_params(spec, 7)["where"] == f"{pp.count_params(spec)['where']} AND OBJECTID > 7"
+    with pytest.raises(ValueError):
+        pp.count_params(pp.ADA)
+
+
+def test_parse_count() -> None:
+    assert pp.parse_count({"count": 329628}) == 329628
+    assert pp.parse_count({"count": 0}) == 0
+    for bad in (
+        [],
+        {},
+        {"count": "5"},
+        {"count": True},
+        {"count": -1},
+        {"count": 2.5},
+        {"error": {"code": 400}},
+    ):
+        with pytest.raises(pp.PageError):
+            pp.parse_count(bad)
+
+
+def test_count_problem() -> None:
+    # Values of 2026-11-15: 329,628 rows in the county layer. Lehi: 26,998 rows for 26,191 parcels.
+    assert pp.count_problem(329628, 329628, 329628, 0) is None
+    assert pp.count_problem(26998, 26998, 26191, 0) is None
+    assert pp.count_problem(26998, 26998, 26100, 91) is None
+    # A layer change of less than 1 % between the days of one import is permitted.
+    assert pp.count_problem(329628, 329628 - 3000, 329628 - 3000, 0) is None
+    assert pp.count_problem(329628, 329628 + 3000, 329628, 0) is None
+    # A short answer of the server: the import read fewer rows than the layer has.
+    short = pp.count_problem(329628, 200000, 200000, 0)
+    assert short is not None and "200000 rows" in short and "329628 rows" in short
+    assert pp.count_problem(329628, 329628 - 3400, 329628 - 3400, 0) is not None
+    # New object ids: the import read some rows two times (more rows, or the same count with fewer parcels).
+    assert pp.count_problem(329628, 400000, 329628, 0) is not None
+    again = pp.count_problem(329628, 329628, 250000, 10)
+    assert again is not None and "79618" in again
+    # Skipped rows count as read rows.
+    assert pp.count_problem(1000, 1000, 900, 100) is None
+    # Small sources: 5 rows are always permitted.
+    assert pp.count_problem(3, 3, 2, 0) is None
+    assert pp.count_problem(20, 14, 14, 0) is not None
+    assert pp.count_problem(0, 0, 0, 0) is None
+
+
 # ---------------------------------------------------------------- limits and params
 
 
@@ -337,6 +390,12 @@ def test_one_import_of_all_sources_sends_230_requests_or_fewer() -> None:
     assert pp.SLCO.daily_limit == 80
     assert 2 + pp.ADA_FILL_MAX_BATCHES <= pp.ADA.cycle_limit <= pp.ADA.daily_limit
     assert pp.ADA_FILE_DAILY_LIMIT <= 5
+    # B3 on 2026-11-15: 165 pages and 1 count request. The cycle limit has room for one lost run.
+    assert 165 + 1 + pp.SLCO.run_pages <= pp.SLCO.cycle_limit == 200
+    # Two B3 runs each day stay below the daily limit.
+    assert 2 * pp.SLCO.run_pages <= pp.SLCO.daily_limit
+    # B4: 14 pages and 1 count request.
+    assert 14 + 1 <= pp.LEHI.cycle_limit == 20
 
 
 def test_plan_checks_the_params() -> None:
@@ -351,6 +410,12 @@ def test_plan_checks_the_params() -> None:
         with pytest.raises(ValueError):
             connector.plan(None, bad)
     assert connector.plan(None, {"max_pages": 3, "restart": True}) is not None
+    assert connector._max_pages == 3
+    connector.plan(None, {})
+    assert connector._max_pages == 30
+    lehi = pp.LehiParcelPointConnector()
+    lehi.plan(None, {})
+    assert lehi._max_pages == 1000
 
 
 def test_connectors_are_registered() -> None:
@@ -404,8 +469,19 @@ def test_normalize_done_and_rejects() -> None:
         external_id="slco#done", payload={"kind": "done", "source": "slco", "cursor": 77, "release": False}
     )
     (candidate,) = connector.normalize(done)
-    assert candidate.data == {"kind": "done", "cursor": 77, "release": False}
+    assert candidate.data == {"kind": "done", "cursor": 77, "release": False, "count": None}
+    counted = RawItem(
+        external_id="slco#done",
+        payload={"kind": "done", "source": "slco", "cursor": 77, "release": False, "count": 156},
+    )
+    assert connector.normalize(counted)[0].data["count"] == 156
     for item in (
+        RawItem(
+            external_id="slco#done", payload={"kind": "done", "source": "slco", "cursor": 7, "count": "9"}
+        ),
+        RawItem(
+            external_id="slco#done", payload={"kind": "done", "source": "slco", "cursor": 7, "count": -1}
+        ),
         _page_item([], source="lehi"),
         _page_item([], cursor=-1),
         _page_item([], next=None),

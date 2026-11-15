@@ -20,8 +20,12 @@ Rules:
    It sends 3 pages or fewer for each query (design value). When more records remain after the last page,
    the outcome is "truncated" and the result holds the count of the received features.
    A failed later page (for example a server that refuses paging) also gives "truncated".
+   The client drops a feature that an earlier page of the same query already gave. A page with features
+   and no new feature stops the query with "truncated" (a server that ignores resultOffset).
 4. The client drops each field that is not in the out_fields allowlist. For a layer with out_fields "*",
-   it drops each field that matches a strip_fields pattern. In both cases it drops each field that looks
+   it drops each field that matches a strip_fields pattern. Then it keeps only the fields of the keep
+   list of the layer (keep_fields, or WILDCARD_KEEP_FIELDS, plus the id field). A wildcard layer with no
+   keep list keeps only its id field. In both cases the client drops each field that looks
    like a personal field (owner, care-of, applicant, contact, phone, e-mail, staff). It does this before
    the function returns, so no personal field reaches raw.record or a log.
 5. Each request goes through an ArcgisHttp. EgressArcgisHttp sends it through scout.egress:
@@ -34,6 +38,7 @@ This module imports no HTTP library. It sends no request itself.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -87,6 +92,35 @@ NO_DISTANCE_HOSTS = frozenset({"apps.saltlakecounty.gov"})
 # The dash form is for layers such as slc_bldg_permits (ParcelNumber 15-13-428-019-0000).
 APN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,39}$")
 
+# Keep lists of the layers with out_fields "*" (design section 5.1). The key is the layer key.
+# A new field of the server does not pass, so a new or renamed owner field cannot reach raw.record.
+# The catalog (core.gis_layer) has no keep list column. A catalog value keep_fields replaces this list.
+WILDCARD_KEEP_FIELDS: Mapping[str, tuple[str, ...]] = {
+    # Row P6.
+    "slc_parcels": (
+        "PARCEL_PIN",
+        "UNIT",
+        "ZONING",
+        "OVERLAYS",
+        "OVDIST1",
+        "OVDIST2",
+        "OVDIST3",
+        "OVDIST4",
+        "Landmark_Site",
+        "FP100YR",
+        "WUI",
+        "COMCOUNCIL",
+        "CITYCOUNCIL",
+        "PLAN_AREA",
+        "CPP_AREA",
+        "SUBDIVISION",
+        "BLOCK",
+        "Lot",
+        "LEGAL_DESC",
+        "ModDate",
+    ),
+}
+
 MODES = ("radius", "point", "apn", "envelope")
 GEOMETRY_TYPES = ("point", "line", "polygon")
 OUTCOMES = ("ok", "empty", "error", "truncated", "cached", "off", "denied", "blocked", "budget")
@@ -114,6 +148,8 @@ class ArcgisLayer:
     geometry_type: str | None = None
     where_filter: str | None = None
     id_field: str | None = None
+    # The keep list of a wildcard layer. None means the list of WILDCARD_KEEP_FIELDS for the layer key.
+    keep_fields: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not LAYER_URL_RE.fullmatch(self.url):
@@ -146,6 +182,18 @@ class ArcgisLayer:
                 raise ValueError(f"Layer {self.key}: the strip pattern {pattern!r} is not valid.")
         if self.id_field is not None and not FIELD_RE.fullmatch(self.id_field):
             raise ValueError(f"Layer {self.key}: the id field {self.id_field!r} is not valid.")
+        if self.keep_fields is not None:
+            if "*" not in self.out_fields:
+                raise ValueError(
+                    f"Layer {self.key}: keep_fields is only for a layer with the wildcard out_fields."
+                )
+            for name in self.keep_fields:
+                if not FIELD_RE.fullmatch(name):
+                    raise ValueError(f"Layer {self.key}: the keep field name {name!r} is not valid.")
+                if PERSONAL_FIELD_RE.search(name):
+                    raise ValueError(
+                        f"Layer {self.key}: the keep_fields list names the personal field {name!r}."
+                    )
 
     @property
     def host(self) -> str:
@@ -159,11 +207,25 @@ class ArcgisLayer:
     def wildcard(self) -> bool:
         return self.out_fields == ("*",)
 
+    @property
+    def keep_names(self) -> Mapping[str, str]:
+        """Return the keep list of a wildcard layer: lower-case name to the name of the list.
+
+        The list is keep_fields, or the list of WILDCARD_KEEP_FIELDS for the layer key, plus the id field.
+        A wildcard layer with no keep list keeps only its id field.
+        """
+        names = self.keep_fields if self.keep_fields is not None else WILDCARD_KEEP_FIELDS.get(self.key, ())
+        keep = {name.lower(): name for name in names}
+        if self.id_field:
+            keep.setdefault(self.id_field.lower(), self.id_field)
+        return keep
+
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> ArcgisLayer:
         """Return the layer of one core.gis_layer row (a mapping with the column names).
 
         The id field of the apn mode is the source field of field_map.apn_raw, when it is a field name.
+        The keep list of a wildcard layer is the row value keep_fields, when the row has it.
         """
         field_map = row.get("field_map") or {}
         if isinstance(field_map, str):
@@ -178,6 +240,7 @@ class ArcgisLayer:
             geometry_type=row.get("geometry_type"),
             where_filter=row.get("where_filter") or None,
             id_field=apn_source if isinstance(apn_source, str) else None,
+            keep_fields=tuple(row["keep_fields"]) if row.get("keep_fields") else None,
         )
 
 
@@ -404,14 +467,19 @@ def filter_attributes(layer: ArcgisLayer, attributes: Mapping[str, Any]) -> dict
 
     - An allowlist layer keeps the fields of out_fields, with the names of the allowlist. The compare
       ignores the case, because ArcGIS servers differ in the case of the field names.
-    - A wildcard layer keeps each field that matches no strip_fields pattern.
+    - A wildcard layer drops each field that matches a strip_fields pattern. Then it keeps only the
+      fields of its keep list (ArcgisLayer.keep_names). The compare ignores the case.
+      The result has the field names of the server.
     - A personal field never passes.
     """
     kept: dict[str, Any] = {}
     if layer.wildcard:
+        keep = layer.keep_names
         for name, value in attributes.items():
             text = str(name)
             if _personal(text) or _stripped(text, layer.strip_fields):
+                continue
+            if text.lower() not in keep:
                 continue
             kept[text] = _clean_value(value)
         return kept
@@ -540,10 +608,15 @@ class ArcgisResponseError(Exception):
 
 @dataclass(frozen=True)
 class ArcgisPage:
-    """The features of one response. exceeded is True when the server has more records."""
+    """The features of one response. exceeded is True when the server has more records.
+
+    identities has one text for each feature, in the same order. The client uses it to find a feature
+    that an earlier page already gave.
+    """
 
     features: tuple[ArcgisFeature, ...]
     exceeded: bool
+    identities: tuple[str, ...] = ()
 
 
 def short_text(text: Any) -> str:
@@ -563,6 +636,18 @@ def _object_id(raw: Mapping[str, Any], id_name: Any) -> str | None:
         ):
             return str(value)
     return None
+
+
+def _identity(item: Mapping[str, Any], object_id: str | None) -> str:
+    """Return the identity of one feature of a response.
+
+    The identity is the object id, when the response has it. If not, it is a hash of the full feature
+    before the field filter. The hash is one-way, so no personal value stays in the identity.
+    """
+    if object_id is not None:
+        return "oid:" + object_id
+    text = json.dumps(item, sort_keys=True, separators=(",", ":"), default=str)
+    return "sha:" + hashlib.sha256(text.encode()).hexdigest()
 
 
 def parse_page(layer: ArcgisLayer, status_code: int, body: bytes) -> ArcgisPage:
@@ -598,21 +683,24 @@ def parse_page(layer: ArcgisLayer, status_code: int, body: bytes) -> ArcgisPage:
         raise ArcgisResponseError("error", "The JSON has no feature list.", http_status=status_code)
     id_name = data.get("objectIdFieldName")
     out: list[ArcgisFeature] = []
+    identities: list[str] = []
     for item in features:
         if not isinstance(item, Mapping) or not isinstance(item.get("attributes"), Mapping):
             continue
         raw = item["attributes"]
         centroid = item.get("centroid")
         point = _xy([centroid.get("x"), centroid.get("y")]) if isinstance(centroid, Mapping) else None
+        object_id = _object_id(raw, id_name)
         out.append(
             ArcgisFeature(
                 attributes=filter_attributes(layer, raw),
                 geometry=to_geojson(item.get("geometry")),
-                object_id=_object_id(raw, id_name),
+                object_id=object_id,
                 centroid=point,
             )
         )
-    return ArcgisPage(tuple(out), data.get("exceededTransferLimit") is True)
+        identities.append(_identity(item, object_id))
+    return ArcgisPage(tuple(out), data.get("exceededTransferLimit") is True, tuple(identities))
 
 
 # HTTP -------------------------------------------------------------------------------------------------------
@@ -735,6 +823,10 @@ class ArcgisClient:
         """Send the pages of one query. Return the result. This method raises no egress refusal."""
         started = time.monotonic()
         features: list[ArcgisFeature] = []
+        # The identities of the features of the earlier pages. The client drops a repeated feature.
+        seen: set[str] = set()
+        # The count of the features that the server sent. It is the offset of the next page.
+        received = 0
         pages = 0
         requests = 0
         status: int | None = None
@@ -765,7 +857,7 @@ class ArcgisClient:
                     f"The report reached the limit of {self._cap.limit} requests for the host {layer.host}."
                 )
                 return result("budget", text)
-            params = build_params(layer, query, offset=len(features))
+            params = build_params(layer, query, offset=received)
             try:
                 status, body = await self._http.get(layer, params)
             except EgressNetworkError as exc:
@@ -796,7 +888,19 @@ class ArcgisClient:
                 # A later page failed. The earlier pages stay. Some servers refuse paging.
                 return result("truncated", f"Page {pages + 1} failed: {exc.text}", exc.http_status)
             pages += 1
-            features.extend(page.features)
+            received += len(page.features)
+            # Compare only with the earlier pages. Two equal rows in one page are two records.
+            identities = page.identities or tuple(f"row:{pages}:{i}" for i in range(len(page.features)))
+            new = [f for f, ident in zip(page.features, identities, strict=True) if ident not in seen]
+            seen.update(identities)
+            features.extend(new)
+            if page.features and not new and pages > 1:
+                text = (
+                    f"The server does not page. Page {pages} repeated the features of the earlier pages. "
+                    f"The result holds {len(features)} features."
+                )
+                log.warning("Layer %s: %s", layer.key, text)
+                return result("truncated", text)
             if not page.exceeded:
                 return result("ok" if features else "empty")
             if pages >= self._max_pages or not page.features:

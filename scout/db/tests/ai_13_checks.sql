@@ -227,7 +227,8 @@ BEGIN
   END IF;
 END $$;
 
--- 8. core.city_link has a permit_portal row for each city of subsystem-area-intel.md section 12, item 2.
+-- 8. core.city_link has a permit_portal row with verified = false for each city of
+--    subsystem-area-intel.md section 12, item 2.
 --    The seed also loads Salt Lake City, Boise and the other areas of scout/data/permit_portals.csv.
 DO $$
 DECLARE
@@ -258,9 +259,9 @@ BEGIN
   IF EXISTS (SELECT 1 FROM core.city_link WHERE verified <> (verified_on IS NOT NULL)) THEN
     RAISE EXCEPTION 'Check failed: a city link has verified and verified_on that do not agree.';
   END IF;
-  -- Only the permit portal rows carry the PC-6a verified flag. The other seed rows are not verified.
-  IF EXISTS (SELECT 1 FROM core.city_link WHERE kind <> 'permit_portal' AND verified) THEN
-    RAISE EXCEPTION 'Check failed: a seed link other than a permit portal is marked verified.';
+  -- No seed row is verified (design row AI-13). Only a person sets the flag after the load.
+  IF EXISTS (SELECT 1 FROM core.city_link WHERE verified OR verified_on IS NOT NULL) THEN
+    RAISE EXCEPTION 'Check failed: a seed link is marked verified.';
   END IF;
 END $$;
 

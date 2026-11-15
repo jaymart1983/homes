@@ -425,7 +425,11 @@ def _lit(value: Any) -> str:
 def _upsert(
     table: str, cols: list[str], rows: list[list[Any]], key: list[str], where: str | None = None
 ) -> str:
-    """Return one INSERT statement that updates a row only when a value changes."""
+    """Return one INSERT statement that updates a row only when a value changes.
+
+    A changed row gets a new loaded_at. The stale query of the insurance estimates compares with loaded_at.
+    The change test does not include loaded_at. Thus a load with no change writes nothing.
+    """
     upd = [c for c in cols if c not in key]
     values = ",\n".join("  (" + ", ".join(_lit(v) for v in r) + ")" for r in rows)
     alias = "t"
@@ -438,7 +442,7 @@ def _upsert(
     return (
         f"INSERT INTO {table} AS {alias} ({', '.join(cols)}) VALUES\n{values}\n"
         f"ON CONFLICT ({', '.join(key)}) DO UPDATE SET\n"
-        + ",\n".join(f"  {c} = EXCLUDED.{c}" for c in upd)
+        + ",\n".join([*(f"  {c} = EXCLUDED.{c}" for c in upd), "  loaded_at = now()"])
         + f"\nWHERE {change};\n"
     )
 

@@ -12,6 +12,8 @@
 # - id_field: source field with a stable feature id. It becomes core.ref_feature.external_id.
 # - out_fields: the source fields to store. Never add an owner, a contact or a free-text HTML field.
 # - chunk_size: features in one request. Large polygons need a small value.
+# - max_offset_deg: optional. The server removes vertices closer than this (maxAllowableOffset, degrees).
+#   0.00001 is about 1 m. Use it for a layer with large polygons to lower the memory of the run.
 # - geometry: point, line or polygon.
 
 version: 1
@@ -31,8 +33,10 @@ layers:
     id_field: FLD_AR_ID
     name_field: FLD_ZONE
     out_fields: [OBJECTID, DFIRM_ID, FLD_AR_ID, FLD_ZONE, ZONE_SUBTY, SFHA_TF, STATIC_BFE, DEPTH]
-    # Some flood polygons are more than 1 MB of GeoJSON.
-    chunk_size: 20
+    # Some flood polygons are more than 1 MB of GeoJSON. The run keeps each feature in memory until the
+    # data transaction. Thus the chunks are small and the server removes vertices closer than about 1 m.
+    chunk_size: 5
+    max_offset_deg: 0.00001
     timeout_s: 120
     attribution: FEMA National Flood Hazard Layer (NFHL)
     note: For reference only. Not a site study. No polygon at a point gives "unknown", not zone X.

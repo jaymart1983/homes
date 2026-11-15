@@ -3,11 +3,13 @@
 Source: subsystem-property-context.md sections 4.3, 5.4, 6.5 and 6.6.
 
 The listing panel (GET /api/listings/{id}/property-context) and the MCP read tool get_property_context
-show the same view. Both call load(). Thus the two outputs have the same values.
+show the same view. Both call load(). Thus the two outputs have the same values, except the quotes.
 
 The view has these parts:
 - insurance: the title "Insurance estimate (not a quote)", the range text, the middle value, the status,
   the Redfin value, separate flood and earthquake lines, the real quotes and the detail data.
+  The MCP tool gets the number of quotes only (load with include_quotes=False). The migration of PC-1
+  keeps core.insurance_quote away from the AI, and no owner decision permits the quotes on /mcp.
 - tax: the tax that the current owner paid and the estimated tax of a new owner (PC-11).
 - hazards and transit: the stored values of core.listing_context (PC-5).
 - parcel: the matched parcel and the parcel number.
@@ -17,6 +19,9 @@ Rules:
 - load() reads stored rows only. It sends no request, writes no row and queues no job.
 - Each text is plain text. Each amount is whole USD.
 - The rules of section 6.5 select the primary value. scout.records.calibrate stores the rule of each area.
+- The rule and the status come from the setting insurance.calibration. The values come from the stored
+  estimate row. When the row does not agree with the calibration of the area, no rule applies and the
+  status has the text "Recalculation pending".
 
 The functions of the first part are pure.
 """
@@ -93,6 +98,9 @@ TREASURER_LINKS: Mapping[str, tuple[str, str]] = {
 }
 PERMIT_LINK_KINDS: tuple[str, ...] = ("permit_portal", "permit_report")
 MAX_QUOTES = 20
+RECALCULATION_PENDING = "Recalculation pending"
+#: Two calibration factors are equal when they differ by less than this value. k_area has 4 decimal places.
+_K_TOLERANCE = 0.00005
 _TEN = Decimal(10)
 
 
@@ -137,6 +145,19 @@ def _range_note(state: str, k_area: float | None) -> str:
     if k_area is None:
         return f"{first} {NOT_CALIBRATED_NOTE}"
     return f"{first} The values include the calibration factor {k_area:g} of the area."
+
+
+def _recalculation_pending(estimate: Mapping[str, Any], area: Mapping[str, Any] | None) -> bool:
+    """Return True when the stored estimate row does not agree with the stored calibration of its area.
+
+    This occurs between a change of the calibration and the next run of the job insurance.estimate.
+    """
+    area_k = _float(area.get("k_area")) if area and area.get("state") == "calibrated" else None
+    row_k = _float(estimate.get("k_area")) if estimate.get("calibrated") else None
+    if area and area.get("state") == "calibrated":
+        # A calibrated area with no stored factor cannot agree with a row.
+        return row_k is None or area_k is None or abs(row_k - area_k) >= _K_TOLERANCE
+    return row_k is not None
 
 
 def _model_view(
@@ -238,17 +259,20 @@ def insurance_view(
     context: Mapping[str, Any] | None = None,
     quotes: Sequence[Mapping[str, Any]] = (),
     source_urls: Mapping[str, str | None] | None = None,
+    quote_count: int | None = None,
+    include_quotes: bool = True,
 ) -> dict[str, Any]:
     """Return the insurance part of the view (design section 6.6).
 
     estimate is one row of core.insurance_estimate as a mapping, or None when no row exists.
     area is the stored calibration of the county (setting insurance.calibration), or None.
     redfin_estimate is the value of core.listing_detail. The view uses it when the row has no value.
+    quote_count is the number of visible quotes. The default is the length of quotes.
+    include_quotes False gives a view with no key "quotes". The MCP tool uses this form.
     """
     inputs = (estimate or {}).get("inputs") or {}
     state_code = ins.STATE_OF_COUNTY.get(county_fips or "")
     calibrated_area = bool(area) and area.get("state") == "calibrated"  # type: ignore[union-attr]
-    rule = area.get("rule") if calibrated_area and area else None
     redfin = estimate.get("redfin_estimate") if estimate else None
     if redfin is None:
         redfin = redfin_estimate
@@ -259,7 +283,13 @@ def insurance_view(
     has_values = bool(estimate) and status == "ok" and estimate.get("ho3_mid") is not None  # type: ignore[union-attr]
     if estimate and not has_values and status == "ok":
         status = "not_calculated"
+    # The check of section 6.5 is valid only for values that have the calibration of the area.
+    pending = bool(has_values and estimate and _recalculation_pending(estimate, area))
+    rule = area.get("rule") if calibrated_area and area and not pending else None
     view = cal.listing_view(rule if isinstance(rule, int) else None, has_redfin=redfin is not None)
+    status_line = cal.status_text(area)
+    if pending:
+        status_line = f"{status_line}. {RECALCULATION_PENDING}"
 
     model = None
     if has_values and estimate and view.show_model and state_code:
@@ -282,14 +312,15 @@ def insurance_view(
         )
     else:
         quake = ins.EARTHQUAKE_NOT_INCLUDED
-    return {
+    out = {
         "title": TITLE,
         "state": status,
         "primary": primary,
         "label": label,
         "headline": headline,
         "model": model,
-        "status": cal.status_text(area),
+        "status": status_line,
+        "recalculation_pending": pending,
         "calibrated": bool(estimate.get("calibrated")) if estimate else False,
         "k_area": k_area,
         "redfin": {
@@ -299,11 +330,15 @@ def insurance_view(
         },
         "flood": _flood_view(estimate, context),
         "earthquake": {"text": quake},
+        "quote_count": len(quotes) if quote_count is None else int(quote_count),
         "quotes": [dict(q) for q in quotes],
         "detail": _detail_view(estimate, source_urls or {}),
         "method_version": estimate.get("method_version") if estimate else None,
         "computed_at": _iso(estimate.get("computed_at")) if estimate else None,
     }
+    if not include_quotes:
+        del out["quotes"]
+    return out
 
 
 def tax_view(raw: Mapping[str, Any], county_fips: str | None) -> dict[str, Any]:
@@ -370,6 +405,9 @@ SELECT id, line, carrier, quoted_on, dwelling_limit, deductible, liability_limit
  ORDER BY quoted_on DESC, id DESC
  LIMIT %s
 """
+_QUOTE_COUNT_SQL = (
+    "SELECT count(*) AS n FROM core.insurance_quote WHERE listing_id = %s AND hidden_at IS NULL"
+)
 _SOURCES_SQL = """
 SELECT 'naic' AS key, min(source_url) AS url FROM ref.insurance_band WHERE version = %(v)s
 UNION ALL
@@ -402,8 +440,12 @@ def _meters(value: Any) -> int | None:
     return None if number is None else int(round(number))
 
 
-async def load(conn: AsyncConnection, listing_id: int) -> dict[str, Any] | None:
+async def load(
+    conn: AsyncConnection, listing_id: int, *, include_quotes: bool = True
+) -> dict[str, Any] | None:
     """Return the property context view of one visible listing, or None when no such listing exists.
+
+    include_quotes False reads no quote row. The view then has the number of quotes only.
 
     The function reads stored rows only. It sends no request, writes no row and queues no job.
     conn is a connection of the role scout_app.
@@ -415,8 +457,12 @@ async def load(conn: AsyncConnection, listing_id: int) -> dict[str, Any] | None:
             return None
         await cur.execute(_ESTIMATE_SQL, (listing_id,))
         estimate = await cur.fetchone()
-        await cur.execute(_QUOTES_SQL, (listing_id, MAX_QUOTES))
-        quote_rows = await cur.fetchall()
+        await cur.execute(_QUOTE_COUNT_SQL, (listing_id,))
+        quote_count = int((await cur.fetchone() or {}).get("n") or 0)
+        quote_rows: list[dict[str, Any]] = []
+        if include_quotes:
+            await cur.execute(_QUOTES_SQL, (listing_id, MAX_QUOTES))
+            quote_rows = await cur.fetchall()
         source_urls: dict[str, str | None] = {}
         if estimate is not None:
             await cur.execute(_SOURCES_SQL, {"v": estimate["method_version"]})
@@ -451,6 +497,8 @@ async def load(conn: AsyncConnection, listing_id: int) -> dict[str, Any] | None:
         context=context,
         quotes=quotes,
         source_urls=source_urls,
+        quote_count=quote_count,
+        include_quotes=include_quotes,
     )
     raw_tax = await tax.estimate_for_listing(conn, listing_id)
 

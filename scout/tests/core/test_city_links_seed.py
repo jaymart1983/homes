@@ -45,22 +45,28 @@ def test_all_permit_portal_rows_of_pc_6a_load() -> None:
     assert ("id-boise", "permit_portal") in BY_KEY
 
 
-def test_permit_portal_takes_the_pc_6a_verified_flag() -> None:
-    # PC-6a set verified = true for each row (an official page linked to the portal on 2026-11-14).
+def test_permit_portal_rows_are_not_verified() -> None:
+    # Design row AI-13: each permit_portal row has verified = false.
+    # The PC-6a flag means "an official page linked to the portal". That is weaker than the column
+    # meaning "a person or a research task opened the page and confirmed it".
     for x in LINKS:
         if x.kind == "permit_portal":
-            assert x.verified == (x.verified_on is not None)
+            assert not x.verified and x.verified_on is None
+            assert x.source_url is None or x.source_url.startswith("https://")
     slc = BY_KEY[("ut-salt-lake-city", "permit_portal")]
-    assert slc.verified and str(slc.verified_on) == "2026-11-14"
+    assert slc.source_url == "https://www.slc.gov/buildingservices/how-to-research-building-permits-online/"
     assert slc.public_search == "yes"
     assert slc.search_url and slc.search_url.startswith("https://aca-prod.accela.com/")
 
 
-def test_other_links_are_not_verified() -> None:
-    others = [x for x in LINKS if x.kind != "permit_portal"]
-    assert others
-    for x in others:
+def test_no_seed_link_is_verified() -> None:
+    assert LINKS
+    for x in LINKS:
         assert not x.verified and x.verified_on is None
+    sql = city_links_seed.build_sql(LINKS)
+    assert "DATE '" not in sql
+    # A column of NULL values only has the type text in VALUES. The seed must cast it.
+    assert "v.verified_on::date" in sql
 
 
 def test_permit_report_rows_come_from_the_issued_report_column() -> None:

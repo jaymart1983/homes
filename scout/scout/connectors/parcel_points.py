@@ -20,24 +20,38 @@ Build decisions (measured on 2026-11-15, scout/ops/runbooks/parcel-points.md has
 Rules of an import:
 1. One import of a source is a cycle. A cycle can need many runs. jobs.parcel_point_import holds the state.
    Each run stores its pages and the new position in one transaction. The next run continues after it.
+   Only one run of a source can import at one time. A second run ends "blocked" and sends no request.
 2. An ArcGIS page is a keyset page: OBJECTID > position, ordered by OBJECTID, 2000 rows or fewer.
    A change of the layer between two runs thus loses no row and repeats no row.
 3. A run sends no request when the last complete import is younger than refresh_days (default 365).
 4. Request limits: 80 requests each day for B3, 30 for B4 and 12 for B5. One cycle sends 200, 20 and 10
    requests or fewer. The sum is 230. The provider row can lower the daily limit.
-5. An error after the first stored page ends the run early. The run keeps its pages.
-   An error before the first stored page ends the run with an error or with outcome blocked or budget.
-6. The last page completes the cycle. The sink then removes each point and each raw page that the cycle
-   did not see. A cycle with fewer than half of the earlier points removes nothing. Its state is held,
-   and the admins get a notice. The param allow_shrink accepts the result.
+   A B3 run sends 30 pages or fewer (param max_pages). The B3 schedule starts a run each 12 hours.
+   A cycle that reaches its limit gets the state held (kind limit), and the admins get a notice.
+   Only the param restart starts it again.
+5. A server error or a limit after the first fetched page of a run ends the fetch early. The run then
+   stores its pages. An error before the first page ends the run with an error or with outcome blocked
+   or budget.
+   A run stores its pages and the position only when it ends ok. A worker stop, a deploy, the time limit
+   or a database error loses the pages of the run. The ledger keeps their requests, and they count for
+   the limit of the cycle. B3 needs about 166 requests, so the limit of 200 has room for one lost run
+   (30 pages).
+6. After the last page of an ArcGIS layer, the run asks the layer for its row count (one request).
+   The sink compares the count with the rows that the cycle read. Then it removes each point and each
+   raw page that the cycle did not see. These results remove nothing:
+   - The cycle read more or fewer rows than the layer has (1 % or more than 5 rows).
+   - The cycle read many rows two times (5 %), for example after new OBJECTID values in the layer.
+   - The cycle has 0 points, or fewer than half of the earlier points.
+   The state is then held (kind result), also for the first import, and the admins get a notice.
+   The param allow_shrink accepts the result.
 7. The raw record of a page holds parcel number, units, type and point only. No polygon and no owner
    field reaches storage.
 
 Params of a run:
 - restart: true starts a new cycle now, in each state.
-- allow_shrink: true accepts a held cycle.
+- allow_shrink: true accepts a held cycle of the kind result. It does not change a cycle of the kind limit.
 - refresh_days: age of the last complete import, in days, that permits a new cycle (30 to 3650).
-- max_pages: the maximum count of page requests of this run.
+- max_pages: the maximum count of page requests of this run (default: 30 for B3, 1000 for B4 and B5).
 
 Only scout.egress opens a connection. Each request goes through ctx.http.
 """
@@ -88,6 +102,19 @@ SENT_OUTCOMES = ("sent", "ok", "http_error", "network_error", "timeout")
 REFRESH_DAYS = 365
 SHRINK_MIN_POINTS = 1000
 SHRINK_RATIO = 0.5
+# Completeness check of a cycle against the row count of the layer.
+# COUNT_RATIO: permitted difference between the rows that the cycle read and the row count.
+# REPEAT_RATIO: permitted part of the rows with no point of their own (the cycle read the parcel two times).
+# Lehi layer 51 has 807 such rows of 26,998 (3.0 %, measured 2026-11-15). The county layer has 0.
+# COUNT_FLOOR: a difference of this many rows or fewer is always permitted.
+COUNT_RATIO = 0.01
+REPEAT_RATIO = 0.05
+COUNT_FLOOR = 5
+HOLD_RESULT = "result"
+HOLD_LIMIT = "limit"
+# First key of the two-key advisory lock of an import. The text "SCPP" as a number.
+# The second key is the source id.
+IMPORT_LOCK_NS = 0x53435050
 MAX_UNITS = 50_000
 COORD_DIGITS = 7
 DONE_SUFFIX = "#done"
@@ -131,6 +158,10 @@ class DailyLimit(SendRefused):
     outcome = "budget"
 
 
+class ImportBusy(SendRefused):
+    """Another run of the same source is in progress. The run sends no request."""
+
+
 class CycleLimit(RuntimeError):
     """The cycle reached its request limit. The request did not leave."""
 
@@ -154,6 +185,10 @@ class SourceSpec:
     schedule_kind: str
     daily_limit: int
     cycle_limit: int
+    #: Default of the param max_pages: the page requests of one run.
+    run_pages: int
+    #: Row filter of the ArcGIS layer. None for a file source.
+    where: str | None
     #: Box of valid points: west, south, east, north (WGS 84). A point outside the box is skipped.
     box: tuple[float, float, float, float]
 
@@ -167,6 +202,9 @@ SLCO = SourceSpec(
     schedule_kind="parcel_points.slco",
     daily_limit=80,
     cycle_limit=200,
+    # One lost run costs 30 requests. 165 pages + 1 count + 30 = 196, which is below the limit of 200.
+    run_pages=30,
+    where="num_housing_units > 0",
     box=(-112.35, 40.35, -111.45, 40.98),
 )
 LEHI = SourceSpec(
@@ -178,6 +216,8 @@ LEHI = SourceSpec(
     schedule_kind="parcel_points.lehi",
     daily_limit=30,
     cycle_limit=20,
+    run_pages=1000,
+    where="TOTAL_UNIT_COUNT > 0",
     box=(-112.3, 39.7, -110.8, 40.65),
 )
 ADA = SourceSpec(
@@ -189,6 +229,8 @@ ADA = SourceSpec(
     schedule_kind="parcel_points.ada",
     daily_limit=12,
     cycle_limit=10,
+    run_pages=1000,
+    where=None,
     box=(-116.75, 42.9, -115.85, 44.0),
 )
 SPECS: Mapping[str, SourceSpec] = {spec.key: spec for spec in (SLCO, LEHI, ADA)}
@@ -368,7 +410,7 @@ def page_params(spec: SourceSpec, cursor: int) -> dict[str, str]:
     if spec.key == "slco":
         # maxAllowableOffset is in degrees (outSR 4326). 0.00002 degrees is about 2 m.
         return {
-            "where": f"num_housing_units > 0 AND OBJECTID > {int(cursor)}",
+            "where": f"{spec.where} AND OBJECTID > {int(cursor)}",
             "outFields": "OBJECTID,parcel_id,num_housing_units,property_type",
             "orderByFields": "OBJECTID",
             "resultRecordCount": str(PAGE_SIZE),
@@ -380,7 +422,7 @@ def page_params(spec: SourceSpec, cursor: int) -> dict[str, str]:
         }
     if spec.key == "lehi":
         return {
-            "where": f"TOTAL_UNIT_COUNT > 0 AND OBJECTID > {int(cursor)}",
+            "where": f"{spec.where} AND OBJECTID > {int(cursor)}",
             "outFields": "OBJECTID,PARCELID,PROP_TYPE,PROP_TYPE_DESCR,TOTAL_UNIT_COUNT",
             "orderByFields": "OBJECTID",
             "resultRecordCount": str(PAGE_SIZE),
@@ -390,6 +432,44 @@ def page_params(spec: SourceSpec, cursor: int) -> dict[str, str]:
             "f": "json",
         }
     raise ValueError(f"The source {spec.key!r} has no ArcGIS page.")
+
+
+def count_params(spec: SourceSpec) -> dict[str, str]:
+    """Return the query values of the row count of the layer. The filter is the filter of the pages."""
+    if spec.where is None:
+        raise ValueError(f"The source {spec.key!r} has no ArcGIS layer.")
+    return {"where": spec.where, "returnCountOnly": "true", "f": "json"}
+
+
+def parse_count(body: Any) -> int:
+    """Return the row count of a count answer. Raise PageError for an answer that is not valid."""
+    if not isinstance(body, dict):
+        raise PageError("The count answer of the server is not a JSON object.")
+    error = body.get("error")
+    if error is not None:
+        code = error.get("code") if isinstance(error, Mapping) else None
+        raise PageError(f"The server returned the ArcGIS error code {code} for the row count.")
+    count = body.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        raise PageError("The count answer of the server has no row count.")
+    return count
+
+
+def count_problem(count: int, rows_read: int, points: int, skipped: int) -> str | None:
+    """Compare the rows of one cycle with the row count of the layer. Return the problem, or None.
+
+    rows_read: the rows of all pages of the cycle. points: the different parcels with a point.
+    skipped: the rows that gave no point of their own (not valid, or a parcel two times on one page).
+    """
+    if abs(rows_read - count) > max(COUNT_FLOOR, count * COUNT_RATIO):
+        return f"The import read {rows_read} rows. The source has {count} rows."
+    repeats = count - points - skipped
+    if repeats > max(COUNT_FLOOR, count * REPEAT_RATIO):
+        return (
+            f"The import read {rows_read} rows, but {repeats} of them are parcels that the import read "
+            f"before. The source has {count} rows. The object ids of the source possibly changed."
+        )
+    return None
 
 
 # ---------------------------------------------------------------- Ada County files (pure functions)
@@ -466,7 +546,8 @@ def ada_fill_where(parcels: Sequence[str]) -> str:
 # ---------------------------------------------------------------- connector base
 
 _STATE_SQL = """
-SELECT i.state, i.cycle_first_run_id, i.cycle_started_at, i.cursor_value, i.pages_done, i.completed_at,
+SELECT i.state, i.hold_kind, i.cycle_first_run_id, i.cycle_started_at, i.cursor_value, i.pages_done,
+       i.completed_at,
        (now() - i.completed_at) AS age,
        (SELECT daily_request_budget FROM jobs.provider WHERE key = %(provider)s) AS budget
   FROM jobs.parcel_point_import i
@@ -486,6 +567,32 @@ SELECT count(*) FROM jobs.request_log
  WHERE provider_key = %(provider)s AND outcome IN ({_SENT_LIST}) AND at >= %(since)s
 """  # noqa: S608
 
+_HOLD_LIMIT_SQL = """
+UPDATE jobs.parcel_point_import
+   SET state = 'held', hold_kind = 'limit', hold_reason = %(reason)s, updated_at = now()
+ WHERE source_slug = %(slug)s AND state = 'running'
+RETURNING cycle_first_run_id
+"""
+
+_NOTICE_SQL = """
+INSERT INTO ops.notification (user_id, kind, severity, title, body, link, refs)
+SELECT NULL, 'parcel_points.held', 'alert', %(title)s, %(body)s, '/jobs', %(refs)s
+ WHERE NOT EXISTS (SELECT 1 FROM ops.notification
+                    WHERE kind = 'parcel_points.held' AND refs @> %(refs)s)
+"""
+
+
+async def _notify_held(conn: AsyncConnection, spec: SourceSpec, reason: str, first_run: int) -> None:
+    """Send one notice to the admins for a held import. One cycle gets one notice."""
+    await conn.execute(
+        _NOTICE_SQL,
+        {
+            "title": f"Parcel point import of {spec.source_slug} is held",
+            "body": reason,
+            "refs": Jsonb({"source": spec.source_slug, "run": first_run}),
+        },
+    )
+
 
 @dataclass(frozen=True)
 class _Start:
@@ -499,7 +606,10 @@ class _PageRequest:
 
 @dataclass(frozen=True)
 class _Done:
-    """Request kind 3: the end of the cycle. It sends no request. It gives the cycle end record."""
+    """Request kind 3: the end of the cycle. It gives the cycle end record.
+
+    For an ArcGIS layer it sends one request: the row count of the layer.
+    """
 
 
 def _int_param(params: Mapping[str, Any], name: str, low: int, high: int, default: int) -> int:
@@ -533,11 +643,33 @@ class ParcelPointConnector(Connector):
         self._more = False
         self._finish: str | None = None
         self._pages = 0
+        self._kept = 0
         self._sent_run = 0
         self._sent_day = 0
         self._sent_cycle = 0
         self._day_limit = 0
         self._max_pages = 0
+
+    # -- prepare
+
+    async def prepare(self, conn: AsyncConnection, ctx: RunContext) -> None:
+        """Take the import lock of the source for the data transaction of the run.
+
+        The lock ends with the transaction, thus also after an error or a worker stop.
+        A second run of the same source gets no lock. It ends with outcome blocked before _start().
+        Thus the request counts of _start() stay correct for the full run.
+        """
+        if ctx.run_kind == "reprocess":
+            return
+        cur = await conn.execute(
+            "SELECT pg_try_advisory_xact_lock(%s, %s)", (IMPORT_LOCK_NS, int(ctx.source_id))
+        )
+        row = await cur.fetchone()
+        if row is None or not row[0]:
+            raise ImportBusy(
+                self.spec.provider_key,
+                f"Another run of {self.spec.source_slug} is in progress. This run sends no request.",
+            )
 
     # -- plan
 
@@ -548,7 +680,7 @@ class ParcelPointConnector(Connector):
         """
         self._reset()
         self._params = dict(params)
-        self._max_pages = _int_param(params, "max_pages", 1, 1000, 1000)
+        self._max_pages = _int_param(params, "max_pages", 1, 1000, self.spec.run_pages)
         _int_param(params, "refresh_days", 30, 3650, REFRESH_DAYS)
         for name in ("restart", "allow_shrink"):
             if not isinstance(params.get(name, False), bool):
@@ -571,7 +703,7 @@ class ParcelPointConnector(Connector):
         if isinstance(request, _PageRequest):
             return await self._page(ctx)
         if isinstance(request, _Done):
-            return [self._done_item()]
+            return await self._done(ctx)
         raise TypeError(f"The request kind {type(request).__name__} is not known.")
 
     async def _start(self, ctx: RunContext) -> None:
@@ -602,6 +734,13 @@ class ParcelPointConnector(Connector):
         refresh_days = _int_param(self._params, "refresh_days", 30, 3650, REFRESH_DAYS)
         if self._params.get("restart"):
             self._mode = "new"
+        elif state["state"] == "held" and state["hold_kind"] != HOLD_RESULT:
+            # The cycle did not read all pages. No param can accept it.
+            ctx.log.warning(
+                "The import of %s is held, because it reached its request limit. The run sends no request. "
+                "Start a run with restart true after you find the cause.",
+                spec.source_slug,
+            )
         elif state["state"] == "held":
             self._mode = "release" if self._params.get("allow_shrink") else "none"
             if self._mode == "none":
@@ -689,8 +828,32 @@ class ParcelPointConnector(Connector):
         except ValueError as exc:
             raise PageError(f"The answer of the server of {self.spec.source_slug} is not JSON.") from exc
 
+    async def _hold_for_limit(self, ctx: RunContext, reason: str) -> None:
+        """Set the state held (kind limit) for a cycle that reached its request limit.
+
+        The write uses its own connection and its own transaction, because the data transaction of the
+        run rolls back. A cycle that is not in the state running stays as it is.
+        """
+        spec = self.spec
+        async with ctx.http.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(_HOLD_LIMIT_SQL, {"reason": reason, "slug": spec.source_slug})
+            row = await cur.fetchone()
+            if row is None:
+                return
+            await _notify_held(conn, spec, reason, int(row[0]))
+        ctx.log.warning("Run %s: the import of %s is held. %s", ctx.run_id, spec.source_slug, reason)
+
     async def _page(self, ctx: RunContext) -> list[RawItem]:
-        if self._pages >= self._max_pages or not self._check_limits():
+        if self._pages >= self._max_pages:
+            self._more = False
+            return []
+        try:
+            can_send = self._check_limits()
+        except CycleLimit as exc:
+            # The run has no page, and each later run would stop at the same limit. Hold the cycle.
+            await self._hold_for_limit(ctx, str(exc))
+            raise
+        if not can_send:
             self._more = False
             return []
         try:
@@ -708,15 +871,49 @@ class ParcelPointConnector(Connector):
             self._more = False
             return []
         self._pages += 1
+        self._kept += len(items)
         if last:
             self._more = False
             self._finish = "complete"
-            ctx.mark_complete()
         return items
 
     async def _fetch_page(self, ctx: RunContext) -> tuple[list[RawItem], bool]:
         """Fetch the next page. Return its raw items and True for the last page of the cycle."""
         raise NotImplementedError
+
+    async def _source_count(self, ctx: RunContext) -> int | None:
+        """Return the row count of the source for the completeness check. None means "no check"."""
+        return None
+
+    async def _done(self, ctx: RunContext) -> list[RawItem]:
+        """Return the cycle end record. Return no record when the row count is not available.
+
+        With no record, the cycle stays in the state running. The next run reads the empty last page
+        again and asks for the count again.
+        """
+        if self._finish == "release":
+            return [self._done_item(None)]
+        try:
+            if not self._check_limits():
+                ctx.log.warning(
+                    "The import of %s read the last page, but a request limit stops the row count. "
+                    "The next run completes the import.",
+                    self.spec.source_slug,
+                )
+                return []
+            count = await self._source_count(ctx)
+        except (PageError, TransientError, SendRefused) as exc:
+            if not self._kept:
+                raise
+            ctx.log.warning(
+                "The import of %s read the last page, but it got no row count: %s "
+                "The next run completes the import.",
+                self.spec.source_slug,
+                exc,
+            )
+            return []
+        ctx.mark_complete()
+        return [self._done_item(count)]
 
     def _page_item(
         self, cursor: int, next_cursor: int, last: bool, rows: list[list[Any]], as_of: date
@@ -735,7 +932,7 @@ class ParcelPointConnector(Connector):
             },
         )
 
-    def _done_item(self) -> RawItem:
+    def _done_item(self, count: int | None) -> RawItem:
         spec = self.spec
         return RawItem(
             external_id=spec.key + DONE_SUFFIX,
@@ -744,6 +941,7 @@ class ParcelPointConnector(Connector):
                 "source": spec.key,
                 "cursor": self._cursor,
                 "release": self._finish == "release",
+                "count": count,
             },
         )
 
@@ -759,9 +957,18 @@ class ParcelPointConnector(Connector):
         if not isinstance(cursor, int) or isinstance(cursor, bool) or cursor < 0:
             raise RejectRecord("The raw record has no position.")
         if kind == "done":
+            count = payload.get("count")
+            if count is not None and (not isinstance(count, int) or isinstance(count, bool) or count < 0):
+                raise RejectRecord("The row count of the cycle end record is not valid.")
             return [
                 Candidate(
-                    ENTITY_TYPE, {"kind": "done", "cursor": cursor, "release": bool(payload.get("release"))}
+                    ENTITY_TYPE,
+                    {
+                        "kind": "done",
+                        "cursor": cursor,
+                        "release": bool(payload.get("release")),
+                        "count": count,
+                    },
                 )
             ]
         if kind != "page":
@@ -809,10 +1016,16 @@ class _ArcGISPointConnector(ParcelPointConnector):
             return [], page.last
         return [self._page_item(cursor, page.next_cursor, page.last, page.rows, self.today())], page.last
 
+    async def _source_count(self, ctx: RunContext) -> int | None:
+        return parse_count(await self._get_json(ctx, self.url, params=count_params(self.spec)))
+
 
 @register_connector
 class SlcoParcelPointConnector(_ArcGISPointConnector):
-    """B3: Salt Lake County parcels with housing units. About 165 pages, 80 or fewer each day."""
+    """B3: Salt Lake County parcels with housing units.
+
+    About 165 pages. 30 pages or fewer for each run. 80 requests or fewer each day.
+    """
 
     key: ClassVar[str] = SLCO.connector_key
     source_slug: ClassVar[str] = SLCO.source_slug
@@ -966,24 +1179,30 @@ class AdaParcelPointConnector(ParcelPointConnector):
         # The pages come from memory. The page limits apply to requests only, so no page stops early.
         items, last = await self._fetch_page(ctx)
         self._pages += 1
+        self._kept += len(items)
         if last:
             self._more = False
             self._finish = "complete"
-            ctx.mark_complete()
         return items
+
+    async def _done(self, ctx: RunContext) -> list[RawItem]:
+        # The files are complete or the run failed. The end record needs no request and no row count.
+        ctx.mark_complete()
+        return [self._done_item(None)]
 
 
 # ---------------------------------------------------------------- sink
 
 _LOCK_STATE_SQL = """
-SELECT state, cycle_first_run_id, cursor_value, point_count
+SELECT state, cycle_first_run_id, cursor_value, point_count, rows_done, rows_skipped, hold_kind
   FROM jobs.parcel_point_import WHERE source_slug = %s FOR UPDATE
 """
 
 _BEGIN_SQL = """
 UPDATE jobs.parcel_point_import
    SET state = 'running', cycle_first_run_id = %(run)s, cycle_started_at = now(), cursor_value = 0,
-       pages_done = 0, rows_done = 0, rows_skipped = 0, hold_reason = NULL, updated_at = now()
+       pages_done = 0, rows_done = 0, rows_skipped = 0, hold_reason = NULL, hold_kind = NULL,
+       updated_at = now()
  WHERE source_slug = %(slug)s
 """
 
@@ -1037,16 +1256,21 @@ class ParcelPointSink:
         if state is None:
             raise LookupError(f"jobs.parcel_point_import has no row for {spec.source_slug}.")
         status, first, position, previous = state[0], state[1], int(state[2]), state[3]
+        rows_read, skipped = int(state[4]) + int(state[5]), int(state[5])
         cursor = int(data["cursor"])
         if kind == "done" and data.get("release"):
-            if status != "held":
-                raise CursorError(f"The import of {spec.source_slug} is not held. The run cannot release it.")
+            if status != "held" or state[6] != HOLD_RESULT:
+                raise CursorError(
+                    f"The import of {spec.source_slug} is not held with a complete result. "
+                    "The run cannot release it."
+                )
             await self._finalize(conn, ctx, spec, int(first), previous, guard=False)
             return SinkResult(entity_id=None)
         if cursor == 0:
             # Position 0 starts a new cycle. An older cycle that did not end loses its place.
             await conn.execute(_BEGIN_SQL, {"run": ctx.run_id, "slug": spec.source_slug})
             status, first, position = "running", ctx.run_id, 0
+            rows_read = skipped = 0
         if status != "running" or position != cursor:
             raise CursorError(
                 f"The record of {spec.source_slug} has the position {cursor}. "
@@ -1066,7 +1290,17 @@ class ParcelPointSink:
             return SinkResult(entity_id=None)
         if kind == "done":
             guard = ctx.params.get("allow_shrink") is not True
-            await self._finalize(conn, ctx, spec, int(first), previous, guard=guard)
+            await self._finalize(
+                conn,
+                ctx,
+                spec,
+                int(first),
+                previous,
+                guard=guard,
+                count=data.get("count"),
+                rows_read=rows_read,
+                skipped=skipped,
+            )
             return SinkResult(entity_id=None)
         raise ValueError(f"The parcel point candidate kind {kind!r} is not known.")
 
@@ -1114,38 +1348,33 @@ class ParcelPointSink:
         previous: int | None,
         *,
         guard: bool,
+        count: int | None = None,
+        rows_read: int = 0,
+        skipped: int = 0,
     ) -> None:
-        """End the cycle: check the shrink guard, remove the old points and raw pages, store the counts."""
+        """End the cycle: check the guards, remove the old points and raw pages, store the counts.
+
+        Guards: the row count of the source (count, None means "no check") and the shrink guard.
+        """
         cur = await conn.execute(_STATS_SQL, {"src": ctx.source_id, "first": first})
         stats = await cur.fetchone()
         assert stats is not None
         points, res_points, unit_sum, as_of = int(stats[0]), int(stats[1]), float(stats[2]), stats[3]
         shrink = previous is not None and previous >= SHRINK_MIN_POINTS and points < previous * SHRINK_RATIO
-        if guard and (points == 0 or shrink):
+        problem = None if count is None else count_problem(count, rows_read, points, skipped)
+        if guard and (points == 0 or shrink or problem is not None):
             reason = (
-                f"The import read {points} points. The last import had {previous or 0}. "
-                "The import removed no old point. Start a run with allow_shrink true to accept the result, "
-                "or with restart true to read the source again."
+                (problem or f"The import read {points} points. The last import had {previous or 0}.")
+                + " The import removed no old point. Start a run with allow_shrink true to accept "
+                "the result, or with restart true to read the source again."
             )
             await conn.execute(
-                "UPDATE jobs.parcel_point_import SET state = 'held', hold_reason = %s, updated_at = now() "
+                "UPDATE jobs.parcel_point_import "
+                "SET state = 'held', hold_kind = 'result', hold_reason = %s, updated_at = now() "
                 "WHERE source_slug = %s",
                 (reason, spec.source_slug),
             )
-            refs = {"source": spec.source_slug, "run": first}
-            await conn.execute(
-                """
-                INSERT INTO ops.notification (user_id, kind, severity, title, body, link, refs)
-                SELECT NULL, 'parcel_points.held', 'alert', %(title)s, %(body)s, '/jobs', %(refs)s
-                 WHERE NOT EXISTS (SELECT 1 FROM ops.notification
-                                    WHERE kind = 'parcel_points.held' AND refs @> %(refs)s)
-                """,
-                {
-                    "title": f"Parcel point import of {spec.source_slug} is held",
-                    "body": reason,
-                    "refs": Jsonb(refs),
-                },
-            )
+            await _notify_held(conn, spec, reason, first)
             log.warning("Run %s: the import of %s is held. %s", ctx.run_id, spec.source_slug, reason)
             return
         cur = await conn.execute(
@@ -1162,7 +1391,8 @@ class ParcelPointSink:
         await conn.execute(
             """
             UPDATE jobs.parcel_point_import
-               SET state = 'idle', cycle_first_run_id = NULL, hold_reason = NULL, completed_at = now(),
+               SET state = 'idle', cycle_first_run_id = NULL, hold_reason = NULL, hold_kind = NULL,
+                   completed_at = now(),
                    completed_run_id = %(run)s, point_count = %(points)s, res_count = %(res)s,
                    unit_sum = %(units)s, as_of = %(as_of)s, updated_at = now()
              WHERE source_slug = %(slug)s

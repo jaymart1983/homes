@@ -4,6 +4,7 @@
 // - The parcel polygon and the activity items draw on the map for the open listing.
 // - The drawer shows the raw attributes.
 // - The status line shows "Waiting for tomorrow" for queued_next_day.
+// - Review finding: a fresh older report that covers a request shows after a narrow refresh.
 // The tests answer each API request. No test sends a request to a host outside the test server.
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { cspViolations, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp, waitForMap } from './helpers';
@@ -163,6 +164,8 @@ interface Rec {
 	posts: { body: Record<string, unknown>; csrf: string | null }[];
 	gets: number;
 	paths: string[];
+	/** The value of ?stored= of each GET of the report. null for a GET with no value. */
+	storedIds: (string | null)[];
 }
 
 interface World {
@@ -173,11 +176,13 @@ interface World {
 	post?: { status: number; body: unknown };
 	/** The view after the POST. */
 	after?: { current: unknown; stored: unknown };
+	/** Finished reports that a GET with ?stored={id} returns as the stored report. */
+	byId?: Record<string, unknown>;
 }
 
 /** Answer the AI-8a and AI-8b routes of listing 1. Each other /api/ path goes to mockApi (helpers.ts). */
 async function mockReport(ctx: BrowserContext, world: World): Promise<Rec> {
-	const rec: Rec = { posts: [], gets: 0, paths: [] };
+	const rec: Rec = { posts: [], gets: 0, paths: [], storedIds: [] };
 	await ctx.route(/\/api\/listings\/1\/area-report/, async (route: Route) => {
 		const path = new URL(route.request().url()).pathname;
 		const method = route.request().method();
@@ -192,7 +197,10 @@ async function mockReport(ctx: BrowserContext, world: World): Promise<Rec> {
 			return json(answer.status, answer.body);
 		}
 		rec.gets++;
-		return json(200, { current: world.current, stored: world.stored, limits: world.limits ?? LIMITS });
+		const storedId = new URL(route.request().url()).searchParams.get('stored');
+		rec.storedIds.push(storedId);
+		const stored = (storedId && world.byId?.[storedId]) || world.stored;
+		return json(200, { current: world.current, stored, limits: world.limits ?? LIMITS });
 	});
 	return rec;
 }
@@ -410,4 +418,48 @@ test('limits: the refresh wait and the daily limit disable the button with a rea
 	await expect(button).toHaveText('Refresh');
 	await expect(button).toBeDisabled();
 	await expect(button).toHaveAttribute('title', /^One refresh in 24 hours for each listing\. Next refresh: /);
+});
+
+test('cover: an older wide report shows after a narrow refresh, and a different choice is no refresh', async ({ page, context, baseURL }) => {
+	// Sequence of the review finding: full report with 1 mi (50), refresh with 0.25 mi (52), request with 1 mi.
+	const wide = report({ state: 'done' });
+	const narrow = report({ report_id: 52, state: 'done', trigger: 'refresh', radius_m: 402, radius_mi: 0.25, requested_at: '2026-11-15T09:00:00Z', finished_at: '2026-11-15T09:01:00Z', items: ITEMS.slice(0, 2), item_total: 2 });
+	const next = new Date(Date.now() + 20 * 3600_000).toISOString();
+	const limits = { ...LIMITS, refresh_available_at: next };
+	const world: World = {
+		current: narrow,
+		stored: narrow,
+		limits,
+		byId: { '50': wide },
+		post: { status: 200, body: { created: false, report: { ...wide, items: [], item_total: 0 }, limits } }
+	};
+	const { rec, section } = await open(page, context, baseURL!, world);
+	const button = section.getByTestId('area-report-button');
+	const counts = section.getByTestId('band').locator('h5');
+	await expect(counts).toHaveText([/\(2\)$/, /\(0\)$/, /\(0\)$/]);
+	// The stored report has 0.25 mi. The choice of 1 mi is a normal request. The refresh limit does not stop it.
+	await expect(section.getByLabel('Radius')).toHaveValue('1');
+	await expect(button).toHaveText('Get area report');
+	await expect(button).toBeEnabled();
+	// The same choice as the stored report is a refresh. The refresh of 24 hours is used.
+	await section.getByLabel('Radius').selectOption('0.25');
+	await expect(button).toHaveText('Refresh');
+	await expect(button).toBeDisabled();
+	await section.getByLabel('Radius').selectOption('1');
+	await button.click();
+	// The server created no report. The panel shows the wide report of the answer.
+	await expect(counts).toHaveText([/\(2\)$/, /\(1\)$/, /\(1\)$/]);
+	await expect(section.getByTestId('band').nth(2)).toContainText('Rezone petition');
+	await expect(section).toContainText('Stored report:');
+	expect(rec.posts).toHaveLength(1);
+	expect(rec.posts[0].body).toEqual({ parts: ['house_permit', 'activity', 'plan', 'parcel'], radius_mi: 1, refresh: false });
+	expect(rec.storedIds).toEqual([null, '50']);
+	await expect.poll(() => rec.paths).toContain('GET /api/listings/1/area-report/50/detail');
+	expect(rec.paths).toContain('GET /api/listings/1/area-report/50/features');
+	// The shown report now has the choice. The button is a refresh again.
+	await expect(button).toHaveText('Refresh');
+	// A narrow choice with a wide stored report is a normal request, not a refresh.
+	await section.getByLabel('Radius').selectOption('0.5');
+	await expect(button).toHaveText('Get area report');
+	await expect(button).toBeEnabled();
 });

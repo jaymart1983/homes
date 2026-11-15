@@ -221,6 +221,10 @@ SCOUT_APP_IMAGE="$REF" "$OPS/dc.sh" --profile tools run --rm --no-deps migrate; 
 docker exec "$(dbc)" psql -X -U scout -d scoutguide -Atc "select count(*) from public.schema_migrations"
 ls "$CUT"/db/migrations/*.sql | wc -l
 docker exec -i "$(dbc)" psql -X -q -U scout -d scoutguide -v ON_ERROR_STOP=1 < "$CUT/db/seeds/areas.sql"
+# The city links seed needs the area rows. A release before work package AI-13 does not have the file.
+if [ -f "$CUT/db/seeds/city_links.sql" ]; then
+  docker exec -i "$(dbc)" psql -X -q -U scout -d scoutguide -v ON_ERROR_STOP=1 < "$CUT/db/seeds/city_links.sql"
+fi
 docker exec "$(dbc)" psql -X -U scout -d scoutguide -Atc "select string_agg(slug, ',' order by slug) from core.area where collect"
 ```
 

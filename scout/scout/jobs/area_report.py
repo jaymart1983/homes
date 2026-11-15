@@ -38,7 +38,10 @@ A fetch step (register_fetch_step(), AI-6) runs after the layer queries and befo
 It is for a source that is not a catalog layer. It keeps its result in the scratch object.
 
 recover_reports() sets the state "error" on each "running" report whose run ended (a worker stop or
-crash). scout.jobs.recovery calls it each minute.
+crash). It also sets the state "error" on each queued report that is older than 2 minutes and has no
+queue job with the status "todo" or "doing". Such a job failed before the claim, and the task never
+retries. Without this step, the report stays open and the listing gets no new report.
+scout.jobs.recovery calls it each minute.
 
 This module imports no HTTP library. Each request goes through scout.egress.
 """
@@ -106,6 +109,9 @@ REPORT_TIMEZONE = ZoneInfo("America/Denver")
 MAX_ERROR_TEXT = 2000
 MAX_UNPLACED = 50
 INTERRUPTED_TEXT = "The report stopped before the end (worker stop or crash). It kept no partial data."
+LOST_JOB_TEXT = "The queue job of the report failed before the report started. Request the report again."
+# recover_reports() does not touch a queued report that is younger than this time.
+QUEUED_ORPHAN_AGE_S = 120.0
 
 
 def local_today() -> date:
@@ -885,31 +891,59 @@ async def run_report(
                 log.warning("The worker could not release the lock of run %s.", job.run_id)
 
 
-async def recover_reports(pool: AsyncConnectionPool) -> list[int]:
-    """Set the state "error" on each running report whose run ended. Return the report ids.
+_RECOVER_RUNNING_SQL = """
+UPDATE core.listing_report r
+   SET state = 'error', finished_at = now(), summary = %(summary)s
+  FROM jobs.run u
+ WHERE r.state = 'running' AND u.id = r.run_id AND u.finished_at IS NOT NULL
+RETURNING r.id, r.listing_id
+"""
 
-    Call it after recover_interrupted_runs(), which ends the run of a stopped worker.
+# A queued report with no job that waits or runs. The age guard keeps a report whose job is not in the
+# queue yet (defer_area_report() in a second transaction).
+_RECOVER_QUEUED_SQL = """
+UPDATE core.listing_report r
+   SET state = 'error', finished_at = now(), summary = %(summary)s
+ WHERE r.state IN ('queued', 'queued_next_day')
+   AND r.requested_at < now() - %(age_s)s * interval '1 second'
+   AND NOT EXISTS (SELECT 1 FROM jobs.procrastinate_jobs j
+                    WHERE j.task_name = %(task)s AND j.status IN ('todo', 'doing')
+                      AND j.args ->> 'report_id' = r.id::text)
+RETURNING r.id, r.listing_id
+"""
+
+
+async def recover_reports(
+    pool: AsyncConnectionPool, *, queued_age_s: float = QUEUED_ORPHAN_AGE_S
+) -> list[int]:
+    """Set the state "error" on each report that cannot end by itself. Return the report ids.
+
+    1. A running report whose run ended. Call this function after recover_interrupted_runs(), which ends
+       the run of a stopped worker.
+    2. A queued report (also "queued_next_day") that is older than queued_age_s and has no queue job with
+       the status "todo" or "doing". Its job failed before the claim. The task never retries.
     """
+    summary = Jsonb({"error": INTERRUPTED_TEXT})
+    lost = Jsonb({"error": LOST_JOB_TEXT})
     async with pool.connection() as conn:
-        cur = await conn.execute(
-            """
-            UPDATE core.listing_report r
-               SET state = 'error', finished_at = now(), summary = %s
-              FROM jobs.run u
-             WHERE r.state = 'running' AND u.id = r.run_id AND u.finished_at IS NOT NULL
-            RETURNING r.id, r.listing_id
-            """,
-            (Jsonb({"error": INTERRUPTED_TEXT}),),
-        )
+        cur = await conn.execute(_RECOVER_RUNNING_SQL, {"summary": summary})
         rows = await cur.fetchall()
-        for report_id, listing_id in rows:
+        cur = await conn.execute(
+            _RECOVER_QUEUED_SQL, {"summary": lost, "age_s": queued_age_s, "task": AREA_REPORT_TASK}
+        )
+        orphans = await cur.fetchall()
+        for report_id, listing_id in (*rows, *orphans):
             payload = json.dumps(
                 {"type": "listing_report", "report_id": report_id, "listing_id": listing_id, "state": "error"}
             )
             await conn.execute("SELECT pg_notify(%s, %s)", (NOTIFY_CHANNEL, payload))
     if rows:
         log.warning("The worker set the state error on %s interrupted reports.", len(rows))
-    return [int(r[0]) for r in rows]
+    if orphans:
+        log.warning(
+            "The worker set the state error on %s queued reports that had no queue job.", len(orphans)
+        )
+    return [int(r[0]) for r in (*rows, *orphans)]
 
 
 # Queue ------------------------------------------------------------------------------------------------------

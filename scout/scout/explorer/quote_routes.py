@@ -11,6 +11,7 @@ The admin and the member can both enter quotes.
 
 from __future__ import annotations
 
+import logging
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -31,6 +32,8 @@ router = APIRouter(
     tags=["explorer"],
     dependencies=[Depends(require_user), Depends(check_change)],
 )
+
+log = logging.getLogger(__name__)
 
 MAX_USD = 50_000_000
 QuoteId = Annotated[int, Path(ge=1, le=2**62)]
@@ -91,14 +94,19 @@ def _state(snap: calibrate.Snapshot, stored: dict[str, Any] | None) -> dict[str,
     )
 
 
+async def _calculate(conn: psycopg.AsyncConnection, user_id: int) -> dict[str, Any]:
+    """Calculate and store the calibration. Raise InsuranceModelError when the model is not valid."""
+    snap = await calibrate.recalculate(conn, changesets.user_actor(user_id))
+    stored = await calibrate.load_calibration(conn)
+    return _state(snap, stored)
+
+
 async def _recalculate(conn: psycopg.AsyncConnection, user_id: int) -> dict[str, Any]:
     try:
-        snap = await calibrate.recalculate(conn, changesets.user_actor(user_id))
-        stored = await calibrate.load_calibration(conn)
+        return await _calculate(conn, user_id)
     except ins.InsuranceModelError as exc:
-        # The quote is stored. Only the calculation did not run.
+        # The change is stored. Only the calculation did not run. A second call of the route is safe.
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
-    return _state(snap, stored)
 
 
 @router.get("")
@@ -130,13 +138,19 @@ async def listing_label(request: Request, listing_id: QuoteId) -> dict:
 async def add_quote(
     body: QuoteBody, request: Request, session: Annotated[SessionInfo, Depends(require_user)]
 ) -> dict:
-    """Store one quote as one change set. Then calculate the calibration again."""
+    """Store one quote as one change set. Then calculate the calibration again.
+
+    When the calculation fails, the route returns 201 with the field calibration_error and no state.
+    The quote is stored, so the page must close the form. A second save would store the quote again.
+    """
     async with get_pools(request).app.connection() as conn:
         if not await calibrate.listing_exists(conn, body.listing_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "The listing does not exist.")
         values = body.model_dump(mode="json", exclude_none=True)
         try:
             made = await calibrate.add_quote(conn, values, session.user_id)
+        except calibrate.DuplicateQuote as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
         except psycopg.errors.IntegrityError as exc:
             name = getattr(exc.diag, "constraint_name", None)
             detail = f" Rule: {name}." if name else ""
@@ -144,7 +158,11 @@ async def add_quote(
                 status.HTTP_400_BAD_REQUEST, "The value breaks a rule of the table." + detail
             ) from None
         await conn.commit()
-        return {**made, **await _recalculate(conn, session.user_id)}
+        try:
+            return {**made, **await _calculate(conn, session.user_id)}
+        except ins.InsuranceModelError as exc:
+            log.warning("Quote %s is stored, but the calibration did not run: %s", made["id"], exc)
+            return {**made, "calibration_error": str(exc)}
 
 
 async def _set_hidden(request: Request, quote_id: int, user_id: int, hide: bool) -> dict:
@@ -153,6 +171,8 @@ async def _set_hidden(request: Request, quote_id: int, user_id: int, hide: bool)
             done = await calibrate.set_quote_hidden(conn, quote_id, user_id, hide)
         except changesets.RowNotFound:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "The quote does not exist.") from None
+        except calibrate.DuplicateQuote as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
         await conn.commit()
         return {**done, **await _recalculate(conn, user_id)}
 

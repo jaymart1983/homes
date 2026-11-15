@@ -596,7 +596,8 @@ class ParcelState:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     resolved: bool = False
     primary_result: ArcgisResult | None = None
-    # None when the primary queries failed. A result with the method none means: no parcel.
+    # None when the primary queries failed, or when the primary layer had no parcel and the fallback
+    # queries failed. A result with the method none means: each query worked and no parcel matched.
     match: MatchResult | None = None
     match_layer: str | None = None
     candidate: Candidate | None = None
@@ -693,7 +694,11 @@ async def _resolve(ctx: FetchContext, state: ParcelState) -> ArcgisResult:
                 if fallback is not None:
                     other, other_match, other_candidate = await _match_on(ctx, state, fallback)
                     ctx.extra[fallback.key] = other
-                    if other_match is not None and other_match.parcel is not None:
+                    if other_match is None:
+                        # The fallback query failed. The app does not know if the parcel is there.
+                        # No match result makes the report keep the stored parcel link.
+                        match, candidate = None, None
+                    elif other_match.parcel is not None:
                         match, candidate, match_layer = other_match, other_candidate, fallback.key
         except Exception as exc:  # noqa: BLE001 - the other layers of the report must continue.
             log.exception("Report %s: the parcel match failed.", ctx.job.report_id)
@@ -954,6 +959,27 @@ _COPY_DETAILS_SQL = (
     """,
 )
 
+# The point layer rows of the old parcel go to the new parcel. A layer that has rows there is not copied.
+_COPY_POINT_DETAILS_SQL = (
+    """
+    INSERT INTO core.parcel_district (parcel_id, layer_key, name, kind, rate_info)
+    SELECT %(new)s, o.layer_key, o.name, o.kind, o.rate_info
+      FROM core.parcel_district o
+     WHERE o.parcel_id = %(old)s AND o.layer_key = ANY (%(keys)s)
+       AND NOT EXISTS (SELECT 1 FROM core.parcel_district n
+                        WHERE n.parcel_id = %(new)s AND n.layer_key = o.layer_key)
+    ON CONFLICT DO NOTHING
+    """,
+    """
+    INSERT INTO core.parcel_document (parcel_id, doc_ref, ref_kind, doc_type, recorded_on, link_url,
+                                      layer_key)
+    SELECT %(new)s, o.doc_ref, o.ref_kind, o.doc_type, o.recorded_on, o.link_url, o.layer_key
+      FROM core.parcel_document o
+     WHERE o.parcel_id = %(old)s AND o.layer_key = ANY (%(keys)s)
+    ON CONFLICT DO NOTHING
+    """,
+)
+
 _FLU_SQL = """
 SELECT q.layer_key, coalesce(q.land_use, q.title)
   FROM core.listing_item_link k JOIN core.plan_item q ON q.id = k.plan_item_id
@@ -1007,6 +1033,48 @@ def _flags_json(flags: Mapping[str, Any]) -> dict[str, Any]:
     return json.loads(json.dumps(dict(flags), default=str))
 
 
+async def _point_values_of_old_parcel(
+    conn: AsyncConnection, ctx: StoreContext, state: ParcelState, existing: Mapping[str, Any] | None
+) -> tuple[int | None, list[str], list[Contribution]]:
+    """Return the point layer values of the old parcel when the report matched an other parcel.
+
+    A point layer result is of the listing point, not of the parcel number. This report can have that
+    result in the cache, or not in its parts. Then the result must go to the new parcel, or the values
+    stay empty until the cache time ends. A layer with a new result in this report is not in the answer.
+    The values of an APN layer are of the old parcel number. They do not go to the new parcel.
+
+    Return the id of the old parcel, the layer keys, and one contribution with columns for each layer.
+    """
+    match = state.match
+    old_id = state.stored_parcel_id
+    if match is None or match.parcel is None or old_id is None:
+        return None, [], []
+    if state.stored_apn == match.parcel.apn_norm or (existing is not None and int(existing["id"]) == old_id):
+        return None, [], []
+    keys = sorted(
+        key
+        for key, layer in ctx.catalog.items()
+        if layer.item_table in PARCEL_TABLES
+        and layer.query_mode == "point"
+        and layer.state != "off"
+        and key not in state.contributions
+    )
+    if not keys:
+        return None, [], []
+    old = await _select_row(conn, sql.SQL("id = %s"), (old_id,))
+    if old is None:
+        return None, [], []
+    owners = (old["flags"] or {}).get("field_layers") or {}
+    parts: list[Contribution] = []
+    for key in keys:
+        columns = {
+            c: old[c] for c, k in owners.items() if k == key and c in MERGE_COLUMNS and old[c] is not None
+        }
+        if columns:
+            parts.append(Contribution(key, layer_rank(ctx.catalog[key]), columns=columns))
+    return old_id, keys, parts
+
+
 async def _store_columns(
     conn: AsyncConnection, ctx: StoreContext, state: ParcelState, parts: Sequence[Contribution]
 ) -> tuple[int | None, bool]:
@@ -1040,6 +1108,8 @@ async def _store_columns(
                     c: k for c, k in owners_old.items() if ranks.get(k, (RANK_UNKNOWN, ""))[0] != RANK_PRIMARY
                 }
                 base = {**{c: older[c] for c in keep if c in MERGE_COLUMNS}, "flags": {"field_layers": keep}}
+        moved_from, moved_keys, moved_parts = await _point_values_of_old_parcel(conn, ctx, state, existing)
+        parts = [*moved_parts, *parts]
     elif match is None and state.stored_parcel_id is not None:
         existing = await _select_row(conn, sql.SQL("id = %s FOR UPDATE"), (state.stored_parcel_id,))
         base = existing or {}
@@ -1097,6 +1167,9 @@ async def _store_columns(
         if carried_from is not None:
             for statement in _COPY_DETAILS_SQL:
                 await conn.execute(statement, {"new": parcel_id, "old": carried_from})
+        if moved_from is not None and moved_from != parcel_id and moved_keys:
+            for statement in _COPY_POINT_DETAILS_SQL:
+                await conn.execute(statement, {"new": parcel_id, "old": moved_from, "keys": moved_keys})
         return parcel_id, existing is None
 
     assert existing is not None
@@ -1233,6 +1306,8 @@ async def apply_parcel(conn: AsyncConnection, ctx: StoreContext) -> None:
         if parcel_id is None and part.items and outcome is not None and outcome.outcome in RESULT_OUTCOMES:
             outcome.item_count = 0
             outcome.error_text = NO_PARCEL_TEXT
+            # The cache query needs fetched_at. A result that was not stored must not be a cache source.
+            outcome.fetched_at = None
             if outcome.outcome == "ok":
                 outcome.outcome = "empty"
 

@@ -18,7 +18,7 @@ import yaml
 
 from scout.connectors import ref_layers as rl
 from scout.connectors import ref_layers_utah as ut
-from scout.egress.http import EgressTimeout
+from scout.egress.http import EgressResponseTooLarge, EgressTimeout
 from scout.ingest.connector import RawItem, RejectRecord, TransientError
 from scout.ingest.registry import get_connector
 from scout.ingest.sinks import get_sink
@@ -103,6 +103,9 @@ def test_catalog_rejects_a_personal_data_field() -> None:
         (lambda e: e.update(key="Bad-Key"), "key"),
         (lambda e: e.pop("attribution"), "attribution"),
         (lambda e: e["out_fields"].append("FLD_ZONE"), "two times"),
+        (lambda e: e.update(max_offset_deg=0), "max_offset_deg"),
+        (lambda e: e.update(max_offset_deg=0.01), "max_offset_deg"),
+        (lambda e: e.update(max_offset_deg="small"), "max_offset_deg"),
     ],
 )
 def test_catalog_rejects_a_bad_layer(change: Any, message: str) -> None:
@@ -278,7 +281,15 @@ def test_empty_id_list_gives_a_complete_empty_layer() -> None:
         (FakeResponse(200, {"error": {"code": 400, "message": "bad query"}}), rl.ArcGISError),
         (FakeResponse(200, None, text_error=True), rl.ArcGISError),
         (FakeResponse(200, ["not", "an", "object"]), rl.ArcGISError),
-        (FakeResponse(200, {"objectIds": ["a"]}), rl.ArcGISError),
+        (FakeResponse(200, {"objectIdFieldName": "FID", "objectIds": ["a"]}), rl.ArcGISError),
+        # A 200 response with another shape is not an empty layer.
+        (FakeResponse(200, {}), rl.ArcGISError),
+        (FakeResponse(200, {"objectIds": []}), rl.ArcGISError),
+        (FakeResponse(200, {"objectIds": None}), rl.ArcGISError),
+        (FakeResponse(200, {"objectIdFieldName": "FID"}), rl.ArcGISError),
+        (FakeResponse(200, {"type": "FeatureCollection", "features": []}), rl.ArcGISError),
+        # The id answer itself is larger than the response limit.
+        (EgressResponseTooLarge("large"), rl.ArcGISError),
         (EgressTimeout("slow"), TransientError),
     ],
 )
@@ -286,6 +297,93 @@ def test_fetch_errors(response: Any, error: type[Exception]) -> None:
     http = FakeHttp({"ffsl_wildfire_wui": response})
     with pytest.raises(error):
         run_fetch(ut.FfslWildfire(CATALOG), http)
+
+
+def test_feature_with_no_usable_geometry_gives_an_incomplete_layer() -> None:
+    data = fixture("uta_frontrunner_stations")
+
+    class NoGeometry(FakeHttp):
+        async def get(self, url: str, **kwargs: Any) -> Any:
+            response = await super().get(url, **kwargs)
+            body = response._body
+            if "features" in body:
+                body = {**body, "features": [{**f, "geometry": None} for f in body["features"]]}
+            return FakeResponse(body=body)
+
+    items, ctx = run_fetch(ut.UtaRail(CATALOG), NoGeometry(), {"layers": ["uta_frontrunner_stations"]})
+    # The raw items stay, so that the run records each reject.
+    assert len(items) == len(data["features"]) + 1
+    assert items[-1].payload == {
+        "layer": "uta_frontrunner_stations",
+        "expected": len(data["features"]),
+        "fetched": 0,
+        "complete": False,
+    }
+    assert not ctx.complete_pull
+
+
+def test_wrong_geometry_type_gives_an_incomplete_layer() -> None:
+    class Lines(FakeHttp):
+        async def get(self, url: str, **kwargs: Any) -> Any:
+            response = await super().get(url, **kwargs)
+            body = copy.deepcopy(response._body)
+            if "features" in body:
+                body["features"][0]["geometry"] = {"type": "LineString", "coordinates": [[0, 0], [1, 1]]}
+            return FakeResponse(body=body)
+
+    items, ctx = run_fetch(ut.UtaRail(CATALOG), Lines(), {"layers": ["uta_frontrunner_stations"]})
+    assert items[-1].payload["fetched"] == items[-1].payload["expected"] - 1
+    assert items[-1].payload["complete"] is False and not ctx.complete_pull
+
+
+class TooLargeHttp(FakeHttp):
+    """ctx.http double. A chunk request with more than max_ids object ids is too large."""
+
+    def __init__(self, max_ids: int) -> None:
+        super().__init__()
+        self.max_ids = max_ids
+
+    async def get(self, url: str, **kwargs: Any) -> Any:
+        ids = kwargs["params"].get("objectIds")
+        if ids is not None and len(ids.split(",")) > self.max_ids:
+            self.calls.append((url, kwargs["params"]))
+            raise EgressResponseTooLarge("The response is larger than the limit.")
+        return await super().get(url, **kwargs)
+
+
+def test_too_large_chunk_is_split_in_two() -> None:
+    http = TooLargeHttp(max_ids=2)
+    items, ctx = run_fetch(ut.UtaRail(CATALOG), http, {"layers": ["uta_frontrunner_stations"]})
+    # 8 stations: one request of 8 and two requests of 4 are too large. Four requests of 2 pass.
+    sizes = [len(p["objectIds"].split(",")) for _, p in http.calls if "objectIds" in p]
+    assert sizes == [8, 4, 2, 2, 4, 2, 2]
+    features = [i for i in items if ":" in i.external_id]
+    assert len(features) == 8 and len({i.external_id for i in features}) == 8
+    assert items[-1].payload["complete"] is True and ctx.complete_pull
+
+
+def test_one_feature_that_is_too_large_is_a_permanent_error() -> None:
+    http = TooLargeHttp(max_ids=0)
+    with pytest.raises(rl.ArcGISError, match="larger than the response limit") as err:
+        run_fetch(ut.UtaRail(CATALOG), http, {"layers": ["uta_frontrunner_stations"]})
+    # The queue must not repeat the same request.
+    assert not isinstance(err.value, TransientError)
+    sizes = [len(p["objectIds"].split(",")) for _, p in http.calls if "objectIds" in p]
+    assert sizes == [8, 4, 2, 1]
+
+
+def test_fema_layer_asks_for_small_answers() -> None:
+    layer = CATALOG.get("fema_flood_zones")
+    assert layer is not None
+    assert layer.chunk_size <= 5 and layer.max_offset_deg == 0.00001
+    http = FakeHttp()
+    run_fetch(ut.FemaFloodZones(CATALOG), http)
+    chunk_params = http.calls[1][1]
+    assert chunk_params["maxAllowableOffset"] == "0.00001"
+    # A layer with no max_offset_deg sends no such parameter.
+    http = FakeHttp()
+    run_fetch(ut.UtaRail(CATALOG), http, {"layers": ["uta_trax_lines"]})
+    assert "maxAllowableOffset" not in http.calls[1][1]
 
 
 def test_plan_must_be_lazy() -> None:

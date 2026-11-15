@@ -18,10 +18,19 @@ What the connector does:
    - Resolve, in this order: the place of the same OSM element from an earlier run, the legacy
      campground row with the same OSM id, a name match (pg_trgm similarity 0.6 or more) within 60 m
      (places) or 250 m (campgrounds). No match: a new row. A lifecycle element with no match gives no row.
+   - Link check: a link to a place of another source is good only while the name and the distance
+     still match. A mapper can use an element again for the next business. Then the link ends, the old
+     place loses the vote of the element, and the element resolves again. A campground link and a link
+     to a row of this source always stay.
+   - A lifecycle element with no name votes only on the place that it has a link to.
    - Merge: a matched place from another source (for example Overture) gets the OSM status vote,
      opening_hours and cuisine. Empty contact and address columns get the OSM value. A campground row
      and a row of this source get each OSM column by the trust_rank rule. A connector never writes a
      column in locked_fields. Each changed column writes an ops.audit_log row.
+4. finish() runs after a complete pull. An element can be absent (deleted, or with no target tag).
+   A place that got no element in the run loses its OSM vote. A row of this source is also hidden with
+   hidden_by 'rule:osm-gone'. The row shows again when the element comes back. A guard stops this step
+   when too many places got no element, because this is usually a source fault.
 
 Limits (subsystem-area-intel.md section 8.1): the provider row osm-overpass has a gap of 30 s between two
 requests and a budget of 10 requests each day. The connector also counts the requests of the day in the
@@ -89,6 +98,12 @@ CAMPGROUND_MATCH_DISTANCE_M = 250.0
 MIN_NAME_SIMILARITY = 0.6
 #: 100 miles in meters (PLAN.md section 12.3, the same value as the legacy import).
 CAMPGROUND_RADIUS_M = 160934.4
+
+#: finish() hides a row of this source with this mark when its element is absent from a complete pull.
+RULE_OSM_GONE = "rule:osm-gone"
+#: Guard of finish(). More absent places than both limits mean a source fault. Then finish() changes nothing.
+GONE_GUARD_MIN = 20
+GONE_GUARD_SHARE = 0.2
 
 UTAH_AREA_SLUGS = ("ut-salt-lake-county", "ut-lehi")
 ADA_AREA_SLUG = "id-ada-county"
@@ -299,7 +314,10 @@ def _stored_tags(tags: Mapping[str, str]) -> dict[str, str]:
 
 
 def normalize_element(raw: RawItem) -> list[Candidate]:
-    """Return one place candidate for one OSM element, or no candidate for an element that is not a target."""
+    """Return one place candidate for one OSM element, or no candidate for an element that is not a target.
+
+    A lifecycle element with no name gives a candidate with an empty match_names list and no name.
+    """
     payload = raw.payload
     if not isinstance(payload, Mapping):
         raise RejectRecord("The OSM record has no JSON object.")
@@ -340,7 +358,7 @@ def normalize_element(raw: RawItem) -> list[Candidate]:
         if name and not other_current:
             names.append(name)
         names = [t for t in (_text(n, 200) for n in names) if t]
-    if not names:
+    if not names and not lifecycle:
         return []
     match_names = list(dict.fromkeys(names))
 
@@ -351,7 +369,7 @@ def normalize_element(raw: RawItem) -> list[Candidate]:
         "osm_id": f"{el_type}/{el_id}",
         "kind": "campground" if category == "campground" else "place",
         "category": category,
-        "name": match_names[0],
+        "name": match_names[0] if match_names else None,
         "match_names": match_names,
         "lat": float(lat),
         "lon": float(lon),
@@ -512,6 +530,12 @@ class OsmPlacesConnector(Connector):
             ctx.mark_complete()
         return items
 
+    async def finish(self, conn: AsyncConnection, ctx: RunContext) -> None:
+        """Release the votes of the elements that are absent from a complete pull."""
+        if not ctx.complete_pull:
+            return
+        await SINK.release_absent(conn, ctx)
+
     def normalize(self, raw: RawItem) -> Sequence[Candidate]:
         return normalize_element(raw)
 
@@ -594,11 +618,33 @@ SELECT p.id
  LIMIT 1
 """
 
+_LINK_CHECK_SQL = """
+SELECT p.source_id, p.category, p.tags->'osm'->>'id',
+       coalesce(ST_DWithin(p.geom, ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326)::geography, %(dist)s),
+                false),
+       EXISTS (SELECT 1 FROM unnest(%(names)s::text[]) AS n(name)
+                WHERE public.similarity(p.name, n.name) >= %(min_sim)s)
+  FROM core.place p WHERE p.id = %(id)s
+"""
+
 _ROW_SQL = """
 SELECT id, source_id, category, name, ST_X(geom::geometry) AS lon, ST_Y(geom::geometry) AS lat,
        address_line, city, state, postal_code, city_area_id, phone, website, opening_hours, cuisine, brand,
-       status_osm, status_osm_at, tags, field_source, locked_fields
+       status_osm, status_osm_at, tags, field_source, locked_fields, hidden_by
   FROM core.place WHERE id = %s FOR UPDATE
+"""
+
+_VOTE_ROW_SQL = """
+SELECT source_id, status_osm, status_osm_at, tags->'osm' AS osm, field_source, locked_fields, hidden_at
+  FROM core.place WHERE id = %s FOR UPDATE
+"""
+
+#: Places that hold a value of this source: a visible row of this source, or an OSM vote.
+_TRACKED_SQL = """
+SELECT p.id FROM core.place p
+ WHERE (p.source_id = %(osm)s AND (p.hidden_at IS NULL OR p.status_osm IS NOT NULL))
+    OR (p.status_osm IS NOT NULL AND p.field_source->>'status_osm' = %(osm_text)s)
+ ORDER BY p.id
 """
 
 _AUDIT_SQL = """
@@ -693,16 +739,26 @@ class OsmPlaceSink:
     async def _resolve(
         self, conn: AsyncConnection, ctx: RunContext, cache: _RunCache, d: Mapping[str, Any]
     ) -> int | None:
+        campground = d["kind"] == "campground"
         cur = await conn.execute(_LINK_SQL, (ctx.source_id, f"osm:{d['osm_id']}"))
         row = await cur.fetchone()
         if row:
-            return int(row[0])
-        campground = d["kind"] == "campground"
+            linked = int(row[0])
+            if await self._link_is_good(conn, ctx, linked, d):
+                return linked
+            # The element describes a different business now. The old place loses the vote of this element.
+            log.info(
+                "The OSM element %s does not match the place %s now. The link ends.", d["osm_id"], linked
+            )
+            await self._release_vote(conn, ctx, linked, element=d["osm_id"], hide_own=False)
         if campground and cache.legacy_osm is not None:
             cur = await conn.execute(_LINK_SQL, (cache.legacy_osm, f"campgrounds:osm:{d['osm_id']}"))
             row = await cur.fetchone()
             if row:
                 return int(row[0])
+        if not d["match_names"]:
+            # A lifecycle element with no name can vote only through its link.
+            return None
         cur = await conn.execute(
             _MATCH_SQL,
             {
@@ -718,6 +774,124 @@ class OsmPlaceSink:
         )
         row = await cur.fetchone()
         return int(row[0]) if row else None
+
+    async def _link_is_good(
+        self, conn: AsyncConnection, ctx: RunContext, place_id: int, d: Mapping[str, Any]
+    ) -> bool:
+        """Return True when the place from an earlier run is still the place of the element.
+
+        A row of this source follows its element. A campground keeps its link, because a new name is a
+        rename there. A place of another source must still match by name and distance.
+        """
+        campground = d["kind"] == "campground"
+        cur = await conn.execute(
+            _LINK_CHECK_SQL,
+            {
+                "id": place_id,
+                "names": list(d["match_names"]),
+                "lon": d["lon"],
+                "lat": d["lat"],
+                "dist": CAMPGROUND_MATCH_DISTANCE_M if campground else MATCH_DISTANCE_M,
+                "min_sim": MIN_NAME_SIMILARITY,
+            },
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return False
+        source_id, category, tag_osm_id, near, name_ok = row
+        if source_id == ctx.source_id or (campground and category == "campground"):
+            return True
+        if not near:
+            return False
+        if not d["match_names"]:
+            # No name to compare. The link is good only while the place holds the data of this element.
+            return bool(tag_osm_id == d["osm_id"])
+        return bool(name_ok)
+
+    async def _release_vote(
+        self, conn: AsyncConnection, ctx: RunContext, place_id: int, *, element: str | None, hide_own: bool
+    ) -> bool:
+        """Remove the OSM vote and the OSM tags of a place. Return True when a column changed.
+
+        element: remove only when the place holds the data of this element. None removes for each element.
+        hide_own: also hide a visible row of this source with RULE_OSM_GONE.
+        A locked status_osm stays. A row of this source keeps its tags, because they identify the element.
+        """
+        cur = conn.cursor(row_factory=dict_row)
+        await cur.execute(_VOTE_ROW_SQL, (place_id,))
+        row = await cur.fetchone()
+        if row is None:
+            return False
+        tag: Mapping[str, Any] | None = row["osm"]
+        if element is not None and (tag or {}).get("id") != element:
+            return False
+        own = row["source_id"] == ctx.source_id
+        locked = set(row["locked_fields"] or [])
+        vote_source = (row["field_source"] or {}).get("status_osm")
+        clear_vote = (
+            row["status_osm"] is not None
+            and "status_osm" not in locked
+            and (own or vote_source == ctx.source_id)
+        )
+        clear_tags = tag is not None and not own and "tags" not in locked
+        hide = own and hide_own and row["hidden_at"] is None
+        sets: list[str] = []
+        audits: list[tuple[str, str, Any, Any]] = []
+        if clear_vote:
+            sets.append(
+                "status_osm = NULL, status_osm_at = NULL, "
+                "field_source = field_source - 'status_osm' - 'status_osm_at'"
+            )
+            audits.append(("update", "status_osm", row["status_osm"], None))
+            if row["status_osm_at"] is not None:
+                audits.append(("update", "status_osm_at", row["status_osm_at"], None))
+        if clear_tags:
+            sets.append("tags = tags - 'osm'")
+            audits.append(("update", "tags", tag, None))
+        if hide:
+            sets.append(f"hidden_at = now(), hidden_by = '{RULE_OSM_GONE}'")
+            audits.append(("hide", "hidden_by", None, RULE_OSM_GONE))
+        if not sets:
+            return False
+        # The SET list has constant text only. Values are bound.
+        await conn.execute(
+            f"UPDATE core.place SET {', '.join(sets)}, updated_at = now(), updated_by = %s WHERE id = %s",  # noqa: S608
+            (ACTOR, place_id),
+        )
+        for action, col, old, new in audits:
+            await conn.execute(
+                _AUDIT_SQL,
+                (ACTOR, CONNECTOR_KEY, str(place_id), action, col, Jsonb(_json_value(old)), Jsonb(new)),
+            )
+        return True
+
+    async def release_absent(self, conn: AsyncConnection, ctx: RunContext) -> int:
+        """Release the vote of each place that got no element in this complete pull. Return the count.
+
+        A deleted element and an element with no target tag give no candidate, so their place is not in
+        the claimed set of the run. A row of this source is also hidden. The guard stops the step and sets
+        complete_pull to false when too many places got no element.
+        """
+        cache = await self._run_cache(conn, ctx)
+        cur = await conn.execute(_TRACKED_SQL, {"osm": ctx.source_id, "osm_text": str(ctx.source_id)})
+        tracked = [int(r[0]) for r in await cur.fetchall()]
+        absent = [pid for pid in tracked if pid not in cache.claimed]
+        if len(absent) > max(GONE_GUARD_MIN, GONE_GUARD_SHARE * len(tracked)):
+            log.warning(
+                "%s of %s places with OSM data got no element in this run. This is more than the guard "
+                "limit. The run released no vote and hid no row. Examine the Overpass answer.",
+                len(absent),
+                len(tracked),
+            )
+            ctx.complete_pull = False
+            return 0
+        released = 0
+        for pid in absent:
+            released += int(await self._release_vote(conn, ctx, pid, element=None, hide_own=True))
+        ctx.counters.rows_updated += released
+        if released:
+            log.info("%s places lost their OSM vote because their element was absent.", released)
+        return released
 
     async def _insert(self, conn: AsyncConnection, ctx: RunContext, v: Mapping[str, Any]) -> int:
         supplied = [c for c in (*DATA_COLUMNS, "category", *VOTE_COLUMNS) if v.get(c) not in (None, [])]
@@ -835,6 +1009,10 @@ class OsmPlaceSink:
         if sets:
             sets.extend(["updated_at = now()", "updated_by = %s"])
             params.append(ACTOR)
+        # The element is back. Remove only the hide of finish(). A hide of a person stays.
+        unhide = own and row["hidden_by"] == RULE_OSM_GONE
+        if unhide:
+            sets.extend(["hidden_at = NULL", "hidden_by = NULL"])
         if own:
             sets.extend(["last_seen_at = now()", "last_run_id = %s"])
             params.append(ctx.run_id)
@@ -871,7 +1049,20 @@ class OsmPlaceSink:
                     Jsonb(osm_tags),
                 ),
             )
-        return bool(changes or tags_changed)
+        if unhide:
+            await conn.execute(
+                _AUDIT_SQL,
+                (
+                    ACTOR,
+                    CONNECTOR_KEY,
+                    str(place_id),
+                    "unhide",
+                    "hidden_by",
+                    Jsonb(RULE_OSM_GONE),
+                    Jsonb(None),
+                ),
+            )
+        return bool(changes or tags_changed or unhide)
 
 
 SINK = OsmPlaceSink()

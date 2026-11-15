@@ -8,6 +8,8 @@ Checks (subsystem-area-intel.md section 3.2, rows "Parcel GIS" and "Links", and 
 - An attribute with a personal field name never leaves the server.
 - The links are the city links of the listing: city first, then the county. The server fetches none.
 - A report of another listing, a hidden listing and a request with no session get no data.
+- Review finding of AI-8b: an older wide report covers a request after a narrow refresh. The GET with
+  ?stored={rid} returns that report as the stored report.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ su = base.su
 member = base.member
 one = base.one
 stored_report = base.stored_report
+post = base.post
 SEEDS = base.SEEDS
 
 APN = "15134280190000"
@@ -191,7 +194,7 @@ def test_detail_links_are_the_city_links_then_the_county_links(
     other = [i for i, (area, _) in enumerate(kinds) if area != "ut-salt-lake-city"]
     assert not other or max(city) < min(other)
     portal = next(link for link in links if link["kind"] == "permit_portal")
-    assert portal["url"].startswith("https://") and portal["verified"] is True
+    assert portal["url"].startswith("https://") and portal["verified"] is False
     assert portal["search_url"].startswith("https://")
     # The route sends no outbound request.
     assert one(su, "SELECT count(*) FROM jobs.request_log") == ledger
@@ -225,3 +228,69 @@ def test_detail_refuses_another_listing_a_hidden_listing_and_no_session(
         assert get_detail(c, lid, rid).status_code == 404
     finally:
         su.execute("UPDATE core.listing SET hidden_at = NULL WHERE id = %s", (lid,))
+
+
+def test_older_wide_report_shows_after_a_narrow_refresh(
+    world: dict[str, Any], su: psycopg.Connection, member: tuple[TestClient, int, str]
+) -> None:
+    """Sequence: full report with 1 mile, refresh with 0.25 mile, request with 1 mile."""
+    c, _, _ = member
+    lid = world["listings"]["main"]
+    done = "UPDATE core.listing_report SET state = 'done', started_at = now(), finished_at = now()"
+    r = post(c, lid, radius_mi=1.0)
+    assert r.status_code == 202, r.text
+    wide = r.json()["report"]["report_id"]
+    su.execute(done)
+    r = post(c, lid, radius_mi=0.25, refresh=True)
+    assert r.status_code == 202, r.text
+    narrow = r.json()["report"]["report_id"]
+    su.execute(done)
+    # The newest finished report is the narrow report.
+    data = c.get(f"/api/listings/{lid}/area-report").json()
+    assert data["stored"]["report_id"] == narrow and data["stored"]["radius_mi"] == 0.25
+    # The request with 1 mile creates no row. The older wide report covers it.
+    r = post(c, lid, radius_mi=1.0)
+    assert r.status_code == 200, r.text
+    assert r.json()["created"] is False and r.json()["report"]["report_id"] == wide
+    assert r.json()["report"]["state"] == "done"
+    assert one(su, "SELECT count(*) FROM core.listing_report WHERE listing_id = %s", lid) == 2
+    # The panel asks for the report of the POST answer. It gets the wide report with its lists.
+    data = c.get(f"/api/listings/{lid}/area-report", params={"stored": wide}).json()
+    assert data["stored"]["report_id"] == wide and data["stored"]["radius_mi"] == 1.0
+    assert data["stored"]["items"] == [] and "sources" in data["stored"]
+    assert data["current"]["report_id"] == narrow and data["current"]["items"] == []
+    assert data["limits"]["refresh_available_at"] is not None
+
+
+def test_stored_parameter_accepts_only_a_finished_report_of_the_listing(
+    world: dict[str, Any], su: psycopg.Connection, member: tuple[TestClient, int, str]
+) -> None:
+    c, _, _ = member
+    lid, other = world["listings"]["main"], world["listings"]["other"]
+    rid = stored_report(su, lid)
+    foreign = int(
+        one(
+            su,
+            "INSERT INTO core.listing_report (listing_id, parts, trigger, requested_by, state, finished_at)"
+            " VALUES (%s, ARRAY['parcel'], 'button', 'user:1', 'done', now()) RETURNING id",
+            other,
+        )
+    )
+    waiting = int(
+        one(
+            su,
+            "INSERT INTO core.listing_report (listing_id, parts, trigger, requested_by, state)"
+            " VALUES (%s, ARRAY['parcel'], 'button', 'user:1', 'queued_next_day') RETURNING id",
+            lid,
+        )
+    )
+    url = f"/api/listings/{lid}/area-report"
+    # A report of another listing, an open report and an unknown report give the newest finished report.
+    for value in (foreign, waiting, 987654321):
+        data = c.get(url, params={"stored": value}).json()
+        assert data["stored"]["report_id"] == rid, value
+        assert data["current"]["report_id"] == waiting
+    same = c.get(url, params={"stored": rid}).json()
+    assert same["stored"]["report_id"] == rid and len(same["stored"]["items"]) == 3
+    assert c.get(url, params={"stored": 0}).status_code == 422
+    assert c.get(url, params={"stored": "x"}).status_code == 422

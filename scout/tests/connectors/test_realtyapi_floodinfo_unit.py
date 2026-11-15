@@ -145,3 +145,16 @@ def test_normalize_skips_a_record_with_no_data_and_rejects_a_bad_one() -> None:
 
 def test_the_zone_pattern_of_the_sql_is_the_model_pattern() -> None:
     assert fi.ZONE_A_PATTERN == insurance.ZONE_A_PATTERN
+
+
+@pytest.mark.parametrize(
+    "apn",
+    ["15134280190000", "15-13-428-019-0000", "13:023:0112", "R1523300005", "12/345.6 A", "9" * 40],
+)
+def test_the_apn_rule_accepts_the_county_forms(apn: str) -> None:
+    assert fi.apn_valid(apn)
+
+
+@pytest.mark.parametrize("apn", ["", "9" * 41, "12#4", "1;2", "a&b=c", "12?x", "1\n", "ä1", "1%2"])
+def test_the_apn_rule_refuses_other_characters(apn: str) -> None:
+    assert not fi.apn_valid(apn)

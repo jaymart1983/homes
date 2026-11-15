@@ -50,7 +50,8 @@ ON CONFLICT (version, state, policy_form, band_low_usd) DO UPDATE SET
   source_table = EXCLUDED.source_table,
   source_page_printed = EXCLUDED.source_page_printed,
   source_page_pdf = EXCLUDED.source_page_pdf,
-  source_url = EXCLUDED.source_url
+  source_url = EXCLUDED.source_url,
+  loaded_at = now()
 WHERE (t.data_year, t.band_high_usd, t.anchor_usd, t.avg_premium_usd, t.exposure, t.in_research, t.source_table, t.source_page_printed, t.source_page_pdf, t.source_url)
   IS DISTINCT FROM (EXCLUDED.data_year, EXCLUDED.band_high_usd, EXCLUDED.anchor_usd, EXCLUDED.avg_premium_usd, EXCLUDED.exposure, EXCLUDED.in_research, EXCLUDED.source_table, EXCLUDED.source_page_printed, EXCLUDED.source_page_pdf, EXCLUDED.source_url);
 
@@ -86,7 +87,8 @@ ON CONFLICT (version, key) DO UPDATE SET
   unit = EXCLUDED.unit,
   basis = EXCLUDED.basis,
   source_url = EXCLUDED.source_url,
-  note = EXCLUDED.note
+  note = EXCLUDED.note,
+  loaded_at = now()
 WHERE (t.value, t.unit, t.basis, t.source_url, t.note)
   IS DISTINCT FROM (EXCLUDED.value, EXCLUDED.unit, EXCLUDED.basis, EXCLUDED.source_url, EXCLUDED.note);
 
@@ -107,7 +109,8 @@ ON CONFLICT (version, county_fips, zone_group) DO UPDATE SET
   period_start = EXCLUDED.period_start,
   period_end = EXCLUDED.period_end,
   source_url = EXCLUDED.source_url,
-  note = EXCLUDED.note
+  note = EXCLUDED.note,
+  loaded_at = now()
 WHERE (t.policies, t.cost_p25_usd, t.cost_median_usd, t.cost_p75_usd, t.median_building_coverage, t.period_start, t.period_end, t.source_url, t.note)
   IS DISTINCT FROM (EXCLUDED.policies, EXCLUDED.cost_p25_usd, EXCLUDED.cost_median_usd, EXCLUDED.cost_p75_usd, EXCLUDED.median_building_coverage, EXCLUDED.period_start, EXCLUDED.period_end, EXCLUDED.source_url, EXCLUDED.note);
 
@@ -124,7 +127,8 @@ ON CONFLICT (state, year) DO UPDATE SET
   verified_on = EXCLUDED.verified_on,
   source_url = EXCLUDED.source_url,
   note = EXCLUDED.note,
-  loaded_by = EXCLUDED.loaded_by
+  loaded_by = EXCLUDED.loaded_by,
+  loaded_at = now()
 WHERE (t.residential_taxable_share, t.exemption_percent, t.exemption_cap, t.exemption_land_acres, t.verified, t.verified_on, t.source_url, t.note, t.loaded_by)
   IS DISTINCT FROM (EXCLUDED.residential_taxable_share, EXCLUDED.exemption_percent, EXCLUDED.exemption_cap, EXCLUDED.exemption_land_acres, EXCLUDED.verified, EXCLUDED.verified_on, EXCLUDED.source_url, EXCLUDED.note, EXCLUDED.loaded_by)
   AND (NOT t.verified OR EXCLUDED.verified);

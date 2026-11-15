@@ -10,7 +10,8 @@
 --    and 10 s for the Ada County files (design section 8.1).
 -- 2. It adds one core.source row for each source, with the licence and the attribution text.
 -- 3. It adds one schedule row for each source. Each schedule is off after install.
---    The interval is 1 day, because the Salt Lake County import needs 3 or more days (80 pages each day).
+--    The Salt Lake County import needs 3 or more days (80 requests or fewer each day).
+--    Its interval is 12 hours, because one run reads 30 pages or fewer. The other intervals are 1 day.
 --    A complete import moves next_due_at forward by 365 days (scout/scout/connectors/parcel_points.py).
 SET LOCAL ROLE scout_owner;
 
@@ -54,7 +55,7 @@ ON CONFLICT (slug) DO NOTHING;
 
 INSERT INTO jobs.schedule (kind, provider_key, area_id, params, run_interval, enabled)
 VALUES
-  ('parcel_points.slco', 'slco-res-units', NULL, '{}', interval '1 day', false),
+  ('parcel_points.slco', 'slco-res-units', NULL, '{}', interval '12 hours', false),
   ('parcel_points.lehi', 'lehi-res-units', NULL, '{}', interval '1 day', false),
   ('parcel_points.ada',  'ada-res-units',  NULL, '{}', interval '1 day', false)
 ON CONFLICT (kind, area_id) DO NOTHING;
@@ -72,6 +73,7 @@ CREATE TABLE jobs.parcel_point_import (
   rows_done          int NOT NULL DEFAULT 0 CHECK (rows_done >= 0),
   rows_skipped       int NOT NULL DEFAULT 0 CHECK (rows_skipped >= 0),
   hold_reason        text,
+  hold_kind          text CHECK (hold_kind IN ('result', 'limit')),
   completed_at       timestamptz,
   completed_run_id   bigint,
   point_count        int CHECK (point_count >= 0),
@@ -80,13 +82,14 @@ CREATE TABLE jobs.parcel_point_import (
   as_of              date,
   updated_at         timestamptz NOT NULL DEFAULT now(),
   CHECK ((state = 'idle') = (cycle_first_run_id IS NULL)),
-  CHECK ((state = 'held') = (hold_reason IS NOT NULL))
+  CHECK ((state = 'held') = (hold_reason IS NOT NULL)),
+  CHECK ((state = 'held') = (hold_kind IS NOT NULL))
 );
 ALTER TABLE jobs.parcel_point_import OWNER TO scout_owner;
 COMMENT ON TABLE jobs.parcel_point_import IS 'State of the yearly import of the residential parcel points, one row for each source (work package AI-9). One import (a cycle) can need many runs. Only the worker writes this table.';
 COMMENT ON COLUMN jobs.parcel_point_import.source_slug IS 'Source of the points (core.source.slug): slco-res-units, lehi-res-units or ada-res-units.';
 COMMENT ON COLUMN jobs.parcel_point_import.county_fips IS 'County FIPS code of the points of the source.';
-COMMENT ON COLUMN jobs.parcel_point_import.state IS 'State: idle (no import in progress), running (an import is in progress) or held (the import read all pages, but the result needs a decision of the admin).';
+COMMENT ON COLUMN jobs.parcel_point_import.state IS 'State: idle (no import in progress), running (an import is in progress) or held (the import stopped and needs a decision of the admin, see hold_kind).';
 COMMENT ON COLUMN jobs.parcel_point_import.cycle_first_run_id IS 'First run of the import in progress (jobs.run.id, no foreign key). A point with an older last_run_id was not seen in this import. Null in state idle.';
 COMMENT ON COLUMN jobs.parcel_point_import.cycle_started_at IS 'Start time of the import in progress, or of the last import.';
 COMMENT ON COLUMN jobs.parcel_point_import.cursor_value IS 'Position of the import in progress: the last object id of the last stored page (ArcGIS layers) or the count of stored pages (files). The next run continues after it.';
@@ -94,6 +97,7 @@ COMMENT ON COLUMN jobs.parcel_point_import.pages_done IS 'Count of stored pages 
 COMMENT ON COLUMN jobs.parcel_point_import.rows_done IS 'Count of source rows that the import in progress wrote, or that the last import wrote.';
 COMMENT ON COLUMN jobs.parcel_point_import.rows_skipped IS 'Count of source rows that the import did not write (no parcel number, no point, or a value that is not valid).';
 COMMENT ON COLUMN jobs.parcel_point_import.hold_reason IS 'Reason for state held, written by code. Null in each other state.';
+COMMENT ON COLUMN jobs.parcel_point_import.hold_kind IS 'Kind of the hold: result (the import read all pages, and a run with allow_shrink true can accept the result) or limit (the import reached its request limit before the last page, and only a run with restart true starts it again). Null in each other state.';
 COMMENT ON COLUMN jobs.parcel_point_import.completed_at IS 'End time of the last complete import. Null before the first complete import.';
 COMMENT ON COLUMN jobs.parcel_point_import.completed_run_id IS 'Run that completed the last import (jobs.run.id, no foreign key).';
 COMMENT ON COLUMN jobs.parcel_point_import.point_count IS 'Count of points of the source after the last complete import.';

@@ -35,6 +35,9 @@ Rules:
    - no_layer: the city has no machine source. The link and the parcel number show.
    - not_checked: each source failed, or the report has no parcel and no parcel number.
    A stale source shows EMPTY_TEXT also with a result (design section 3.2).
+   A report without the part activity and with no parcel and no parcel number sends no permit query.
+   Its layer row gets the outcome error. Such a result is thus never a source of the 30-day cache.
+   The post step applies the same rule to an answer that arrived for a parcel that is not known.
 
 Shovels (optional, subsystem-property-context.md section 4.4). The query is a money guard:
 8. The query runs only when the listing is inside an area with a passed test T2. The setting
@@ -93,7 +96,9 @@ PARCEL_MARGIN_M = 25.0
 NO_PARCEL_HALF_M = 60.0
 MAX_HALF_M = 400.0
 SCRATCH_BOX = "house_permit_box"
+SCRATCH_APN = "house_permit_apn"
 SCRATCH_SHOVELS = "house_permit_shovels"
+UNKNOWN_TARGET_TEXT = "The parcel is not known. The permit result is not usable."
 LINK_KINDS = ("permit_portal", "permit_report")
 MAX_PERMITS = 50
 
@@ -176,12 +181,30 @@ def _apn_or_none(value: Any) -> str | None:
 # Handler ----------------------------------------------------------------------------------------------------
 
 _BOX_SQL = """
-SELECT ST_XMin(g.geom), ST_YMin(g.geom), ST_XMax(g.geom), ST_YMax(g.geom)
-  FROM core.listing_context c
-  JOIN core.parcel p ON p.id = c.parcel_id
+SELECT ST_XMin(g.geom), ST_YMin(g.geom), ST_XMax(g.geom), ST_YMax(g.geom), d.parcel_apn, p.apn_norm
+  FROM core.listing l
+  LEFT JOIN core.listing_detail d ON d.listing_id = l.id
+  LEFT JOIN core.listing_context c ON c.listing_id = l.id
+  LEFT JOIN core.parcel p ON p.id = c.parcel_id
   CROSS JOIN LATERAL (SELECT p.geom::geometry AS geom) g
- WHERE c.listing_id = %s AND p.geom IS NOT NULL
+ WHERE l.id = %s
 """
+
+
+class UnknownParcelError(Exception):
+    """The report has no parcel and no parcel number. No permit query can give a usable result."""
+
+
+def fetch_target_known(
+    ctx: FetchContext, matched: tuple[str | None, Mapping[str, Any] | None] | None
+) -> bool:
+    """Return True when the fetch step knows a parcel number or a parcel polygon for the report.
+
+    matched is the result of parcel_context.report_parcel(). The stored values come from prepare().
+    """
+    if matched is not None and (matched[0] is not None or geometry_box(matched[1]) is not None):
+        return True
+    return ctx.scratch.get(SCRATCH_BOX) is not None or ctx.scratch.get(SCRATCH_APN) is not None
 
 
 class HousePermitHandler(ActivityHandler):
@@ -195,10 +218,14 @@ class HousePermitHandler(ActivityHandler):
         return PART in parts and is_house_layer(layer) and layer.query_mode in ("radius", "point")
 
     async def prepare(self, conn: AsyncConnection, ctx: FetchContext) -> None:
-        """Read the box of the stored parcel. A report with a cached parcel layer uses it."""
+        """Read the box of the stored parcel. A report with a cached parcel layer uses it.
+
+        Read also the parcel number of the stored parcel, or of the listing.
+        """
         cur = await conn.execute(_BOX_SQL, (ctx.job.listing_id,))
         row = await cur.fetchone()
-        ctx.scratch[SCRATCH_BOX] = None if row is None or row[0] is None else tuple(float(v) for v in row)
+        ctx.scratch[SCRATCH_BOX] = None if row is None or row[0] is None else tuple(float(v) for v in row[:4])
+        ctx.scratch[SCRATCH_APN] = None if row is None else (row[5] or _apn_or_none(row[4]))
 
     async def fetch(self, ctx: FetchContext, layer: LayerSpec) -> ArcgisResult:
         job = ctx.job
@@ -206,6 +233,9 @@ class HousePermitHandler(ActivityHandler):
             # The radius query of AI-4 serves the two parts with one request.
             return await super().fetch(ctx, layer)
         matched = await parcel_context.report_parcel(ctx)
+        if not fetch_target_known(ctx, matched):
+            # An answer for an unknown parcel links no permit. As an "empty" row, it is a false cache source.
+            raise UnknownParcelError(UNKNOWN_TARGET_TEXT)
         parcel = ctx.scratch.get(SCRATCH_BOX) if matched is None else geometry_box(matched[1])
         return await ctx.client.query(
             layer.arcgis, envelope_query(permit_box(job.lon, job.lat, parcel), exact=True)
@@ -338,6 +368,11 @@ async def _apply(conn: AsyncConnection, ctx: StoreContext) -> dict[str, Any]:
     for layer in layers:
         outcome = ctx.outcomes.get(layer.key)
         count = sum(1 for m in matched if m[1] == layer.key)
+        if outcome is not None and house_only and not target_known and outcome.outcome in RESULT_OUTCOMES:
+            # The answer links no permit, because the parcel is not known. The outcome "error" keeps
+            # the row out of the cache of the next report (_CACHE_SQL of the report job).
+            outcome.outcome, outcome.failed, outcome.item_count = "error", True, 0
+            outcome.error_text = UNKNOWN_TARGET_TEXT
         usable = outcome is not None and (outcome.outcome in RESULT_OUTCOMES or outcome.outcome == "cached")
         if outcome is not None and usable:
             answered = True

@@ -23,6 +23,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from scout.connectors import realtyapi_floodinfo as fi
 from scout.connectors.realtyapi_redfin_client import ApiKey
+from scout.connectors.realtyapi_redfin_detail import PROVIDER_LOCK_NS
 from scout.ingest.runner import RunResult, execute_run
 from scout.jobs.kinds import get_schedule_kind
 from tests.egress.test_l5_redfin_db import chain
@@ -304,6 +305,163 @@ async def test_the_global_pause_gives_no_call(env: dict[str, Any]) -> None:
     mock = FloodMock()
     result = await run(env, mock)
     assert result.outcome == "blocked" and mock.requests == []
+
+
+# ------------------------------------------------------------------------------------------ APN rule
+
+
+async def test_a_lehi_apn_with_colons_gets_a_call(env: dict[str, Any]) -> None:
+    # Utah County shows its serial with colons (research/parcel-gis.md section 5).
+    add(env, "lehi_colon", zone="AE", apn="13:023:0112", point=LEHI, county="Utah")
+    add(env, "slash", zone="AE", apn="R15/233-00005")
+    mock = FloodMock()
+    result = await run(env, mock)
+    assert result.outcome == "ok"
+    assert sorted(mock.listing_names) == ["13:023:0112", "R15/233-00005"]
+    lehi = next(r for r in mock.requests if r.url.params["apn"] == "13:023:0112")
+    assert lehi.url.params["fipsCode"] == "49049"
+
+
+async def test_a_refused_apn_first_in_the_order_does_not_use_a_place(env: dict[str, Any]) -> None:
+    # The room of the cap is 1 call. The newest zone listing and the newest saved listing have a bad APN.
+    used_before(env, 198)
+    add(env, "good_zone", zone="AE", apn="H0001")
+    add(env, "bad_zone", zone="AE", apn="H#0002")
+    add(env, "good_saved", zone="X", apn="H0003", saved=True)
+    add(env, "bad_saved", zone="X", apn="H0004;x", saved=True)
+    add(env, "long_zone", zone="AE", apn="9" * 41)
+    mock = FloodMock()
+    result = await run(env, mock)
+    assert result.outcome == "ok"
+    assert mock.listing_names == ["H0003", "H0001"]
+    # A listing with a refused APN has no stored result and never gets a call.
+    after = FloodMock()
+    await run(env, after)
+    assert after.requests == []
+
+
+# ------------------------------------------------------------------------------------------ busy provider
+
+
+@pytest.fixture
+def schedule(env: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Turn on the schedule insurance.floodinfo with a due time of tomorrow. Restore the row at the end."""
+    before = q(
+        env["dsn"],
+        "SELECT enabled, next_due_at, last_run_at FROM jobs.schedule WHERE kind = %s AND area_id IS NULL",
+        fi.SCHEDULE_KIND,
+    )
+    if not before:
+        # Another test of this database removed the row of the migration 0540_pc_7_insurance.sql.
+        q(
+            env["dsn"],
+            "INSERT INTO jobs.schedule (kind, provider_key, area_id, params, run_interval, enabled) "
+            "VALUES (%s, %s, NULL, '{}', interval '1 day', false) RETURNING id",
+            fi.SCHEDULE_KIND,
+            fi.PROVIDER_KEY,
+        )
+    q(
+        env["dsn"],
+        "UPDATE jobs.schedule SET enabled = true, next_due_at = now() + interval '1 day' "
+        "WHERE kind = %s AND area_id IS NULL RETURNING id",
+        fi.SCHEDULE_KIND,
+    )
+    try:
+        yield env
+    finally:
+        if before:
+            q(
+                env["dsn"],
+                "UPDATE jobs.schedule SET enabled = %s, next_due_at = %s, last_run_at = %s "
+                "WHERE kind = %s AND area_id IS NULL RETURNING id",
+                *before[0],
+                fi.SCHEDULE_KIND,
+            )
+        else:
+            q(
+                env["dsn"],
+                "DELETE FROM jobs.schedule WHERE kind = %s AND area_id IS NULL RETURNING id",
+                fi.SCHEDULE_KIND,
+            )
+        q(env["dsn"], "DELETE FROM jobs.run WHERE requested_by = 'pc7-busy' RETURNING id")
+
+
+def due_in_minutes(env: dict[str, Any]) -> float:
+    row = q(
+        env["dsn"],
+        "SELECT extract(epoch FROM next_due_at - now()) / 60 FROM jobs.schedule "
+        "WHERE kind = %s AND area_id IS NULL",
+        fi.SCHEDULE_KIND,
+    )
+    return float(row[0][0])
+
+
+async def test_an_open_detail_run_gives_no_call_and_an_early_retry(schedule: dict[str, Any]) -> None:
+    env = schedule
+    add(env, "busy", zone="AE", apn="J0001")
+    open_run = q(
+        env["dsn"],
+        "INSERT INTO jobs.run (source_id, kind, requested_by) VALUES (%s, 'enrich', 'pc7-busy') RETURNING id",
+        env["detail_source"],
+    )[0][0]
+    mock = FloodMock()
+    result = await run(env, mock)
+    assert result.outcome == "ok" and mock.requests == []
+    # The schedule is due again after the retry delay, not after 1 day.
+    assert 0 < due_in_minutes(env) <= fi.BUSY_RETRY_MINUTES + 0.5
+    # The detail run ends. The next floodInfo run sends the call and does not move the schedule.
+    q(
+        env["dsn"],
+        "UPDATE jobs.run SET finished_at = now(), outcome = 'ok' WHERE id = %s RETURNING id",
+        open_run,
+    )
+    q(
+        env["dsn"],
+        "UPDATE jobs.schedule SET next_due_at = now() + interval '1 day' WHERE kind = %s RETURNING id",
+        fi.SCHEDULE_KIND,
+    )
+    result = await run(env, mock)
+    assert result.outcome == "ok" and mock.listing_names == ["J0001"]
+    assert due_in_minutes(env) > 23 * 60
+
+
+async def test_a_held_provider_lock_gives_no_call_and_an_early_retry(schedule: dict[str, Any]) -> None:
+    env = schedule
+    add(env, "locked", zone="AE", apn="K0001")
+    mock = FloodMock()
+    with psycopg.connect(env["dsn"]) as other:
+        other.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (PROVIDER_LOCK_NS, fi.PROVIDER_KEY))
+        result = await run(env, mock)
+        other.rollback()
+    assert result.outcome == "ok" and mock.requests == []
+    assert 0 < due_in_minutes(env) <= fi.BUSY_RETRY_MINUTES + 0.5
+
+
+async def test_a_busy_provider_does_not_move_a_schedule_that_is_off_or_due_sooner(
+    schedule: dict[str, Any],
+) -> None:
+    env = schedule
+    add(env, "off", zone="AE", apn="L0001")
+    q(
+        env["dsn"],
+        "INSERT INTO jobs.run (source_id, kind, requested_by) VALUES (%s, 'enrich', 'pc7-busy') RETURNING id",
+        env["detail_source"],
+    )
+    q(
+        env["dsn"],
+        "UPDATE jobs.schedule SET next_due_at = now() + interval '5 minutes' WHERE kind = %s RETURNING id",
+        fi.SCHEDULE_KIND,
+    )
+    await run(env, FloodMock())
+    assert 4 < due_in_minutes(env) <= 5
+    q(
+        env["dsn"],
+        "UPDATE jobs.schedule SET enabled = false, next_due_at = now() + interval '1 day' "
+        "WHERE kind = %s RETURNING id",
+        fi.SCHEDULE_KIND,
+    )
+    await run(env, FloodMock())
+    assert due_in_minutes(env) > 23 * 60
 
 
 def test_the_batch_is_the_daily_schedule_kind() -> None:

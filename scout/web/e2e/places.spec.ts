@@ -6,6 +6,8 @@ import { expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, reco
 
 const PLACE_POINT: [number, number] = [-111.8905, 40.7605];
 const EVENT_POINT: [number, number] = [-111.901, 40.768];
+// A second venue, about 220 m north. The two pins do not touch at zoom 15.
+const EVENT_POINT_2: [number, number] = [-111.901, 40.77];
 
 const CATEGORIES = {
 	categories: [
@@ -100,6 +102,18 @@ const EVENT_DETAIL = {
 	]
 };
 
+const EVENT_DETAIL_2 = {
+	...EVENT_DETAIL,
+	id: 710,
+	title: 'Farmers Market',
+	category: 'market',
+	starts_at: '2026-11-28T16:00:00Z',
+	venue: 'Market Square',
+	lat: EVENT_POINT_2[1],
+	lon: EVENT_POINT_2[0],
+	occurrences: [{ id: 710, starts_at: '2026-11-28T16:00:00Z', ends_at: null, status: 'scheduled' }]
+};
+
 interface Rec {
 	eventQueries: { from: string | null; to: string | null }[];
 	votes: { body: unknown; csrf: string | null }[];
@@ -140,10 +154,11 @@ async function mockLayers(ctx: BrowserContext): Promise<Rec> {
 			const features =
 				from === to
 					? [eventFeature(701, 'Hamilton', '2026-11-21T02:30:00Z', 1, EVENT_POINT)]
-					: [eventFeature(701, 'Hamilton', '2026-11-21T02:30:00Z', 3, EVENT_POINT), eventFeature(705, 'Jazz Night', '2026-11-22T03:00:00Z', 1, EVENT_POINT)];
+					: [eventFeature(701, 'Hamilton', '2026-11-21T02:30:00Z', 3, EVENT_POINT), eventFeature(705, 'Jazz Night', '2026-11-22T03:00:00Z', 1, EVENT_POINT), eventFeature(710, 'Farmers Market', '2026-11-28T16:00:00Z', 1, EVENT_POINT_2)];
 			return json(200, { type: 'FeatureCollection', features });
 		}
 		if (path === '/api/events/701') return json(200, EVENT_DETAIL);
+		if (path === '/api/events/710') return json(200, EVENT_DETAIL_2);
 		return route.fallback();
 	});
 	return rec;
@@ -151,12 +166,15 @@ async function mockLayers(ctx: BrowserContext): Promise<Rec> {
 
 type MapHandle = { __scoutMap: { map: { jumpTo(o: unknown): void; project(c: [number, number]): { x: number; y: number } } } };
 
-async function tapAt(page: Page, at: [number, number], zoom: number) {
-	await page.evaluate(
-		([c, z]) => (window as unknown as MapHandle).__scoutMap.map.jumpTo({ center: c, zoom: z }),
-		[at, zoom] as const
-	);
-	await waitForMap(page, 'openfreemap');
+/** Tap the map at a coordinate. A zoom of null keeps the camera, so an open card stays in its place. */
+async function tapAt(page: Page, at: [number, number], zoom: number | null) {
+	if (zoom !== null) {
+		await page.evaluate(
+			([c, z]) => (window as unknown as MapHandle).__scoutMap.map.jumpTo({ center: c, zoom: z }),
+			[at, zoom] as const
+		);
+		await waitForMap(page, 'openfreemap');
+	}
 	const box = await page.getByTestId('map').boundingBox();
 	const p = await page.evaluate((c) => (window as unknown as MapHandle).__scoutMap.map.project(c), at);
 	await page.mouse.click(box!.x + p.x, box!.y + p.y);
@@ -303,7 +321,7 @@ test('event layer: date filter and one pin for a series', async ({ page, context
 	const first = rec.eventQueries[0];
 	const days = (Date.parse(`${first.to}T00:00:00Z`) - Date.parse(`${first.from}T00:00:00Z`)) / 86_400_000;
 	expect(days).toBe(29);
-	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(2\)/);
+	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(3\)/);
 	await expect(sheet.getByRole('button', { name: 'Next 30 days' })).toHaveAttribute('aria-pressed', 'true');
 	await expect.poll(() => rendered(page, ['events-points'])).toBeGreaterThan(0);
 	// A series with 3 dates in the window is one pin with its date count.
@@ -322,7 +340,7 @@ test('event layer: date filter and one pin for a series', async ({ page, context
 	expect(Date.parse(rec.eventQueries.at(-1)!.to!) >= Date.parse('2026-12-01')).toBe(true);
 	// Back to 30 days: two series at one venue point. A tap lists both. Then one opens.
 	await sheet.getByRole('button', { name: 'Next 30 days' }).click();
-	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(2\)/);
+	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(3\)/);
 	await sheet.getByRole('button', { name: 'Close the layer list' }).click();
 	await page.getByRole('button', { name: /^Listings/ }).click();
 	await tapAt(page, EVENT_POINT, 15);
@@ -339,6 +357,14 @@ test('event layer: date filter and one pin for a series', async ({ page, context
 		await expect(a).toHaveAttribute('target', '_blank');
 		await expect(a).toHaveAttribute('rel', 'noopener noreferrer');
 	}
+	// A tap on a different pin while the card is open shows the new event, not the picked one.
+	await tapAt(page, EVENT_POINT_2, null);
+	await expect(card.getByRole('heading', { name: 'Farmers Market' })).toBeVisible();
+	await expect(card).not.toContainText('Hamilton');
+	await expect(card.getByRole('button', { name: /All events here/ })).toHaveCount(0);
+	// A tap on the venue with two series shows the list again.
+	await tapAt(page, EVENT_POINT, null);
+	await expect(card.getByTestId('event-pick')).toHaveCount(2);
 	expect(await page.locator('img').count()).toBe(0);
 	await noHorizontalScroll(page);
 	expectOnlyAllowedHosts(net, baseURL!);

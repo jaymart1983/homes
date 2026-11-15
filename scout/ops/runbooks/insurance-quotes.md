@@ -63,6 +63,9 @@ The link `/data/quotes?listing=<ID>` opens the form for one listing.
 | "Use" shows "No model value". | The listing has no square feet and no price, or it is a lot. | Use a different listing. |
 | "Use" shows "No area". | The listing is not in one of the three areas. | Use a different listing. |
 | "Primary value" shows "Factor out of range". | The factor is outside 0.1 to 10. | Examine the premium and the dwelling limit of each quote. |
+| The page shows "Saved. Calculation failed." | The quote is stored. `ref.insurance_param` has no row. | Do not save again. Load the seed (next row). Then select "Recalculate". |
+| A save shows status 409 with a quote ID. | A quote with the same listing, carrier, date and line shows. | Hide the old quote, or edit it (section 4). |
+| "Show" gives status 409. | A newer quote with the same listing, carrier, date and line shows. | Hide the newer quote first. |
 | The page shows status 503. | `ref.insurance_param` has no row. | Load the seed `scout/db/seeds/property_context.sql` (runbook `insurance-estimate.md`). |
 
 ## 7. Repeat

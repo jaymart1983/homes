@@ -42,6 +42,15 @@ from scout.connectors.parcels.query import (
     point_params,
 )
 from scout.connectors.parcels.source import LayerSource, SaltLakeSource, build_source
+from scout.egress.budget import BudgetExceeded
+from scout.egress.http import EgressNetworkError
+from scout.ingest.provider_state import (
+    GlobalPauseOn,
+    ProviderBlocked,
+    ProviderDisabled,
+    ProviderPaused,
+    SendRefused,
+)
 from scout.records.match import ListingInput, match_parcel
 from tests.connectors.parcels import fixtures as fx
 from tests.connectors.parcels.fixtures import FakeHttp, kind
@@ -311,6 +320,65 @@ def test_city_values_apply_only_when_the_county_layer_fails() -> None:
     # After one county failure the source does not query the county layer again.
     _run(source.query_point(fx.TEST_LON, fx.TEST_LAT, 0.0))
     assert [k for k, _ in http.calls].count("slco_parcels") == 1
+
+
+def _refusals() -> list[SendRefused]:
+    return [
+        ProviderDisabled("slco-gis", "The provider slco-gis is disabled."),
+        ProviderPaused("slco-gis", "The provider slco-gis is paused."),
+        ProviderBlocked("slco-gis", "The provider slco-gis answered with HTTP 429."),
+        BudgetExceeded("slco-gis", "daily_requests", "The daily request budget of slco-gis is used."),
+        GlobalPauseOn(None, "The global pause is on."),
+    ]
+
+
+@pytest.mark.parametrize("refusal", _refusals(), ids=lambda e: type(e).__name__)
+def test_a_refused_county_request_gives_no_city_value(refusal: SendRefused) -> None:
+    # Precedence rule 3 applies only when the county layer fails. A local switch is not a layer failure.
+    def handler(layer: ParcelLayer, p: dict[str, str]) -> tuple[int, bytes]:
+        if layer.key == "slco_parcels":
+            raise refusal
+        return 200, fx.features(fx.SLC_ATTRS)
+
+    http = FakeHttp(handler)
+    source = build_source("49035", http, in_slc=True)
+    assert isinstance(source, SaltLakeSource)
+    with pytest.raises(ParcelQueryError) as info:
+        _run(match_parcel(_listing(), source))
+    assert info.value.kind == "refused" and info.value.layer_key == "slco_parcels"
+    # The source sent no city query. Thus no city value can become a parcel value.
+    assert [k for k, _ in http.calls] == ["slco_parcels"]
+    assert source.log.features == []
+    assert [(e.layer_key, e.kind) for e in source.log.errors] == [("slco_parcels", "refused")]
+    # The county layer did not fail. The next query tries the county layer again.
+    assert source.county_failed is False
+    with pytest.raises(ParcelQueryError):
+        _run(source.query_point(fx.TEST_LON, fx.TEST_LAT, 0.0))
+    assert [k for k, _ in http.calls] == ["slco_parcels", "slco_parcels"]
+
+
+def test_a_county_network_error_uses_the_city_values() -> None:
+    # The request left and no answer arrived. This is a layer failure, thus rule 3 applies.
+    def handler(layer: ParcelLayer, p: dict[str, str]) -> tuple[int, bytes]:
+        if layer.key == "slco_parcels":
+            raise EgressNetworkError("The connection closed.")
+        return 200, fx.features(fx.SLC_ATTRS)
+
+    source = build_source("49035", FakeHttp(handler), in_slc=True)
+    row = _run(match_parcel(_listing(), source)).parcel
+    assert row is not None and row.flags["value_source"] == "slc_parcels"
+    assert row.values["market_value"] == 355_000
+
+
+def test_a_refused_city_request_keeps_the_county_values() -> None:
+    def handler(layer: ParcelLayer, p: dict[str, str]) -> tuple[int, bytes]:
+        if layer.key == "slc_parcels":
+            raise ProviderDisabled("slc-gis", "The provider slc-gis is disabled.")
+        return 200, fx.features(fx.SLCO_ATTRS)
+
+    row = _run(match_parcel(_listing(), build_source("49035", FakeHttp(handler), in_slc=True))).parcel
+    assert row is not None and row.values["market_value"] == 351_800
+    assert "value_source" not in row.flags and "zoning" not in row.values
 
 
 def test_outside_slc_a_county_error_stops_the_match() -> None:

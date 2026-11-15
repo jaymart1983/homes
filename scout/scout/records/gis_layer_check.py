@@ -9,7 +9,8 @@ metadata request for each layer (GET <layer url>?f=json) through scout.egress. I
 5. For a layer with out_fields "*": each personal field of the layer matches a strip_fields pattern.
 
 Result of a check:
-- passed: fields_checked_at = now(), state = planned_state.
+- passed: fields_checked_at = now(). A layer with no confirmed check gets state = planned_state.
+  A layer with a confirmed check keeps its state. Thus --recheck keeps a state that an admin set.
 - failed (a fact above is false): fields_checked_at = NULL, state = off. The note names the reason.
 - not checked (switch off, block, network error, HTTP 5xx): no state change. The note names the reason.
 
@@ -203,9 +204,11 @@ SELECT key, provider_key, url, geometry_type, out_fields, strip_fields, field_ma
 """
 
 # A passed check confirms the values that the check read. A change in the meantime keeps the row as it is.
+# Only a layer with no confirmed check gets its planned state. A later check keeps a state that an admin set.
 _CONFIRM_SQL = """
 UPDATE core.gis_layer
-   SET fields_checked_at = now(), state = planned_state, fields_check_note = %(note)s
+   SET fields_checked_at = now(), fields_check_note = %(note)s,
+       state = CASE WHEN fields_checked_at IS NULL THEN planned_state ELSE state END
  WHERE key = %(key)s AND url = %(url)s AND out_fields = %(out_fields)s AND strip_fields = %(strip_fields)s
    AND field_map = %(field_map)s::jsonb AND group_field IS NOT DISTINCT FROM %(group_field)s
 """

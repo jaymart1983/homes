@@ -12,6 +12,7 @@ The seed needs no network. Load it after the area seed with psql:
     psql -X -v ON_ERROR_STOP=1 -d scoutguide -f scout/db/seeds/city_links.sql
 
 The seed is idempotent. It inserts each link or updates it by (area, kind). It does not delete a row.
+Each seed row has verified = false. The verified flag of permit_portals.csv is not copied.
 It does not clear the verified flag of a row that a person verified, while the URL stays the same.
 
 Usage:
@@ -125,9 +126,14 @@ def links_from_csv(path: Path = PERMIT_PORTALS_FILE) -> list[Link]:
         if row["status"] == "not_found":
             # A row with no link gives no core.city_link row.
             continue
-        verified = row["verified"] == "true"
-        verified_on = _date(row.get("verified_on"), where)
-        _require(not verified or verified_on is not None, f"{where}: a verified row needs verified_on.")
+        # The CSV flag means that an official page linked to the portal (PC-6a). It does not mean that
+        # a person opened the portal and confirmed it. So each seed row has verified = false
+        # (design row AI-13). The check of the CSV values stays.
+        csv_verified = row["verified"] == "true"
+        csv_verified_on = _date(row.get("verified_on"), where)
+        _require(
+            not csv_verified or csv_verified_on is not None, f"{where}: a verified row needs verified_on."
+        )
         public_search = _opt(row.get("public_search"))
         _require(
             public_search is None or public_search in PUBLIC_SEARCH,
@@ -139,8 +145,8 @@ def links_from_csv(path: Path = PERMIT_PORTALS_FILE) -> list[Link]:
                 kind="permit_portal",
                 url=_url(row["portal_url"], where, "portal_url", required=True) or "",
                 software=_opt(row.get("software")),
-                verified=verified,
-                verified_on=verified_on if verified else None,
+                verified=False,
+                verified_on=None,
                 public_search=public_search,
                 search_url=_url(row.get("search_url"), where, "search_url", required=False),
                 source_url=_url(row.get("source_url"), where, "source_url", required=False),
@@ -152,7 +158,7 @@ def links_from_csv(path: Path = PERMIT_PORTALS_FILE) -> list[Link]:
         if report is not None:
             fmt = _opt(row.get("issued_report_format"))
             formats = ", ".join(f.strip() for f in fmt.split(";")) if fmt else "not stated"
-            # PC-6a verified the portal link only. The report link stays unverified.
+            # The report link is not verified.
             out.append(
                 Link(
                     area=slug,
@@ -276,7 +282,9 @@ def build_sql(links: list[Link]) -> str:
         "-- and scout/data/city_links.yaml. Do not edit.\n"
         "-- Regenerate: cd scout && uv run python -m scout.core.city_links_seed\n"
         "-- Load after areas.sql: psql -X -v ON_ERROR_STOP=1 -d <database> -f scout/db/seeds/city_links.sql\n"
+        "-- Owner step: scout/ops/runbooks/city-links.md.\n"
         "-- The seed needs no network. It is idempotent. It does not delete a row.\n"
+        "-- Each seed row has verified = false. Only a person sets the flag after the load.\n"
         "-- It does not clear the verified flag of a row while the URL stays the same.\n"
         "-- The app shows each link. The server never fetches it.\n"
         "BEGIN;\n"
@@ -284,7 +292,9 @@ def build_sql(links: list[Link]) -> str:
         "\n"
         "INSERT INTO core.city_link AS c (area_id, kind, url, software, verified, verified_on,\n"
         "                                 public_search, search_url, source_url, note)\n"
-        "SELECT a.id, v.kind, v.url, v.software, v.verified, v.verified_on, v.public_search,\n"
+        # The casts give each column its type also when each value of the column is NULL.
+        "SELECT a.id, v.kind, v.url, v.software, v.verified::boolean, v.verified_on::date,\n"
+        "       v.public_search,\n"
         "       v.search_url, v.source_url, v.note\n"
         "FROM (VALUES\n"
         f"{rows}\n"

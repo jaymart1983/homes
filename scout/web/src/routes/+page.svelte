@@ -41,9 +41,9 @@
 	import PlaceCard from '../lib/place/PlaceCard.svelte';
 	import type { PlaceStatus } from '../lib/place/status';
 	// AI-11b: amenity clusters. The controls, the polygons of the active rule, the cluster card, the listing filter.
-	import { loadControls, loadListingDistances, queryClusters, readClusterPrefs, writeClusterPrefs, type ClusterProps, type Controls, type ListingDistances } from '../lib/cluster/api';
+	import { loadControls, loadListingDistances, queryClusters, readClusterPrefs, serverChoice, writeClusterPrefs, type ClusterProps, type Controls, type ListingDistances } from '../lib/cluster/api';
 	import ClusterCard from '../lib/cluster/ClusterCard.svelte';
-	import { debouncer, INTENT_COLOR, normalizeParams, type ClusterParams } from '../lib/cluster/rules';
+	import { debouncer, INTENT_COLOR, normalizeParams, sameParams, type ClusterParams } from '../lib/cluster/rules';
 	import Clusters, { type ClusterChoice } from '../lib/map/Clusters.svelte';
 
 	let listings = $state<FeatureCollection>(EMPTY);
@@ -256,15 +256,59 @@
 		}
 	}
 
-	// The controls load on the first use of the cluster sheet. The stored choice draws at the page start.
-	$effect(() => {
-		if (!clustersOpen || untrack(() => clusterControls)) return;
+	/**
+	 * Replace a stored choice "rule:<id>" or "preset:<key>" with the server values of that rule.
+	 * The other person can change a rule or a preset on another device. Return true when the values changed.
+	 */
+	function syncClusterChoice(c: Controls): boolean {
+		const server = serverChoice(c, clusterChoice.active);
+		if (server === undefined) return false;
+		if (server === null) {
+			// The rule does not exist. The values stay as a custom rule.
+			clusterChoice = { ...clusterChoice, active: 'custom' };
+			saveClusterPrefs();
+			return false;
+		}
+		const changed = !sameParams(server.params, clusterChoice.params);
+		if (!changed && server.intent === clusterChoice.intent && server.color === clusterColor) return false;
+		clusterChoice = { active: clusterChoice.active, params: changed ? { ...server.params } : clusterChoice.params, intent: server.intent, color: server.color };
+		saveClusterPrefs();
+		return changed;
+	}
+
+	let controlsAsked = false;
+	/** True while the first query waits for the controls, so that it uses the server values of the rule. */
+	let startQueryWaits = false;
+
+	function fetchControls() {
+		if (controlsAsked) return;
+		controlsAsked = true;
 		loadControls()
-			.then((c) => (clusterControls = c))
-			.catch((err) => (clusterNote = errorText(err)));
+			.then((c) => {
+				clusterControls = c;
+				const changed = syncClusterChoice(c);
+				if (clustersOn && (changed || startQueryWaits)) runClusterQuery(clusterChoice.params);
+			})
+			.catch((err) => {
+				// The next use of the sheet tries again. The stored values draw.
+				controlsAsked = false;
+				clusterNote = errorText(err);
+				if (clustersOn && startQueryWaits) runClusterQuery(clusterChoice.params);
+			})
+			.finally(() => (startQueryWaits = false));
+	}
+
+	// The controls load at the page start when the layer is on, and on the first use of the cluster sheet.
+	$effect(() => {
+		if (clustersOpen && !untrack(() => clusterControls)) fetchControls();
 	});
 	onMount(() => {
-		if (clustersOn) runClusterQuery(clusterChoice.params);
+		if (clustersOn) {
+			// A custom rule has no server values. Its query does not wait.
+			startQueryWaits = clusterChoice.active !== 'custom';
+			if (!startQueryWaits) runClusterQuery(clusterChoice.params);
+			fetchControls();
+		}
 		return () => {
 			clusterQuery.cancel();
 			clusterCtrl?.abort();
@@ -555,7 +599,10 @@
 			<ClusterCard cluster={selectedCluster} ruleName={clusterRuleName} color={clusterColor} onclose={() => (selection = null)} />
 		{/key}
 	{:else if selection?.kind === 'events'}
-		<EventCard pins={eventPins(selection.pins)} onclose={() => (selection = null)} />
+		<!-- A new tap makes a new card. The card does not keep the event that the user picked before. -->
+		{#key selection.pins}
+			<EventCard pins={eventPins(selection.pins)} onclose={() => (selection = null)} />
+		{/key}
 	{:else if selection?.kind === 'campground' || selection?.kind === 'plan_notes'}
 		<!-- CH-9: DetailPanel shows a campground and the notes of a Plan notes pin. -->
 		<DetailPanel {selection} onclose={() => (selection = null)} />

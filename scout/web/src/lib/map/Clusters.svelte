@@ -7,7 +7,7 @@
 -->
 <script lang="ts">
 	import { errorText } from '../api';
-	import { createRule, deleteRule, updateRule, type Controls, type SavedRule } from '../cluster/api';
+	import { createRule, deleteRule, storedPreset, updateRule, type Controls, type SavedRule } from '../cluster/api';
 	import {
 		distanceLabel,
 		EPS_MAX,
@@ -63,20 +63,12 @@
 
 	function presetParams(active: string): ClusterParams | null {
 		if (!controls) return null;
-		if (active.startsWith('preset:')) return storedPreset(active.slice(7))?.params ?? null;
+		if (active.startsWith('preset:')) return storedPreset(controls, active.slice(7))?.params ?? null;
 		return null;
 	}
 
-	/** A preset uses the values of its seeded rule, because test T-C1 can change them. */
-	function storedPreset(key: string): { params: ClusterParams; intent: Intent; color: string } | null {
-		const preset = controls?.presets.find((x) => x.key === key);
-		if (!preset) return null;
-		const seeded = controls?.rules.find((r) => r.preset && r.name === preset.name);
-		return seeded ? { params: seeded.params, intent: seeded.intent, color: seeded.color } : { params: preset.params, intent: 'live_near', color: INTENT_COLOR.live_near };
-	}
-
 	function pickPreset(key: string) {
-		const s = storedPreset(key);
+		const s = storedPreset(controls, key);
 		if (s) onchange({ active: `preset:${key}`, params: { ...s.params }, intent: s.intent, color: s.color });
 	}
 

@@ -82,4 +82,27 @@ ON CONFLICT (listing_id) DO UPDATE SET
   nri_wildfire_rating = EXCLUDED.nri_wildfire_rating,
   nri_risk_rating = EXCLUDED.nri_risk_rating,
   nri_version = EXCLUDED.nri_version,
-  value_sources = (c.value_sources - %(hazard_columns)s::text[]) || EXCLUDED.value_sources
+  value_sources = (c.value_sources - %(hazard_columns)s::text[]) || EXCLUDED.value_sources;
+
+-- name: stale
+-- The listings after %(after)s whose hazard flags are missing or older than an input, in id order.
+-- Inputs: the listing row (new or moved), the context row and the matched parcel (store_match of PC-2),
+-- and each complete import of a hazard layer whose import box contains the point.
+-- The statement "write" sets computed_at and hazards_at to the same time. Thus its own write is not newer.
+-- %(force)s = true gives each listing.
+SELECT l.id
+  FROM core.listing l
+  LEFT JOIN core.listing_context c ON c.listing_id = l.id
+  LEFT JOIN core.parcel p ON p.id = c.parcel_id
+ WHERE l.id > %(after)s
+   AND (%(force)s
+        OR c.hazards_at IS NULL
+        OR c.hazards_at < greatest(l.updated_at, c.computed_at, p.updated_at)
+        OR EXISTS (SELECT 1
+                     FROM core.ref_layer r
+                    WHERE r.key = ANY (%(layer_keys)s::text[])
+                      AND r.imported_at > c.hazards_at
+                      AND r.import_extent IS NOT NULL
+                      AND ST_Intersects(r.import_extent, l.geom)))
+ ORDER BY l.id
+ LIMIT %(limit)s

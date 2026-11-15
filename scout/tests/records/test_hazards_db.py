@@ -34,6 +34,7 @@ from scout.egress.http import EgressHttpClient, path_allowed
 from scout.ingest.provider_state import GLOBAL_PAUSE_KEY
 from scout.ingest.registry import get_connector
 from scout.ingest.runner import RunResult, execute_run
+from scout.jobs import hazard_flags as hazard_job
 from scout.records import hazards as hz
 from scout.records.match import MatchResult, ParcelRow, store_match
 
@@ -75,6 +76,7 @@ DELETE FROM raw.record WHERE source_id IN (SELECT id FROM core.source WHERE slug
 DELETE FROM jobs.request_log WHERE provider_key = ANY (%(sources)s);
 DELETE FROM jobs.run WHERE source_id IN (SELECT id FROM core.source WHERE slug = ANY (%(sources)s));
 DELETE FROM jobs.egress_host WHERE host = ANY (%(hosts)s);
+DELETE FROM jobs.run WHERE source_id IN (SELECT id FROM core.source WHERE slug = 'scout-hazards');
 UPDATE jobs.provider SET enabled = false, paused_until = NULL, pause_reason = NULL, block_count = 0,
        min_gap_ms = 2000
  WHERE key = ANY (%(sources)s);
@@ -494,3 +496,144 @@ def test_compute_all_sends_no_request_and_updates_each_listing(db: dict[str, Any
 def test_unknown_listing_id_gives_no_row(db: dict[str, Any]) -> None:
     assert compute(db, [987654321]) == {}
     assert compute(db, []) == {}
+
+
+# ---------------------------------------------------------------- hazard job (review finding: no manual step)
+
+
+def run_job(db: dict[str, Any], *, params: dict[str, Any] | None = None) -> RunResult:
+    """Run the job hazards.compute as the worker does. The run has no egress client."""
+
+    async def go() -> RunResult:
+        pool = AsyncConnectionPool(
+            db["worker"], kwargs={"autocommit": True}, min_size=1, max_size=4, open=False
+        )
+        await pool.open(wait=True, timeout=30)
+        try:
+            return await execute_run(pool, get_connector(hazard_job.CONNECTOR_KEY), params=params)
+        finally:
+            await pool.close()
+
+    result = asyncio.run(go())
+    assert result.outcome == "ok" and result.requests_made == 0
+    return result
+
+
+def hazards_at(db: dict[str, Any], listing_id: int) -> datetime | None:
+    found = rows(db, "SELECT hazards_at FROM core.listing_context WHERE listing_id = %s", listing_id)
+    return found[0][0] if found else None
+
+
+def test_job_gives_a_new_listing_its_flags_with_no_manual_step(db: dict[str, Any]) -> None:
+    import_all(db)
+    first = listing(db, SLC_CENTER, "job-first")
+    sent = rows(db, "SELECT count(*) FROM jobs.request_log")[0][0]
+    assert hazards_at(db, first) is None
+    assert run_job(db).counters.rows_updated >= 1
+    done = stored(db, first)
+    assert done["hazards_at"] is not None and done["liquefaction_class"] == "H" and done["wui_flag"] is False
+    # A listing that arrives after the first run gets its flags at the next run. The first one stays.
+    second = listing(db, BOISE, "job-second")
+    result = run_job(db)
+    assert result.counters.rows_updated == 1
+    assert stored(db, second)["wui_flag"] is True
+    assert hazards_at(db, first) == done["hazards_at"]
+    # A run with no change writes nothing. The job sends no request.
+    assert run_job(db).counters.rows_updated == 0
+    assert rows(db, "SELECT count(*) FROM jobs.request_log")[0][0] == sent
+    # The parameter force calculates each listing again.
+    assert run_job(db, params={"force": True}).counters.rows_updated >= 2
+    assert hazards_at(db, first) > done["hazards_at"]  # type: ignore[operator]
+
+
+def test_job_runs_with_the_global_pause_on(db: dict[str, Any]) -> None:
+    import_all(db, sources=("ref-ffsl",))
+    lid = listing(db, EMIGRATION, "job-pause")
+    with psycopg.connect(db["dsn"], autocommit=True) as conn:
+        conn.execute("UPDATE ops.setting SET value = 'true' WHERE key = %s", (GLOBAL_PAUSE_KEY,))
+    run_job(db)
+    assert stored(db, lid)["wui_flag"] is True
+
+
+def test_job_calculates_a_moved_listing_again(db: dict[str, Any]) -> None:
+    import_all(db, sources=("ref-ffsl",))
+    lid = listing(db, SLC_CENTER, "job-move")
+    run_job(db)
+    assert stored(db, lid)["wui_flag"] is False
+    with psycopg.connect(db["dsn"], autocommit=True) as conn:
+        conn.execute(
+            "UPDATE core.listing SET geom = ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, "
+            "updated_at = now() WHERE id = %s",
+            (EMIGRATION[0], EMIGRATION[1], lid),
+        )
+    assert run_job(db).counters.rows_updated == 1
+    assert stored(db, lid)["wui_flag"] is True
+
+
+def test_job_calculates_a_listing_again_after_store_match(db: dict[str, Any]) -> None:
+    import_all(db, sources=("ref-ffsl",))
+    lid = listing(db, SLC_CENTER, "job-match")
+    run_job(db)
+    assert stored(db, lid)["wui_flag"] is False
+    parcel = ParcelRow(
+        county_fips="49035",
+        apn_raw="15-13-428-020-0000",
+        tax_year=2026,
+        values={"market_value": 351_800},
+        flags={"source_layer": "slc_parcels", "WUI": "Y"},
+        fetched_at=datetime(2026, 11, 14, 12, 0, tzinfo=UTC),
+    )
+
+    async def match() -> None:
+        async with await psycopg.AsyncConnection.connect(db["worker"]) as conn:
+            await store_match(
+                conn,
+                listing_id=lid,
+                result=MatchResult(method="apn", parcel=parcel, candidates=1, reason="test"),
+                source_id=db["source_id"],
+                actor=ACTOR,
+            )
+            await conn.commit()
+
+    asyncio.run(match())
+    assert run_job(db).counters.rows_updated == 1
+    got = stored(db, lid)
+    assert got["wui_flag"] is True and got["value_sources"]["wui_flag"] == db["source_id"]
+    assert got["parcel_match"] == "apn"
+    assert run_job(db).counters.rows_updated == 0
+
+
+def test_job_refreshes_the_flags_after_a_layer_import_only_inside_the_layer_box(db: dict[str, Any]) -> None:
+    import_all(db, sources=UTAH_SOURCES)
+    slc = listing(db, SLC_CENTER, "job-layer-slc")
+    boise = listing(db, BOISE, "job-layer-boise")
+    run_job(db)
+    slc_at = hazards_at(db, slc)
+    before = stored(db, boise)
+    assert before["hazards_at"] is not None and before["wui_flag"] is None and before["nri_tract"] is None
+    # The Idaho import ends. The next run calculates the Boise listing again. The Utah listing stays.
+    import_all(db, sources=IDAHO_SOURCES)
+    assert run_job(db).counters.rows_updated == 1
+    after = stored(db, boise)
+    assert after["wui_flag"] is True and after["nri_tract"] == "16001000202"
+    assert after["hazards_at"] > before["hazards_at"]
+    assert hazards_at(db, slc) == slc_at
+
+
+def test_one_idaho_wui_layer_gives_null_until_the_second_layer_is_complete(db: dict[str, Any]) -> None:
+    # Review finding: the runbook enables ref-boise first. Ada County has two WUI layers with the same box.
+    import_all(db, sources=("ref-boise",))
+    inside = listing(db, BOISE, "wui-inside")
+    outside = listing(db, KUNA, "wui-outside")
+    run_job(db)
+    assert stored(db, inside)["wui_flag"] is True
+    got = stored(db, outside)
+    assert got["wui_flag"] is None and "wui_flag" not in got["value_sources"]
+    import_all(db, sources=("ref-ada",))
+    assert run_job(db).counters.rows_updated == 2
+    got = stored(db, outside)
+    assert got["wui_flag"] is False and got["value_sources"]["wui_flag"] in (
+        source_ids(db)["ref-ada"],
+        source_ids(db)["ref-boise"],
+    )
+    assert stored(db, inside)["wui_flag"] is True

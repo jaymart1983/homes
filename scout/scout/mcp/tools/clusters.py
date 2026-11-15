@@ -43,7 +43,8 @@ GET_CLUSTERS_DESCRIPTION = (
     "Returns: JSON text with the rule that was used, the saved rules, and the clusters: place count, count "
     "for each category, homes nearby, homes for each acre, length in meters, center point, map_url and, with "
     "include_places, the places with their open status. 50 or fewer for each page, with next_cursor. "
-    "Give rule_id for a saved rule, or preset, or no rule for the preset 'your_rule'. Each other value "
+    "Give rule_id for a saved rule, or preset, or no rule for the preset 'your_rule'. A preset has the "
+    "values that the user stored for it in the Scout app. Each other value "
     "replaces that value of the rule for this call only. "
     "Optional location argument: lat and lon with radius_m (default 2000, 50000 or less) gives only the "
     "clusters inside the circle, nearest first. area gives only the clusters that touch that area."
@@ -129,8 +130,20 @@ async def get_clusters(
             used = {"rule_id": found["id"], "name": found["name"], "intent": found["intent"]}
         else:
             chosen = next(p for p in cl.PRESETS if p.key == (preset or "your_rule"))
-            params = chosen.params
-            used = {"preset": chosen.key, "name": chosen.name, "intent": "live_near"}
+            # A preset uses the values of its seeded rule, as the UI does. A person can change that
+            # rule in the UI (test T-C1). The values of the code apply only when no seeded rule exists.
+            seeded = next((r for r in rules if r["preset"] and r["name"] == chosen.name), None)
+            if seeded is not None:
+                params = cl.ClusterParams(**seeded["params"])
+                used = {
+                    "preset": chosen.key,
+                    "rule_id": seeded["id"],
+                    "name": chosen.name,
+                    "intent": seeded["intent"],
+                }
+            else:
+                params = chosen.params
+                used = {"preset": chosen.key, "name": chosen.name, "intent": "live_near"}
         changes: dict[str, Any] = {
             "categories": None if categories is None else tuple(dict.fromkeys(categories)),
             "min_count": min_count,

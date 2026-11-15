@@ -296,6 +296,62 @@ def test_no_parcel_links_by_the_parcel_number_of_the_listing(hdb: dict[str, Any]
     assert (part["status"], part["parcel_known"], part["apn"]) == ("found", False, SLC_DASHED)
 
 
+def _unknown_parcel_server() -> ParcelServer:
+    """A server with the permit on the parcel. Its primary parcel layer answers HTTP 500."""
+    server = slc_server(ON_PARCEL)
+    server.rules["slco_parcels"] = lambda params: 500
+    return server
+
+
+def test_unknown_parcel_sends_no_permit_query_and_is_no_cache_source(hdb: dict[str, Any]) -> None:
+    # Review finding of AI-6: a house-only report with an unknown parcel must not fill the 30-day cache.
+    set_apn(hdb, "slc", None)
+    server = _unknown_parcel_server()
+    first = new_report(hdb, "slc", ["house_permit"], trigger="favorite")
+    run(hdb, server, first)
+    # No parcel and no parcel number: the permit query does not leave.
+    assert server.params_of("slc_bldg_permits") == []
+    row = layer_rows(hdb, first)["slc_bldg_permits"]
+    assert row[0] == "error" and row[3] == 0
+    part = house(hdb, first)
+    assert (part["status"], part["text"], part["count"]) == ("not_checked", None, 0)
+
+    # The parcel layer works again. The second report must send the permit query and find the permit.
+    second = new_report(hdb, "slc", ["house_permit"], trigger="button")
+    server = slc_server(ON_PARCEL)
+    run(hdb, server, second)
+    assert len(server.params_of("slc_bldg_permits")) == 1
+    assert layer_rows(hdb, second)["slc_bldg_permits"][0] == "ok"
+    assert permit_links(hdb, second) == [("BLD2024-00001", "on_parcel", SLC_APN, True, Decimal("0.25"))]
+    part = house(hdb, second)
+    assert (part["status"], part["count"]) == ("found", 1)
+
+
+def test_answer_for_an_unknown_parcel_is_no_cache_source(
+    hdb: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The second guard, in the post step. The fetch step lets the query leave, then the parcel is not known.
+    monkeypatch.setattr(hp, "fetch_target_known", lambda ctx, matched: True)
+    set_apn(hdb, "slc", None)
+    server = _unknown_parcel_server()
+    first = new_report(hdb, "slc", ["house_permit"], trigger="favorite")
+    run(hdb, server, first)
+    assert len(server.params_of("slc_bldg_permits")) == 1
+    row = layer_rows(hdb, first)["slc_bldg_permits"]
+    assert row[0] == "error" and row[3] == 0
+    part = house(hdb, first)
+    assert (part["status"], part["text"], part["count"]) == ("not_checked", None, 0)
+    assert part["sources"][0]["outcome"] == "error"
+    monkeypatch.undo()
+
+    second = new_report(hdb, "slc", ["house_permit"], trigger="button")
+    server = slc_server(ON_PARCEL)
+    run(hdb, server, second)
+    assert len(server.params_of("slc_bldg_permits")) == 1
+    assert permit_links(hdb, second) == [("BLD2024-00001", "on_parcel", SLC_APN, True, Decimal("0.25"))]
+    assert house(hdb, second)["status"] == "found"
+
+
 def test_failed_permit_layer_gives_not_checked_and_no_false_text(hdb: dict[str, Any]) -> None:
     set_apn(hdb, "slc", SLC_APN)
     server = slc_server(ON_PARCEL)

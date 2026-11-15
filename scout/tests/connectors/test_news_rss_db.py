@@ -351,6 +351,106 @@ def test_a_failing_feed_does_not_stop_the_other_feeds(db: dict[str, str], su: ps
     assert [r.url.host for r in server.requests].count("moved.example") == 1
 
 
+@pytest.mark.parametrize("code", [403, 429])
+def test_a_block_keeps_the_items_of_the_feeds_before_it(
+    db: dict[str, str], su: psycopg.Connection, code: int
+) -> None:
+    first = add_feed(su, UTAH_FEED, "utah")
+    blocker = add_feed(su, "https://blocker.example/rss", "utah")
+    last = add_feed(su, IDAHO_FEED, "boise", name="Test Idaho Statewide")
+    routes = {
+        UTAH_FEED: feed("utah_publisher.xml"),
+        "https://blocker.example/rss": (code, b"no bots", {}),
+        IDAHO_FEED: feed("idaho_statewide.xml"),
+    }
+    server = Server(routes)
+    result = run(db, news.PUBLISHER_CONNECTOR, server)
+    # The run stores the items of the feed that it read before the block.
+    assert result.outcome == "ok"
+    assert [r.url.host for r in server.requests] == ["slnews.example", "blocker.example"]
+    stored = items(su)
+    assert len(stored) == 3 and {r["region"] for r in stored.values()} == {"utah"}
+    rows = {
+        r[0]: r[1:]
+        for r in su.execute("SELECT id, last_status, last_http_status, last_error FROM core.news_feed")
+    }
+    assert rows[first][0] == "ok"
+    assert rows[blocker][0:2] == ("http_error", code)
+    assert "blocked the read" in rows[blocker][2]
+    assert rows[last][0] is None
+    # The provider pause of the framework stays.
+    state = su.execute(
+        "SELECT enabled, paused_until > now(), block_count FROM jobs.provider WHERE key = 'news-publishers'"
+    ).fetchone()
+    assert state == (True, True, 1)
+
+    # The next run (after the pause) reads the feed with the block status last.
+    # Each other feed gives its items. A good read ends the block sequence, so the provider stays on.
+    for _ in range(3):
+        su.execute("UPDATE jobs.provider SET paused_until = NULL WHERE key = 'news-publishers'")
+        server = Server(routes)
+        result = run(db, news.PUBLISHER_CONNECTOR, server)
+        assert result.outcome == "ok"
+        assert [r.url.host for r in server.requests] == [
+            "slnews.example",
+            "idnews.example",
+            "blocker.example",
+        ]
+        assert len(items(su)) > 3
+        state = su.execute(
+            "SELECT enabled, block_count FROM jobs.provider WHERE key = 'news-publishers'"
+        ).fetchone()
+        assert state == (True, 1)
+
+
+def test_a_block_at_the_first_feed_ends_the_run_blocked(db: dict[str, str], su: psycopg.Connection) -> None:
+    blocker = add_feed(su, "https://blocker.example/rss", "utah")
+    good = add_feed(su, UTAH_FEED, "utah")
+    server = Server(
+        {"https://blocker.example/rss": (403, b"no bots", {}), UTAH_FEED: feed("utah_publisher.xml")}
+    )
+    result = run(db, news.PUBLISHER_CONNECTOR, server)
+    assert result.outcome == "blocked"
+    assert len(server.requests) == 1
+    rows = dict(su.execute("SELECT id, last_http_status FROM core.news_feed").fetchall())
+    # The admin sees which feed caused the block.
+    assert rows[blocker] == 403 and rows[good] is None
+
+
+def test_the_publisher_run_purges_google_rows_when_google_is_off(
+    db: dict[str, str], su: psycopg.Connection
+) -> None:
+    # The Google News provider is off (install state). One Google row is 31 days old, one is 29 days old.
+    assert su.execute("SELECT enabled FROM jobs.provider WHERE key = 'news-google'").fetchone() == (False,)
+    su.execute(
+        """
+        INSERT INTO core.news_item (url, url_hash, title, region, published_at, source_id, created_by,
+                                    updated_by)
+        SELECT 'https://news.google.com/rss/articles/' || t, sha256(t::bytea), t, 'boise',
+               now() - make_interval(days => d), s.id, 'connector:news-google', 'connector:news-google'
+          FROM core.source s, (VALUES ('Old Google story', 31), ('New Google story', 29)) v(t, d)
+         WHERE s.slug = 'news-google'
+        """
+    )
+    # A publisher row of the same age stays. The purge covers the Google source only.
+    su.execute(
+        """
+        INSERT INTO core.news_item (url, url_hash, title, region, published_at, source_id, created_by,
+                                    updated_by)
+        SELECT 'https://slnews.example/old', sha256('pub-old'), 'Old publisher story', 'utah',
+               now() - interval '31 days', id, 'connector:news-rss', 'connector:news-rss'
+          FROM core.source WHERE slug = 'news-rss'
+        """
+    )
+    add_feed(su, UTAH_FEED, "utah")
+    result = run(db, news.PUBLISHER_CONNECTOR, Server({UTAH_FEED: feed("utah_publisher.xml")}))
+    assert result.outcome == "ok"
+    got = items(su)
+    assert "Old Google story" not in got
+    assert "New Google story" in got
+    assert "Old publisher story" in got
+
+
 def test_the_daily_limit_stops_the_publisher_run(db: dict[str, str], su: psycopg.Connection) -> None:
     a = add_feed(su, UTAH_FEED, "utah")
     b = add_feed(su, IDAHO_FEED, "boise")

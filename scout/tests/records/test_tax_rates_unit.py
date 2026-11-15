@@ -81,6 +81,8 @@ def test_same_function_for_parcel_and_file() -> None:
         ("0.9611", "percent", Decimal("0.009611")),
         ("0.9876543", "percent", Decimal("0.009876543")),
         ("0.123456789012", "percent", Decimal("0.0012345679")),
+        ("0.001", "fraction", Decimal("0.001")),
+        ("0.1", "percent", Decimal("0.001")),
     ],
 )
 def test_parse_rate(raw: str, unit: str, expected: Decimal) -> None:
@@ -94,6 +96,12 @@ def test_parse_rate(raw: str, unit: str, expected: Decimal) -> None:
         ("0,0096", "fraction", "not a number"),
         ("0.96", "fraction", "rate unit"),
         ("12", "percent", "rate unit"),
+        # A fraction value with the unit percent is 100 times too small.
+        ("0.009611", "percent", "0.001 or more. Check the rate unit"),
+        ("0.010120", "percent", "0.001 or more. Check the rate unit"),
+        ("0.0104", "percent", "0.001 or more. Check the rate unit"),
+        ("0.0009", "fraction", "0.001 or more. Check the rate unit"),
+        ("0.00000000001", "fraction", "0.001 or more. Check the rate unit"),
         ("0", "fraction", "more than 0"),
         ("-0.01", "fraction", "more than 0"),
         ("NaN", "fraction", "not a number"),
