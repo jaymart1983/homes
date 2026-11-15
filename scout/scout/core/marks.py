@@ -21,11 +21,20 @@ Rules:
 6. A hidden mark row (deleted_at is set, for example by an AUD-01 undo) comes back with no old mark.
    Each mark field starts from the clear state. Then the new values apply. The unhide gets one audit row
    (action unhide), and each field that changes from its stored value gets one audit row.
+7. Favorite hook (work package AI-8a, later AG-12): a new favorite in the Scout app (set_mark() with
+   via "ui") runs each hook of FAVORITE_HOOKS inside the transaction of the change. A favorite is new when
+   the row was not a favorite before, or when the row was hidden. The AI-8a hook queues the small
+   house-permit report of a listing (scout.core.area_reports). Each hook runs in its own savepoint.
+   A failed hook is logged and does not stop the mark change.
+   A favorite from a send_to_scout mark item does not use this path. It queues no job
+   (scout.core.submission_handlers adds one needs_research review item).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 import psycopg
@@ -34,6 +43,8 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from scout.core.changesets import ChangeSet
+
+log = logging.getLogger(__name__)
 
 ENTITY_TYPES = ("listing", "place", "event", "area", "news_item")
 RATING_ENTITY_TYPES = frozenset({"listing"})
@@ -58,6 +69,44 @@ VIA_CHANNEL = {
 }
 
 RATING_REFUSED = "A rating is allowed on a listing only. The mark is refused."
+
+
+@dataclass(frozen=True)
+class FavoriteEvent:
+    """A new favorite of one person on one record in the Scout app (rule 7)."""
+
+    user_id: int
+    entity_type: str
+    entity_id: int
+    via: str
+
+
+FavoriteHook = Callable[[psycopg.AsyncConnection, FavoriteEvent], Awaitable[None]]
+
+
+async def _area_report_hook(conn: psycopg.AsyncConnection, event: FavoriteEvent) -> None:
+    """AI-8a: queue the small house-permit report of a new favorite listing."""
+    # The import is late. The other mark functions do not need the report module.
+    from scout.core import area_reports
+
+    await area_reports.on_ui_favorite(
+        conn, user_id=event.user_id, entity_type=event.entity_type, entity_id=event.entity_id
+    )
+
+
+# Hooks of a new favorite in the Scout app (rule 7). AG-12 adds the research job hook here.
+FAVORITE_HOOKS: list[FavoriteHook] = [_area_report_hook]
+
+
+async def _run_favorite_hooks(conn: psycopg.AsyncConnection, event: FavoriteEvent) -> None:
+    for hook in list(FAVORITE_HOOKS):
+        try:
+            async with conn.transaction():
+                await hook(conn, event)
+        except Exception:  # noqa: BLE001 - a failed hook must not stop the mark change (rule 7).
+            log.exception(
+                "A favorite hook failed for %s %s. The mark change stays.", event.entity_type, event.entity_id
+            )
 
 
 class MarkError(ValueError):
@@ -229,6 +278,12 @@ async def set_mark(
                 await _audit(
                     cur, actor, channel, route, old["id"], "update", name, old[name], new, change_set_id
                 )
+            if (
+                via == "ui"
+                and target.get("is_favorite") is True
+                and (hidden or old["is_favorite"] is not True)
+            ):
+                await _run_favorite_hooks(conn, FavoriteEvent(user_id, entity_type, entity_id, via))
             await cur.execute(_SELECT + " WHERE n.id = %s", (old["id"],))
             row = await cur.fetchone()
     except psycopg.errors.ForeignKeyViolation:

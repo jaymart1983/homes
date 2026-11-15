@@ -152,6 +152,15 @@ def _clean(dsn: str) -> None:
                 conn.execute(statement, {"a": ACTOR, "p": PROVIDERS})  # type: ignore[arg-type]
 
 
+@pytest.fixture(autouse=True)
+def _handlers_of_ai_4_only() -> None:
+    """Run each test with the handlers of AI-4 only. The worker also installs AI-5 and AI-6."""
+    from scout.records import house_permits, parcel_context
+
+    house_permits.uninstall()
+    parcel_context.uninstall()
+
+
 @pytest.fixture(scope="module")
 def seeded(database: dict[str, str]) -> dict[str, str]:  # noqa: F811
     """Load the area seed and the layer catalog seed one time. Both seeds are idempotent."""

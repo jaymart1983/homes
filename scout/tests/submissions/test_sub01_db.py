@@ -715,12 +715,15 @@ def test_mark_changes_only_the_own_row_and_rating_on_place_is_refused(db: dict) 
     assert one(db, "SELECT result FROM core.submission_item WHERE submission_id = %s AND seq = 1", sid) == (
         "rating_not_allowed"
     )
-    # The favorite hook is a no-op until AI-8a and AG-12: no job and no review item.
+    # AI-8a: a favorite from a submission queues no job and no report. It adds one needs_research item.
     assert (
         one(db, "SELECT count(*) FROM jobs.procrastinate_jobs WHERE task_name <> 'scout:submissions.parse'")
         == 0
     )
-    assert one(db, "SELECT count(*) FROM ops.review_item") == 0
+    assert one(db, "SELECT count(*) FROM core.listing_report") == 0
+    assert q(db, "SELECT kind, refs ->> 'handler', refs -> 'target' FROM ops.review_item") == [
+        ("needs_research", "submission_research", {"type": "listing", "id": lid})
+    ]
 
 
 def test_mark_on_an_existing_own_row_is_in_the_change_set_and_undo_restores_it(db: dict) -> None:

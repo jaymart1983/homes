@@ -1,5 +1,5 @@
 <!--
-	Data tab of the Admin page (PLAN.md section 9.2): explorer, review list and recent changes.
+	Data tab of the Admin page (PLAN.md section 9.2): explorer, review list, recent changes and insurance quotes (PC-8).
 	Each tab is its own route, so a link can open one tab.
 -->
 <script lang="ts">
@@ -12,7 +12,8 @@
 	const tabs = [
 		{ href: '/admin/data' as const, label: 'Explorer' },
 		{ href: '/admin/data/review' as const, label: 'Review list' },
-		{ href: '/admin/data/changes' as const, label: 'Recent changes' }
+		{ href: '/admin/data/changes' as const, label: 'Recent changes' },
+		{ href: '/admin/data/quotes' as const, label: 'Quotes' }
 	];
 
 	function active(href: string): boolean {

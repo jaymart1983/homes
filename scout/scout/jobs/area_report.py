@@ -31,6 +31,11 @@ defers one job to the queue "interactive" (defer_area_report). The worker runs r
 Handlers. AI-4 supplies the handler of the activity, plan and nearby permit layers (ActivityHandler).
 AI-5 (parcel part) and AI-6 (house permits) add their handlers with register_handler() and their
 post steps with register_post_step(). The handler that was registered last is asked first.
+Before the fetch step, the job calls prepare() of each handler one time with the database connection.
+A handler keeps the values of one report in the scratch object of the fetch context. The store context
+gets the same object. The post steps run in the order of their registration.
+A fetch step (register_fetch_step(), AI-6) runs after the layer queries and before the data transaction.
+It is for a source that is not a catalog layer. It keeps its result in the scratch object.
 
 recover_reports() sets the state "error" on each "running" report whose run ended (a worker stop or
 crash). scout.jobs.recovery calls it each minute.
@@ -206,6 +211,10 @@ class FetchContext:
     catalog: Mapping[str, LayerSpec]
     # Results of layers outside the plan, for example a fallback layer. Each one gets a report row.
     extra: dict[str, ArcgisResult] = field(default_factory=dict)
+    # Keys of the layers that this report fetches. A cached layer and an off layer are not in the set.
+    planned: frozenset[str] = frozenset()
+    # Values that a handler keeps for one report. The store context gets the same object.
+    scratch: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -217,6 +226,8 @@ class StoreContext:
     outcomes: dict[str, LayerOutcome]
     extra: Mapping[str, ArcgisResult]
     summary: dict[str, Any] = field(default_factory=dict)
+    # The scratch object of the fetch context.
+    scratch: dict[str, Any] = field(default_factory=dict)
     records_seen: int = 0
     records_changed: int = 0
     rows_created: int = 0
@@ -244,6 +255,9 @@ class LayerHandler:
     def claims(self, layer: LayerSpec, parts: frozenset[str]) -> bool:
         """Return True when this handler serves the layer for the requested parts."""
         raise NotImplementedError
+
+    async def prepare(self, conn: AsyncConnection, ctx: FetchContext) -> None:  # noqa: B027
+        """Read the stored values that the queries need. Send no request. The job calls it one time."""
 
     async def fetch(self, ctx: FetchContext, layer: LayerSpec) -> ArcgisResult:
         """Send the queries of the layer through ctx.client. Send no request in an other way."""
@@ -338,9 +352,11 @@ class ActivityHandler(LayerHandler):
 
 
 PostStep = Callable[[AsyncConnection, StoreContext], Awaitable[None]]
+FetchStep = Callable[[AsyncConnection, FetchContext], Awaitable[None]]
 
 _HANDLERS: list[LayerHandler] = [ActivityHandler()]
 _POST_STEPS: list[PostStep] = []
+_FETCH_STEPS: list[FetchStep] = []
 
 
 def register_handler(handler: LayerHandler) -> None:
@@ -364,6 +380,21 @@ def register_post_step(step: PostStep) -> None:
 def unregister_post_step(step: PostStep) -> None:
     if step in _POST_STEPS:
         _POST_STEPS.remove(step)
+
+
+def register_fetch_step(step: FetchStep) -> None:
+    """Add a step that runs after the layer queries and before the data transaction (AI-6).
+
+    The step gets the connection of the report with no open transaction. A failed step does not stop
+    the report.
+    """
+    if step not in _FETCH_STEPS:
+        _FETCH_STEPS.append(step)
+
+
+def unregister_fetch_step(step: FetchStep) -> None:
+    if step in _FETCH_STEPS:
+        _FETCH_STEPS.remove(step)
 
 
 def handler_for(layer: LayerSpec, parts: frozenset[str]) -> LayerHandler | None:
@@ -776,12 +807,27 @@ async def _run(
 
     budgeted = None if egress is None else BudgetedClient(pool, egress)
     http = PacedHttp(EgressArcgisHttp(pool, budgeted, run_id=job.run_id), pacer)  # type: ignore[arg-type]
-    fetch_ctx = FetchContext(job, ArcgisClient(http, cap=RequestCap(HOST_REQUEST_CAP)), catalog)
+    fetch_ctx = FetchContext(
+        job,
+        ArcgisClient(http, cap=RequestCap(HOST_REQUEST_CAP)),
+        catalog,
+        planned=frozenset(layer.key for layer, _ in plans),
+    )
+    seen: list[LayerHandler] = []
+    for handler in handlers.values():
+        if handler not in seen:
+            seen.append(handler)
+            await handler.prepare(conn, fetch_ctx)
     for key, result in (await fetch_layers(fetch_ctx, plans)).items():
         outcomes[key] = _outcome_of(result)
+    for step in list(_FETCH_STEPS):
+        try:
+            await step(conn, fetch_ctx)
+        except Exception:  # noqa: BLE001 - a failed step must not stop the report.
+            log.exception("Report %s: a fetch step failed. The report continues.", job.report_id)
 
     ordered = {key: outcomes[key] for key in sorted(outcomes)}
-    ctx = StoreContext(job, catalog, ordered, fetch_ctx.extra)
+    ctx = StoreContext(job, catalog, ordered, fetch_ctx.extra, scratch=fetch_ctx.scratch)
     state = await _store(conn, ctx, handlers)
     requests = sum(o.requests_made for o in ctx.outcomes.values())
     log.info(

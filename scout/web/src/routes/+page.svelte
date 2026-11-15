@@ -51,6 +51,11 @@
 	import EventCard from '../lib/place/EventCard.svelte';
 	import PlaceCard from '../lib/place/PlaceCard.svelte';
 	import type { PlaceStatus } from '../lib/place/status';
+	// AI-11b: amenity clusters. The controls, the polygons of the active rule, the cluster card, the listing filter.
+	import { loadControls, loadListingDistances, queryClusters, readClusterPrefs, writeClusterPrefs, type ClusterProps, type Controls, type ListingDistances } from '../lib/cluster/api';
+	import ClusterCard from '../lib/cluster/ClusterCard.svelte';
+	import { debouncer, INTENT_COLOR, normalizeParams, type ClusterParams } from '../lib/cluster/rules';
+	import Clusters, { type ClusterChoice } from '../lib/map/Clusters.svelte';
 
 	let listings = $state<FeatureCollection>(EMPTY);
 	let campgrounds = $state<FeatureCollection>(EMPTY);
@@ -81,7 +86,10 @@
 		if (!filters.area_ids.length) return null;
 		return new Set(filters.area_ids.flatMap((a) => areaIds[a] ?? []));
 	});
-	let shown = $derived(applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()) }));
+	let clusterDistances = $state<ListingDistances | null>(null);
+	let shown = $derived(
+		applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances })
+	);
 	let mapData = $derived(prepareListings(shown, listingMarks.favorites));
 	let counts = $derived(listingCounts(shown));
 	let hidden = $derived(hiddenByDefault(listings));
@@ -287,6 +295,101 @@
 		return () => ctrl.abort();
 	});
 
+	// AI-11b state. The browser keeps the cluster choice. The polygons come from one query for each change.
+	const clusterSaved = readClusterPrefs();
+	let clustersOn = $state(clusterSaved.on);
+	let clusterChoice = $state<ClusterChoice>({
+		active: clusterSaved.active,
+		params: normalizeParams(clusterSaved.params),
+		intent: clusterSaved.intent,
+		color: clusterSaved.color
+	});
+	let clusterControls = $state<Controls | null>(null);
+	let clusterData = $state<FeatureCollection>(EMPTY);
+	let clusterNote = $state('');
+	let clustersOpen = $state(false);
+	let clusterColor = $derived(clusterChoice.color ?? INTENT_COLOR[clusterChoice.intent]);
+	let clusterCtrl: AbortController | null = null;
+
+	function runClusterQuery(params: ClusterParams) {
+		clusterCtrl?.abort();
+		const ctrl = new AbortController();
+		clusterCtrl = ctrl;
+		queryClusters(params, ctrl.signal)
+			.then((fc) => {
+				clusterData = fc;
+				clusterNote = '';
+			})
+			.catch((err) => {
+				if (!ctrl.signal.aborted) clusterNote = errorText(err);
+			});
+	}
+	/** One query 300 ms after the last change of a control (design section 7.6). */
+	const clusterQuery = debouncer(runClusterQuery);
+
+	function saveClusterPrefs() {
+		writeClusterPrefs({ on: clustersOn, active: clusterChoice.active, params: clusterChoice.params, intent: clusterChoice.intent, color: clusterChoice.color });
+	}
+
+	function setClusterChoice(c: ClusterChoice) {
+		const changed = JSON.stringify(c.params) !== JSON.stringify(clusterChoice.params);
+		clusterChoice = c;
+		saveClusterPrefs();
+		if (changed && clustersOn) {
+			clusterNote = 'Loading…';
+			clusterQuery.push(c.params);
+		}
+	}
+
+	function setClustersOn(on: boolean) {
+		clustersOn = on;
+		saveClusterPrefs();
+		if (on) {
+			clusterNote = 'Loading…';
+			clusterQuery.push(clusterChoice.params);
+		} else {
+			clusterQuery.cancel();
+			clusterCtrl?.abort();
+			if (selection?.kind === 'cluster') selection = null;
+		}
+	}
+
+	// The controls load on the first use of the cluster sheet. The stored choice draws at the page start.
+	$effect(() => {
+		if (!clustersOpen || untrack(() => clusterControls)) return;
+		loadControls()
+			.then((c) => (clusterControls = c))
+			.catch((err) => (clusterNote = errorText(err)));
+	});
+	onMount(() => {
+		if (clustersOn) runClusterQuery(clusterChoice.params);
+		return () => {
+			clusterQuery.cancel();
+			clusterCtrl?.abort();
+		};
+	});
+
+	// The listing filter by cluster needs the distances one time.
+	$effect(() => {
+		if (filters.near_live_m === null && filters.not_near_avoid_m === null) return;
+		if (untrack(() => clusterDistances)) return;
+		loadListingDistances()
+			.then((d) => (clusterDistances = d))
+			.catch((err) => (loadError = errorText(err)));
+	});
+
+	let selectedCluster = $derived.by(() => {
+		const s = selection;
+		if (s?.kind !== 'cluster') return null;
+		const f = clusterData.features.find((x) => x.properties?.id === s.id);
+		return f?.properties ? (f.properties as unknown as ClusterProps) : null;
+	});
+	let clusterRuleName = $derived.by(() => {
+		const a = clusterChoice.active;
+		if (a.startsWith('preset:')) return clusterControls?.presets.find((p) => p.key === a.slice(7))?.name ?? (a === 'preset:suggested' ? 'Suggested' : 'Your rule');
+		return clusterControls?.rules.find((r) => `rule:${r.id}` === a)?.name ?? 'Custom rule';
+	});
+
 	function setPlacePrefs(p: PlaceLayerPrefs) {
 		placePrefs = p;
 		writePrefs(p);
@@ -370,10 +473,13 @@
 	<MapView
 		listings={mapData}
 		{campgrounds}
-		{planNotes}
 		{places}
 		{events}
 		eventsOn={placePrefs.events}
+		clusters={clusterData}
+		{clustersOn}
+		{clusterColor}
+		{planNotes}
 		{visible}
 		flavor={theme.effective}
 		{basemapPref}
@@ -422,6 +528,9 @@
 			<button class="chip" class:on={driving} aria-pressed={driving} onclick={() => (driving = !driving)} data-testid="drive-chip">Drive</button>
 			<button class="chip" class:on={layersOnCount > 0} aria-expanded={layersOpen} onclick={() => (layersOpen = !layersOpen)} data-testid="layers-chip">
 				Layers{layersOnCount ? ` (${layersOnCount})` : ''}
+			</button>
+			<button class="chip" class:on={clustersOn} aria-expanded={clustersOpen} onclick={() => (clustersOpen = !clustersOpen)} data-testid="clusters-chip">
+				Clusters{clustersOn ? ` (${clusterData.features.length})` : ''}
 			</button>
 		</div>
 	</div>
@@ -474,6 +583,20 @@
 		/>
 	{/if}
 
+	{#if clustersOpen}
+		<Clusters
+			controls={clusterControls}
+			on={clustersOn}
+			choice={clusterChoice}
+			count={clusterData.features.length}
+			note={clusterNote}
+			ontoggle={setClustersOn}
+			onchange={setClusterChoice}
+			onrules={(rules) => clusterControls && (clusterControls = { ...clusterControls, rules })}
+			onclose={() => (clustersOpen = false)}
+		/>
+	{/if}
+
 	{#if selection?.kind === 'listing'}
 		{#key selection.id}
 			<ListingPanel
@@ -494,6 +617,10 @@
 				onclose={() => (selection = null)}
 				onstatus={onPlaceStatus}
 			/>
+		{/key}
+	{:else if selection?.kind === 'cluster' && selectedCluster}
+		{#key selection.id}
+			<ClusterCard cluster={selectedCluster} ruleName={clusterRuleName} color={clusterColor} onclose={() => (selection = null)} />
 		{/key}
 	{:else if selection?.kind === 'events'}
 		<EventCard pins={eventPins(selection.pins)} onclose={() => (selection = null)} />

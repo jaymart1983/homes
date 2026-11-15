@@ -11,7 +11,8 @@
 		| '/admin/jobs'
 		| '/admin/data'
 		| '/admin/data/review'
-		| '/admin/data/changes';
+		| '/admin/data/changes'
+		| '/admin/data/quotes';
 	let { to }: { to: Target } = $props();
 
 	onMount(() => {

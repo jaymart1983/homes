@@ -11,6 +11,8 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
+import pytest
+
 from scout.connectors.arcgis import ArcgisClient, ArcgisLayer, ArcgisResult, RequestCap
 from scout.jobs.area_report import (
     ActivityHandler,
@@ -36,6 +38,15 @@ from tests.records.test_activity_unit import CATALOG, spec
 TODAY = date(2026, 11, 15)
 ALL_PARTS = frozenset({"parcel", "house_permit", "activity", "plan"})
 SLC_AREAS = {"ut-salt-lake-city", "ut-salt-lake-county"}
+
+
+@pytest.fixture(autouse=True)
+def _handlers_of_ai_4_only() -> None:
+    """Run each test with the handlers of AI-4 only. The worker also installs AI-5 and AI-6."""
+    from scout.records import house_permits, parcel_context
+
+    house_permits.uninstall()
+    parcel_context.uninstall()
 
 
 def job(parts: frozenset[str] = ALL_PARTS, radius_m: int = 1609, trigger: str = "button") -> ReportJob:

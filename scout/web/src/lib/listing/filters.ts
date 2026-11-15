@@ -4,6 +4,9 @@
 // - A bound on price, beds, baths or size excludes a listing with no value for that field.
 // - "Listed within N days" excludes a listing with no list date.
 // - An area filter keeps a listing whose point is inside one of the areas (ids from the server).
+// - near_live_m keeps a listing within that distance of a stored cluster of a "Live near" rule (AI-11b).
+//   not_near_avoid_m removes a listing within that distance of a stored cluster of an "Avoid" rule.
+//   The value 0 means inside the cluster. The distances come from GET /api/clusters/listing-distances.
 import type { Feature, FeatureCollection } from '../map/layers/listings';
 
 export type Status = 'active' | 'coming_soon' | 'pending' | 'off_market' | 'sold' | 'unknown';
@@ -31,6 +34,8 @@ export interface ListingFilters {
 	include_builder_plans: boolean;
 	include_out_of_band: boolean;
 	include_dismissed: boolean;
+	near_live_m: number | null;
+	not_near_avoid_m: number | null;
 }
 
 export const DEFAULT_FILTERS: ListingFilters = {
@@ -45,10 +50,15 @@ export const DEFAULT_FILTERS: ListingFilters = {
 	area_ids: [],
 	include_builder_plans: false,
 	include_out_of_band: false,
-	include_dismissed: false
+	include_dismissed: false,
+	near_live_m: null,
+	not_near_avoid_m: null
 };
 
 const NUMBER_KEYS = ['price_min', 'price_max', 'beds_min', 'baths_min', 'sqft_min', 'sqft_max', 'listed_within_days'] as const;
+/** Distance choices of the two cluster filters in meters. 0: inside the cluster. */
+export const CLUSTER_DISTANCES = [0, 200, 400, 800];
+const CLUSTER_KEYS = ['near_live_m', 'not_near_avoid_m'] as const;
 const BOOL_KEYS = ['include_builder_plans', 'include_out_of_band', 'include_dismissed'] as const;
 const STORAGE_KEY = 'scout.listing-filters';
 
@@ -66,6 +76,10 @@ export function normalizeFilters(v: unknown): ListingFilters {
 		out[k] = v === null || k === 'baths_min' ? v : Math.round(v);
 	}
 	for (const k of BOOL_KEYS) out[k] = src[k] === true;
+	for (const k of CLUSTER_KEYS) {
+		const v = num(src[k]);
+		out[k] = v === null ? null : Math.min(800, Math.round(v));
+	}
 	if (Array.isArray(src.statuses)) {
 		const ok = STATUSES.map((s) => s.id).filter((s) => (src.statuses as unknown[]).includes(s));
 		if (ok.length) out.statuses = ok;
@@ -100,6 +114,7 @@ export function changedCount(f: ListingFilters): number {
 	let n = 0;
 	for (const k of NUMBER_KEYS) if (f[k] !== null) n++;
 	for (const k of BOOL_KEYS) if (f[k]) n++;
+	for (const k of CLUSTER_KEYS) if (f[k] !== null) n++;
 	if (f.area_ids.length) n++;
 	const def = new Set(DEFAULT_STATUSES);
 	if (f.statuses.length !== def.size || f.statuses.some((s) => !def.has(s))) n++;
@@ -113,6 +128,13 @@ export interface FilterContext {
 	dismissed: ReadonlySet<number>;
 	/** Today as YYYY-MM-DD in the local time zone. */
 	today: string;
+	/** Distance in meters from a listing id to the nearest stored cluster of each intent. Null until loaded. */
+	clusterDistances?: ClusterDistances | null;
+}
+
+export interface ClusterDistances {
+	live_near: Readonly<Record<string, number>>;
+	avoid: Readonly<Record<string, number>>;
 }
 
 export function isoDate(d: Date): string {
@@ -147,6 +169,15 @@ export function passes(f: Feature, flt: ListingFilters, ctx: FilterContext, firs
 	if (!atLeast(p.sqft, flt.sqft_min) || !atMost(p.sqft, flt.sqft_max)) return false;
 	if (firstDay !== null && !(typeof p.list_date === 'string' && p.list_date.slice(0, 10) >= firstDay)) return false;
 	if (ctx.areaIds !== null && !ctx.areaIds.has(id)) return false;
+	if (flt.near_live_m !== null) {
+		// No listing passes before the distances arrive.
+		const d = ctx.clusterDistances?.live_near[String(id)];
+		if (d === undefined || d > flt.near_live_m) return false;
+	}
+	if (flt.not_near_avoid_m !== null) {
+		const d = ctx.clusterDistances?.avoid[String(id)];
+		if (d !== undefined && d <= flt.not_near_avoid_m) return false;
+	}
 	return true;
 }
 

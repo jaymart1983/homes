@@ -8,7 +8,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from scout.mcp.tools import data, marks, overview, records, search
+from scout.mcp.tools import (
+    area_report,
+    clusters,
+    data,
+    marks,
+    overview,
+    property_context,
+    records,
+    search,
+)
 from scout.mcp.tools.base import add_read_tool
 
 TOOLS: tuple[tuple[str, str, str, Any], ...] = (
@@ -17,6 +26,12 @@ TOOLS: tuple[tuple[str, str, str, Any], ...] = (
     *records.TOOLS,
     *marks.TOOLS,
     *data.TOOLS,
+    # AI-11b: get_clusters (phase 3).
+    *clusters.TOOLS,
+    # AI-8a: get_listing_report (phase 3). The stored report only. No tool requests a report.
+    *area_report.TOOLS,
+    # PC-9: get_property_context (phase 3). Stored values only. No tool starts a calculation.
+    *property_context.TOOLS,
 )
 
 READ_TOOL_NAMES = frozenset(name for name, _, _, _ in TOOLS)

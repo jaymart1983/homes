@@ -420,6 +420,8 @@ async def test_a_run_writes_the_detail_the_office_and_the_history(l9: dict[str, 
         ("core.listing_detail", "insert", None),
         ("core.listing", "update", "listing_office"),
         ("core.listing", "update", "mls_name"),
+        # PC-3 writes the tax rows of the same stored payload (realtyapi_normalize_records).
+        ("core.tax_history", "insert", None),
     ]
 
 

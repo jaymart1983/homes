@@ -1,6 +1,6 @@
 <!--
 	Filter sheet of the listing layer (PLAN.md section 9.2, work package UI-01).
-	Filters: price, beds, baths, size, status, list date and area. Builder plans, out-of-band rows and
+	Filters: price, beds, baths, size, status, list date, area and amenity clusters (AI-11b). Builder plans, out-of-band rows and
 	"not for us" rows stay hidden until the person includes them. Each change applies to the map at once.
 	The person can save the filters as a saved search with a notify choice (feed or push).
 -->
@@ -8,7 +8,7 @@
 	import { onMount } from 'svelte';
 	import { errorText } from '../api';
 	import type { Area } from '../search/search';
-	import { DEFAULT_FILTERS, normalizeFilters, STATUSES, type ListingFilters, type Status } from './filters';
+	import { CLUSTER_DISTANCES, DEFAULT_FILTERS, normalizeFilters, STATUSES, type ListingFilters, type Status } from './filters';
 	import { createSaved, deleteSaved, listSaved, NOTIFY_CHOICES, updateSaved, type Notify, type SavedSearch } from './saved';
 
 	interface Props {
@@ -180,6 +180,26 @@
 				{/each}
 			</div>
 		{/each}
+	</fieldset>
+
+	<fieldset data-testid="cluster-filters">
+		<legend>Clusters</legend>
+		<div class="grid2">
+			<div>
+				<label for="f-near-live" title="A stored cluster of a Live near rule. Straight-line distance.">Near a Live-near cluster</label>
+				<select id="f-near-live" value={filters.near_live_m ?? ''} onchange={(e) => set('near_live_m', numberFrom(e))}>
+					<option value="">Any</option>
+					{#each CLUSTER_DISTANCES as d (d)}<option value={d}>{d === 0 ? 'Inside' : `Within ${d} m`}</option>{/each}
+				</select>
+			</div>
+			<div>
+				<label for="f-not-avoid" title="A stored cluster of an Avoid rule. Straight-line distance.">Not near an Avoid cluster</label>
+				<select id="f-not-avoid" value={filters.not_near_avoid_m ?? ''} onchange={(e) => set('not_near_avoid_m', numberFrom(e))}>
+					<option value="">Off</option>
+					{#each CLUSTER_DISTANCES as d (d)}<option value={d}>{d === 0 ? 'Not inside' : `Not within ${d} m`}</option>{/each}
+				</select>
+			</div>
+		</div>
 	</fieldset>
 
 	<form class="save" onsubmit={save}>

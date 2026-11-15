@@ -12,12 +12,15 @@
 	import { tick } from 'svelte';
 	import { api, errorText } from '../api';
 	import ResearchStatus from '../candidates/ResearchStatus.svelte';
+	import ListingClusters from '../cluster/ListingClusters.svelte';
 	import { count, date, price } from '../format';
 	import MailLinks from '../mail/MailLinks.svelte';
 	import PlanSection from '../plan/PlanSection.svelte';
+	import AreaReport from './AreaReport.svelte';
 	import Gallery from './Gallery.svelte';
 	import { outsideLinks, subtypeBadge } from './links';
 	import MarkBar from './MarkBar.svelte';
+	import PropertyContext from './PropertyContext.svelte';
 	import Provenance from './Provenance.svelte';
 	import ResearchTab from './ResearchTab.svelte';
 	import type { Listing, ListingEvent } from './types';
@@ -154,6 +157,9 @@
 			<ResearchTab listingId={l.id} onref={openPanel} />
 		{:else}
 
+		<!-- AI-11b: "Inside cluster X" or the distance, for each saved cluster rule. -->
+		<ListingClusters listingId={l.id} />
+
 		<Gallery listingId={l.id} summary={l.photos} />
 
 		<div class="links" data-testid="outside-links">
@@ -185,7 +191,6 @@
 			{#if l.hoa_fee_monthly}<dt>HOA</dt><dd>{price(l.hoa_fee_monthly)} each month</dd>{/if}
 			{#if l.mls_number}<dt>MLS</dt><dd>{text(l.mls_name)} {text(l.mls_number)}</dd>{/if}
 			{#if l.listing_office || l.listing_agent}<dt>Listed by</dt><dd>{[text(l.listing_agent), text(l.listing_office)].filter(Boolean).join(', ')}</dd>{/if}
-			{#if l.detail?.insurance_estimate}<dt>Insurance</dt><dd>{price(l.detail.insurance_estimate)} each year (source estimate)</dd>{/if}
 			{#if l.detail?.property_tax_rate}<dt>Tax rate</dt><dd>{l.detail.property_tax_rate}%</dd>{/if}
 			{#if l.detail?.parcel_apn}<dt>Parcel</dt><dd class="mono">{l.detail.parcel_apn}</dd>{/if}
 		</dl>
@@ -205,6 +210,13 @@
 
 		<!-- M9: the mail threads that are linked to this listing. -->
 		<MailLinks entityType="listing" entityId={l.id} />
+
+		<!-- PC-9: insurance estimate, tax lines, hazards and the permit portal link. Stored values only. -->
+		<PropertyContext listingId={l.id} />
+
+		<!-- AI-8b: the area report. The map draws its parcel polygon and items while the panel is open. -->
+		<AreaReport listingId={l.id} />
+
 		<Provenance listingId={l.id} />
 		<!-- CH-9: the Plan section shows the notes of the context function for this listing. -->
 		<PlanSection type="listing" id={l.id} />

@@ -36,6 +36,9 @@
 	} from './layers';
 	import { HEAT, PriceHeat, type HeatListener, type HeatMeasure } from './heat';
 	import { isOptionalSource, OptionalLayers, type OptionalLayer, type OptionalListener } from './optional';
+	import { areaReportOverlay } from './areaReportOverlay.svelte';
+	import { addAreaReportLayers, AREA_REPORT, readAreaReportColors, setAreaReportData } from './layers/areaReport';
+	import { addClusterLayers, AMENITY_CLUSTER_CLICK_LAYERS, AMENITY_CLUSTER_LAYERS, AMENITY_CLUSTERS, setClusterColor, setClusterData } from './layers/clusters';
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
 	import { CLUSTER_MAX_ZOOM, stackIds } from './layers/listings';
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
@@ -58,6 +61,10 @@
 		places: FeatureCollection;
 		events: FeatureCollection;
 		eventsOn: boolean;
+		/** AI-11b: the amenity cluster polygons of the active rule, and the rule color. */
+		clusters: FeatureCollection;
+		clustersOn: boolean;
+		clusterColor: string;
 		visible: { listings: boolean; campgrounds: boolean; planNotes?: boolean };
 		/** CH-9: the "Plan notes" layer data (GeoJSON from /api/plan/notes.geojson). */
 		planNotes?: unknown;
@@ -81,6 +88,9 @@
 		places,
 		events,
 		eventsOn,
+		clusters,
+		clustersOn,
+		clusterColor,
 		visible,
 		planNotes = null,
 		flavor,
@@ -97,8 +107,14 @@
 	let heatCtl: PriceHeat | null = null;
 	let optionalCtl: OptionalLayers | null = null;
 
-	/** Each layer that takes a tap, top layer first: plan notes, listings, then events, then places. */
-	const TAP_LAYERS = [...PLAN_NOTE_CLICK_LAYERS, ...CLICK_LAYERS, ...EVENT_CLICK_LAYERS, ...PLACE_CLICK_LAYERS];
+	/** Each layer that takes a tap, top layer first: plan notes, listings, events, places, then cluster polygons. */
+	const TAP_LAYERS = [
+		...PLAN_NOTE_CLICK_LAYERS,
+		...CLICK_LAYERS,
+		...EVENT_CLICK_LAYERS,
+		...PLACE_CLICK_LAYERS,
+		...AMENITY_CLUSTER_CLICK_LAYERS
+	];
 
 	let container: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
@@ -154,9 +170,13 @@
 		m.touchZoomRotate.disableRotation();
 		m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 		m.on('style.load', () => {
-			// The place and event layers come first, so that the listing layers draw above them.
+			// The cluster polygons come first, then the place and event layers. The listing layers draw above them.
+			// The Plan notes layer draws on top.
+			addClusterLayers(m, clusters, clustersOn, clusterColor);
 			addPlaceLayers(m, places, readPlaceColors());
 			addEventLayers(m, events, eventsOn, readEventColors());
+			// AI-8b: the parcel polygon and the report items of the open listing. They draw below the listing pins.
+			addAreaReportLayers(m, areaReportOverlay.data, readAreaReportColors());
 			addOverlays(m, overlayData(), visible, readColors());
 			addPlanNotesLayer(m, planNotes ?? EMPTY_FC, !!visible.planNotes, readPlanNoteColors());
 		});
@@ -240,7 +260,9 @@
 			id !== HEAT &&
 			!isOptionalSource(id) &&
 			id !== PLACES &&
-			id !== EVENTS
+			id !== EVENTS &&
+			id !== AMENITY_CLUSTERS &&
+			id !== AREA_REPORT
 		);
 	}
 
@@ -321,6 +343,10 @@
 			onselect({ kind: 'events', pins });
 			return;
 		}
+		if (hit.layer.id === 'amenity-clusters-fill') {
+			onselect({ kind: 'cluster', id: String(hit.id ?? hit.properties.id) });
+			return;
+		}
 		// A daily life place, a park or a campground: the place card. CH-9: the card shows the Plan notes of the place.
 		const geom = hit.geometry as unknown as { type: string; coordinates: [number, number] };
 		onselect({
@@ -377,12 +403,6 @@
 		optionalCtl?.set(list, on);
 	});
 
-	// Plan notes data (CH-9).
-	$effect(() => {
-		const data = planNotes;
-		if (map && data) setPlanNotesData(map, data);
-	});
-
 	// UI-02: new place and event data, and the event layer chip.
 	$effect(() => {
 		const p = places;
@@ -395,6 +415,32 @@
 	$effect(() => {
 		const on = eventsOn;
 		if (map) setGroupVisible(map, EVENT_LAYERS, on);
+	});
+
+	// AI-11b: new cluster polygons, the rule color and the cluster switch.
+	$effect(() => {
+		const c = clusters;
+		if (map) setClusterData(map, c);
+	});
+	$effect(() => {
+		const color = clusterColor;
+		if (map) setClusterColor(map, color);
+	});
+	$effect(() => {
+		const on = clustersOn;
+		if (map) setGroupVisible(map, AMENITY_CLUSTER_LAYERS, on);
+	});
+
+	// AI-8b: the area report features of the open listing panel.
+	$effect(() => {
+		const data = areaReportOverlay.data;
+		if (map) setAreaReportData(map, data);
+	});
+
+	// Plan notes data (CH-9).
+	$effect(() => {
+		const data = planNotes;
+		if (map && data) setPlanNotesData(map, data);
 	});
 
 	// Layer chips.

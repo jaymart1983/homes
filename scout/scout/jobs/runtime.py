@@ -99,6 +99,9 @@ CONNECTOR_MODULES: tuple[str, ...] = (
     "scout.connectors.nowplayingutah",  # EVT-01
     "scout.connectors.events_maintain",  # EVT-01
     "scout.connectors.parcel_points",  # AI-9
+    "scout.jobs.cluster_recompute",  # AI-11a
+    "scout.connectors.realtyapi_floodinfo",  # PC-7
+    "scout.jobs.insurance_estimate",  # PC-7
 )
 
 

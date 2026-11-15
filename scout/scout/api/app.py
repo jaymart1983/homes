@@ -23,11 +23,13 @@ from scout import __version__
 from scout.api import (
     agent_manifest,
     area_demographics,
+    area_report,
     area_research,
     candidates,
     changes,
     chat_cards,
     cloud_jobs,
+    clusters,
     content,
     criteria,
     deeplinks,
@@ -49,6 +51,7 @@ from scout.api import (
     places,
     plan,
     profile,
+    property_context,
     pwa,
     read,
     settings_ai,
@@ -62,6 +65,7 @@ from scout.api.output_filter import OutputGuardMiddleware
 from scout.auth import device_tokens, oauth_routes, oauth_settings
 from scout.auth import routes as auth_routes
 from scout.core import favorites  # noqa: F401 - registers the needs_research review handler (AG-12)
+from scout.explorer import quote_routes as explorer_quote_routes
 from scout.explorer import routes as explorer_routes
 from scout.explorer import write_routes as explorer_write_routes
 from scout.mcp import agent_server
@@ -191,6 +195,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_routes.user_router)
     app.include_router(read.router)
     app.include_router(listings.router)
+    app.include_router(clusters.router)
+    # AI-8a: the area report button, the stored report and its map features.
+    app.include_router(area_report.router)
+    # PC-9: the property context of the listing panel (insurance, tax, hazards). Stored rows only.
+    app.include_router(property_context.router)
     app.include_router(listing_ui.router)
     app.include_router(pwa.router)
     app.include_router(jobs.router)
@@ -209,6 +218,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mail_events.router)
     app.include_router(explorer_routes.router)
     app.include_router(explorer_write_routes.router)
+    # PC-8: the quote entry form and the calibration of the insurance model.
+    app.include_router(explorer_quote_routes.router)
     app.include_router(changes.router)
     app.include_router(criteria.router)
     # AG-9: candidate inbox, research tab and Settings > AI agents.

@@ -199,6 +199,9 @@ class ArcgisQuery:
     return_geometry: bool = True
     return_centroid: bool = False
     page_size: int | None = None
+    # True keeps the full shapes of a radius query or an envelope query (no maxAllowableOffset).
+    # The parcel buffer query (AI-5) uses it, because a 10 m offset changes a lot polygon too much.
+    exact: bool = False
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:
@@ -214,12 +217,14 @@ def _check_point(lon: float, lat: float) -> None:
         raise ValueError("The point is not a valid WGS 84 coordinate.")
 
 
-def radius_query(lon: float, lat: float, radius_m: float, *, where: str | None = None) -> ArcgisQuery:
+def radius_query(
+    lon: float, lat: float, radius_m: float, *, where: str | None = None, exact: bool = False
+) -> ArcgisQuery:
     """Return a query for the features within radius_m meters of the point. The maximum is 1 mile."""
     _check_point(lon, lat)
     if not (math.isfinite(radius_m) and 0 < radius_m <= MAX_RADIUS_M + RADIUS_TOLERANCE_M):
         raise ValueError("The radius must be more than 0 m and 1 mile (1,609 m) or less.")
-    return ArcgisQuery("radius", lon=lon, lat=lat, radius_m=radius_m, where=where)
+    return ArcgisQuery("radius", lon=lon, lat=lat, radius_m=radius_m, where=where, exact=exact)
 
 
 def point_query(lon: float, lat: float, *, return_geometry: bool = True) -> ArcgisQuery:
@@ -247,6 +252,7 @@ def envelope_query(
     return_geometry: bool = True,
     return_centroid: bool = False,
     page_size: int | None = None,
+    exact: bool = False,
 ) -> ArcgisQuery:
     """Return a query for the features that intersect the box (xmin, ymin, xmax, ymax) in WGS 84."""
     xmin, ymin, xmax, ymax = bbox
@@ -263,6 +269,7 @@ def envelope_query(
         return_geometry=return_geometry,
         return_centroid=return_centroid,
         page_size=page_size,
+        exact=exact,
     )
 
 
@@ -339,7 +346,7 @@ def build_params(layer: ArcgisLayer, query: ArcgisQuery, *, offset: int = 0) -> 
     if query.return_geometry or query.return_centroid:
         params.append(("outSR", "4326"))
     if query.return_geometry:
-        if generalize and layer.geometry_type in ("line", "polygon"):
+        if generalize and not query.exact and layer.geometry_type in ("line", "polygon"):
             params += [("maxAllowableOffset", MAX_OFFSET_DEG), ("geometryPrecision", LINE_PRECISION)]
         else:
             params.append(("geometryPrecision", EXACT_PRECISION))
