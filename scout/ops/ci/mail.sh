@@ -191,7 +191,7 @@ dc_t() { "$OPS/dc.sh" "$@"; }
 
 cleanup_project() {
   # Argument: project name. Remove its containers, volumes and networks.
-  docker rm -f "$1-mail-config" "$1-relay-mock" >/dev/null 2>&1 || true
+  docker rm -f -v "$1-mail-config" "$1-relay-mock" >/dev/null 2>&1 || true
   SCOUT_COMPOSE_PROJECT="$1" "$OPS/dc.sh" --profile mail --profile worker --profile tools down -v --remove-orphans >/dev/null 2>&1 || true
 }
 
@@ -491,7 +491,7 @@ snapshot_t() {
     Domain Account SystemSettings NetworkListener SieveSystemScript SenderAuth MtaRoute SpamSettings SpamRule SpamTag \
     Email Cache DataRetention Application AllowedIp DnsResolver |
     python3 -c 'import json,sys; print("\n".join(sorted(json.dumps(json.loads(l), sort_keys=True) for l in sys.stdin if l.strip())))'
-  docker rm -f "$SCOUT_COMPOSE_PROJECT-mail-config" >/dev/null 2>&1
+  docker rm -f -v "$SCOUT_COMPOSE_PROJECT-mail-config" >/dev/null 2>&1
   dc_t up -d --no-deps mail >/dev/null 2>&1
   wait_t
 }

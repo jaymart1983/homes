@@ -45,7 +45,7 @@ STALWART_PASSWORD="$(openssl rand -hex 24)"
 export STALWART_DB_PASSWORD STALWART_PASSWORD
 
 cleanup() {
-  docker rm -f "$MAIL" "$PG" >/dev/null 2>&1 || true
+  docker rm -f -v "$MAIL" "$PG" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -59,7 +59,7 @@ log "Make the internal network $NET ($PREFIX.0/24)."
 docker network create --internal --subnet "$PREFIX.0/24" "$NET" >/dev/null
 
 log "Start PostgreSQL ($PG)."
-docker run -d --name "$PG" --platform linux/amd64 --network "$NET" --network-alias db \
+docker run -d --name "$PG" --platform "${PG_PLATFORM:-linux/amd64}" --network "$NET" --network-alias db \
   -e POSTGRES_PASSWORD="$PG_PASSWORD" "$POSTGIS_IMAGE" >/dev/null
 for _ in $(seq 1 120); do
   docker exec "$PG" pg_isready -q -h 127.0.0.1 -U postgres 2>/dev/null && break
@@ -80,7 +80,7 @@ start_mail() {
   # Argument: recovery or normal. The one-time administrator exists in both modes.
   local extra=()
   [[ "$1" == "recovery" ]] && extra+=(-e STALWART_RECOVERY_MODE=1)
-  docker rm -f "$MAIL" >/dev/null 2>&1 || true
+  docker rm -f -v "$MAIL" >/dev/null 2>&1 || true
   docker run -d --name "$MAIL" --network "$NET" --ip "$MAIL_IP" -v "$WORK/etc:/etc/stalwart:ro" \
     -e STALWART_DB_PASSWORD -e STALWART_RECOVERY_ADMIN="admin:$STALWART_PASSWORD" "${extra[@]}" \
     "$STALWART_IMAGE" >/dev/null

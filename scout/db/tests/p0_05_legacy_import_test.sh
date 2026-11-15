@@ -38,10 +38,10 @@ LEGACY_TABLES=(listings listing_snapshots campgrounds events news_items location
 
 cleanup() {
   if [[ -n "${KEEP_DB:-}" ]]; then
-    log "KEEP_DB is set. Remove the test container yourself: docker rm -f $PG_NAME dbmate-$CI_TAG; docker network rm $NET_NAME"
+    log "KEEP_DB is set. Remove the test container yourself: docker rm -f -v $PG_NAME dbmate-$CI_TAG; docker network rm $NET_NAME"
     return 0
   fi
-  docker rm -f "$PG_NAME" "dbmate-$CI_TAG" >/dev/null 2>&1 || true
+  docker rm -f -v "$PG_NAME" "dbmate-$CI_TAG" >/dev/null 2>&1 || true
   docker network rm "$NET_NAME" >/dev/null 2>&1 || true
   rm -rf "$WORK_DIR"
 }
@@ -76,7 +76,7 @@ expect_fail() {
 # Step 1: the old cluster. ----------------------------------------------------------------------------
 log "Start $PG_NAME from $POSTGIS_IMAGE with the superuser $SU (no host port)."
 docker network create "$NET_NAME" >/dev/null
-docker run -d --name "$PG_NAME" --platform linux/amd64 --network "$NET_NAME" --network-alias pg \
+docker run -d --name "$PG_NAME" --platform "${PG_PLATFORM:-linux/amd64}" --network "$NET_NAME" --network-alias pg \
   -e POSTGRES_USER="$SU" -e POSTGRES_DB=scout -e POSTGRES_PASSWORD="$SU_PASSWORD" "$POSTGIS_IMAGE" >/dev/null
 for i in $(seq 1 180); do
   if docker exec "$PG_NAME" pg_isready -q -h 127.0.0.1 -U "$SU" -d scout 2>/dev/null; then
@@ -142,7 +142,7 @@ docker create --name "dbmate-$CI_TAG" --network "$NET_NAME" \
   "$DBMATE_IMAGE" --no-dump-schema --migrations-dir /tmp/migrations migrate --strict >/dev/null
 docker cp "$WORK_DIR/migrations/." "dbmate-$CI_TAG:/tmp/migrations" >/dev/null
 docker start -a "dbmate-$CI_TAG" >/dev/null
-docker rm -f "dbmate-$CI_TAG" >/dev/null
+docker rm -f -v "dbmate-$CI_TAG" >/dev/null
 # Load each seed in name order (areas.sql first). The checks in db/tests/ need all seeds.
 # runbooks/search-parts.md loads search_parts.sql on the server.
 for s in "$SCOUT_DIR"/db/seeds/*.sql; do

@@ -25,7 +25,7 @@ ready=0
 rc=0
 
 log "Start $name from $POSTGIS_IMAGE on 127.0.0.1:$PORT."
-docker run -d --name "$name" --platform linux/amd64 -p "127.0.0.1:$PORT:5432" \
+docker run -d --name "$name" --platform "${PG_PLATFORM:-linux/amd64}" -p "127.0.0.1:$PORT:5432" \
   -e POSTGRES_PASSWORD="$pw" "$POSTGIS_IMAGE" >/dev/null
 # Remove only the container that this script started, with its anonymous data volume.
 # shellcheck disable=SC2064
