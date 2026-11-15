@@ -123,7 +123,7 @@ def test_sdk_client_full_oauth_flow(superuser, db_settings) -> None:
     )
     assert "resource=" in seen["authorize_url"]
     assert "code_challenge_method=S256" in seen["authorize_url"]
-    assert seen["tools"] == ["get_overview"]
+    assert seen["tools"][0] == "get_overview"
     assert seen["result"].is_error is not True
     text = seen["result"].content[0].text
     assert '"total": 249' in text

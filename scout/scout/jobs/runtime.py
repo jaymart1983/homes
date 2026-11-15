@@ -33,6 +33,7 @@ from scout.ingest.gate import EgressClient
 from scout.jobs.agents_fire import agents_tick
 from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
+from scout.jobs.journal import journal_tick
 from scout.jobs.queue import BlueprintFactory, make_app
 from scout.jobs.recovery import STALLED_AFTER_S, recover
 from scout.jobs.scheduler import schedule_tick
@@ -102,6 +103,8 @@ class WorkerRuntime:
             steps.append(("scheduler", partial(schedule_tick, pool, app)))
             # AG-6: the repair rules and the fires of the agent queue.
             steps.append(("agents", partial(agents_tick, pool, egress=self.egress)))
+            # JRN-01: queue the Scouting journal from 21:30 local time.
+            steps.append(("journal", partial(journal_tick, pool, app)))
         if time.monotonic() - self._last_old_jobs > OLD_JOBS_EVERY_S or self._last_old_jobs == 0.0:
             steps.append(
                 (

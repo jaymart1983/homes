@@ -6,8 +6,8 @@
   role agent (oauth_resources.AGENT_MCP). A member or admin token gets 403. An agent token on /mcp gets 403.
 - The tools of /mcp are not on this endpoint. The agent tools are not on /mcp.
 
-Interface for work package AG-4b (the agent tools):
-- Replace register_agent_tools() with the function that registers the tools of section 4.
+Agent tools (work package AG-4b, scout/mcp/tools/agent_*.py):
+- register_agent_tools() registers the tools of section 4 (agent_registry.register).
 - A tool calls current_agent() to get the caller, the pools and the settings.
 - A write tool checks AgentContext.can_write. Each write uses AgentContext.actor as the actor text.
 - Each tool writes one ops.mcp_call row with audit() (endpoint mcp_agent).
@@ -88,13 +88,17 @@ async def audit(
     result: str,
     rows: int,
     error_code: str | None = None,
-) -> None:
-    """Write one ops.mcp_call row for an agent tool. The row has no free text from the tool arguments."""
-    await conn.execute(
+) -> int:
+    """Write one ops.mcp_call row for an agent tool. Return the row id.
+
+    The row has no free text from the tool arguments.
+    """
+    cur = await conn.execute(
         """
         INSERT INTO ops.mcp_call (user_id, oauth_client_id, client_kind, endpoint, tool, status,
                                   error_code, duration_ms, result_bytes, result_rows)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id
         """,
         (
             ctx.caller.user_id,
@@ -109,13 +113,19 @@ async def audit(
             rows,
         ),
     )
+    row = await cur.fetchone()
+    assert row is not None
+    return int(row[0])
 
 
 def register_agent_tools(server: MCPServer) -> None:
-    """Register the agent tools. AG-4b adds the tools of subsystem-ai-agents.md section 4.
+    """Register the agent tools of subsystem-ai-agents.md section 4 (work package AG-4b).
 
-    AG-4a registers no tool. The endpoint, the role check and the context exist for AG-4b.
+    The import is local, because the tool modules import this module.
     """
+    from scout.mcp.tools import agent_registry
+
+    agent_registry.register(server)
 
 
 def build_agent_server() -> MCPServer:

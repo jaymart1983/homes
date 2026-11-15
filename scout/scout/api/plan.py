@@ -12,6 +12,7 @@ Design: subsystem-shared-chat.md sections 7.3 and 7.4, PLAN.md sections 9.2 and 
 - GET  /api/plan/disagreements           Pairs of opposite stances on the same link.
 - GET  /api/plan/notes.geojson           The "Plan notes" map layer.
 - GET  /api/plan/context                 Context notes for a listing, place, event or area.
+- POST /api/plan/pins                    Pin a chat message (CH-2): one note with origin pinned_message.
 
 Rules:
 - Each route needs a full session of a person (role admin or member). An agent session gets 403.
@@ -36,6 +37,7 @@ from scout.auth.sessions import SessionInfo
 from scout.core import plan_context as pc
 from scout.core import plan_map
 from scout.core import plan_notes as pn
+from scout.core.chat import threads as th
 
 PERSON_ROLES = ("admin", "member")
 # The panel shows more notes than an MCP result. The context function still ranks them (design value).
@@ -53,6 +55,11 @@ _STATUS = {
     "not_active": status.HTTP_409_CONFLICT,
     "immutable": status.HTTP_409_CONFLICT,
     "daily_limit": status.HTTP_429_TOO_MANY_REQUESTS,
+    # Pin codes of the chat service (CH-2).
+    "message_not_found": status.HTTP_404_NOT_FOUND,
+    "message_hidden": status.HTTP_409_CONFLICT,
+    "message_not_done": status.HTTP_409_CONFLICT,
+    "not_pinnable": status.HTTP_409_CONFLICT,
 }
 
 
@@ -72,12 +79,12 @@ router = APIRouter(
 Person = Annotated[SessionInfo, Depends(require_person)]
 
 
-def error_status(exc: pn.PlanNoteError) -> int:
+def error_status(exc: pn.PlanNoteError | th.ChatError) -> int:
     """Return the HTTP status for a refused note change."""
     return _STATUS.get(exc.code, status.HTTP_400_BAD_REQUEST)
 
 
-def _http(exc: pn.PlanNoteError) -> HTTPException:
+def _http(exc: pn.PlanNoteError | th.ChatError) -> HTTPException:
     # The web app shows detail as text. The stable code goes in a header.
     return HTTPException(error_status(exc), exc.message, headers={"X-Scout-Error": exc.code})
 
@@ -327,3 +334,48 @@ async def archive(request: Request, session: Person, note_id: Annotated[int, Pat
 async def restore(request: Request, session: Person, note_id: Annotated[int, Path(ge=1)]) -> dict:
     """Undo an archive. The note becomes active again."""
     return await _status_change(request, session, note_id, archive=False)
+
+
+# Pins (CH-2) ------------------------------------------------------------------------------------
+
+
+class PinIn(BaseModel):
+    """The pin sheet (subsystem-shared-chat.md 7.2). Empty fields take the values of the message.
+
+    title None: the first line of the message, cut to 120 characters. links None: the chips of the message.
+    """
+
+    message_id: int = Field(ge=1)
+    title: str | None = Field(default=None, max_length=120)
+    body: str = Field(default="", max_length=1000)
+    kind: Literal["opinion", "fact", "decision", "question", "criterion"] = "opinion"
+    stance: Literal["likes", "dislikes", "mixed", "neutral"] | None = None
+    topics: list[str] = Field(default_factory=list, max_length=10)
+    links: list[LinkIn] | None = Field(default=None, max_length=pn.MAX_LINKS)
+
+
+@router.post("/pins", status_code=status.HTTP_201_CREATED)
+async def pin_message(request: Request, session: Person, body: PinIn) -> dict:
+    """Pin a chat message. The person of the session is the author. The message text is the pinned text."""
+    links = [pn.LinkRef(lk.type, id=lk.id) for lk in body.links] if body.links is not None else None
+    async with get_pools(request).app.connection() as conn:
+        try:
+            res = await th.pin_message(
+                conn,
+                session.user_id,
+                body.message_id,
+                title=body.title,
+                body=body.body,
+                kind=body.kind,
+                stance=body.stance,
+                topics=body.topics,
+                links=links,
+                route="POST /api/plan/pins",
+            )
+        except (th.ChatError, pn.PlanNoteError) as exc:
+            raise _http(exc) from None
+        assert res.note_id is not None
+        saved = await pn.get_note(conn, res.note_id)
+        assert saved is not None
+        await _decorate(conn, [saved], session.user_id)
+    return _out({"status": res.status, "note": saved, "summary_line": res.summary_line})

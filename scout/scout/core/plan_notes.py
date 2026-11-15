@@ -549,15 +549,20 @@ async def create_note(
     change_set_id: int | None = None,
     route: str | None = None,
     check_duplicate: bool | None = None,
+    source_message_id: int | None = None,
+    thread_id: int | None = None,
 ) -> NoteResult:
     """Save one note, or return possible_duplicate and save nothing.
 
     The duplicate check (section 5.2 rule 10) runs for AI-saved notes by default, except session summaries.
     A replace with no links keeps the links of the old note (PLAN.md 7.4, note_correction).
+    source_message_id and thread_id are the chat links of CH-1. The pin service of CH-2 sets them.
     """
     validate_input(note)
     if actor.channel not in AUDIT_CHANNELS:
         raise PlanNoteError("invalid", f"The audit channel must be one of: {', '.join(AUDIT_CHANNELS)}.")
+    if source_message_id is not None and (note.pinned_text is None or thread_id is None):
+        raise PlanNoteError("invalid", "A note with a source message needs the pinned text and the thread.")
     origin = origin_for(actor, note.pinned_text)
     client = actor.client
     title = note.title.strip()
@@ -606,6 +611,8 @@ async def create_note(
             submission_id,
             mcp_call_id,
             note.replaces_note_id,
+            source_message_id,
+            thread_id,
         ]
         lon = note.point[1] if note.point else None
         lat = note.point[0] if note.point else None
@@ -614,7 +621,8 @@ async def create_note(
             cur = await conn.execute(
                 "INSERT INTO core.scouting_note (author_user_id, client, origin, kind, stance, title, body,"
                 " pinned_text, topics, subject_kind, subject_name, sources, submission_id, mcp_call_id,"
-                " replaces_note_id, geom) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+                " replaces_note_id, source_message_id, thread_id, geom)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
                 " CASE WHEN %s::float8 IS NULL THEN NULL"
                 " ELSE ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography END)"
                 " RETURNING id, created_at, (created_at AT TIME ZONE 'America/Denver')::date",
@@ -652,6 +660,9 @@ async def create_note(
             "submission_id": submission_id,
             "links": [{"type": lk["type"], "id": lk["id"]} for lk in links],
         }
+        if source_message_id is not None:
+            new_value["source_message_id"] = source_message_id
+            new_value["thread_id"] = thread_id
         await _audit(
             conn,
             actor,

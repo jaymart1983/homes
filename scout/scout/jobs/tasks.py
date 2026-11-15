@@ -108,6 +108,10 @@ def build_blueprint() -> procrastinate.Blueprint:
         ),
     )(connector_run)
     bp.task(name="connector.reprocess", pass_context=True)(connector_reprocess)
+    # JRN-01: the Scouting journal task. The import is here because journal.py imports this module.
+    from scout.jobs.journal import register_journal_tasks
+
+    register_journal_tasks(bp)
     return bp
 
 

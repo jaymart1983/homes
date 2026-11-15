@@ -66,3 +66,7 @@ core.parcel_point
 core.cluster_rule
 core.amenity_cluster
 core.amenity_cluster_place
+
+# JRN-01 (0890). Journal entries and the preference profile.
+core.journal_entry
+core.preference_item

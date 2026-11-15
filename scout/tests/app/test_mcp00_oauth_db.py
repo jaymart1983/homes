@@ -248,7 +248,7 @@ def test_claude_cimd_flow_and_get_overview(client: TestClient, superuser, db_set
     r = mcp_call(client, tok["access_token"], "tools/list", rid=2)
     assert r.status_code == 200, r.text
     tools = r.json()["result"]["tools"]
-    assert [t["name"] for t in tools] == ["get_overview"]
+    assert [t["name"] for t in tools][0] == "get_overview"
     assert tools[0]["annotations"]["readOnlyHint"] is True
     assert tools[0]["annotations"]["openWorldHint"] is False
 

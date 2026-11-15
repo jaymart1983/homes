@@ -179,6 +179,10 @@ def build_server() -> MCPServer:
         annotations=READ_ANNOTATIONS,
         structured_output=False,
     )(get_overview)
+    # AG-12: the agent result read tools. The import is local, because the tool module imports this module.
+    from scout.mcp.tools import candidates
+
+    candidates.register(server)
     return server
 
 
