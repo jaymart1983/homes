@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -205,14 +206,18 @@ def is_network_error(exc: BaseException) -> bool:
 
 
 def retry_after_seconds(headers: Mapping[str, str]) -> float | None:
-    """Return the Retry-After value in seconds, or None. An HTTP date form gives None."""
+    """Return the Retry-After value in seconds, or None.
+
+    An HTTP date form gives None. A negative value gives None.
+    A value that is not finite ("inf", "nan") also gives None.
+    """
     for name, value in headers.items():
         if name.lower() == "retry-after":
             try:
                 seconds = float(str(value).strip())
             except ValueError:
                 return None
-            return seconds if seconds >= 0 else None
+            return seconds if math.isfinite(seconds) and seconds >= 0 else None
     return None
 
 

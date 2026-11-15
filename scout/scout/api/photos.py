@@ -583,6 +583,28 @@ def _alert_text(alert: dict) -> tuple[str, str, str]:
     return "alert", "Photo proxy paused origin fetches for 1 hour", body
 
 
+_TOO_LARGE = "The alert body is too large."
+
+
+async def read_alert_body(request: Request) -> bytes:
+    """Read the alert body and stop at ALERT_MAX_BYTES.
+
+    The route has no session. A chunked body has no Content-Length. Thus the function counts the bytes
+    of the stream and stops with 413 at the limit. It does not keep a large body in memory.
+    """
+    length = request.headers.get("content-length")
+    if length is not None and (not length.isdigit() or int(length) > ALERT_MAX_BYTES):
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, _TOO_LARGE)
+    parts: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > ALERT_MAX_BYTES:
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, _TOO_LARGE)
+        parts.append(chunk)
+    return b"".join(parts)
+
+
 @alert_router.post("/alert")
 async def proxy_alert(request: Request) -> dict:
     """Store one signed alert of the photo Worker as an admin notification. A repeat writes no new row."""
@@ -591,12 +613,7 @@ async def proxy_alert(request: Request) -> dict:
     sent = request.headers.get(SIGNATURE_HEADER, "")
     if config.key is None or not stamp.isdigit() or len(stamp) > 12 or not sent:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, _NO_SIGNATURE)
-    length = request.headers.get("content-length", "0")
-    if not length.isdigit() or int(length) > ALERT_MAX_BYTES:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "The alert body is too large.")
-    body = await request.body()
-    if len(body) > ALERT_MAX_BYTES:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "The alert body is too large.")
+    body = await read_alert_body(request)
     if not hmac.compare_digest(alert_signature(config.key, stamp, body), sent):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, _NO_SIGNATURE)
     if abs(time.time() - int(stamp)) > ALERT_MAX_SKEW_SECONDS:

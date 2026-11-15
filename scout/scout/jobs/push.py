@@ -15,9 +15,13 @@ Rules:
   no ledger row (check E-10).
 - The worker needs the VAPID private key (SCOUT_VAPID_PRIVATE_KEY or SCOUT_VAPID_PRIVATE_KEY_FILE).
   Without the key, the worker sends no push and logs one warning.
+- worker.env also holds the public key (SCOUT_VAPID_PUBLIC_KEY), the same value as in app.env. When it does
+  not belong to the private key, the worker sends no push and logs an error.
 - The payload holds a title, a short text and an app path. It never holds a photo URL or a portal URL (E-8).
-- HTTP 404 or 410 from the push service removes the target (disabled_at). HTTP 403 or 429 is a block of
-  the provider (scout.ingest.provider_state.record_block).
+- HTTP 404 or 410 from the push service removes the target (disabled_at).
+- HTTP 401 or 403 is a fault of one target. An example is a subscription made with an old VAPID key.
+  The row ends "dead". The second 401 or 403 in sequence disables the target. The provider gets no pause.
+- HTTP 429 is a block of the provider (scout.ingest.provider_state.record_block).
 
 Encryption: RFC 8291 (aes128gcm, one record). Sender identity: RFC 8292 (VAPID, JWT with ES256).
 The module uses the primitives of the package cryptography only. Tests decrypt each body with the
@@ -77,6 +81,12 @@ BACKOFF_BASE = timedelta(minutes=1)
 BACKOFF_MAX = timedelta(hours=6)
 # A target with this count of failed pushes in sequence is disabled.
 TARGET_FAILURES_TO_DISABLE = 5
+# A target with this count of failed pushes in sequence is disabled when the last failure is HTTP 401 or 403.
+TARGET_AUTH_FAILURES_TO_DISABLE = 2
+# Statuses that the push service gives for a VAPID key that does not agree with the subscription.
+TARGET_AUTH_STATUSES = (401, 403)
+# Statuses that are a block of the provider.
+BLOCK_STATUSES = (429,)
 # Push service values (RFC 8030).
 TTL_S = 12 * 3600
 JWT_LIFETIME_S = 12 * 3600
@@ -210,6 +220,30 @@ def load_vapid(env: Mapping[str, str] | None = None) -> Vapid | None:
     if not (subject.startswith("mailto:") or subject.startswith("https://")):
         raise PushConfigError("SCOUT_VAPID_SUBJECT must start with mailto: or https://.")
     return Vapid(private_key=load_private_key(text), subject=subject)
+
+
+def check_public_key(vapid: Vapid, env: Mapping[str, str]) -> None:
+    """Check SCOUT_VAPID_PUBLIC_KEY (or SCOUT_VAPID_PUBLIC_KEY_FILE) against the VAPID private key.
+
+    Raise PushConfigError when the public key is not valid or does not belong to the private key.
+    Log a warning when the public key is not set. The message holds no key value.
+    """
+    text = _read(env, "SCOUT_VAPID_PUBLIC_KEY")
+    if not text:
+        log.warning(
+            "SCOUT_VAPID_PUBLIC_KEY is not set in worker.env. The worker cannot check the VAPID key pair. "
+            "Write the public key of app.env to worker.env."
+        )
+        return
+    try:
+        given = public_raw(load_public_key(text))
+    except PushConfigError as exc:
+        raise PushConfigError(f"SCOUT_VAPID_PUBLIC_KEY in worker.env is not valid. {exc}") from None
+    if given != public_raw(vapid.private_key.public_key()):
+        raise PushConfigError(
+            "SCOUT_VAPID_PUBLIC_KEY and SCOUT_VAPID_PRIVATE_KEY do not match. "
+            "Write the public key of the same pair to app.env and worker.env."
+        )
 
 
 # ---------------------------------------------------------------- encryption (RFC 8291)
@@ -495,7 +529,15 @@ async def _release(conn: AsyncConnection, row_ids: list[int], wait: timedelta) -
         )
 
 
-async def _target_result(conn: AsyncConnection, target_id: int, *, ok: bool, gone: bool = False) -> None:
+async def _target_result(
+    conn: AsyncConnection,
+    target_id: int,
+    *,
+    ok: bool,
+    gone: bool = False,
+    limit: int = TARGET_FAILURES_TO_DISABLE,
+) -> None:
+    """Record the result of one push for the target. Disable the target when it is gone or at the limit."""
     if ok:
         await conn.execute(
             "UPDATE ops.push_subscription SET last_success_at = now(), failure_count = 0 WHERE id = %s",
@@ -510,7 +552,7 @@ async def _target_result(conn: AsyncConnection, target_id: int, *, ok: bool, gon
                                   THEN coalesce(disabled_at, now()) ELSE disabled_at END
          WHERE id = %(id)s
         """,
-        {"gone": gone, "limit": TARGET_FAILURES_TO_DISABLE, "id": target_id},
+        {"gone": gone, "limit": limit, "id": target_id},
     )
 
 
@@ -566,7 +608,7 @@ async def send_pending(
 
 
 async def _send_one(conn: AsyncConnection, egress: EgressClient, vapid: Vapid, row: Mapping[str, Any]) -> str:
-    """Send one outbox row. Return "sent", "failed", "dead", "blocked" (HTTP 403 or 429) or "stop".
+    """Send one outbox row. Return "sent", "failed", "dead", "blocked" (HTTP 429) or "stop".
 
     "stop" means that the provider cannot send now. The row did not leave.
     """
@@ -642,7 +684,22 @@ async def _send_one(conn: AsyncConnection, egress: EgressClient, vapid: Vapid, r
         )
         await _target_result(conn, target["id"], ok=False)
         return "dead"
-    if status in (403, 429):
+    if status in TARGET_AUTH_STATUSES:
+        # The push service refused the VAPID key for this one subscription. A retry gives the same answer.
+        # The other targets and the provider are not at fault, so the provider gets no pause.
+        await _finish(
+            conn,
+            row_id,
+            "dead",
+            attempts=attempts,
+            error=f"HTTP {status}. The push service refused the VAPID key for this target.",
+        )
+        await _target_result(conn, target["id"], ok=False, limit=TARGET_AUTH_FAILURES_TO_DISABLE)
+        log.warning(
+            "The push service refused the VAPID key for the push target %s (HTTP %s).", target["id"], status
+        )
+        return "dead"
+    if status in BLOCK_STATUSES:
         await _target_result(conn, target["id"], ok=False)
         state = await record_block(conn, PROVIDER_KEY, status, _retry_after(response.headers))
         wait = (state.paused_until - state.now) if state.paused_until else _backoff(attempts)
@@ -673,8 +730,16 @@ class PushTick:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> PushTick:
+        """Load the VAPID key. Check that SCOUT_VAPID_PUBLIC_KEY of worker.env belongs to it.
+
+        The phones subscribe with the public key of app.env. A private key of an other pair makes each
+        push fail with HTTP 403. Thus on a mismatch the worker sends no push.
+        """
+        env = os.environ if env is None else env
         try:
             vapid = load_vapid(env)
+            if vapid is not None:
+                check_public_key(vapid, env)
         except PushConfigError as exc:
             log.error("The worker sends no Web Push. %s", exc)
             vapid = None
@@ -696,7 +761,7 @@ def main(argv: list[str] | None = None) -> int:
     private, public = generate_vapid_keys()
     print("# Keep the private key secret. Write it to worker.env only.")
     print(f"SCOUT_VAPID_PRIVATE_KEY={private}")
-    print("# Write the public key to app.env.")
+    print("# Write the public key to app.env and to worker.env.")
     print(f"SCOUT_VAPID_PUBLIC_KEY={public}")
     return 0
 

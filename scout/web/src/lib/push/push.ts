@@ -3,7 +3,10 @@
 //
 // iPhone rule: Web Push works only in the app from the Home Screen (iOS 16.4 or later).
 // The permission request must come from a tap.
-import { api } from '../api';
+//
+// Only the tap "Turn on push" adds a device or turns on a disabled device. The daily sync sends
+// "renew": true. The server then updates an enabled device of the person only.
+import { api, ApiError } from '../api';
 
 export interface PushConfig {
 	public_key: string | null;
@@ -71,18 +74,23 @@ function sameKey(sub: PushSubscription, key: Uint8Array): boolean {
 	return a.length === key.length && a.every((v, i) => v === key[i]);
 }
 
-async function store(sub: PushSubscription): Promise<PushDevice> {
-	const json = sub.toJSON();
-	const r = await api<{ subscription: PushDevice }>('/api/push/subscriptions', {
-		method: 'POST',
-		body: { endpoint: json.endpoint, keys: json.keys, device_label: deviceLabel() }
-	});
+function markSynced(deviceId: number | null): void {
 	try {
 		localStorage.setItem(SYNC_KEY, String(Date.now()));
-		localStorage.setItem(DEVICE_KEY, String(r.subscription.id));
+		if (deviceId === null) localStorage.removeItem(DEVICE_KEY);
+		else localStorage.setItem(DEVICE_KEY, String(deviceId));
 	} catch {
 		// Storage can be off. The next app start then sends the subscription again.
 	}
+}
+
+async function store(sub: PushSubscription, renew = false): Promise<PushDevice> {
+	const json = sub.toJSON();
+	const r = await api<{ subscription: PushDevice }>('/api/push/subscriptions', {
+		method: 'POST',
+		body: { endpoint: json.endpoint, keys: json.keys, device_label: deviceLabel(), renew }
+	});
+	markSynced(r.subscription.id);
 	return r.subscription;
 }
 
@@ -127,7 +135,14 @@ export async function disableLocalPush(): Promise<void> {
 	await sub?.unsubscribe();
 }
 
-/** Send the subscription of this browser again, one time each day at most. A browser can renew it. */
+/**
+ * Send the keys of this browser again, one time each day at most. A browser can renew them.
+ *
+ * The sync never adds a device and never turns on a disabled device. These cases end the subscription of
+ * this browser, so that Settings shows "Turn on push on this device":
+ * - The subscription has an old VAPID key. The push service refuses each push to it.
+ * - The server has no enabled device for it. The worker disabled it, or a person removed it in Settings.
+ */
 export async function syncPush(): Promise<void> {
 	if (pushSupport() !== 'ok' || permission() !== 'granted') return;
 	try {
@@ -137,5 +152,19 @@ export async function syncPush(): Promise<void> {
 		// Storage can be off. Then send the subscription.
 	}
 	const sub = await currentSubscription();
-	if (sub) await store(sub);
+	if (!sub) return;
+	const config = await api<PushConfig>('/api/push/config');
+	if (!config.public_key) return;
+	if (!sameKey(sub, keyBytes(config.public_key))) {
+		await sub.unsubscribe();
+		markSynced(null);
+		return;
+	}
+	try {
+		await store(sub, true);
+	} catch (err) {
+		if (!(err instanceof ApiError) || err.status !== 404) throw err;
+		await sub.unsubscribe();
+		markSynced(null);
+	}
 }

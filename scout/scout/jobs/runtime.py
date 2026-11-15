@@ -11,7 +11,7 @@ The process runs these parts at the same time:
    start. It does not include the push step and the photo keep step.
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
-cancels them. A cancelled run ends with outcome "error" and keeps no partial data.
+cancels them. A cancelled run ends with outcome "error". It keeps its raw records and no canonical row.
 """
 
 from __future__ import annotations

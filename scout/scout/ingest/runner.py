@@ -5,12 +5,19 @@ Rules:
    The lock lives as long as the database session of the run. A crash of the worker ends the session.
 2. The framework checks the global pause and the provider switches before the first request.
    A refused run ends with outcome "blocked" and sends 0 requests.
-3. The data steps (raw store, normalize, sinks) and the final "ok" row are one transaction.
-   A run that stops before the end (error, timeout, worker stop, crash) keeps no partial data.
+3. A pull run has two phases. First it fetches each request of the plan. It writes the raw records of
+   each page in a short transaction of its own on a second pool connection. A request costs credits,
+   so a run that stops later keeps these raw records (proposal section 3.4 rule 4).
+   Then normalize, the sinks, the parse results and the final "ok" row are one data transaction.
+   A run that stops before the end (block, error, timeout, worker stop, crash) keeps no canonical row.
+   A raw record that normalize() did not read has parse_status 'skipped' and raw_store.NOT_PARSED_TEXT.
 4. recover_interrupted_runs() finds each unfinished run with no lock holder. It sets outcome "error".
    A new run of the same connector starts from the plan again. It never continues an old run.
+   It finds the kept raw records with the same hash, adds no raw row and runs normalize() on them.
 5. A reprocess run reads the stored raw records and runs normalize again. It sends 0 requests.
 6. Connector.prepare() runs first in the data transaction of each run. It reads the state for normalize().
+   The data transaction writes no raw.record row until each fetch is done. Thus the raw writes on the
+   second connection never wait for a row lock of the data transaction of the same run.
 7. normalize() raises SkipRecord for a valid record that the connector does not keep.
    The raw record then gets parse_status 'skipped' and the reason in parse_error.
 8. Connector.finish() runs after the last item of a pull run, in the same data transaction (L7 reconcile).
@@ -21,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,9 +50,10 @@ RUN_LOCK_NS = 0x53435231
 NOTIFY_CHANNEL = "scout_jobs"
 MAX_ERROR_TEXT = 500
 INTERRUPTED_TEXT = (
-    "The run stopped before the end (worker stop or crash). The run kept no partial data. "
-    "The next run starts from the plan again."
+    "The run stopped before the end (worker stop or crash). The run kept the raw records of the fetched "
+    "pages and no canonical row. The next run starts from the plan again."
 )
+NO_CANONICAL_TEXT = "The run kept the raw records of the fetched pages and no canonical row."
 
 
 def run_lock_key(run_id: int) -> int:
@@ -93,8 +101,11 @@ async def _area(conn: AsyncConnection, area_id: int) -> AreaRef | None:
 async def _finish(
     conn: AsyncConnection, ctx: RunContext, outcome: str, error: str | None, *, keep_counts: bool
 ) -> None:
-    """Write the end of the run and send a NOTIFY. Inside a transaction, the NOTIFY leaves at the commit."""
-    c = ctx.counters if keep_counts else RunCounters()
+    """Write the end of the run and send a NOTIFY. Inside a transaction, the NOTIFY leaves at the commit.
+
+    keep_counts=False writes only the raw counts of the committed pages (ctx.raw_counts).
+    """
+    c = ctx.counters if keep_counts else ctx.raw_counts
     await conn.execute(
         """
         UPDATE jobs.run
@@ -147,14 +158,41 @@ async def _apply_item(
     )
 
 
-async def _pull(conn: AsyncConnection, connector: Connector, ctx: RunContext) -> None:
+async def _store_page(
+    pool: AsyncConnectionPool, ctx: RunContext, items: Iterable[RawItem]
+) -> list[tuple[RawItem, int]]:
+    """Write the raw records of one fetched page in one short transaction. Return each item with its id.
+
+    The function uses a second pool connection. The commit keeps the records also when the run stops later.
+    """
+    stored_items: list[tuple[RawItem, int]] = []
+    seen = changed = 0
+    async with pool.connection() as raw_conn, raw_conn.transaction():
+        for item in items:
+            stored = await store_raw(raw_conn, source_id=ctx.source_id, run_id=ctx.run_id, item=item)
+            seen += 1
+            changed += int(stored.created or stored.changed)
+            stored_items.append((item, stored.id))
+    # Count only after the commit. A rolled back page adds no count.
+    for counters in (ctx.counters, ctx.raw_counts):
+        counters.records_seen += seen
+        counters.records_changed += changed
+    return stored_items
+
+
+async def _pull(
+    conn: AsyncConnection, pool: AsyncConnectionPool, connector: Connector, ctx: RunContext
+) -> None:
+    """Phase 1: fetch each request and commit its raw records. Phase 2: normalize in the data transaction.
+
+    The run keeps each fetched item in memory until phase 2.
+    """
+    fetched: list[tuple[RawItem, int]] = []
     for request in connector.plan(ctx.area, ctx.params):
-        for item in await connector.fetch(ctx, request):
-            ctx.counters.records_seen += 1
-            stored = await store_raw(conn, source_id=ctx.source_id, run_id=ctx.run_id, item=item)
-            if stored.created or stored.changed:
-                ctx.counters.records_changed += 1
-            await _apply_item(conn, connector, ctx, item, stored.id)
+        items = list(await connector.fetch(ctx, request))
+        fetched.extend(await _store_page(pool, ctx, items))
+    for item, raw_id in fetched:
+        await _apply_item(conn, connector, ctx, item, raw_id)
 
 
 async def _reprocess(conn: AsyncConnection, connector: Connector, ctx: RunContext) -> None:
@@ -223,7 +261,7 @@ async def execute_run(
             ),
         )
         try:
-            return await _run_body(conn, connector, ctx, reprocess=reprocess, area_id=area_id)
+            return await _run_body(conn, pool, connector, ctx, reprocess=reprocess, area_id=area_id)
         finally:
             try:
                 await asyncio.shield(
@@ -236,7 +274,13 @@ async def execute_run(
 
 
 async def _run_body(
-    conn: AsyncConnection, connector: Connector, ctx: RunContext, *, reprocess: bool, area_id: int | None
+    conn: AsyncConnection,
+    pool: AsyncConnectionPool,
+    connector: Connector,
+    ctx: RunContext,
+    *,
+    reprocess: bool,
+    area_id: int | None,
 ) -> RunResult:
     def result(outcome: str, error: str | None) -> RunResult:
         return RunResult(
@@ -262,7 +306,7 @@ async def _run_body(
                 if reprocess:
                     await _reprocess(conn, connector, ctx)
                 else:
-                    await _pull(conn, connector, ctx)
+                    await _pull(conn, pool, connector, ctx)
                     await connector.finish(conn, ctx)
                 await _finish(conn, ctx, "ok", None, keep_counts=True)
         log.info(
@@ -284,7 +328,7 @@ async def _run_body(
             text = _error_text(exc)
             await asyncio.shield(_finish(conn, ctx, "error", text, keep_counts=False))
             raise RunError(result("error", text)) from exc
-        text = f"The run took more than {connector.max_duration_s:.0f} s. The run kept no partial data."
+        text = f"The run took more than {connector.max_duration_s:.0f} s. {NO_CANONICAL_TEXT}"
         await asyncio.shield(_finish(conn, ctx, "timeout", text, keep_counts=False))
         log.error("Run %s of %s: %s", ctx.run_id, connector.key, text)
         raise RunError(result("timeout", text)) from exc
@@ -295,9 +339,7 @@ async def _run_body(
     except Exception as exc:
         text = _error_text(exc)
         await asyncio.shield(_finish(conn, ctx, "error", text, keep_counts=False))
-        log.exception(
-            "Run %s of %s ended with an error. The run kept no partial data.", ctx.run_id, connector.key
-        )
+        log.exception("Run %s of %s ended with an error. %s", ctx.run_id, connector.key, NO_CANONICAL_TEXT)
         raise RunError(result("error", text)) from exc
 
 

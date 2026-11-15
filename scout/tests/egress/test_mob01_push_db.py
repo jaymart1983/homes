@@ -8,6 +8,8 @@ Acceptance checks (PLAN.md section 13.3 row MOB-01):
 - The global pause and a disabled provider give 0 requests and 0 ledger rows (E-10).
 - HTTP 410 removes the target. HTTP 429 pauses the provider (block rule). A host outside the allowlist
   is refused before the request leaves.
+- HTTP 401 or 403 is a fault of one target (a stale VAPID key). It does not pause the provider. The good
+  phone still gets its push. The second 401 or 403 in sequence disables the target.
 - The push payload holds no portal URL (E-8).
 
 Rules of these tests:
@@ -108,6 +110,8 @@ class PushService:
     status: int = 201
     headers: dict[str, str] = field(default_factory=dict)
     received: list[dict[str, Any]] = field(default_factory=list)
+    # A status for one endpoint. It replaces "status" for that endpoint.
+    status_by_endpoint: dict[str, int] = field(default_factory=dict)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -129,7 +133,7 @@ class PushService:
             request.content, private_key=browser.key, auth_secret=browser.auth, version="aes128gcm"
         )
         self.received.append({"endpoint": url, "host": parts.hostname, "payload": json.loads(clear)})
-        return httpx.Response(self.status, headers=self.headers)
+        return httpx.Response(self.status_by_endpoint.get(url, self.status), headers=self.headers)
 
 
 @pytest.fixture
@@ -337,6 +341,61 @@ async def test_429_pauses_the_provider_and_the_row_waits(mob: dict[str, str], va
     assert all(r["later"] for r in rows)
     # The blocked row waits for the pause (Retry-After 7200 s). The other row waits for the claim lease only.
     assert [r["after_pause"] for r in rows] == [True, False]
+
+
+@pytest.mark.parametrize("auth_status", [401, 403])
+async def test_403_is_a_fault_of_one_target_and_does_not_pause_the_provider(
+    mob: dict[str, str], vapid: push.Vapid, auth_status: int
+) -> None:
+    """A stale subscription (for example one made before a key rotation) gets 401 or 403.
+
+    The stale iPhone target is the oldest row, so it goes first in each tick. The good Android phone
+    still gets each push. The provider gets no pause and no block. The second 401 or 403 in sequence
+    disables the stale target.
+    """
+    browsers = phones(mob["dsn"])
+    service = PushService(vapid.private_key.public_key(), browsers, status_by_endpoint={IPHONE: auth_status})
+    new_listing(mob["dsn"], "9 New St")
+    async with worker(mob["worker"], service) as (pool, client):
+        first = await push.PushTick(vapid=vapid)(pool, client)
+        assert (first.sent, first.dead, first.failed, first.waiting) == (1, 1, 0, None)
+        # The first 401 or 403 does not disable the target. The second one in sequence does.
+        subs = query(
+            mob["dsn"], "SELECT endpoint, failure_count, disabled_at FROM ops.push_subscription ORDER BY id"
+        )
+        assert [(s["failure_count"], s["disabled_at"] is None) for s in subs] == [(1, True), (0, True)]
+        new_listing(mob["dsn"], "11 New St", 800000)
+        second = await push.PushTick(vapid=vapid)(pool, client)
+        assert (second.sent, second.dead, second.waiting) == (1, 1, None)
+        # A third match queues a push for the good phone only.
+        new_listing(mob["dsn"], "13 New St", 900000)
+        third = await push.PushTick(vapid=vapid)(pool, client)
+        assert (third.sent, third.dead) == (1, 0)
+
+    android = [r for r in service.received if r["endpoint"] == ANDROID]
+    assert len(android) == 3
+    assert len([r for r in service.received if r["endpoint"] == IPHONE]) == 2
+    provider = query(
+        mob["dsn"],
+        "SELECT enabled, block_count, paused_until FROM jobs.provider WHERE key = 'web-push'",
+    )[0]
+    assert provider == {"enabled": True, "block_count": 0, "paused_until": None}
+    assert query(
+        mob["dsn"], "SELECT count(*) AS n FROM ops.notification WHERE kind = 'provider.disabled'"
+    ) == [{"n": 0}]
+    subs = query(
+        mob["dsn"], "SELECT endpoint, disabled_at IS NOT NULL AS off FROM ops.push_subscription ORDER BY id"
+    )
+    assert [(s["endpoint"], s["off"]) for s in subs] == [(IPHONE, True), (ANDROID, False)]
+    dead = query(
+        mob["dsn"],
+        "SELECT o.state, o.attempts, o.last_error FROM ops.outbox o"
+        " WHERE (o.payload->>'subscription_id')::bigint = (SELECT id FROM ops.push_subscription"
+        "  WHERE endpoint = %s) ORDER BY o.id",
+        IPHONE,
+    )
+    assert [(r["state"], r["attempts"]) for r in dead] == [("dead", 1), ("dead", 1)]
+    assert all(str(auth_status) in r["last_error"] for r in dead)
 
 
 async def test_server_error_retries_later(mob: dict[str, str], vapid: push.Vapid) -> None:
