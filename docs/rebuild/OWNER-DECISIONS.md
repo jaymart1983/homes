@@ -80,7 +80,7 @@ This section replaces all earlier statements about MCP write tools, the activity
 ## Accounts and purchases done by the owner (2026-11-14)
 
 - Claude API: the Console organization is linked. The key file `claude-api_scout-guide-ai` works (test request on 2026-11-14 returned HTTP 200).
-- RealtyAPI: first month of a plan at half price with a code from RealtyAPI. Ask the owner for the start date, because the first load must happen inside that month.
+- RealtyAPI: first month of a plan at half price with a code from RealtyAPI. The paid plan is active from 2026-11-14. The first full load must happen before about 2026-12-14. The owner approved live listing pulls on 2026-11-14.
 - Cloudflare Workers Paid: purchased.
 - GitHub: a token file `github_pat_scout-guide` exists in the repository root. Git ignores it. The gh CLI is also signed in.
 
