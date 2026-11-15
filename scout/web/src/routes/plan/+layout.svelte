@@ -17,7 +17,9 @@
 	];
 
 	function active(href: string): boolean {
-		return page.url.pathname.replace(/\/$/, '') === href;
+		const path = page.url.pathname.replace(/\/$/, '');
+		// CH-8: a thread page (/plan/threads/<id>) belongs to the Threads tab.
+		return path === href || (href === '/plan/threads' && path.startsWith(href + '/'));
 	}
 </script>
 

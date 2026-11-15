@@ -9,6 +9,7 @@ URL forms. Each URL is on the public origin of the app (default https://app.scou
 - /n/<note id> (a Scouting plan note), /s/<submission id> (a send_to_scout submission)
 - /map?c=<lat>,<lon>,<zoom>&layers=<list>&sel=<type>:<id>
 - /plan/journal, /plan/journal?entry=<journal entry id>, /plan/profile (JRN-02)
+- /plan (the Scouting plan notes), /plan/threads/<thread id> (one chat thread, CH-8 and CH-10)
 
 The functions do not read the database. The caller gives the id or the slug.
 """
@@ -129,6 +130,16 @@ def journal_url(entry_id: int | None = None, origin: str | None = None) -> str:
 def profile_url(origin: str | None = None) -> str:
     """Return the URL of Plan > Profile (the preference profile)."""
     return clean_origin(origin) + "/plan/profile"
+
+
+def plan_url(origin: str | None = None) -> str:
+    """Return the URL of Plan > Notes (the Scouting plan)."""
+    return clean_origin(origin) + "/plan"
+
+
+def thread_url(thread_id: int, origin: str | None = None) -> str:
+    """Return the URL of one chat thread in Plan > Threads (CH-10). The page opens at that thread."""
+    return f"{clean_origin(origin)}/plan/threads/{_positive_id(thread_id)}"
 
 
 def app_path(url: str) -> str:

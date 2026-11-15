@@ -492,6 +492,8 @@ async def _claim(conn: AsyncConnection, limit: int) -> list[dict[str, Any]]:
          WHERE o.id IN (SELECT id FROM ops.outbox
                          WHERE channel = 'push' AND state IN ('pending', 'failed')
                            AND next_attempt_at <= now()
+                           -- CH-10: a row with no phone waits for the push rules (scout.jobs.push_rules).
+                           AND jsonb_exists(payload, 'subscription_id')
                          ORDER BY id
                          LIMIT %(limit)s
                            FOR UPDATE SKIP LOCKED)

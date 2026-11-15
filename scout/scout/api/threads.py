@@ -11,6 +11,9 @@ Design: subsystem-shared-chat.md sections 4.2 to 4.4, 5.1, 7.1, 7.2 and 11 (row 
 - PATCH /api/threads/{id}/messages/{mid}          Edit an own message. Another author gives 403.
 - POST  /api/threads/{id}/messages/{mid}/hide     Hide an own message. The row stays.
 - POST  /api/threads/{id}/read                    Move the read mark of the person forward.
+- POST  /api/threads/{id}/messages/{mid}/stop     Stop the AI reply that Scout writes now (CH-8).
+- GET   /api/threads/{id}/streaming               The text and next_seq of each reply in progress (CH-8).
+- GET   /api/threads/{id}/chips                   The record chips of the thread with their map points (CH-8).
 
 The pin route is POST /api/plan/pins (scout/api/plan.py), because a pin writes a Scouting note.
 
@@ -35,12 +38,14 @@ from scout.api.output_filter import scrub
 from scout.api.plan import require_person
 from scout.auth.deps import check_change, get_pools
 from scout.auth.sessions import SessionInfo
+from scout.core.chat import thread_view as tv
 from scout.core.chat import threads as th
 
 _STATUS = {
     "invalid": status.HTTP_400_BAD_REQUEST,
     "ref_not_found": status.HTTP_400_BAD_REQUEST,
     "not_author": status.HTTP_403_FORBIDDEN,
+    "not_a_reply": status.HTTP_409_CONFLICT,
     "thread_not_found": status.HTTP_404_NOT_FOUND,
     "message_not_found": status.HTTP_404_NOT_FOUND,
     "read_only": status.HTTP_409_CONFLICT,
@@ -295,3 +300,45 @@ async def mark_read(request: Request, session: Person, thread_id: ThreadId, body
         except th.ChatError as exc:
             raise chat_http(exc) from None
     return _out({"read": mark})
+
+
+# Threads UI (CH-8) --------------------------------------------------------------------------------
+
+
+@router.post("/{thread_id}/messages/{message_id}/stop")
+async def stop_reply(request: Request, session: Person, thread_id: ThreadId, message_id: MessageId) -> dict:
+    """Stop the AI reply that Scout writes now. The partial text stays. A finished reply does not change."""
+    async with get_pools(request).app.connection() as conn:
+        try:
+            msg = await tv.stop_reply(
+                conn,
+                session.user_id,
+                thread_id,
+                message_id,
+                route="POST /api/threads/{id}/messages/{mid}/stop",
+            )
+        except th.ChatError as exc:
+            raise chat_http(exc) from None
+    return _out({"message": _with_viewer(msg, session.user_id)})
+
+
+@router.get("/{thread_id}/streaming")
+async def streaming_replies(request: Request, session: Person, thread_id: ThreadId) -> dict:
+    """Return each reply in progress with its text and next_seq. The client aligns the chat.delta events."""
+    async with get_pools(request).app.connection() as conn:
+        try:
+            replies = await tv.streaming_replies(conn, thread_id)
+        except th.ChatError as exc:
+            raise chat_http(exc) from None
+    return _out({"thread_id": thread_id, "replies": replies})
+
+
+@router.get("/{thread_id}/chips")
+async def thread_chips(request: Request, session: Person, thread_id: ThreadId) -> dict:
+    """Return the record chips of the thread, each one time, with the name and the map point."""
+    async with get_pools(request).app.connection() as conn:
+        try:
+            result = await tv.thread_chips(conn, thread_id)
+        except th.ChatError as exc:
+            raise chat_http(exc) from None
+    return _out(result)
