@@ -1,0 +1,35 @@
+# Photo Worker scout-img-proxy (subsystem-listings.md section 7.1, PLAN.md row L10).
+# The owner deploys it with scout/ops/runbooks/img-proxy.md (owner action O5).
+#
+# Do not run a plain "wrangler dev" with this file. The local runtime fetches photos from the image
+# host with the home IP address (E-14). Use only "wrangler deploy" or "wrangler dev --remote".
+#
+# The secret SIGNING_KEY is not in this file. Set it with "wrangler secret put SIGNING_KEY".
+
+name = "scout-img-proxy"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+
+# The Worker answers only on its custom domain. No workers.dev URL and no preview URL.
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "img.scoutguide.net", custom_domain = true },
+]
+
+[vars]
+# The breaker sends its alert to this app route. The app checks the signature.
+ALERT_URL = "https://app.scoutguide.net/api/photo-proxy/alert"
+
+# One Durable Object holds the breaker state (403 counts, pause time, alert queue).
+[[durable_objects.bindings]]
+name = "BREAKER"
+class_name = "ProxyBreaker"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ProxyBreaker"]
+
+[observability]
+enabled = true
+head_sampling_rate = 1

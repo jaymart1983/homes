@@ -48,6 +48,15 @@ if ! wait_healthy app "$SCOUT_HEALTH_TIMEOUT"; then
   die "Rollback FAILED. The app with $target is not healthy. Read scout/ops/runbooks/deploy.md, section 'Rollback'."
 fi
 check_portal_names app || die "E-4 failed after the rollback."
+if worker_profile_on; then
+  log "Start the worker with $target (COMPOSE_PROFILES has worker)."
+  SCOUT_APP_IMAGE="$target" dc up -d --no-deps worker
+  if ! wait_healthy worker "$SCOUT_HEALTH_TIMEOUT"; then
+    dc logs --tail 50 worker >&2 || true
+    dc stop worker || true
+    die "The app runs $target, but the worker is not healthy. The worker is stopped. Read scout/ops/runbooks/worker.md."
+  fi
+fi
 log "Rollback done. The release is $target. The previous release file now names $current."
 latest_dump="$(find "$SCOUT_BACKUP_DIR/predeploy" -maxdepth 1 -name 'scout-*.manifest' 2>/dev/null | sort -r | head -1 || true)"
 [[ -n "$latest_dump" ]] && log "The newest pre-deploy dump is ${latest_dump%.manifest}.*"

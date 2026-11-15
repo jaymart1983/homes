@@ -4,7 +4,8 @@
 # - The project name is scoutv2. It differs from the old project, so an orphan cleanup cannot remove an old container.
 # - No service publishes a host port. Cloudflare Tunnel reaches the app from inside the app container.
 # - Each container reads its own env file. The owner writes each file from scout/ops/env/*.env.example.
-# - The profiles "worker" and "mail" are off in phase 0. "docker compose up" starts db and app only.
+# - The profiles "worker" and "mail" are off by default. "docker compose up" starts db and app only.
+#   From phase 1, host.env sets COMPOSE_PROFILES=worker (scout/ops/runbooks/worker.md).
 # - The service "migrate" runs one time for each deploy (profile "tools"). The app never runs migrations at start.
 # - Each portal host name resolves to 0.0.0.0 (IPv4) and :: (IPv6) in app, worker and mail (check E-4).
 #
@@ -129,11 +130,21 @@ services:
     <<: [*hardening, *logging]
 
   worker:
-    # Off in phase 0. Work package W-01 sets the start command.
+    # Work package W-01. The profile "worker" starts it. Set COMPOSE_PROFILES=worker in host.env to turn it on
+    # (scout/ops/runbooks/worker.md). deploy.sh and rollback.sh then start the worker with the app release.
     image: ${SCOUT_APP_IMAGE:?Set SCOUT_APP_IMAGE. Use scout/ops/dc.sh or scout/ops/deploy.sh.}
     profiles: ["worker"]
     init: true
     command: ["python", "-m", "scout.worker"]
+    # The worker listens on no port. The check reads the age of the heartbeat file in /tmp (scout.jobs.health).
+    healthcheck:
+      test: ["CMD", "python", "-m", "scout.jobs.health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    # Running jobs get 45 s to end (scout/scout/jobs/runtime.py). Then the worker cancels them.
+    stop_grace_period: 60s
     env_file:
       - ${SCOUT_ENV_DIR:-/mnt/user/appdata/scout/env}/worker.env
     secrets:

@@ -13,6 +13,7 @@
 #   4. Record the old release in state/release.previous.env. Write the new release in state/release.env.
 #   5. Start the new app container. Wait until its health check passes.
 #      If the new app does not become healthy, the script starts the old release again (automatic rollback).
+#   5b. If COMPOSE_PROFILES has "worker" (host.env), start the worker with the new release and wait for its health check.
 #   6. Check E-4 (portal names resolve to 0.0.0.0) in the app and check that no container publishes a host port.
 #
 # The image build runs in GitHub Actions, not on the Unraid host. The host only pulls.
@@ -84,6 +85,17 @@ if ! wait_healthy app "$SCOUT_HEALTH_TIMEOUT"; then
   log "No old release exists. Stop the app, so that it does not restart in a loop."
   dc stop app || true
   die "Deploy FAILED. The first release is not healthy."
+fi
+
+if worker_profile_on; then
+  log "Step 5b: start the worker with the new release (COMPOSE_PROFILES has worker)."
+  SCOUT_APP_IMAGE="$ref" dc up -d --no-deps worker
+  if ! wait_healthy worker "$SCOUT_HEALTH_TIMEOUT"; then
+    dc logs --tail 50 worker >&2 || true
+    dc stop worker || true
+    die "The app runs the new release, but the worker is not healthy. The worker is stopped. Read scout/ops/runbooks/worker.md."
+  fi
+  check_portal_names worker || die "E-4 failed in the worker. Stop and read scout/ops/runbooks/worker.md."
 fi
 
 log "Step 6: check E-4 and the host ports."

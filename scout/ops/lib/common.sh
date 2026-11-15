@@ -80,6 +80,12 @@ dc() {
   SCOUT_APP_IMAGE="${img:-scout-app:no-release}" docker compose -p "$SCOUT_COMPOSE_PROJECT" "${files[@]}" "$@"
 }
 
+worker_profile_on() {
+  # Return 0 if COMPOSE_PROFILES (from host.env) has the profile "worker" (work package W-01).
+  local profiles="${COMPOSE_PROFILES:-}"
+  [[ ",${profiles// /}," == *",worker,"* ]]
+}
+
 container_id() {
   # Print the container ID of service $1. Print nothing if it does not exist.
   dc ps -a -q "$1" 2>/dev/null | head -1

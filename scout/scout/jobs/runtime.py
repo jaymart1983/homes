@@ -1,0 +1,209 @@
+"""The worker process (PLAN.md section 3.1, compose service "worker", command "python -m scout.worker").
+
+The process runs these parts at the same time:
+1. A Procrastinate worker on the queue "interactive" with concurrency 1. This is the reserved slot.
+   A long job never runs there, because long jobs use the queue "default".
+2. A Procrastinate worker on the queue "default" with DEFAULT_CONCURRENCY slots.
+3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, and one time each day
+   the removal of old finished queue jobs.
+
+SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
+cancels them. A cancelled run ends with outcome "error" and keeps no partial data.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import importlib
+import logging
+import signal
+import time
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from functools import partial
+
+import procrastinate
+from procrastinate.worker import Worker
+from psycopg_pool import AsyncConnectionPool
+
+from scout.ingest.connector import QUEUE_DEFAULT, QUEUE_INTERACTIVE
+from scout.ingest.gate import EgressClient
+from scout.jobs.config import WorkerConfigError, load_worker_settings
+from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
+from scout.jobs.queue import BlueprintFactory, make_app
+from scout.jobs.recovery import STALLED_AFTER_S, recover
+from scout.jobs.scheduler import schedule_tick
+from scout.jobs.tasks import DEPS_KEY, WorkerDeps
+
+log = logging.getLogger("scout.worker")
+
+DEFAULT_CONCURRENCY = 2
+INTERACTIVE_CONCURRENCY = 1
+# Compose gives the worker 60 s to stop (stop_grace_period). The jobs get 45 s of that time.
+SHUTDOWN_GRACE_S = 45.0
+# NOTIFY starts a job at once. The poll is the fallback when a notification is lost.
+FETCH_POLL_S = 1.0
+OLD_JOBS_HOURS = 30 * 24
+OLD_JOBS_EVERY_S = 24 * 3600.0
+
+# Modules that register connectors and schedule kinds. Each connector package adds its module here.
+CONNECTOR_MODULES: tuple[str, ...] = ()
+
+
+@dataclass
+class RuntimeOptions:
+    """Settings of one worker process. Tests use short intervals."""
+
+    default_concurrency: int = DEFAULT_CONCURRENCY
+    heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S
+    stalled_after_s: float = STALLED_AFTER_S
+    shutdown_grace_s: float = SHUTDOWN_GRACE_S
+    fetch_poll_s: float = FETCH_POLL_S
+    run_scheduler: bool = True
+    blueprints: Sequence[BlueprintFactory] = ()
+    connector_modules: Iterable[str] = field(default_factory=lambda: CONNECTOR_MODULES)
+
+
+class WorkerRuntime:
+    """One worker process: two queue workers and the maintenance loop."""
+
+    def __init__(
+        self, conninfo: str, *, egress: EgressClient | None = None, options: RuntimeOptions | None = None
+    ):
+        self.conninfo = conninfo
+        self.egress = egress
+        self.options = options or RuntimeOptions()
+        self.ident = WorkerIdentity()
+        self.ready = asyncio.Event()
+        self.pool: AsyncConnectionPool | None = None
+        self.app: procrastinate.App | None = None
+        self._last_old_jobs = 0.0
+
+    async def _maintenance_step(self) -> None:
+        pool, app = self.pool, self.app
+        assert pool is not None and app is not None
+        steps: list[tuple[str, Callable[[], Awaitable[object]]]] = [
+            # Recovery runs before the heartbeat, so that the first heartbeat counts no stalled job.
+            ("recovery", partial(recover, pool, app, stalled_after_s=self.options.stalled_after_s)),
+            ("heartbeat", partial(write_heartbeat, pool, self.ident)),
+        ]
+        if self.options.run_scheduler:
+            steps.append(("scheduler", partial(schedule_tick, pool, app)))
+        if time.monotonic() - self._last_old_jobs > OLD_JOBS_EVERY_S or self._last_old_jobs == 0.0:
+            steps.append(
+                (
+                    "old jobs",
+                    partial(app.job_manager.delete_old_jobs, nb_hours=OLD_JOBS_HOURS, include_failed=True),
+                )
+            )
+            self._last_old_jobs = time.monotonic()
+        for name, step in steps:
+            try:
+                await step()
+            except Exception:  # noqa: BLE001 - one failed step must not stop the worker.
+                log.exception(
+                    "The maintenance step %r failed. The worker tries again at the next interval.", name
+                )
+
+    async def _maintenance_loop(self) -> None:
+        # A fixed time grid keeps one heartbeat in each interval. A slow step does not move the grid.
+        next_at = time.monotonic()
+        while True:
+            next_at += self.options.heartbeat_interval_s
+            await asyncio.sleep(max(0.0, next_at - time.monotonic()))
+            await self._maintenance_step()
+
+    def _worker(self, name: str, queue: str, concurrency: int, deps: WorkerDeps) -> Worker:
+        assert self.app is not None
+        return Worker(
+            self.app,
+            queues=[queue],
+            name=name,
+            concurrency=concurrency,
+            fetch_job_polling_interval=self.options.fetch_poll_s,
+            shutdown_graceful_timeout=self.options.shutdown_grace_s,
+            additional_context={DEPS_KEY: deps},
+            install_signal_handlers=False,
+        )
+
+    async def run(self, stop: asyncio.Event) -> None:
+        """Run until stop is set or a part fails. Then stop the parts in order."""
+        for module in self.options.connector_modules:
+            importlib.import_module(module)
+        self.pool = AsyncConnectionPool(
+            self.conninfo,
+            min_size=1,
+            max_size=self.options.default_concurrency + INTERACTIVE_CONCURRENCY + 4,
+            kwargs={"autocommit": True},
+            open=False,
+            name="scout-worker",
+        )
+        await self.pool.open(wait=True, timeout=60)
+        self.app = make_app(self.conninfo, blueprints=self.options.blueprints)
+        try:
+            async with self.app.open_async():
+                deps = WorkerDeps(pool=self.pool, egress=self.egress)
+                workers = [
+                    self._worker("interactive", QUEUE_INTERACTIVE, INTERACTIVE_CONCURRENCY, deps),
+                    self._worker("default", QUEUE_DEFAULT, self.options.default_concurrency, deps),
+                ]
+                # The first maintenance step runs before the queues start: recovery, heartbeat, scheduler.
+                await self._maintenance_step()
+                tasks = [asyncio.create_task(w.run(), name=f"queue {w.worker_name}") for w in workers]
+                maintenance = asyncio.create_task(self._maintenance_loop(), name="maintenance")
+                stopper = asyncio.create_task(stop.wait(), name="stop")
+                log.info(
+                    "The worker %s started: queue %s with %s slot, queue %s with %s slots.",
+                    self.ident.instance,
+                    QUEUE_INTERACTIVE,
+                    INTERACTIVE_CONCURRENCY,
+                    QUEUE_DEFAULT,
+                    self.options.default_concurrency,
+                )
+                self.ready.set()
+                done, _ = await asyncio.wait(
+                    [*tasks, maintenance, stopper], return_when=asyncio.FIRST_COMPLETED
+                )
+                failed = [t for t in done if t is not stopper and not t.cancelled() and t.exception()]
+                for t in failed:
+                    log.error("The part %s of the worker stopped: %r", t.get_name(), t.exception())
+                log.info(
+                    "The worker %s stops. Running jobs get %s s.",
+                    self.ident.instance,
+                    self.options.shutdown_grace_s,
+                )
+                for w in workers:
+                    w.stop()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                for t in (maintenance, stopper):
+                    t.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await t
+                if failed:
+                    raise RuntimeError("A part of the worker failed. Read the log lines above.")
+        finally:
+            await self.pool.close()
+            log.info("The worker %s stopped.", self.ident.instance)
+
+
+async def _amain() -> int:
+    try:
+        settings = load_worker_settings()
+    except WorkerConfigError as exc:
+        log.error("%s", exc)
+        return 2
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    # Work package L3 supplies the egress client.
+    # Until then, a connector that sends a request stops with an error.
+    runtime = WorkerRuntime(settings.conninfo(), egress=None)
+    await runtime.run(stop)
+    return 0
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    return asyncio.run(_amain())

@@ -1,0 +1,84 @@
+{
+  "description": "Contract between scout/scout/api/photos.py and the photo Worker scout/ops/cloudflare/img-proxy. Both test suites read this file. test_hmac_hex holds the bytes 0 to 31. It is a test value only, not a production value. The Worker secret and the app setting hold it as base64.",
+  "proxy_origin": "https://img.scoutguide.net",
+  "source_origin": "https://ssl.cdn-redfin.com",
+  "url_form": "<proxy_origin>/r/<size><path>?e=<expiry>&s=<signature>",
+  "signature": {
+    "message": "scout-img-proxy/v1\\n<purpose>\\n<size>\\n<path>\\n<expiry>",
+    "algorithm": "HMAC-SHA256, first 16 bytes, base64url with no padding",
+    "purposes": ["view", "keep", "admin"],
+    "sizes": ["m", "l"]
+  },
+  "alert_signature": {
+    "message": "scout-img-alert/v1\\n<timestamp>\\n<body>",
+    "algorithm": "HMAC-SHA256, all 32 bytes, base64url with no padding",
+    "headers": ["X-Scout-Timestamp", "X-Scout-Signature"]
+  },
+  "test_hmac_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "vectors": [
+    {
+      "purpose": "view",
+      "size": "m",
+      "path": "/photo/48/islphoto/123/genIslnoResize.12345678_0_1.jpg",
+      "expiry": 1767312000,
+      "signature": "-RrNXyk04_Oqgqtt96WHLg"
+    },
+    {
+      "purpose": "view",
+      "size": "l",
+      "path": "/photo/48/bigphoto/123/12345678_0_1.jpg",
+      "expiry": 1767312000,
+      "signature": "XtYiw9sQq2mSDE0m6Ltbiw"
+    },
+    {
+      "purpose": "keep",
+      "size": "l",
+      "path": "/photo/48/bigphoto/123/12345678_0_1.jpg",
+      "expiry": 1767312000,
+      "signature": "QbMFgcs75Ha8Mhfoy33UtQ"
+    },
+    {
+      "purpose": "admin",
+      "size": "-",
+      "path": "/admin/status",
+      "expiry": 1767225900,
+      "signature": "LdWsZXxu_6cI6XmxvA1EXQ"
+    }
+  ],
+  "alert_vectors": [
+    {
+      "timestamp": 1767225600,
+      "body": "{\"kind\":\"photo_proxy.test\",\"trip_id\":\"test-1767225600000\"}",
+      "signature": "7ILiwOAV8EH0313ZpT9HI-6xT_EMvwMydevEjrEXHMA"
+    }
+  ],
+  "valid_paths": [
+    "/photo/48/islphoto/123/genIslnoResize.12345678_0_1.jpg",
+    "/photo/48/bigphoto/123/12345678_0_1.jpg",
+    "/photo/284/bigphoto/021/IN12345_1_2.jpg"
+  ],
+  "invalid_paths": [
+    "",
+    "/photo/",
+    "/photo",
+    "photo/48/a.jpg",
+    "/photos/48/a.jpg",
+    "/PHOTO/48/a.jpg",
+    "/other/48/a.jpg",
+    "/photo/../48/a.jpg",
+    "/photo/48/./a.jpg",
+    "/photo//48/a.jpg",
+    "//evil.example/photo/48/a.jpg",
+    "/photo/48/a%2e%2e/b.jpg",
+    "/photo/48/a b.jpg",
+    "/photo/48/a.jpg?x=1",
+    "/photo/48/a.jpg#x",
+    "/photo/48/a\\b.jpg",
+    "/photo/48/a.jpg/"
+  ],
+  "group_keys": [
+    { "path": "/photo/48/islphoto/123/genIslnoResize.12345678_0_1.jpg", "group": "48:12345678" },
+    { "path": "/photo/48/bigphoto/123/12345678_5_1.jpg", "group": "48:12345678" },
+    { "path": "/photo/284/bigphoto/021/IN12345_1_2.jpg", "group": "284:IN12345" }
+  ]
+}
