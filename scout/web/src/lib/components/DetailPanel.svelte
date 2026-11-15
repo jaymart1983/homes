@@ -1,9 +1,14 @@
-<!-- Detail panel for a listing or a campground. Text only: no photo and no portal link in phase 0. -->
+<!--
+	Detail panel for a listing, a campground or Plan note pins. Text only: no photo and no portal link in phase 0.
+	CH-9: the listing panel and the place panel have a Plan section with the notes of the context function.
+-->
 <script lang="ts">
 	import { api, errorText } from '../api';
 	import { count, date, price } from '../format';
 	import { LEGACY_NOTE } from '../map/config';
 	import type { Selection } from '../map/types';
+	import PlanPins from '../plan/PlanPins.svelte';
+	import PlanSection from '../plan/PlanSection.svelte';
 
 	interface ListingEvent {
 		at: string;
@@ -63,6 +68,9 @@
 		{#if p.phone}<p>Phone: {text(p.phone)}</p>{/if}
 		{#if p.website}<p class="mono small">Website: {text(p.website)}</p>{/if}
 		{#if p.legacy}<p class="note">{LEGACY_NOTE}</p>{/if}
+		{#if typeof p.id === 'number'}<PlanSection type="place" id={p.id} />{/if}
+	{:else if selection.kind === 'plan_notes'}
+		<PlanPins notes={selection.notes} />
 	{:else if error}
 		<p class="error" role="alert">{error}</p>
 	{:else if !listing}
@@ -84,6 +92,7 @@
 				{/each}
 			</ul>
 		{/if}
+		<PlanSection type="listing" id={listing.id} />
 	{/if}
 </aside>
 

@@ -219,7 +219,8 @@ test('listing layer: out-of-band rows hidden, legacy note, text-only panel, no p
 	await expect(panel).toContainText('$450,000');
 	await expect(panel.getByTestId('legacy-note')).toHaveText('data from before 2026-11-03');
 	expect(await page.locator('img').count()).toBe(0);
-	expect(await panel.locator('a').count()).toBe(0);
+	// No link leaves the app. CH-9 adds app-internal links to Plan notes in the panel.
+	expect(await panel.locator('a:not([href^="/"]), a[href^="//"]').count()).toBe(0);
 });
 
 test('layer chips hide and show the campground layer', async ({ page, context, baseURL }) => {

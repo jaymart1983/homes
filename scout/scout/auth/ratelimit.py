@@ -50,8 +50,12 @@ async def is_blocked(
     user_id: int | None = None,
     name_hash: bytes | None = None,
     client_ip: str | None = None,
+    max_failures: int = MAX_FAILURES,
 ) -> bool:
-    """Lock the keys, then return True when the failures in the window reach the limit for a key."""
+    """Lock the keys, then return True when the failures in the window reach the limit for a key.
+
+    max_failures is the limit for each key. The default is the design value 5.
+    """
     await _lock_keys(conn, kind, user_id=user_id, name_hash=name_hash, client_ip=client_ip)
     cur = await conn.execute(
         """
@@ -64,7 +68,7 @@ async def is_blocked(
         {"user_id": user_id, "name_hash": name_hash, "client_ip": client_ip, "kind": kind, "window": WINDOW},
     )
     row = await cur.fetchone()
-    return row is not None and max(row) >= MAX_FAILURES
+    return row is not None and max(row) >= max_failures
 
 
 async def record_attempt(

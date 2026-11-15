@@ -34,13 +34,24 @@
 		type FeatureCollection,
 		type SourceData
 	} from './layers';
+	import {
+		addPlanNotesLayer,
+		notesAt,
+		PLAN_NOTE_CLICK_LAYERS,
+		PLAN_NOTE_LAYERS,
+		PLAN_NOTES,
+		readPlanNoteColors,
+		setPlanNotesData
+	} from './layers/planNotes';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
 
 	interface Props {
 		listings: FeatureCollection;
 		campgrounds: FeatureCollection;
-		visible: { listings: boolean; campgrounds: boolean };
+		visible: { listings: boolean; campgrounds: boolean; planNotes?: boolean };
+		/** CH-9: the "Plan notes" layer data (GeoJSON from /api/plan/notes.geojson). */
+		planNotes?: unknown;
 		flavor: 'light' | 'dark';
 		basemapPref: BasemapPref;
 		camera: CameraRequest | null;
@@ -48,7 +59,7 @@
 		onbasemap: (kind: BasemapKind, notice: string | null) => void;
 	}
 
-	let { listings, campgrounds, visible, flavor, basemapPref, camera, onselect, onbasemap }: Props = $props();
+	let { listings, campgrounds, visible, planNotes = null, flavor, basemapPref, camera, onselect, onbasemap }: Props = $props();
 
 	let container: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
@@ -58,6 +69,8 @@
 	let primaryErrors: number[] = [];
 	let failingOver = false;
 	const stats = { rebuilds: 0, failovers: 0, contextLosses: 0 };
+
+	const EMPTY_FC = { type: 'FeatureCollection', features: [] };
 
 	maplibregl.setWorkerUrl(workerUrl);
 
@@ -101,12 +114,15 @@
 		});
 		m.touchZoomRotate.disableRotation();
 		m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
-		m.on('style.load', () => addOverlays(m, overlayData(), visible, readColors()));
+		m.on('style.load', () => {
+			addOverlays(m, overlayData(), visible, readColors());
+			addPlanNotesLayer(m, planNotes ?? EMPTY_FC, !!visible.planNotes, readPlanNoteColors());
+		});
 		m.on('error', onMapError);
 		m.on('webglcontextlost', onContextLost);
 		m.on('webglcontextrestored', onContextRestored);
 		m.on('click', onClick);
-		for (const id of CLICK_LAYERS) {
+		for (const id of [...CLICK_LAYERS, ...PLAN_NOTE_CLICK_LAYERS]) {
 			m.on('mouseenter', id, () => (m.getCanvas().style.cursor = 'pointer'));
 			m.on('mouseleave', id, () => (m.getCanvas().style.cursor = ''));
 		}
@@ -116,6 +132,8 @@
 
 	function currentView() {
 		if (!map) {
+			// A camera request before the first map (for example a deep link) sets the start view.
+			if (camera) return { center: camera.center, zoom: camera.zoom, bearing: 0, pitch: 0 };
 			const r = REGIONS[0];
 			return { center: r.center, zoom: r.zoom, bearing: 0, pitch: 0 };
 		}
@@ -166,7 +184,7 @@
 		const url = e.error?.url ?? '';
 		if (url.includes(OPENFREEMAP_HOST)) return true;
 		const id = e.sourceId;
-		return !!id && id !== LISTINGS && id !== CAMPGROUNDS;
+		return !!id && id !== LISTINGS && id !== CAMPGROUNDS && id !== PLAN_NOTES;
 	}
 
 	async function onMapError(e: { error?: { url?: string; message?: string }; sourceId?: string }) {
@@ -192,11 +210,17 @@
 	async function onClick(e: MapLayerMouseEvent) {
 		const m = map;
 		if (!m) return;
-		const layers = CLICK_LAYERS.filter((id) => m.getLayer(id));
+		const layers = [...PLAN_NOTE_CLICK_LAYERS, ...CLICK_LAYERS].filter((id) => m.getLayer(id));
 		const hits = m.queryRenderedFeatures(e.point, { layers });
 		const hit = hits[0];
 		if (!hit) {
 			onselect(null);
+			return;
+		}
+		if (PLAN_NOTE_CLICK_LAYERS.includes(hit.layer.id)) {
+			const r = await notesAt(m, hit);
+			if ('zoom' in r) m.easeTo({ center: r.center, zoom: r.zoom });
+			else onselect({ kind: 'plan_notes', notes: r.notes });
 			return;
 		}
 		if (hit.layer.id === 'listings-clusters') {
@@ -210,7 +234,8 @@
 			onselect({ kind: 'listing', id: Number(hit.id ?? hit.properties.id) });
 			return;
 		}
-		onselect({ kind: 'campground', properties: { ...hit.properties } });
+		// CH-9: the place id lets the panel load the Plan notes of the place.
+		onselect({ kind: 'campground', properties: { ...hit.properties, id: hit.id ?? hit.properties.id } });
 	}
 
 	onMount(() => {
@@ -242,12 +267,19 @@
 		(m.getSource(CAMPGROUNDS) as GeoJSONSource | undefined)?.setData(data.campgrounds as SourceData);
 	});
 
+	// Plan notes data (CH-9).
+	$effect(() => {
+		const data = planNotes;
+		if (map && data) setPlanNotesData(map, data);
+	});
+
 	// Layer chips.
 	$effect(() => {
 		const v = { ...visible };
 		if (!map) return;
 		setGroupVisible(map, LISTING_LAYERS, v.listings);
 		setGroupVisible(map, CAMPGROUND_LAYERS, v.campgrounds);
+		setGroupVisible(map, PLAN_NOTE_LAYERS, !!v.planNotes);
 	});
 
 	// Region switch.
