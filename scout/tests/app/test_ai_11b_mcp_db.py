@@ -46,7 +46,8 @@ LEHI = (-111.8493, 40.3877)
 
 # 4 open places at the corners of an 80 m square in Lehi (block distance 150 m), and 3 homes.
 SEED_SQL = """
-INSERT INTO auth.app_user (username, display_name, role, pw_hash) VALUES ('mia', 'Mia', 'member', 'x');
+INSERT INTO auth.app_user (username, display_name, role, pw_hash)
+VALUES ('mia', 'Mia', 'member', 'x'), ('otto', 'Otto', 'admin', 'x');
 INSERT INTO core.place (category, name, geom, source_id, created_by, updated_by, status_overture)
 SELECT v.cat, v.name,
        ST_Transform(ST_Translate(ST_Transform(ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326), 5070),
@@ -117,6 +118,17 @@ def client(settings: Settings, db: psycopg.Connection) -> Iterator[TestClient]:
 @pytest.fixture(scope="module")
 def mia(client: TestClient, db: psycopg.Connection, settings: Settings) -> str:
     return token_for(db, settings, "mia")
+
+
+def test_get_clusters_works_for_member_and_admin(
+    client: TestClient, mia: str, db: psycopg.Connection, settings: Settings
+) -> None:
+    # Acceptance check of AI-11b: get_clusters works for member and admin.
+    otto = token_for(db, settings, "otto")
+    for token in (mia, otto):
+        out = call(client, token, "get_clusters")
+        assert out["total"] == 1 and out["clusters"][0]["place_count"] == 4
+        assert last_audit(db)[:2] == ("get_clusters", "ok")
 
 
 def test_tool_list_has_get_clusters_and_no_rule_write_tool(client: TestClient, mia: str) -> None:
