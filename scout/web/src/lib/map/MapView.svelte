@@ -34,6 +34,7 @@
 		type FeatureCollection,
 		type SourceData
 	} from './layers';
+	import { addClusterLayers, AMENITY_CLUSTER_CLICK_LAYERS, AMENITY_CLUSTER_LAYERS, AMENITY_CLUSTERS, setClusterColor, setClusterData } from './layers/clusters';
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
 	import { CLUSTER_MAX_ZOOM, stackIds } from './layers/listings';
@@ -47,6 +48,10 @@
 		places: FeatureCollection;
 		events: FeatureCollection;
 		eventsOn: boolean;
+		/** AI-11b: the amenity cluster polygons of the active rule, and the rule color. */
+		clusters: FeatureCollection;
+		clustersOn: boolean;
+		clusterColor: string;
 		visible: { listings: boolean; campgrounds: boolean };
 		flavor: 'light' | 'dark';
 		basemapPref: BasemapPref;
@@ -55,11 +60,11 @@
 		onbasemap: (kind: BasemapKind, notice: string | null) => void;
 	}
 
-	let { listings, campgrounds, places, events, eventsOn, visible, flavor, basemapPref, camera, onselect, onbasemap }: Props =
+	let { listings, campgrounds, places, events, eventsOn, clusters, clustersOn, clusterColor, visible, flavor, basemapPref, camera, onselect, onbasemap }: Props =
 		$props();
 
-	/** Each layer that takes a tap, top layer first: listings, then events, then places. */
-	const TAP_LAYERS = [...CLICK_LAYERS, ...EVENT_CLICK_LAYERS, ...PLACE_CLICK_LAYERS];
+	/** Each layer that takes a tap, top layer first: listings, then events, then places, then cluster polygons. */
+	const TAP_LAYERS = [...CLICK_LAYERS, ...EVENT_CLICK_LAYERS, ...PLACE_CLICK_LAYERS, ...AMENITY_CLUSTER_CLICK_LAYERS];
 
 	let container: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
@@ -113,7 +118,8 @@
 		m.touchZoomRotate.disableRotation();
 		m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 		m.on('style.load', () => {
-			// The place and event layers come first, so that the listing layers draw above them.
+			// The cluster polygons come first, then the place and event layers. The listing layers draw above them.
+			addClusterLayers(m, clusters, clustersOn, clusterColor);
 			addPlaceLayers(m, places, readPlaceColors());
 			addEventLayers(m, events, eventsOn, readEventColors());
 			addOverlays(m, overlayData(), visible, readColors());
@@ -182,7 +188,7 @@
 		const url = e.error?.url ?? '';
 		if (url.includes(OPENFREEMAP_HOST)) return true;
 		const id = e.sourceId;
-		return !!id && id !== LISTINGS && id !== CAMPGROUNDS && id !== PLACES && id !== EVENTS;
+		return !!id && id !== LISTINGS && id !== CAMPGROUNDS && id !== PLACES && id !== EVENTS && id !== AMENITY_CLUSTERS;
 	}
 
 	async function onMapError(e: { error?: { url?: string; message?: string }; sourceId?: string }) {
@@ -256,6 +262,10 @@
 			onselect({ kind: 'events', pins });
 			return;
 		}
+		if (hit.layer.id === 'amenity-clusters-fill') {
+			onselect({ kind: 'cluster', id: String(hit.id ?? hit.properties.id) });
+			return;
+		}
 		// A daily life place, a park or a campground: the place card.
 		const geom = hit.geometry as unknown as { type: string; coordinates: [number, number] };
 		onselect({
@@ -307,6 +317,20 @@
 	$effect(() => {
 		const on = eventsOn;
 		if (map) setGroupVisible(map, EVENT_LAYERS, on);
+	});
+
+	// AI-11b: new cluster polygons, the rule color and the cluster switch.
+	$effect(() => {
+		const c = clusters;
+		if (map) setClusterData(map, c);
+	});
+	$effect(() => {
+		const color = clusterColor;
+		if (map) setClusterColor(map, color);
+	});
+	$effect(() => {
+		const on = clustersOn;
+		if (map) setGroupVisible(map, AMENITY_CLUSTER_LAYERS, on);
 	});
 
 	// Layer chips.

@@ -34,6 +34,8 @@ post steps with register_post_step(). The handler that was registered last is as
 Before the fetch step, the job calls prepare() of each handler one time with the database connection.
 A handler keeps the values of one report in the scratch object of the fetch context. The store context
 gets the same object. The post steps run in the order of their registration.
+A fetch step (register_fetch_step(), AI-6) runs after the layer queries and before the data transaction.
+It is for a source that is not a catalog layer. It keeps its result in the scratch object.
 
 recover_reports() sets the state "error" on each "running" report whose run ended (a worker stop or
 crash). scout.jobs.recovery calls it each minute.
@@ -350,9 +352,11 @@ class ActivityHandler(LayerHandler):
 
 
 PostStep = Callable[[AsyncConnection, StoreContext], Awaitable[None]]
+FetchStep = Callable[[AsyncConnection, FetchContext], Awaitable[None]]
 
 _HANDLERS: list[LayerHandler] = [ActivityHandler()]
 _POST_STEPS: list[PostStep] = []
+_FETCH_STEPS: list[FetchStep] = []
 
 
 def register_handler(handler: LayerHandler) -> None:
@@ -376,6 +380,21 @@ def register_post_step(step: PostStep) -> None:
 def unregister_post_step(step: PostStep) -> None:
     if step in _POST_STEPS:
         _POST_STEPS.remove(step)
+
+
+def register_fetch_step(step: FetchStep) -> None:
+    """Add a step that runs after the layer queries and before the data transaction (AI-6).
+
+    The step gets the connection of the report with no open transaction. A failed step does not stop
+    the report.
+    """
+    if step not in _FETCH_STEPS:
+        _FETCH_STEPS.append(step)
+
+
+def unregister_fetch_step(step: FetchStep) -> None:
+    if step in _FETCH_STEPS:
+        _FETCH_STEPS.remove(step)
 
 
 def handler_for(layer: LayerSpec, parts: frozenset[str]) -> LayerHandler | None:
@@ -801,6 +820,11 @@ async def _run(
             await handler.prepare(conn, fetch_ctx)
     for key, result in (await fetch_layers(fetch_ctx, plans)).items():
         outcomes[key] = _outcome_of(result)
+    for step in list(_FETCH_STEPS):
+        try:
+            await step(conn, fetch_ctx)
+        except Exception:  # noqa: BLE001 - a failed step must not stop the report.
+            log.exception("Report %s: a fetch step failed. The report continues.", job.report_id)
 
     ordered = {key: outcomes[key] for key in sorted(outcomes)}
     ctx = StoreContext(job, catalog, ordered, fetch_ctx.extra, scratch=fetch_ctx.scratch)

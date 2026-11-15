@@ -46,6 +46,8 @@ Run (connector "realtyapi-redfin-detail", run kind "enrich"):
    - mls_name and the scheme mls id (<mls name>:<mls number>), only when they are empty,
    - core.listing_event rows from the property history. An event that the listing has already is not added.
    - detail_state 'done'.
+   - the tax rows of core.tax_history (work package PC-3, scout.connectors.realtyapi_normalize_records).
+     A failure of this write keeps the detail and adds 1 to the error count "records".
    Then finish() writes the stored detail records of queued listings (0 requests), and runs queue_details().
 6. Each listing has its own savepoint. A write error of one listing (for example a value that Postgres
    refuses) sets detail_state 'error' for that listing only. The other details of the run stay.
@@ -94,6 +96,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from scout.api import photos
+from scout.connectors import realtyapi_normalize_records as normalize_records
 from scout.connectors.models_redfin import RedfinDetails, RedfinSchemaError, parse_detail
 from scout.connectors.realtyapi_redfin_client import (
     CREDITS_PER_REQUEST,
@@ -1296,6 +1299,21 @@ async def write_stored_detail(
     if result is None:
         await set_parse_result(conn, raw_id, status="skipped", error=OUT_MISSING)
         return OUT_MISSING
+    # PC-3: the tax rows of core.tax_history, from the same stored payload. 0 requests.
+    # A failure here keeps the detail. normalize_records.reprocess() writes the rows later.
+    records = await normalize_records.apply_records(
+        conn,
+        listing_id=listing_id,
+        payload=payload,
+        source_id=ctx.source_id,
+        run_id=ctx.run_id,
+        seen_at=fetched_at,
+        actor=actor,
+    )
+    if records.status != normalize_records.STATUS_WRITTEN:
+        stats.errors["records"] += 1
+    for warning in records.warnings:
+        stats.warnings[warning.split(":", 1)[0]] += 1
     stats.written += 1
     stats.events += result.events
     for warning in result.warnings:

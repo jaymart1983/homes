@@ -714,6 +714,23 @@ async def _resolve(ctx: FetchContext, state: ParcelState) -> ArcgisResult:
         return result
 
 
+async def report_parcel(ctx: FetchContext) -> tuple[str | None, Mapping[str, Any] | None] | None:
+    """Return the parcel number and the GeoJSON polygon of the parcel that this report matched.
+
+    The house permit part (AI-6) calls this function in its fetch step. The function runs the primary
+    parcel queries one time for the report. Return None when this report does not query the primary
+    parcel layer (a cached result, or an area with no parcel layer). The caller then reads the stored
+    parcel. Return (None, None) when the queries gave no parcel.
+    """
+    state = _state(ctx.scratch)
+    if state is None or state.primary_key is None or state.primary_key not in ctx.planned:
+        return None
+    await _resolve(ctx, state)
+    if state.match is None or state.match.parcel is None or state.candidate is None:
+        return (None, None)
+    return (state.match.parcel.apn_norm, state.candidate.feature.geometry)
+
+
 # Handler ----------------------------------------------------------------------------------------------------
 
 

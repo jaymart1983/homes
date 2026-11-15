@@ -133,6 +133,10 @@ def _clean_parcels(dsn: str) -> None:
 def pdb(db: dict[str, Any]) -> Iterator[dict[str, Any]]:  # noqa: F811
     """The report database of the AI-4 tests with the parcel handler installed and no test parcel."""
     _clean_parcels(db["dsn"])
+    # The worker also installs the handler of AI-6. These tests run without it.
+    from scout.records import house_permits
+
+    house_permits.uninstall()
     pc.install()
     try:
         yield db

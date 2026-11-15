@@ -154,9 +154,10 @@ def _clean(dsn: str) -> None:
 
 @pytest.fixture(autouse=True)
 def _handlers_of_ai_4_only() -> None:
-    """Run each test with the handlers of AI-4 only. The worker also installs the parcel handler."""
-    from scout.records import parcel_context
+    """Run each test with the handlers of AI-4 only. The worker also installs AI-5 and AI-6."""
+    from scout.records import house_permits, parcel_context
 
+    house_permits.uninstall()
     parcel_context.uninstall()
 
 

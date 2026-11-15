@@ -117,6 +117,10 @@ def build_blueprint() -> procrastinate.Blueprint:
     from scout.records.parcel_context import install as install_parcel_context
 
     install_parcel_context()
+    # Work package AI-6: the house permit handler and its steps. It runs after the parcel step.
+    from scout.records.house_permits import install as install_house_permits
+
+    install_house_permits()
     return bp
 
 

@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
 	import { api, errorText } from '../api';
+	import ListingClusters from '../cluster/ListingClusters.svelte';
 	import { count, date, price } from '../format';
 	import Gallery from './Gallery.svelte';
 	import { outsideLinks } from './links';
@@ -113,6 +114,9 @@
 		{#if l.data_note}<p class="note" data-testid="legacy-note">{text(l.data_note)}</p>{/if}
 
 		<MarkBar listingId={l.id} />
+
+		<!-- AI-11b: "Inside cluster X" or the distance, for each saved cluster rule. -->
+		<ListingClusters listingId={l.id} />
 
 		<Gallery listingId={l.id} summary={l.photos} />
 

@@ -97,3 +97,36 @@ Run each command on the Unraid server. No command sends a request.
 
 - Outcome `error`: read the error text on the Jobs page. The old clusters stay. The next run tries again.
 - A rule with a value that is not valid is skipped. The worker log shows the rule id.
+
+## Cluster controls, listing card and listing filter (AI-11b)
+
+Do these checks on the production address `https://app.scoutguide.net` after the deploy and after the first places load.
+
+1. Open the map. Tap the chip "Clusters". Set "Show" to on.
+   - Result: the preset buttons show "Your rule" first, then "Suggested", then each saved rule.
+   - Result: green polygons show on the map. The chip shows the cluster count.
+2. Move the "Distance" slider and stop.
+   - Result: the polygons change one time, a short moment after the stop.
+3. Tap a polygon.
+   - Result: the card shows the count for each category, "Homes", "Homes per acre", "Length" and the place list.
+     Each place shows its status. Hold the pointer on a status to read the reason.
+4. Change a value. Type a name in "Save as rule". Tap "Save".
+   - Result: the rule shows as a button after the presets.
+   - The stored clusters of the rule are ready in one hour or less (job `clusters.recompute`).
+     To write them at once, run command 1 of this runbook.
+5. Open a listing near a cluster.
+   - Result: the panel shows "Inside cluster <rule>" or "<distance> m from cluster <rule>" for each saved rule
+     with a cluster within 800 m.
+6. Open "Filters". Set "Near a Live-near cluster" to "Within 400 m".
+   - Result: the listing count goes down. Set "Not near an Avoid cluster" to hide listings near a cluster of an "Avoid" rule.
+7. In Claude or Gemini, ask "@Scout which restaurant clusters are near <address>?".
+   - Result: the AI calls `get_clusters` and gives the map link of each cluster.
+   - The AI cannot save or change a rule. `/mcp` has no `save_cluster_rule` tool.
+
+Notes:
+
+- A preset rule ("Your rule", "Suggested") keeps its name, and nobody can delete it. A person can change its values.
+  Test T-C1 sets the homes-per-acre value of "Suggested" in this way: select "Suggested", change the value,
+  type the name `Suggested` and tap "Save".
+- Scout keeps 20 cluster rules at most.
+- The listing card and the listing filter use the stored clusters. The map polygons use a live query.

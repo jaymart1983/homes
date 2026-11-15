@@ -11,6 +11,9 @@ Filter rules:
 - A bound on price, beds, baths or size excludes a listing with no value for that field.
 - "Listed within N days" excludes a listing with no list date.
 - An area filter matches a listing whose point is inside one of the areas.
+- near_live_m (AI-11b) matches a listing within that distance of a stored cluster of a "Live near" rule.
+  The value 0 means inside a cluster. not_near_avoid_m excludes a listing within that distance of a stored
+  cluster of an "Avoid" rule. The stored clusters reach 800 m (core.listing_cluster).
 
 The notify value says how a person hears about new matches: none, feed or push.
 The push job (MOB-01) and the feed read the saved searches with new_matches().
@@ -37,6 +40,8 @@ MAX_MATCHES = 200
 
 Price = Annotated[int, Field(ge=0, le=100_000_000, strict=True)]
 Size = Annotated[int, Field(ge=0, le=1_000_000, strict=True)]
+# The stored clusters reach 800 m from a listing (core.listing_cluster, design value).
+ClusterDistance = Annotated[int, Field(ge=0, le=800, strict=True)]
 
 
 class SavedSearchError(ValueError):
@@ -64,6 +69,9 @@ class ListingFilters(BaseModel):
     include_builder_plans: StrictBool = False
     include_out_of_band: StrictBool = False
     include_dismissed: StrictBool = False
+    # AI-11b: distance in meters to a stored amenity cluster. 0: inside the cluster shape.
+    near_live_m: ClusterDistance | None = None
+    not_near_avoid_m: ClusterDistance | None = None
 
     @field_validator("statuses", "area_ids")
     @classmethod
@@ -115,6 +123,18 @@ def where_sql(filters: ListingFilters, alias: str = "l") -> tuple[str, dict[str,
         inside = f"ST_Covers(fa.geom, {a}.geom)"
         parts.append(f"EXISTS (SELECT 1 FROM core.area fa WHERE fa.id = ANY(%(f_area_ids)s) AND {inside})")  # noqa: S608
         params["f_area_ids"] = list(filters.area_ids)
+    for name, intent, test in (
+        ("near_live_m", "live_near", "EXISTS"),
+        ("not_near_avoid_m", "avoid", "NOT EXISTS"),
+    ):
+        value = getattr(filters, name)
+        if value is not None:
+            near = f"ST_DWithin(ST_Transform({a}.geom::geometry, 5070), fc.geom_m, %(f_{name})s)"
+            parts.append(
+                f"{test} (SELECT 1 FROM core.amenity_cluster fc"  # noqa: S608
+                f" JOIN core.cluster_rule fr ON fr.id = fc.rule_id AND fr.intent = '{intent}' WHERE {near})"
+            )
+            params[f"f_{name}"] = value
     if not filters.include_dismissed:
         mark = (
             f"fn.entity_type = 'listing' AND fn.entity_id = {a}.id AND fn.dismissed AND fn.deleted_at IS NULL"
