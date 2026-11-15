@@ -85,6 +85,8 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
   The eslint configuration `scout/web/eslint.config.js` enforces this rule.
 - Bundle all scripts, fonts and styles. Do not load a script from a third-party host.
 - Do not show a portal image. Show a portal URL as plain text only.
+  Exception (owner, 2026-11-14): the listing panel buttons "Open in Redfin" and "Open in Zillow" are normal links
+  with `target="_blank"` and `rel="noopener noreferrer"`. No prefetch and no preview.
 
 ## 9. Writing style
 

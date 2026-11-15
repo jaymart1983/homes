@@ -1,12 +1,12 @@
 <!--
-	Read-only data explorer (proposal-data-first.md 9.4, PLAN.md E-9).
-	Each cell is Svelte text. A URL in a cell is plain text: no link element and no image element.
+	Read-only data explorer (proposal-data-first.md 9.4, PLAN.md E-9, subsystem-listings.md P8).
+	Each cell is the Cell component: Svelte text only. A URL in a cell is plain text: no link and no image.
 	The grid has no edit control in phase 0. AUD-01 adds edits.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, errorText } from '../../lib/api';
-	import { cellText } from '../../lib/format';
+	import Cell from '../../lib/explorer/Cell.svelte';
 
 	interface TableRef {
 		schema: string;
@@ -111,6 +111,10 @@
 <main class="page wide">
 	<h1>Data</h1>
 	<p class="muted">Read-only view of the tables in core, raw, jobs, ops and ref.</p>
+	<p class="muted">
+		Each value is plain text. Portal page URLs show as text. Portal image URLs show in a safe text form
+		(hxxps and [.]). The app never loads them.
+	</p>
 
 	<label for="table">Table</label>
 	<select id="table" value={selected} onchange={(e) => open(e.currentTarget.value)}>
@@ -147,8 +151,7 @@
 					{#each rows as row, i (i)}
 						<tr>
 							{#each current.columns as col (col.name)}
-								{@const t = cellText(row[col.name])}
-								<td title={t.length > 60 ? t : undefined}>{t.length > 200 ? t.slice(0, 200) + '…' : t}</td>
+								<Cell value={row[col.name]} />
 							{/each}
 						</tr>
 					{/each}
@@ -185,8 +188,7 @@
 		border-collapse: collapse;
 		font-size: 0.85rem;
 	}
-	.grid th,
-	.grid td {
+	.grid th {
 		border-bottom: 1px solid var(--border);
 		padding: 4px 8px;
 		text-align: left;

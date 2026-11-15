@@ -14,6 +14,16 @@ This file records the owner's decisions. Each decision replaces a different stat
 - Price band: collect only listings from 225,000 USD to 1,200,000 USD. The owner uses the Zillow app for other listings. (2026-11-14)
 - First load: the owner wants all listing data loaded at the start.
 - Detail data and photo work (photo proxy, AI photo review) are scoped by filters: price, square feet, beds and baths.
+- Photo filter values (owner, 2026-11-14): price 600,000 to 1,000,000 USD, 3 to 6 beds, 2,500 to 4,000 square feet. This is the first value of `listings.detail_filter` for photo work.
+- Zillow as a second source (owner, 2026-11-14). See `research/zillow-vs-redfin.md`.
+  - Redfin stays the main source. Pull the Zillow For Sale search each day through RealtyAPI (`zillow.realtyapi.io/search/byaddress`, split by price so that each search has 1,000 rows or fewer). Cost: about 40 credits each day.
+  - Link each Zillow row to the Redfin listing (address and ZIP, or a point less than 40 m away). Store the zpid as an external ID.
+  - Add Zillow-only active rows as listings: FSBO, auction, bank owned, builder spec homes and agent listings. Do not show Zillow rows with marketing status `offMarket` as active.
+  - Keep the price of each source. Show the newer price.
+  - Zillow photos are on `photos.zillowstatic.com`, a portal image host. The same photo Worker rules apply.
+  - First Zillow pull done on 2026-11-14: Salt Lake County and Lehi (38 credits), Ada County (21 credits). Raw files: `.realtyapi-samples/zillow-2026-11-14/`. Import them with 0 new requests.
+- Open in Zillow or Redfin (owner, 2026-11-14, replaces "show a portal URL as plain text only" for this use): the listing panel has the buttons "Open in Redfin" and "Open in Zillow". Each button is a normal link that the person taps. Use `target="_blank"` and `rel="noopener noreferrer"`. No prefetch, no preview and no image from the portal. The app server never requests the portal page.
+- First pull (owner, 2026-11-14): the lead pulled all search pages for Salt Lake County and Lehi (7 credits) and the detail data for each listing from 225,000 to 1,200,000 USD (about 5,517 credits). The owner then asked for Boise: the lead pulled the Ada County search pages (5 credits) and the detail data for its 3,924 listings in the band. The plan has 20,000 credits each month. The raw files are in `.realtyapi-samples/live-2026-11-14/` (git ignores the folder). The pipeline must import these files with a reprocess run that sends 0 requests. Do not request the same data again for the first load.
 
 ## Places
 
@@ -42,7 +52,8 @@ This file records the owner's decisions. Each decision replaces a different stat
 
 - Hybrid: database, app, worker and mail server on Unraid. Tunnel, inbound mail, outbound mail sending and the photo Worker on Cloudflare. (2026-11-14, from research/cloudflare-platform.md)
 - Minimize external services. Prefer Cloudflare and Google services that the owner already has. (2026-11-14)
-- Photos: on-view Worker proxy. R2 copy for favorites and AI candidates only. Never a bulk download.
+- Photos: on-view Worker proxy. R2 copy for favorites and AI candidates. Never a bulk download from the home IP.
+- Photo filter set in R2 (owner, 2026-11-14, replaces "favorites and AI candidates only"): copy the high-resolution photos of each listing that passes the photo filter to the R2 bucket `scout-photos`. This covers all areas, Ada County included (owner confirmed on 2026-11-14). On 2026-11-14 this was about 1,953 listings and 60,326 photos (Salt Lake County and Lehi: 1,087 and 34,282. Ada County: 866 and 26,044). The copy runs through the photo Worker on the Cloudflare network, never from the home IP. Rate: 5 photo fetches each second at most, with random jitter, 4 at the same time at most. Halve the rate on each 429 or 403 response. Stop for 1 hour when the 403 breaker opens. Resume from the last photo. New listings that pass the filter are copied the same way.
 
 ## Gemini and Claude plans
 
@@ -80,7 +91,7 @@ This section replaces all earlier statements about MCP write tools, the activity
 ## Accounts and purchases done by the owner (2026-11-14)
 
 - Claude API: the Console organization is linked. The key file `claude-api_scout-guide-ai` works (test request on 2026-11-14 returned HTTP 200).
-- RealtyAPI: first month of a plan at half price with a code from RealtyAPI. Ask the owner for the start date, because the first load must happen inside that month.
+- RealtyAPI: first month of a plan at half price with a code from RealtyAPI. The paid plan is active from 2026-11-14. The first full load must happen before about 2026-12-14. The owner approved live listing pulls on 2026-11-14.
 - Cloudflare Workers Paid: purchased.
 - GitHub: a token file `github_pat_scout-guide` exists in the repository root. Git ignores it. The gh CLI is also signed in.
 
