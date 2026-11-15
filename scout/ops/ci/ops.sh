@@ -255,10 +255,12 @@ setup_runtime() {
   fi
 
   log "Start the local registry on $REG and the S3 mock $S3_NAME."
-  docker run -d --name "$REG_NAME" -p "$REG:5000" "$REGISTRY_IMAGE" >/dev/null
-  docker run -d --name "$S3_NAME" --network "$NET_NAME" -v "$WORK/s3:/data" "$RCLONE_IMAGE" \
-    serve s3 --auth-key test-access,test-secret --addr :8080 /data >/dev/null
+  # Make the folders before docker run. On Linux, docker makes a missing bind-mount folder as root.
   mkdir -p "$WORK/s3/scout-backups" "$WORK/img" "$WORK/tmp"
+  docker run -d --name "$REG_NAME" -p "$REG:5000" "$REGISTRY_IMAGE" >/dev/null
+  docker run -d --name "$S3_NAME" --network "$NET_NAME" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$WORK/s3:/data" "$RCLONE_IMAGE" \
+    serve s3 --auth-key test-access,test-secret --addr :8080 /data >/dev/null
   local i
   for i in $(seq 1 30); do
     curl -fsS "http://$REG/v2/" >/dev/null 2>&1 && break
