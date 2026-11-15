@@ -274,11 +274,6 @@
 			onselect({ kind: 'listing', id: Number(hit.id ?? hit.properties.id) });
 			return;
 		}
-		if (hit.layer.id === 'campgrounds-points') {
-			// CH-9: the place id lets the panel load the Plan notes of the place.
-			onselect({ kind: 'campground', properties: { ...hit.properties, id: hit.id ?? hit.properties.id } });
-			return;
-		}
 		if (hit.layer.id === 'places-clusters') {
 			const source = m.getSource(PLACES) as GeoJSONSource;
 			const zoom = await source.getClusterExpansionZoom(hit.properties.cluster_id as number);
@@ -295,7 +290,7 @@
 			onselect({ kind: 'events', pins });
 			return;
 		}
-		// A daily life place, a park or a campground: the place card.
+		// A daily life place, a park or a campground: the place card. CH-9: the card shows the Plan notes of the place.
 		const geom = hit.geometry as unknown as { type: string; coordinates: [number, number] };
 		onselect({
 			kind: 'place',

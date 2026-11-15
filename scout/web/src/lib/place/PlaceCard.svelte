@@ -1,12 +1,13 @@
 <!--
 	Place card (PLAN.md section 9.4, work package UI-02): category, open status with its reason,
 	"Mark closed" and "Mark open" (the vote of this person, with an audit row on the server),
-	"Open in Google Maps", contact data and the source attribution.
+	"Open in Google Maps", contact data, the source attribution and the Plan notes of the place (CH-9).
 	No rating and no photo (owner decision). Text only. Each outside link opens only on a tap.
 -->
 <script lang="ts">
 	import { errorText } from '../api';
 	import { LEGACY_NOTE } from '../map/config';
+	import PlanSection from '../plan/PlanSection.svelte';
 	import { loadStatus, sendVote } from './api';
 	import { googleMapsUrl, linkHost, safeExternal } from './links';
 	import { isStatus, reasonLine, STATUS_LABEL, voteLines, type PlaceStatus, type StatusPayload } from './status';
@@ -136,6 +137,7 @@
 	{/if}
 	{#if properties.legacy}<p class="note">{LEGACY_NOTE}</p>{/if}
 	{#if attribution.length}<p class="muted small">{attribution.join(' · ')}</p>{/if}
+	<PlanSection type="place" id={placeId} />
 </aside>
 
 <style>
