@@ -141,6 +141,42 @@ def test_push_tick_without_a_key_logs_no_value() -> None:
     assert tick.vapid is None
 
 
+def test_push_tick_checks_the_public_key_of_worker_env(caplog: pytest.LogCaptureFixture) -> None:
+    private, public = push.generate_vapid_keys()
+    other_public = push.generate_vapid_keys()[1]
+    # The public key belongs to the private key. The worker sends.
+    tick = push.PushTick.from_env({"SCOUT_VAPID_PRIVATE_KEY": private, "SCOUT_VAPID_PUBLIC_KEY": public})
+    assert tick.vapid is not None and tick.vapid.public_key_b64 == public
+    # Padded base64 of the same key also agrees.
+    padded = public.replace("-", "+").replace("_", "/") + "=" * (-len(public) % 4)
+    assert (
+        push.PushTick.from_env({"SCOUT_VAPID_PRIVATE_KEY": private, "SCOUT_VAPID_PUBLIC_KEY": padded}).vapid
+        is not None
+    )
+    # A public key of an other pair: the worker sends nothing and logs an error with no key value.
+    caplog.clear()
+    tick = push.PushTick.from_env(
+        {"SCOUT_VAPID_PRIVATE_KEY": private, "SCOUT_VAPID_PUBLIC_KEY": other_public}
+    )
+    assert tick.vapid is None
+    assert any(r.levelname == "ERROR" and "do not match" in r.getMessage() for r in caplog.records)
+    assert all(private not in r.getMessage() for r in caplog.records)
+    # A public key that is not valid: the worker sends nothing.
+    assert (
+        push.PushTick.from_env(
+            {"SCOUT_VAPID_PRIVATE_KEY": private, "SCOUT_VAPID_PUBLIC_KEY": "not-a-key"}
+        ).vapid
+        is None
+    )
+    # No public key in worker.env: the worker sends and logs a warning.
+    caplog.clear()
+    tick = push.PushTick.from_env({"SCOUT_VAPID_PRIVATE_KEY": private})
+    assert tick.vapid is not None
+    assert any(
+        r.levelname == "WARNING" and "SCOUT_VAPID_PUBLIC_KEY" in r.getMessage() for r in caplog.records
+    )
+
+
 def test_payload_holds_an_app_path_and_no_portal_host() -> None:
     p = push.make_payload("New match", "1 Test St", "https://www.redfin.com/x", "ss-1")
     assert p["url"] == "/"

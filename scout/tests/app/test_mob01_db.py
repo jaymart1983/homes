@@ -5,6 +5,8 @@ Checks:
 - A subscription on web.push.apple.com or fcm.googleapis.com is stored for the caller. A subscription on a
   host outside the provider row web-push, on a portal host or with bad keys is refused.
 - The list of push devices holds no endpoint and no key. A person removes only his or her own devices.
+- The daily renew (renew true) updates only an enabled device of the caller. It never adds a device and
+  never turns on a disabled device.
 - The test push queues one ops.outbox row for each device of the caller. The app sends no request.
 - /api/drive/marks gives the "new" and the "price change" ids. It writes no jobs.request_log row
   (the drive mode makes 0 data-source requests).
@@ -204,6 +206,53 @@ def test_subscribe_list_and_delete(client: TestClient, db: psycopg.Connection, w
     assert client.delete(f"/api/push/subscriptions/{first['id']}").status_code == 204
     rows = db.execute("SELECT user_id, platform FROM ops.push_subscription ORDER BY id").fetchall()
     assert rows == [(1, "web"), (2, "web")]
+
+
+def test_daily_renew_never_adds_or_revives_a_device(
+    client: TestClient, db: psycopg.Connection, who: Who
+) -> None:
+    """The daily sync of the app (renew true) updates only an enabled device of the caller.
+
+    Only the tap "Turn on push" (renew false) can add a device or turn on a disabled device.
+    """
+    first = client.post("/api/push/subscriptions", json=sub(IPHONE, device_label="Anna iPhone"))
+    assert first.status_code == 201
+    target_id = first.json()["subscription"]["id"]
+
+    # Renew of an enabled device of the caller: new keys, the same row.
+    body = sub(IPHONE, renew=True)
+    r = client.post("/api/push/subscriptions", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["subscription"]["id"] == target_id
+    assert r.json()["subscription"]["device_label"] == "Anna iPhone"
+    row = db.execute("SELECT p256dh FROM ops.push_subscription WHERE id = %s", (target_id,)).fetchone()
+    assert row == (body["keys"]["p256dh"],)
+
+    # The worker disabled the device (for example after HTTP 403). Renew does not turn it on again.
+    db.execute(
+        "UPDATE ops.push_subscription SET disabled_at = now(), failure_count = 2 WHERE id = %s", (target_id,)
+    )
+    r = client.post("/api/push/subscriptions", json=sub(IPHONE, renew=True))
+    assert r.status_code == 404
+    row = db.execute(
+        "SELECT disabled_at IS NOT NULL, failure_count FROM ops.push_subscription WHERE id = %s", (target_id,)
+    ).fetchone()
+    assert row == (True, 2)
+
+    # The tap "Turn on push" turns it on again.
+    r = client.post("/api/push/subscriptions", json=sub(IPHONE))
+    assert r.status_code == 201 and r.json()["subscription"]["disabled_at"] is None
+
+    # An other person removed the device in Settings. Renew does not add it back.
+    assert client.delete(f"/api/push/subscriptions/{target_id}").status_code == 204
+    assert client.post("/api/push/subscriptions", json=sub(IPHONE, renew=True)).status_code == 404
+    assert db.execute("SELECT count(*) FROM ops.push_subscription").fetchone() == (0,)
+
+    # Renew never moves a device of an other person to the caller.
+    client.post("/api/push/subscriptions", json=sub(ANDROID))
+    who.user_id, who.name = 2, "ben"
+    assert client.post("/api/push/subscriptions", json=sub(ANDROID, renew=True)).status_code == 404
+    assert db.execute("SELECT user_id FROM ops.push_subscription").fetchall() == [(1,)]
 
 
 @pytest.mark.parametrize(

@@ -6,13 +6,18 @@ Work package L3 supplies that client (allowlist, deny list, per-host gap, ledger
 Work package L2 adds the budget.
 
 Rules for the egress client:
-- It writes one jobs.request_log row for each request that it sends or refuses.
+- It writes one jobs.request_log row for each request that it sends.
+- It writes one row with outcome "paused", "denied" or "budget" for each request that it refuses.
+  Such a request did not leave. Check E-10 counts only the rows of requests that left.
 - It writes the ledger row in its own transaction, so a rollback of the run data keeps the row.
+
+The gate checks the switches before the client. Thus a request that the gate refuses writes no row.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
@@ -51,13 +56,18 @@ class EgressUnavailable(RuntimeError):
 
 
 def _retry_after_seconds(headers: Mapping[str, str]) -> float | None:
-    """Return the Retry-After value in seconds, or None. An HTTP date form gives None."""
+    """Return the Retry-After value in seconds, or None.
+
+    An HTTP date form gives None. A value that is not finite ("inf", "nan") also gives None.
+    _pause_length() applies the lower and the upper limit.
+    """
     for name, value in headers.items():
         if name.lower() == "retry-after":
             try:
-                return float(value.strip())
+                seconds = float(value.strip())
             except ValueError:
                 return None
+            return seconds if math.isfinite(seconds) else None
     return None
 
 

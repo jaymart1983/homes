@@ -24,6 +24,7 @@ from fastapi.encoders import jsonable_encoder
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 
+from scout.api.output_filter import defang
 from scout.core import changesets
 from scout.explorer.catalog import Table
 from scout.explorer.rows import _value_expr
@@ -198,7 +199,12 @@ async def _check_owner(
 async def _check_expected(
     conn: AsyncConnection, table: Table, key: Mapping[str, Any], expected: Mapping[str, Any]
 ) -> None:
-    """Compare the shown values (explorer display form) with the current values. Lock the row."""
+    """Compare the shown values with the current values. Lock the row.
+
+    The explorer routes send each value in the defang form (E-9). The client sends that form back as
+    the shown value. Thus the check compares the defang form of both sides. A client that sends the
+    stored form also matches, because defang gives the same text for both forms.
+    """
     cols = [table.column(n) for n in expected]
     if any(c is None for c in cols):
         raise EditRefused("An expected value names a column that does not exist.")
@@ -219,7 +225,7 @@ async def _check_expected(
         raise changesets.RowNotFound("The row does not exist.")
     now = jsonable_encoder(row)
     shown = jsonable_encoder(dict(expected))
-    stale = sorted(n for n in expected if not _same(now.get(n), shown.get(n)))
+    stale = sorted(n for n in expected if not _same(defang(now.get(n)), defang(shown.get(n))))
     if stale:
         raise EditConflict(stale)
 

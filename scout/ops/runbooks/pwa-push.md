@@ -47,16 +47,19 @@ subscription. Each phone must then turn on push again.
    ```
 
    The output has two lines with values. Do not paste the output in a chat, a ticket or a commit.
-2. Write the private key to `worker.env`. Write the public key to `app.env`:
+2. Write the private key to `worker.env`. Write the public key to `app.env` and to `worker.env`:
 
    ```sh
    ENVD=/mnt/user/appdata/scout/env
    # Replace the two values with the values of step 1.
    sed -i "s|^SCOUT_VAPID_PRIVATE_KEY=.*|SCOUT_VAPID_PRIVATE_KEY=<private value>|" "$ENVD/worker.env"
    sed -i "s|^SCOUT_VAPID_PUBLIC_KEY=.*|SCOUT_VAPID_PUBLIC_KEY=<public value>|" "$ENVD/app.env"
+   sed -i "s|^SCOUT_VAPID_PUBLIC_KEY=.*|SCOUT_VAPID_PUBLIC_KEY=<public value>|" "$ENVD/worker.env"
    ```
 
    If a file has no such line, add the line at the end of the file.
+   The worker checks that the public key in `worker.env` belongs to the private key.
+   On a mismatch, the worker sends no push and logs "do not match".
 3. Optional: set the contact for the push services in `worker.env`, for example
    `SCOUT_VAPID_SUBJECT=mailto:<your address>`. Empty means `https://app.scoutguide.net`.
 4. Keep a copy of the private key in the password manager.
@@ -66,7 +69,8 @@ subscription. Each phone must then turn on push again.
    ./dc.sh up -d --force-recreate app worker
    ```
 
-6. Check the worker log. The line "SCOUT_VAPID_PRIVATE_KEY is not set" must not show:
+6. Check the worker log. These lines must not show: "SCOUT_VAPID_PRIVATE_KEY is not set",
+   "SCOUT_VAPID_PUBLIC_KEY is not set" and "do not match":
 
    ```sh
    ./dc.sh logs --since 5m worker | grep -i -E "vapid|web push" || echo "no push warning"
@@ -128,12 +132,19 @@ If a phone shows no notification:
 | Sign | Cause | Fix |
 |---|---|---|
 | No `web-push` row | The provider is off, the global pause is on, or the worker has no key | Do steps 1 and 2 again. |
-| Outcome `http_error`, status 403 | The public key in `app.env` and the private key in `worker.env` do not match | Make a new pair (step 1). Turn on push again on each phone. |
+| Outcome `http_error`, status 401 or 403 | The phone subscribed with an other public key, for example before a new key pair, or `app.env` has a public key of an other pair | Check that `app.env` and `worker.env` have the same public key (step 1). Then turn on push again on that phone. |
 | Outcome `http_error`, status 404 or 410 | The subscription is gone | Turn on push again on that phone. |
 | Outcome `denied` | The endpoint host is not in the provider row | Record the host from the ledger. Do not add a host without a review. |
 | The iPhone shows no "Turn on push" button | Scout runs in a Safari tab | Open Scout from the Home Screen icon. |
 
-A status 403 or 429 pauses the provider for 1 hour. Three in sequence turn it off and show an alert.
+A status 401 or 403 is a fault of one phone. The push to that phone ends. The other phone still gets
+its push. The second 401 or 403 in sequence turns off that phone in the device list.
+A status 429 pauses the provider for 1 hour. Three in sequence turn it off and show an alert.
+
+The app sends the keys of each phone again one time each day. This daily sync never adds a device and
+never turns on a device that is off. A device that a person removed in Settings stays removed.
+A phone with an old key, or with no device on the server, ends its subscription at the daily sync.
+Settings then shows "Turn on push on this device".
 
 ## 6. Test a saved search with push
 

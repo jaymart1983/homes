@@ -38,6 +38,8 @@ class RunContext:
     params: Mapping[str, Any]
     http: GatedHttp
     counters: RunCounters = field(default_factory=RunCounters)
+    #: Counts of the committed raw pages only. jobs.run gets them when the data transaction rolls back.
+    raw_counts: RunCounters = field(default_factory=RunCounters)
     complete_pull: bool = False
     log: logging.Logger = field(default_factory=lambda: logging.getLogger("scout.ingest.run"))
 

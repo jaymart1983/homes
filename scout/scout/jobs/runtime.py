@@ -8,7 +8,7 @@ The process runs these parts at the same time:
    one time each day the removal of old finished queue jobs, and last the photo keep step (L10b).
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
-cancels them. A cancelled run ends with outcome "error" and keeps no partial data.
+cancels them. A cancelled run ends with outcome "error". It keeps its raw records and no canonical row.
 """
 
 from __future__ import annotations

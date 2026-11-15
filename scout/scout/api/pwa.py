@@ -3,7 +3,8 @@
 Routes:
 - GET    /api/push/config             The VAPID public key for PushManager.subscribe() and the provider state.
 - GET    /api/push/subscriptions      The push targets of the caller. The response has no endpoint and no key.
-- POST   /api/push/subscriptions      Add or renew one browser push subscription of the caller.
+- POST   /api/push/subscriptions      Add one browser push subscription of the caller ("Turn on push").
+                                      With "renew": true (the daily sync), update an enabled device only.
 - DELETE /api/push/subscriptions/{id} Remove one push target of the caller.
 - POST   /api/push/test               Queue one test push to each target of the caller.
 - GET    /api/drive/marks             Ids of the listings with a "new" or a "price change" mark.
@@ -61,6 +62,8 @@ class SubscriptionIn(BaseModel):
     endpoint: Annotated[str, Field(min_length=12, max_length=1024)]
     keys: SubscriptionKeys
     device_label: Annotated[str | None, Field(max_length=120)] = None
+    # True for the daily sync of the app. It updates only an enabled device of the caller.
+    renew: bool = False
 
 
 def public_key() -> str | None:
@@ -147,8 +150,13 @@ async def list_subscriptions(request: Request, user: User) -> dict:
 
 
 @router.post("/push/subscriptions", status_code=status.HTTP_201_CREATED)
-async def add_subscription(body: SubscriptionIn, request: Request, user: User) -> dict:
-    """Add or renew one browser subscription of the caller. A known endpoint moves to the caller."""
+async def add_subscription(body: SubscriptionIn, request: Request, response: Response, user: User) -> dict:
+    """Add or renew one browser subscription of the caller.
+
+    renew false (the tap "Turn on push"): add the device, or turn it on again. A known endpoint moves to
+    the caller. renew true (the daily sync): update the keys of an enabled device of the caller only.
+    It adds no device and does not clear disabled_at. Without such a device, the answer is 404.
+    """
     try:
         push_core.load_public_key(body.keys.p256dh)
         if len(push_core.b64u_decode(body.keys.auth)) != 16:
@@ -164,6 +172,16 @@ async def add_subscription(body: SubscriptionIn, request: Request, user: User) -
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "Scout cannot send to this push service. Use Safari on the iPhone or Chrome on Android.",
             )
+        if body.renew:
+            row = await _renew(conn, body, user.user_id)
+            if row is None:
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND,
+                    "Push is not on for this device. Tap 'Turn on push on this device' in Settings.",
+                )
+            response.status_code = status.HTTP_200_OK
+            row["service_host"] = _host(body.endpoint)
+            return scrub({"subscription": row})
         async with conn.transaction():
             cur = await conn.execute(
                 """
@@ -197,6 +215,21 @@ async def add_subscription(body: SubscriptionIn, request: Request, user: User) -
     assert row is not None
     row["service_host"] = _host(body.endpoint)
     return scrub({"subscription": row})
+
+
+async def _renew(conn: AsyncConnection, body: SubscriptionIn, user_id: int) -> dict | None:
+    """Update the keys of an enabled web device of the user. Return the row, or None when there is no row."""
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        """
+        UPDATE ops.push_subscription
+           SET p256dh = %s, auth_secret = %s
+         WHERE endpoint = %s AND user_id = %s AND platform = 'web' AND disabled_at IS NULL
+        RETURNING id, platform, device_label, created_at, last_success_at, failure_count, disabled_at
+        """,
+        (body.keys.p256dh, body.keys.auth, body.endpoint, user_id),
+    )
+    return await cur.fetchone()
 
 
 @router.delete("/push/subscriptions/{target_id}", status_code=status.HTTP_204_NO_CONTENT)

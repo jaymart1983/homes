@@ -100,3 +100,14 @@ def test_saved_search_body() -> None:
     ):
         with pytest.raises(ValidationError):
             SavedSearchIn.model_validate(bad)
+
+
+def test_the_list_date_decides_when_the_listing_has_one() -> None:
+    # Review finding: the first pull of a source sets first_seen_at = now on each old listing.
+    # The first sighting counts only for a listing with no list date.
+    from scout.core.saved_search import NEW_SINCE_SQL
+
+    text = " ".join(NEW_SINCE_SQL.split())
+    assert "CASE WHEN l.list_date IS NOT NULL" in text
+    assert "ELSE l.first_seen_at >= %(since)s END" in text
+    assert " OR " not in text

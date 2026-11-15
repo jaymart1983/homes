@@ -328,6 +328,56 @@ def test_stale_expected_value_gives_409(owner: Person, su: psycopg.Connection) -
     assert _listing(su, 3)["beds"] == lst["beds"]
 
 
+def test_expected_value_with_a_portal_image_url_uses_the_defang_form(
+    owner: Person, su: psycopg.Connection
+) -> None:
+    """The explorer shows the defang form (E-9). The client sends that form back as expected."""
+    lst = _listing(su, 14)
+    photo = "https://ssl.cdn-redfin.com/photo/48/islphoto/123/genIslnoResize.12345678_0_1.jpg"
+    stored = f"Photo: {photo}"
+    su.execute("UPDATE core.listing SET status_detail = %s WHERE id = %s", (stored, lst["id"]))
+    r = owner.get("/api/explorer/tables/core/listing/rows", f=f"id:eq:{lst['id']}", limit=1)
+    assert r.status_code == 200, r.text
+    shown = r.json()["rows"][0]["status_detail"]
+    assert shown != stored and "cdn-redfin.com" not in shown and "[.]" in shown
+
+    path = "/api/explorer/tables/core/listing/edit"
+    # An edit of another column with the shown portal text as expected.
+    r = owner.post(
+        path,
+        {
+            "key": {"id": lst["id"]},
+            "values": {"beds": 4},
+            "expected": {"status_detail": shown, "beds": lst["beds"]},
+        },
+    )
+    assert r.status_code == 200, r.text
+    # A client that sends the stored form also matches.
+    r = owner.post(
+        path, {"key": {"id": lst["id"]}, "values": {"beds": 5}, "expected": {"status_detail": stored}}
+    )
+    assert r.status_code == 200, r.text
+    # A different portal URL is a conflict.
+    other = shown.replace("12345678", "87654321")
+    r = owner.post(
+        path,
+        {"key": {"id": lst["id"]}, "values": {"status_detail": "x"}, "expected": {"status_detail": other}},
+    )
+    assert r.status_code == 409 and "status_detail" in r.json()["detail"]
+    # The edit of the cell itself with the shown form as expected.
+    r = owner.post(
+        path,
+        {
+            "key": {"id": lst["id"]},
+            "values": {"status_detail": "No photo"},
+            "expected": {"status_detail": shown},
+        },
+    )
+    assert r.status_code == 200, r.text
+    row = su.execute("SELECT status_detail, beds FROM core.listing WHERE id = %s", (lst["id"],)).fetchone()
+    assert row == ("No photo", 5)
+
+
 def test_undo_stops_when_a_later_change_replaced_the_value(owner: Person, su: psycopg.Connection) -> None:
     lst = _listing(su, 4)
     path = "/api/explorer/tables/core/listing/edit"
