@@ -21,9 +21,13 @@
 		oncamera: (center: [number, number]) => void;
 		onselect: (id: number) => void;
 		onstop: () => void;
+		/** True while a panel is open. The mode then shows the status row only, so the panel has room. */
+		compact?: boolean;
+		/** The height of the overlay in CSS pixels. The map page puts the open panel above it. */
+		height?: number;
 	}
 
-	let { listings, oncamera, onselect, onstop }: Props = $props();
+	let { listings, oncamera, onselect, onstop, compact = false, height = $bindable(0) }: Props = $props();
 
 	const FOLLOW_ZOOM_MS = 2500;
 	const FOLLOW_MOVE_M = 25;
@@ -133,7 +137,7 @@
 	}
 </script>
 
-<div class="drive" data-testid="drive-mode">
+<div class="drive" data-testid="drive-mode" bind:offsetHeight={height}>
 	<div class="status">
 		<strong>Drive with me</strong>
 		<span class="muted small" data-testid="drive-status">
@@ -143,22 +147,24 @@
 		<label class="voice"><input type="checkbox" checked={voice} onchange={(e) => setVoice(e.currentTarget.checked)} /> Voice</label>
 		<button class="stop" onclick={onstop} data-testid="drive-stop">Stop</button>
 	</div>
-	{#if pos && !cards.length}
-		<p class="empty">No listing passes the map filters.</p>
+	{#if !compact}
+		{#if pos && !cards.length}
+			<p class="empty">No listing passes the map filters.</p>
+		{/if}
+		<div class="grid">
+			{#each cards as c (c.id)}
+				<button class="tile" onclick={() => onselect(c.id)} data-testid="drive-card" data-id={c.id}>
+					<span class="top">
+						<span class="price">{price(c.price)}</span>
+						{#if c.mark === 'new'}<span class="mark new">New</span>{:else if c.mark === 'price_change'}<span class="mark change">Price change</span>{/if}
+					</span>
+					<span class="facts">{facts(c)}</span>
+					<span class="addr">{c.address}</span>
+					<span class="dist">{distanceText(c.distanceM)}</span>
+				</button>
+			{/each}
+		</div>
 	{/if}
-	<div class="grid">
-		{#each cards as c (c.id)}
-			<button class="tile" onclick={() => onselect(c.id)} data-testid="drive-card" data-id={c.id}>
-				<span class="top">
-					<span class="price">{price(c.price)}</span>
-					{#if c.mark === 'new'}<span class="mark new">New</span>{:else if c.mark === 'price_change'}<span class="mark change">Price change</span>{/if}
-				</span>
-				<span class="facts">{facts(c)}</span>
-				<span class="addr">{c.address}</span>
-				<span class="dist">{distanceText(c.distanceM)}</span>
-			</button>
-		{/each}
-	</div>
 </div>
 
 <style>

@@ -5,7 +5,8 @@ query_data rules (section 4.1, judge must_fix):
    scout/db/readonly-tables.txt. It has no right on the schema auth.
 2. One statement only. A server-side cursor accepts only one SELECT or VALUES statement.
 3. A read-only transaction with SET LOCAL statement_timeout = 5s. The transaction always ends with ROLLBACK.
-4. The server fetches MAX_QUERY_ROWS + 1 rows or fewer from the cursor.
+4. The server fetches MAX_QUERY_ROWS + 1 rows or fewer from the cursor. It stops at MAX_QUERY_BYTES and
+   cuts each long cell (console.run_query). It releases each session advisory lock after the query.
 5. The result goes through the MCP output filter. The SQL text is never stored (ops.mcp_call has no
    argument text).
 6. An error message holds no data value (query_error_text). run_tool() also cleans each error message
@@ -58,6 +59,8 @@ def query_error_text(primary: str | None) -> str:
 
 
 MAX_QUERY_ROWS = 200
+# Size limit of one query_data result before the output filter runs. fit_page() cuts the result again.
+MAX_QUERY_BYTES = 1_000_000
 MAX_SQL_LENGTH = 5_000
 DESCRIBE_SCHEMAS = ("core", "jobs", "ops", "ref")
 
@@ -181,7 +184,9 @@ async def query_data(
     async def body(call: Call) -> Page:
         async with call.ctx.pools.readonly.connection() as ro:
             try:
-                result = await console.run_query(ro, sql, min(limit, MAX_QUERY_ROWS))
+                result = await console.run_query(
+                    ro, sql, min(limit, MAX_QUERY_ROWS), max_bytes=MAX_QUERY_BYTES
+                )
             except psycopg.errors.QueryCanceled:
                 raise ToolInputError(
                     "timeout", "The query took more than 5 seconds. Scout stopped it. Write a narrower query."

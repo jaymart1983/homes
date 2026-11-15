@@ -332,6 +332,64 @@ async def test_a_portal_image_url_of_another_host_is_not_stored(l6: dict[str, An
     assert hits == [(0,)]
 
 
+async def test_a_rejected_photo_url_keeps_the_stored_photo_rows(l6: dict[str, Any]) -> None:
+    await run(l6["worker"], home(photos=[photo(0), photo(1), photo(2)]))
+    lid = listing_id(l6["dsn"])
+    # The source gives each photo on another host. A rejected URL is not proof that the photo is gone.
+    bad = [
+        (f"https://cdn.example.invalid/photo/{n}.jpg", f"https://cdn.example.invalid/big/{n}.jpg")
+        for n in range(3)
+    ]
+    await run(l6["worker"], home(photos=bad))
+    rows = photo_rows(l6["dsn"], lid)
+    assert {seq: value[:2] for seq, value in rows.items()} == {0: photo(0), 1: photo(1), 2: photo(2)}
+    assert not any(gone for _, _, gone in rows.values())
+    assert merge.LISTING_SINK.stats["rejected_photo_urls"] == 6
+    assert merge.LISTING_SINK.stats["rejected_photo_listings"] == 1
+    # One rejected pair in the middle of the list keeps its stored row. The row beyond the list is gone.
+    await run(l6["worker"], home(photos=[photo(0), bad[1]]))
+    rows = photo_rows(l6["dsn"], lid)
+    assert (rows[0][2], rows[1][2], rows[2][2]) == (False, False, True)
+    assert rows[1][:2] == photo(1)
+
+
+async def test_an_empty_photo_list_keeps_the_stored_photo_rows(l6: dict[str, Any]) -> None:
+    await run(l6["worker"], home(photos=[photo(0), photo(1)]))
+    lid = listing_id(l6["dsn"])
+    await run(l6["worker"], home(photos=[]))
+    rows = photo_rows(l6["dsn"], lid)
+    assert sorted(rows) == [0, 1] and not any(gone for _, _, gone in rows.values())
+
+
+async def test_a_reprocess_run_keeps_a_value_that_is_newer_than_the_raw_record(l6: dict[str, Any]) -> None:
+    await run(l6["worker"], home())
+    lid = listing_id(l6["dsn"])
+    first_events = events(l6["dsn"], lid)
+    # Another writer sets sold after the raw record. It writes its audit row, as each writer does.
+    q(
+        l6["dsn"],
+        "UPDATE core.listing SET status = 'sold', off_market_date = current_date WHERE id = %s RETURNING id",
+        lid,
+    )
+    q(
+        l6["dsn"],
+        "INSERT INTO ops.audit_log (actor, channel, table_name, row_id, action, field, old_value, new_value) "
+        "VALUES ('l6-test', 'job', 'core.listing', %s, 'update', 'status', '\"active\"', '\"sold\"') "
+        "RETURNING id",
+        str(lid),
+    )
+    result = await run(l6["worker"], reprocess=True)
+    assert result.requests_made == 0
+    after = row(l6["dsn"], lid)
+    assert after["status"] == "sold" and after["off_market_date"] is not None
+    assert events(l6["dsn"], lid) == first_events
+    # The next sighting of the source is newer than that write. It can change the status again.
+    await run(l6["worker"], home())
+    back = row(l6["dsn"], lid)
+    assert (back["status"], back["off_market_date"]) == ("active", None)
+    assert [e[0] for e in events(l6["dsn"], lid)].count("relisted") == 1
+
+
 async def test_a_return_after_off_market_gives_a_relisted_event(l6: dict[str, Any]) -> None:
     await run(l6["worker"], home())
     lid = listing_id(l6["dsn"])

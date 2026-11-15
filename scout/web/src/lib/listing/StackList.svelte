@@ -53,7 +53,8 @@
 		overflow-y: auto;
 		left: 8px;
 		right: 8px;
-		bottom: 8px;
+		/* The map page sets --drive-h to the height of the Drive overlay. The panel stays above it. */
+		bottom: calc(8px + var(--drive-h, 0px));
 		max-height: 55%;
 		border-radius: var(--radius);
 	}
@@ -62,7 +63,7 @@
 			left: auto;
 			right: 12px;
 			top: 72px;
-			bottom: 12px;
+			bottom: calc(12px + var(--drive-h, 0px));
 			width: 380px;
 			max-height: none;
 		}

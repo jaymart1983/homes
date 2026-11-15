@@ -269,5 +269,20 @@ def test_proxy_config_from_env(tmp_path: Path) -> None:
     for origin in ("https://ssl.cdn-redfin.com", "http://img.scoutguide.net", "https://img.scoutguide.net/x"):
         env = {"SCOUT_IMG_PROXY_KEY": KEY_BASE64, "SCOUT_IMG_PROXY_ORIGIN": origin}
         assert photos.load_proxy_config(env).key is None
+    # The CSP, the web app and the egress allowlist name one photo host. Another origin turns the proxy off.
+    for origin in ("https://photos.scoutguide.net", "https://img.scoutguide.net:8443", "https://example.org"):
+        env = {"SCOUT_IMG_PROXY_KEY": KEY_BASE64, "SCOUT_IMG_PROXY_ORIGIN": origin}
+        config = photos.load_proxy_config(env)
+        assert config.key is None and config.origin == photos.DEFAULT_PROXY_ORIGIN
+    same = {"SCOUT_IMG_PROXY_KEY": KEY_BASE64, "SCOUT_IMG_PROXY_ORIGIN": "https://IMG.scoutguide.net/"}
+    assert photos.load_proxy_config(same) == photos.ProxyConfig(key=KEY, origin=photos.DEFAULT_PROXY_ORIGIN)
     # The repr of the settings never shows the key.
     assert repr(KEY) not in repr(photos.ProxyConfig(key=KEY, origin="https://img.scoutguide.net"))
+
+
+def test_signed_url_host_is_the_csp_image_host() -> None:
+    from scout.web import security
+
+    config = photos.load_proxy_config({"SCOUT_IMG_PROXY_KEY": KEY_BASE64})
+    assert config.key is not None
+    assert config.origin in security.IMG_SRC.split()[1:]

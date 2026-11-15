@@ -61,12 +61,20 @@ class MockRelay:
         return httpx.Response(self.upstream_status, headers={"x-scout-relay": "ok"}, content=self.body)
 
 
+def _no_direct(request: httpx.Request) -> httpx.Response:
+    raise AssertionError("The test expects no direct request.")
+
+
 @asynccontextmanager
-async def relayed(dsn: str, relay: MockRelay) -> AsyncIterator[EgressHttpClient]:
+async def relayed(
+    dsn: str, relay: MockRelay, *, direct_hosts: frozenset[str] = frozenset()
+) -> AsyncIterator[EgressHttpClient]:
     pool = AsyncConnectionPool(dsn, kwargs={"autocommit": True}, min_size=1, max_size=4, open=False)
     await pool.open(wait=True, timeout=30)
-    settings = RelaySettings(enabled=True, url=RELAY_URL, key=KEY)
-    transport = RelayTransport(settings, inner=httpx.MockTransport(relay), clock=lambda: T0)
+    settings = RelaySettings(enabled=True, url=RELAY_URL, key=KEY, direct_hosts=direct_hosts)
+    transport = RelayTransport(
+        settings, inner=httpx.MockTransport(relay), direct=httpx.MockTransport(_no_direct), clock=lambda: T0
+    )
     client = EgressHttpClient(pool, container="worker", transport=transport)
     try:
         yield client
@@ -141,3 +149,65 @@ async def test_download_streams_through_the_relay(l3: dict[str, str], tmp_path: 
     assert result.status_code == 200
     assert dest.read_bytes() == payload
     assert [(r["host"], r["outcome"], r["bytes"]) for r in rows(l3["dsn"])] == [(HOST, "ok", len(payload))]
+
+
+# ---------------------------------------------------------------- review fix: class relay_only
+
+
+def _relay_only(dsn: str) -> None:
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("UPDATE jobs.provider SET egress_class = 'relay_only' WHERE key = %s", (PROVIDER,))
+
+
+async def test_relay_only_provider_is_refused_when_the_relay_is_off(
+    l3: dict[str, str],  # noqa: F811
+    dns_calls: list[str],  # noqa: F811
+) -> None:
+    _relay_only(l3["dsn"])
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, content=b"direct")
+
+    pool = AsyncConnectionPool(l3["worker"], kwargs={"autocommit": True}, min_size=1, max_size=4, open=False)
+    await pool.open(wait=True, timeout=30)
+    # A client with no relay transport: the relay switch is off.
+    client = EgressHttpClient(pool, container="worker", transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(EgressDenied, match="relay_only"):
+            await client.get(f"https://{HOST}/v1/rows", provider_key=PROVIDER)
+    finally:
+        await client.aclose()
+        await pool.close()
+    assert sent == []
+    assert dns_calls == []
+    assert [(r["host"], r["outcome"]) for r in rows(l3["dsn"])] == [(HOST, "denied")]
+
+
+async def test_relay_only_provider_is_refused_for_a_direct_host(
+    l3: dict[str, str],  # noqa: F811
+    dns_calls: list[str],  # noqa: F811
+) -> None:
+    _relay_only(l3["dsn"])
+    relay = MockRelay()
+    async with relayed(l3["worker"], relay, direct_hosts=frozenset({HOST})) as client:
+        with pytest.raises(EgressDenied, match="relay_only"):
+            await client.get(f"https://{HOST}/v1/rows", provider_key=PROVIDER)
+    assert relay.calls == []
+    assert dns_calls == []
+    assert [(r["host"], r["outcome"]) for r in rows(l3["dsn"])] == [(HOST, "denied")]
+
+
+async def test_relay_only_provider_goes_through_the_relay(
+    l3: dict[str, str],  # noqa: F811
+    dns_calls: list[str],  # noqa: F811
+) -> None:
+    _relay_only(l3["dsn"])
+    relay = MockRelay(body=b"relayed")
+    async with relayed(l3["worker"], relay) as client:
+        response = await client.get(f"https://{HOST}/v1/rows", provider_key=PROVIDER)
+    assert response.content == b"relayed"
+    assert len(relay.calls) == 1
+    assert dns_calls == []
+    assert [(r["host"], r["outcome"]) for r in rows(l3["dsn"])] == [(HOST, "ok")]

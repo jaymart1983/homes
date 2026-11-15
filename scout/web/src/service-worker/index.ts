@@ -8,12 +8,15 @@
 // Rules:
 // - The worker never stores an /api/ response, a tile or a request to an other host. Data stays fresh,
 //   and the cache holds no personal data.
+// - The worker does not handle a server page or a server endpoint (lib/pwa/shell-paths.ts). The OAuth
+//   consent page /authorize is such a page. It must not go into the cache and must not replace the app shell.
 // - The worker sends no request of its own, except the precache of the app files at install.
 // src/service-worker/tsconfig.json gives the WebWorker types.
 import { version } from '$app/env';
 import { assets, immutable } from '$app/manifest';
 import { self as sw } from '$app/service-worker';
 import { readPush } from '../lib/push/payload';
+import { isAppPath } from '../lib/pwa/shell-paths';
 
 const CACHE = `scout-shell-${version}`;
 const SHELL_KEY = '/__shell';
@@ -43,7 +46,9 @@ async function page(request: Request): Promise<Response> {
 	const cache = await caches.open(CACHE);
 	try {
 		const response = await fetch(request);
-		if (response.ok && response.headers.get('content-type')?.includes('text/html')) {
+		// Second guard: store only an app page. A redirect can end at a server page, so check the final URL also.
+		const appPage = isAppPath(new URL(request.url).pathname) && (!response.url || isAppPath(new URL(response.url).pathname));
+		if (appPage && response.ok && response.headers.get('content-type')?.includes('text/html')) {
 			await cache.put(SHELL_KEY, response.clone());
 		}
 		return response;
@@ -68,7 +73,7 @@ sw.addEventListener('fetch', (event) => {
 	const request = event.request;
 	if (request.method !== 'GET') return;
 	const url = new URL(request.url);
-	if (url.origin !== sw.location.origin || url.pathname.startsWith('/api/')) return;
+	if (url.origin !== sw.location.origin || !isAppPath(url.pathname)) return;
 	if (request.mode === 'navigate') {
 		event.respondWith(page(request));
 	} else if (PRECACHED.has(url.pathname) || url.pathname.startsWith('/_app/')) {

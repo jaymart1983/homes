@@ -75,6 +75,7 @@ from scout.connectors.models_redfin import (
     SearchSchemaFailure,
     amount_to_int,
     parse_row,
+    row_property_id,
 )
 from scout.connectors.realtyapi_redfin_client import (
     PROVIDER_KEY,
@@ -99,6 +100,10 @@ log = logging.getLogger(__name__)
 
 CONNECTOR_KEY = "realtyapi-redfin"
 ID_SCHEME = "redfin"
+
+#: The raw record id prefix of a page that failed the schema check (design section 8.3, rule 5).
+#: The full id is "<prefix><part id>:p<page>". The record holds the rows that have no raw record of their own.
+SCHEMA_FAILURE_PREFIX = f"{ID_SCHEME}:schema-failure:"
 
 # ------------------------------------------------------------------------------------------ rules
 
@@ -655,6 +660,9 @@ class RealtyApiRedfinConnector(Connector):
         self.stats = RunStats()
         #: The reconcile result of the last pull run (work package L7). None before finish().
         self.reconcile: reconcile.ReconcileResult | None = None
+        #: The schema failure of the run. fetch() sets it after it returns the raw items of the bad page.
+        #: Each later call of fetch(), normalize() or finish() raises it, so the run writes no canonical row.
+        self._schema_failure: SearchSchemaFailure | None = None
 
     # -- framework parts
 
@@ -689,6 +697,7 @@ class RealtyApiRedfinConnector(Connector):
         self.planned_parts = []
         self.stats = RunStats()
         self.reconcile = None
+        self._schema_failure = None
         log.info(
             "Run %s: %s areas, %s collection areas, %s stored Redfin ids, %s enabled search parts.",
             ctx.run_id,
@@ -722,7 +731,13 @@ class RealtyApiRedfinConnector(Connector):
         """Send the search of one part. Return one raw item for each new propertyId of the run.
 
         Call ctx.mark_complete() after the last part when no part was full.
+
+        A page that fails the schema check does not raise at once. fetch() returns the raw items of the
+        page, so the runner commits them. The next call of fetch(), normalize() or finish() then raises
+        SearchSchemaFailure and the run stops with no canonical row (design section 8.3, rule 5).
         """
+        if self._schema_failure is not None:
+            raise self._schema_failure
         part = request
         client = RealtyApiRedfinClient(ctx.http, self._key())
         items: list[RawItem] = []
@@ -735,10 +750,23 @@ class RealtyApiRedfinConnector(Connector):
         for page_no in range(1, MAX_PAGES + 1):
             try:
                 result = await client.search(part, page_no)
-            except SearchSchemaFailure:
+            except SearchSchemaFailure as exc:
                 # Design section 8.3, rule 5: alert at once. The run then stops and writes no canonical row.
                 await _note_failure(ctx, "schema_failure", {"part_id": part.id, "page": page_no})
-                raise
+                # Keep the raw response of the paid request. The runner commits the returned items.
+                items.extend(self._failure_items(part, page_no, exc))
+                if not items:
+                    raise
+                self._schema_failure = exc
+                log.error(
+                    "Search part %s (%s) page %s failed the schema check. The run keeps %s raw items "
+                    "and then stops.",
+                    part.id,
+                    part.label,
+                    page_no,
+                    len(items),
+                )
+                return items
             except RealtyApiHttpError as exc:
                 if exc.category != "bad_request":
                     raise
@@ -804,6 +832,10 @@ class RealtyApiRedfinConnector(Connector):
 
     def normalize(self, raw: RawItem) -> Sequence[Candidate]:
         """Return one listing candidate, or raise SkipRecord or RejectRecord (see the module rules)."""
+        if self._schema_failure is not None:
+            raise self._schema_failure
+        if raw.external_id.startswith(SCHEMA_FAILURE_PREFIX):
+            raise RejectRecord("schema_failure_page: the record holds a page that failed the schema check.")
         if self._areas is None or not self._areas.collect_areas:
             raise ConnectorNotPreparedError("The connector has no areas. The framework calls prepare().")
         if not isinstance(raw.payload, Mapping):
@@ -831,6 +863,8 @@ class RealtyApiRedfinConnector(Connector):
 
     async def finish(self, conn: AsyncConnection, ctx: RunContext) -> None:
         """Reconcile the run (work package L7, scout.ingest.reconcile). Send no request."""
+        if self._schema_failure is not None:
+            raise self._schema_failure
         self.reconcile = await reconcile.reconcile_run(
             conn,
             ctx,
@@ -883,6 +917,42 @@ class RealtyApiRedfinConnector(Connector):
         self.stats.unique_rows += 1
         # The model did not read the row, so no hash basis exists. The hash uses the full payload.
         return RawItem(external_id=f"{ID_SCHEME}:{pid}", payload=dict(reject.payload))
+
+    def _failure_items(self, part: SearchPart, page_no: int, exc: SearchSchemaFailure) -> list[RawItem]:
+        """Return the raw items that keep the response of a page that failed the schema check.
+
+        Each row with a propertyId and a homeData object gives one raw item with the id of its listing.
+        A reprocess after a model fix can read it. A valid row keeps its hash basis.
+        The run stores no second raw item for a propertyId that it already saw.
+        One page record keeps the envelope and each other row. It also keeps a response with no row list.
+        """
+        raw = exc.raw
+        results = raw.get("searchResults") if isinstance(raw, Mapping) else None
+        items: list[RawItem] = []
+        rest: list[Any] = []
+        for row in results if isinstance(results, list) else ():
+            home = row.get("homeData") if isinstance(row, Mapping) else None
+            pid = row_property_id(row)
+            if pid is None or not isinstance(home, Mapping):
+                rest.append(row)
+                continue
+            if pid in self._seen:
+                continue
+            self._seen.add(pid)
+            try:
+                basis: Any = hash_basis(parse_row(row).home)
+            except RedfinSchemaError:
+                # The model cannot read the row, so no hash basis exists. The hash uses the full payload.
+                basis = None
+            items.append(RawItem(external_id=f"{ID_SCHEME}:{pid}", payload=dict(home), hash_basis=basis))
+        if isinstance(results, list) and not rest:
+            return items
+        response: Any = raw
+        if isinstance(raw, Mapping) and isinstance(results, list):
+            response = {**raw, "searchResults": rest}
+        payload = {"part_id": part.id, "page": page_no, "reason": str(exc), "response": response}
+        items.append(RawItem(external_id=f"{SCHEMA_FAILURE_PREFIX}{part.id}:p{page_no}", payload=payload))
+        return items
 
     def _key(self) -> ApiKey:
         if self._api_key is None:

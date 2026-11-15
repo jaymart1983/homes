@@ -23,7 +23,7 @@ L1_FILE="0012_l1_listing_photo_detail.sql"
 DB=scoutguide
 
 cleanup() {
-  docker rm -f "$PG_NAME" "dbmate-$CI_TAG" >/dev/null 2>&1 || true
+  docker rm -fv "$PG_NAME" "dbmate-$CI_TAG" >/dev/null 2>&1 || true
   docker network rm "$NET_NAME" >/dev/null 2>&1 || true
   rm -rf "$WORK_DIR"
 }

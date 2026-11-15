@@ -7,9 +7,12 @@ Rules:
    gives no row. A rejected large URL gives a row with url_large null.
 3. The module upserts by (listing_id, seq). Each seen row gets last_seen_at and last_run_id.
    A row that comes back gets gone_at null.
-4. A seq that is absent from the complete photo list of the listing gets gone_at. The row stays.
+4. A seq that is beyond the end of the complete photo list of the listing gets gone_at. The row stays.
    Each search row of the source holds the complete photo list of its listing. The caller passes
    complete=False when the list is not complete. Then no row gets gone_at.
+   A rejected URL is not proof that the photo is gone. The stored row of its seq stays as it is.
+   An empty list is not proof also. The source gives no photo count, so an empty list can be a fault
+   of the source. Then no row gets gone_at.
 5. The module writes no ops.audit_log row. A photo row holds portal image URLs, and the role
    scout_readonly can read ops.audit_log (check E-8).
 
@@ -18,7 +21,7 @@ The server never downloads a photo. No log line and no error of this module hold
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -93,6 +96,17 @@ def accept_photos(pairs: Sequence[tuple[object, object]]) -> PhotoSet:
             large = None
         accepted.append(AcceptedPhoto(seq, str(medium), None if large is None else str(large)))
     return PhotoSet(tuple(accepted), rejected)
+
+
+def gone_seqs(live_seqs: Iterable[int], source_length: int) -> list[int]:
+    """Return the stored seqs that the complete source list proves gone (rule 4).
+
+    live_seqs holds the stored seqs with gone_at null. source_length is the length of the source list,
+    with the rejected pairs. Only a seq beyond the end of a list that is not empty is gone.
+    """
+    if source_length <= 0:
+        return []
+    return sorted(seq for seq in live_seqs if seq >= source_length)
 
 
 @dataclass(frozen=True)
@@ -198,8 +212,7 @@ async def upsert_photos(
 
     gone = 0
     if complete:
-        seen = set(seqs)
-        missing = [seq for seq, old in stored.items() if seq not in seen and old[2] is None]
+        missing = gone_seqs((seq for seq, old in stored.items() if old[2] is None), len(pairs))
         if missing:
             await conn.execute(
                 """

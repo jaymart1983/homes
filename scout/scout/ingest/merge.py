@@ -21,6 +21,11 @@ Merge (step 4), for each column group of the candidate:
 5. in_band follows the price that the row keeps.
 6. An approximate point (location_approximate) does not replace a stored point. The group geom,
    city_area_id and zip_area_id keeps its stored values. Only a new listing uses an approximate point.
+7. A reprocess run does not replace a value that is newer than its raw record. The sink reads the
+   ops.audit_log rows of the listing with a time after raw.record.last_seen_at. A group with such a
+   column keeps its stored values. Example: the reconcile set off_market after the last sighting.
+   The stored search row still says active. The reprocess run keeps off_market and writes no event.
+   A write of a pull run has the time of its raw record, so it does not stop the group.
 
 History (step 5) writes core.listing_event rows only for these changes (subsystem-listings.md 4.6, rule 5):
 - listed: a new listing.
@@ -46,7 +51,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -226,10 +231,13 @@ def plan_merge(
     *,
     ranks: Mapping[int, int],
     my_rank: int,
+    newer_writes: Collection[str] = (),
 ) -> dict[str, tuple[Any, Any]]:
-    """Return the columns to write as {column: (old value, new value)}. Apply merge rules 1 to 4 and 6.
+    """Return the columns to write as {column: (old value, new value)}. Apply merge rules 1 to 4, 6 and 7.
 
     The result holds only columns whose value changes. in_band is not in the result (see final_in_band).
+    newer_writes holds the columns with a write that is newer than the raw record (rule 7).
+    Only a reprocess run gives it.
     """
     locked = tuple(stored.get("locked_fields") or ())
     field_source = stored.get("field_source") or {}
@@ -238,6 +246,8 @@ def plan_merge(
         head = group[0]
         if group_blocked(group, locked=locked, field_source=field_source, ranks=ranks, my_rank=my_rank):
             continue
+        if any(column in newer_writes for column in group):
+            continue  # Rule 7: the stored value is newer than the raw record.
         if head == "address_line":
             new_key = str(data.get("address_key") or "")
             old_key = str(stored.get("address_key") or "")
@@ -347,7 +357,8 @@ class ListingSink:
 
     def __init__(self) -> None:
         self._state: _RunState | None = None
-        #: Counts of the last run: created, updated, sighted, hidden, relisted, rejected photo URLs.
+        #: Counts of the last run: created, updated, sighted, hidden, relisted, rejected photo URLs
+        #: and listings with a rejected photo URL.
         self.stats: Counter[str] = Counter()
 
     async def _run_state(self, conn: AsyncConnection, ctx: RunContext) -> _RunState:
@@ -410,7 +421,10 @@ class ListingSink:
             return SinkResult(listing_id)
 
         ranks = {s.id: s.trust_rank for s in state.sources.values()}
-        changes = plan_merge(stored, data, ranks=ranks, my_rank=source.trust_rank)
+        newer_writes: frozenset[str] = frozenset()
+        if not sighting:
+            newer_writes = await self._newer_writes(conn, listing_id, seen_at)
+        changes = plan_merge(stored, data, ranks=ranks, my_rank=source.trust_rank, newer_writes=newer_writes)
         in_band = final_in_band(stored, data, changes)
         if in_band != bool(stored["in_band"]):
             changes["in_band"] = (bool(stored["in_band"]), in_band)
@@ -499,6 +513,24 @@ class ListingSink:
         if row is None:
             return state.now, None, False
         return row[0], row[1], False
+
+    async def _newer_writes(
+        self, conn: AsyncConnection, listing_id: int, raw_seen_at: datetime
+    ) -> frozenset[str]:
+        """Return the listing columns with a write after the last sighting of the raw record (merge rule 7).
+
+        Each writer of core.listing adds one ops.audit_log row for each changed column.
+        A write of a pull run has the time of its data transaction.
+        The raw record of that run has the same time.
+        """
+        cur = await conn.execute(
+            """
+            SELECT DISTINCT field FROM ops.audit_log
+             WHERE table_name = %s AND row_id = %s AND at > %s AND field IS NOT NULL
+            """,
+            (TABLE, str(listing_id), raw_seen_at),
+        )
+        return frozenset(str(r[0]) for r in await cur.fetchall())
 
     async def _mark_sighting(
         self,
@@ -777,7 +809,14 @@ class ListingSink:
         )
         if result.rejected_urls:
             self.stats["rejected_photo_urls"] += result.rejected_urls
+            self.stats["rejected_photo_listings"] += 1
         return result
+
+    def run_stats(self, run_id: int) -> Counter[str]:
+        """Return the counts of the run. Return an empty counter if the sink saw no candidate of the run."""
+        if self._state is not None and self._state.run_id == run_id:
+            return self.stats
+        return Counter()
 
 
 #: The one listing sink. Importing this module registers it.

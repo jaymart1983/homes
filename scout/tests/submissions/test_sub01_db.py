@@ -652,6 +652,38 @@ def test_note_corrections(db: dict) -> None:
     assert one(db, "SELECT status FROM core.scouting_note WHERE id = %s", new[0]) == "archived"
 
 
+def test_note_correction_of_the_other_person_needs_the_accept_of_the_author(db: dict) -> None:
+    ids = db["ids"]
+    other = ids["note_anna"]
+    items = [it("note_correction", target_type="note", target_id=other, title="Anna thinks it is fine")]
+    flow(db, ids["jason"], "Anna changed her view on 1234 E Example Ave.", items, client="claude")
+    rid = one(db, "SELECT id FROM ops.review_item")
+
+    async def accept(user: int) -> review.Decision:
+        conn = await psycopg.AsyncConnection.connect(db["app"], autocommit=True)
+        try:
+            return await review.accept(conn, rid, user)
+        finally:
+            await conn.close()
+
+    # The submitter cannot accept the correction that his own AI client proposed.
+    with pytest.raises(review.ReviewInputError, match="Only the author"):
+        run(accept(ids["jason"]))
+    assert one(db, "SELECT state FROM ops.review_item WHERE id = %s", rid) == "open"
+    assert one(db, "SELECT status FROM core.scouting_note WHERE id = %s", other) == "active"
+    assert one(db, "SELECT count(*) FROM core.scouting_note WHERE title = 'Anna thinks it is fine'") == 0
+
+    # The author of the note can accept it.
+    d = run(accept(ids["anna"]))
+    assert d.change_set_id is not None
+    assert one(db, "SELECT status FROM core.scouting_note WHERE id = %s", other) == "superseded"
+    assert one(
+        db,
+        "SELECT author_user_id, replaces_note_id FROM core.scouting_note"
+        " WHERE title = 'Anna thinks it is fine'",
+    ) == (ids["anna"], other)
+
+
 # ---------------------------------------------------------------- marks and hooks
 
 
@@ -730,6 +762,60 @@ def test_mark_on_an_existing_own_row_is_in_the_change_set_and_undo_restores_it(d
     ) == (False, True, 3, "ui", True)
 
 
+def test_mark_after_an_undone_mark_does_not_bring_the_old_mark_back(db: dict) -> None:
+    ids = db["ids"]
+    lid = ids["listing"]
+    sel = (
+        "SELECT is_favorite, dismissed, visited, want_to_go, rating, deleted_at IS NULL FROM core.note"
+        " WHERE entity_type = 'listing' AND entity_id = %s AND author_user_id = %s"
+    )
+    items = [it("mark", target_type="listing", target_id=lid, mark="not_for_us", mark_value=True)]
+    _, out, _ = flow(db, ids["anna"], "1234 E Example Ave is not for us.", items)
+    assert one(db, sel, lid, ids["anna"]) == (False, True, False, False, None, True)
+    _undo(db, out["change_set_id"], ids["anna"])
+    # The undo hides the row. The row keeps the old mark value.
+    assert one(db, sel, lid, ids["anna"]) == (False, True, False, False, None, False)
+
+    items = [it("mark", target_type="listing", target_id=lid, mark="visited", mark_value=True)]
+    _, out2, _ = flow(db, ids["anna"], "Anna visited 1234 E Example Ave today.", items)
+    assert out2["auto"] == 1 and out2["refused"] == 0
+    # Rule 6 of core/marks.py: the row comes back with no old mark.
+    assert one(db, sel, lid, ids["anna"]) == (False, False, True, False, None, True)
+    # The undo of the second mark hides the row again.
+    _undo(db, out2["change_set_id"], ids["anna"])
+    assert one(db, "SELECT deleted_at IS NOT NULL FROM core.note WHERE entity_id = %s", lid)
+
+
+def test_mark_on_a_missing_record_is_refused(db: dict) -> None:
+    ids = db["ids"]
+    items = [
+        it("mark", target_type="listing", target_id=ids["listing"], mark="visited", mark_value=True),
+    ]
+    res = run(submit(db, ids["anna"], "Anna visited 1234 E Example Ave today."))
+
+    async def go() -> str:
+        from scout.ai import parser as P
+        from scout.core import submission_handlers as H
+
+        conn = await psycopg.AsyncConnection.connect(db["worker"], autocommit=True)
+        try:
+            sub = await H.load_submission(conn, res.submission_id)
+            assert sub is not None
+            item = P.ParsedItem.model_validate({**items[0], "target_id": 987654321})
+            cs = changesets.create(conn, f"ai:{ids['anna']}:scout_parser", "parser", route="test")
+            try:
+                async with conn.transaction():
+                    await H._apply_mark(cs, sub, item)
+            except H.ItemRefused as exc:
+                return exc.code
+            return "applied"
+        finally:
+            await conn.close()
+
+    assert run(go()) == "unknown_target"
+    assert one(db, "SELECT count(*) FROM core.note") == 0
+
+
 def test_feedback_note_stores_the_note_only(db: dict) -> None:
     ids = db["ids"]
     items = [
@@ -796,6 +882,37 @@ def test_place_status_vote_accept_writes_the_vote_of_the_person(db: dict) -> Non
         "closed",
         f"user:{ids['jason']}",
     )
+
+
+def test_place_status_vote_accept_can_be_undone(db: dict) -> None:
+    ids = db["ids"]
+    items = [it("place_status_vote", target_type="place", target_id=ids["place"], status="closed")]
+    flow(db, ids["anna"], "Millcreek Coffee Roasters closed last week.", items)
+    rid = one(db, "SELECT id FROM ops.review_item")
+    sel = "SELECT status_user, status_user_by, status_user_at FROM core.place WHERE id = %s"
+    assert one(db, sel, ids["place"]) == (None, None, None)
+
+    async def go() -> review.Decision:
+        conn = await psycopg.AsyncConnection.connect(db["app"], autocommit=True)
+        try:
+            return await review.accept(conn, rid, ids["jason"])
+        finally:
+            await conn.close()
+
+    d = run(go())
+    assert d.change_set_id is not None
+    assert one(db, "SELECT status_user FROM core.place WHERE id = %s", ids["place"]) == "closed"
+    # The table check ties the three columns together. The undo must restore them in one statement.
+    res = _undo(db, d.change_set_id, ids["jason"])
+    assert res.restored >= 3
+    assert one(db, sel, ids["place"]) == (None, None, None)
+    undo_rows = one(
+        db,
+        "SELECT count(*) FROM ops.audit_log WHERE change_set_id = %s AND action = 'undo'"
+        " AND field LIKE 'status_user%%'",
+        d.change_set_id,
+    )
+    assert undo_rows == 3
 
 
 # ---------------------------------------------------------------- money guard
@@ -902,6 +1019,7 @@ async def _parse_attempt(db: dict, sid: int, client: Any, attempt: int) -> dict[
 
 def test_timeout_writes_an_estimated_usage_row_and_the_cap_counts_it(db: dict) -> None:
     from scout.ai import budget
+    from scout.ai import parser as ai_parser
 
     ids = db["ids"]
     res = run(submit(db, ids["anna"], "We like parks near Millcreek."))
@@ -912,7 +1030,8 @@ def test_timeout_writes_an_estimated_usage_row_and_the_cap_counts_it(db: dict) -
     rows = q(db, "SELECT feature, model, output_tokens, cost_usd, price_known FROM ops.ai_usage")
     assert len(rows) == 1
     feature, model, output_tokens, cost, known = rows[0]
-    assert (feature, model, output_tokens, known) == ("parser", "claude-sonnet-5-5", 4000, False)
+    assert (feature, model, known) == ("parser", "claude-sonnet-5-5", False)
+    assert output_tokens == ai_parser.MAX_TOKENS
     assert float(cost) > 0.04
     assert one(db, "SELECT state FROM core.submission WHERE id = %s", res.submission_id) == "queued"
 
@@ -1037,3 +1156,176 @@ def test_anthropic_sdk_uses_the_egress_transport(
 
     assert run(go2())["outcome"] == "no_api_key"
     assert one(db, "SELECT count(*) FROM jobs.request_log") == 1
+
+
+# ---------------------------------------------------------------- pause switches, cancel and recovery
+
+
+def _exec(db: dict, query: str, *params: Any) -> None:
+    with psycopg.connect(db["dsn"], autocommit=True) as conn:
+        conn.execute(query, params)  # type: ignore[arg-type]
+
+
+def _job_states(db: dict, sid: int) -> list[str]:
+    rows = q(
+        db,
+        "SELECT status::text FROM jobs.procrastinate_jobs WHERE lock = %s ORDER BY id",
+        f"submission:{sid}",
+    )
+    return [r[0] for r in rows]
+
+
+def _end_jobs(db: dict, sid: int, status: str) -> None:
+    """End each waiting queue job of the submission, as a worker does."""
+    _exec(
+        db,
+        "UPDATE jobs.procrastinate_jobs SET status = %s::jobs.procrastinate_job_status"
+        " WHERE lock = %s AND status IN ('todo', 'doing')",
+        status,
+        f"submission:{sid}",
+    )
+
+
+async def _recover(db: dict) -> J.SubmissionRecovery:
+    pool = await _pool(db["worker"])
+    try:
+        return await J.recover_submissions(pool)
+    finally:
+        await pool.close()
+
+
+def test_global_pause_sends_no_request_and_the_submission_waits(db: dict) -> None:
+    ids = db["ids"]
+    res = run(submit(db, ids["anna"], "We like parks near Millcreek."))
+    sid = res.submission_id
+    _exec(db, "UPDATE ops.setting SET value = 'true' WHERE key = 'egress.global_pause'")
+    client = FakeClient(tool_message([]))
+    out = run(parse(db, sid, client))
+    assert client.calls == [] and out == {"submission_id": sid, "state": "queued", "paused": True}
+    row = one(db, "SELECT state, outcome_code FROM core.submission WHERE id = %s", sid)
+    assert row == ("queued", None)
+    # E-10: 0 new ledger rows and 0 usage rows during the pause.
+    assert one(db, "SELECT count(*) FROM jobs.request_log") == 0
+    assert one(db, "SELECT count(*) FROM ops.ai_usage") == 0
+
+    # The job ended. During the pause the recovery step adds no job.
+    _end_jobs(db, sid, "succeeded")
+    rec = run(_recover(db))
+    assert (rec.queued, rec.failed) == ([], [])
+    assert _job_states(db, sid) == ["succeeded"]
+
+    # After the pause the recovery step queues the parse again, and the parse passes.
+    _exec(db, "UPDATE ops.setting SET value = 'false' WHERE key = 'egress.global_pause'")
+    rec = run(_recover(db))
+    assert rec.queued == [sid]
+    assert _job_states(db, sid) == ["succeeded", "todo"]
+    assert run(_recover(db)).queued == []
+    client = FakeClient(tool_message([it("note", title="Parks are nice")]))
+    assert run(parse(db, sid, client))["outcome"] == "ok"
+    assert len(client.calls) == 1
+
+
+def test_provider_pause_waits_and_disabled_provider_fails_with_no_request(db: dict) -> None:
+    ids = db["ids"]
+    res = run(submit(db, ids["anna"], "We like lakes."))
+    _exec(db, "UPDATE jobs.provider SET paused_until = now() + interval '1 hour' WHERE key = 'anthropic'")
+    client = FakeClient(tool_message([]))
+    out = run(parse(db, res.submission_id, client))
+    assert client.calls == [] and out.get("paused") is True
+    assert one(db, "SELECT state FROM core.submission WHERE id = %s", res.submission_id) == "queued"
+
+    _exec(db, "UPDATE jobs.provider SET paused_until = NULL, enabled = false WHERE key = 'anthropic'")
+    out = run(parse(db, res.submission_id, client))
+    assert client.calls == [] and (out["state"], out["outcome"]) == ("failed", "egress_refused")
+    assert one(db, "SELECT count(*) FROM jobs.request_log") == 0
+    # The summary is kept as a note.
+    assert out["summary_note_id"] is not None
+
+
+def test_cancel_during_the_request_writes_an_estimate_and_queues_again(db: dict) -> None:
+    ids = db["ids"]
+    res = run(submit(db, ids["anna"], "We like rivers near Millcreek."))
+    sid = res.submission_id
+
+    async def go() -> None:
+        started = asyncio.Event()
+
+        async def hang(kw: dict[str, Any]) -> Any:
+            started.set()
+            await asyncio.Event().wait()
+
+        class Hanging:
+            class _M:
+                async def create(self, **kw: Any) -> Any:
+                    return await hang(kw)
+
+            beta = SimpleNamespace(messages=_M())
+
+        pool = await _pool(db["worker"])
+        try:
+            task = asyncio.create_task(J.process_submission(pool, sid, client_factory=factory(Hanging())))
+            await asyncio.wait_for(started.wait(), 20)
+            assert one(db, "SELECT state FROM core.submission WHERE id = %s", sid) == "parsing"
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            await pool.close()
+
+    run(go())
+    assert one(db, "SELECT state, outcome_code FROM core.submission WHERE id = %s", sid) == ("queued", None)
+    assert q(db, "SELECT feature, price_known FROM ops.ai_usage") == [("parser", False)]
+
+    # The worker ended the job as aborted. The recovery step queues the parse again.
+    _end_jobs(db, sid, "aborted")
+    assert run(_recover(db)).queued == [sid]
+    assert _job_states(db, sid) == ["aborted", "todo"]
+
+
+def test_unexpected_error_ends_the_submission_as_failed(db: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.core import submission_handlers as H
+
+    async def boom(*a: Any, **kw: Any) -> Any:
+        raise RuntimeError("test error")
+
+    ids = db["ids"]
+    res = run(submit(db, ids["anna"], "We like trails."))
+    monkeypatch.setattr(H, "resolve_candidates", boom)
+    client = FakeClient(tool_message([]))
+    out = run(parse(db, res.submission_id, client))
+    assert client.calls == [] and (out["state"], out["outcome"]) == ("failed", "internal_error")
+    row = one(db, "SELECT state, outcome_code FROM core.submission WHERE id = %s", res.submission_id)
+    assert row == ("failed", "internal_error")
+
+
+def test_recovery_starts_a_lost_parse_again_and_ends_it_after_three_interrupts(db: dict) -> None:
+    ids = db["ids"]
+    res = run(submit(db, ids["anna"], "We like canyons."))
+    sid = res.submission_id
+    # A submission with a waiting job is not touched.
+    assert run(_recover(db)).queued == []
+
+    # The worker process stopped during the parse. The stalled job is failed. The state is still parsing.
+    for n in range(1, J.MAX_INTERRUPTS):
+        _exec(db, "UPDATE core.submission SET state = 'parsing' WHERE id = %s", sid)
+        _end_jobs(db, sid, "failed")
+        rec = run(_recover(db))
+        assert (rec.queued, rec.failed) == ([sid], []), n
+        assert one(db, "SELECT state FROM core.submission WHERE id = %s", sid) == "queued"
+    _exec(db, "UPDATE core.submission SET state = 'parsing' WHERE id = %s", sid)
+    _end_jobs(db, sid, "failed")
+    rec = run(_recover(db))
+    assert (rec.queued, rec.failed) == ([], [sid])
+    row = one(db, "SELECT state, outcome_code FROM core.submission WHERE id = %s", sid)
+    assert row == ("failed", "interrupted")
+    assert _job_states(db, sid) == ["failed"] * J.MAX_INTERRUPTS
+    # The summary is kept as a note of the submitter.
+    assert one(db, "SELECT count(*) FROM core.scouting_note WHERE kind = 'session_summary'") == 1
+    assert run(_recover(db)).failed == []
+
+    # A lost parse starts again during the global pause too. The new job then waits in the state queued.
+    res2 = run(submit(db, ids["anna"], "We like meadows."))
+    _exec(db, "UPDATE core.submission SET state = 'parsing' WHERE id = %s", res2.submission_id)
+    _end_jobs(db, res2.submission_id, "aborted")
+    _exec(db, "UPDATE ops.setting SET value = 'true' WHERE key = 'egress.global_pause'")
+    assert run(_recover(db)).queued == [res2.submission_id]

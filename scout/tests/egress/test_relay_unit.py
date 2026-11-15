@@ -241,6 +241,42 @@ def test_worker_egress_uses_the_relay_only_when_the_switch_is_on(monkeypatch: py
     assert isinstance(captured["transport"], RelayTransport)
 
 
+def test_parser_egress_uses_the_relay_only_when_the_switch_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Review fix: the Claude API client of the submission parser obeys the relay switch.
+    from scout.egress import claude_api
+
+    captured: dict[str, Any] = {}
+
+    class FakeClient:
+        def __init__(self, pool: object, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr(claude_api, "EgressHttpClient", FakeClient)
+    for name in ("SCOUT_EGRESS_RELAY", "SCOUT_EGRESS_RELAY_URL", "SCOUT_EGRESS_RELAY_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    claude_api.parser_egress(object())
+    assert captured["container"] == "worker"
+    assert captured["timeout_s"] == claude_api.REQUEST_TIMEOUT_S
+    assert captured.get("transport") is None
+
+    for name, value in env().items():
+        monkeypatch.setenv(name, value)
+    claude_api.parser_egress(object())
+    assert isinstance(captured["transport"], RelayTransport)
+    assert captured["timeout_s"] == claude_api.REQUEST_TIMEOUT_S
+
+    monkeypatch.setenv("SCOUT_EGRESS_RELAY_KEY", "c2hvcnQ=")
+    with pytest.raises(RelayConfigError):
+        claude_api.parser_egress(object())
+
+
+def test_relays_host_is_false_for_a_direct_host() -> None:
+    transport = RelayTransport(settings(direct_hosts=frozenset({"direct.relay-test.invalid"})))
+    assert transport.relays_host("api.relay-test.invalid")
+    assert not transport.relays_host("direct.relay-test.invalid")
+    assert not transport.relays_host("Direct.Relay-Test.invalid.")
+
+
 # ---------------------------------------------------------------- the transport
 
 

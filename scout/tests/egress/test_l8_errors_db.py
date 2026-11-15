@@ -679,22 +679,62 @@ async def test_a_part_with_zero_rows_that_had_rows_counts_as_a_failure(
     assert "part_count_change" in run_areas(l7["dsn"], second.run_id)["ut-salt-lake-county"]["reasons"]
 
 
-async def test_a_schema_failure_alerts_at_once_and_the_run_keeps_no_data(
+async def test_a_schema_failure_alerts_at_once_and_the_run_keeps_only_the_raw_response(
     l7: dict[str, Any],  # noqa: F811
     sleeps: list[float],
 ) -> None:
     ex(l7["dsn"], "DELETE FROM jobs.provider_event")
     add_parts(l7, "a")
+    body = {"message": "Success", "nextPage": False}
     with pytest.raises(RunError) as info:
-        await run_parts(l7, {"a": [(200, {"message": "Success", "nextPage": False})]})
+        await run_parts(l7, {"a": [(200, body)]})
     assert info.value.result.outcome == "error"
+    assert "SearchSchemaFailure" in (info.value.result.error or "")
     ev = events(l7["dsn"])
     assert [(e["kind"], e["reason_code"]) for e in ev] == [("failure", "schema_failure")]
     found = [n for n in notes(l7["dsn"]) if n["kind"] == "provider.schema_failure"]
     assert len(found) == 1 and found[0]["severity"] == "alert"
     run_id = info.value.result.run_id
-    assert q(l7["dsn"], "SELECT count(*) FROM raw.record WHERE last_run_id = %s", run_id) == [(0,)]
+    # Design section 8.3, rule 5: the run keeps the raw response of the paid request.
+    part = part_id(l7["dsn"], "a")
+    kept = q(l7["dsn"], "SELECT external_id, payload FROM raw.record WHERE last_run_id = %s", run_id)
+    assert [k[0] for k in kept] == [f"redfin:schema-failure:{part}:p1"]
+    assert kept[0][1]["response"] == body
+    assert q(l7["dsn"], "SELECT records_seen FROM jobs.run WHERE id = %s", run_id) == [(1,)]
     assert run_areas(l7["dsn"], run_id) == {}
+
+
+async def test_a_page_with_many_bad_rows_keeps_each_raw_row_and_writes_no_listing(
+    l7: dict[str, Any],  # noqa: F811
+    sleeps: list[float],
+) -> None:
+    ex(l7["dsn"], "DELETE FROM jobs.provider_event")
+    add_parts(l7, "a")
+    rows = homes(32, 10)
+    for n in range(3):
+        del rows[n]["addressInfo"]["centroid"]
+    listings_before = q(l7["dsn"], "SELECT count(*) FROM core.listing")
+    with pytest.raises(RunError) as info:
+        await run_parts(l7, {"a": [(200, page(*rows))]})
+    run_id = info.value.result.run_id
+    assert info.value.result.outcome == "error"
+    assert isinstance(info.value.__cause__, r.SearchSchemaFailure)
+    kept = q(
+        l7["dsn"],
+        "SELECT external_id, parse_status FROM raw.record WHERE last_run_id = %s ORDER BY external_id",
+        run_id,
+    )
+    assert [k[0] for k in kept] == [f"redfin:{pid(32, n)}" for n in range(10)]
+    assert {k[1] for k in kept} == {"skipped"}  # No row was parsed. A reprocess run reads them.
+    assert q(l7["dsn"], "SELECT count(*) FROM core.listing") == listings_before
+    assert [(e["kind"], e["reason_code"]) for e in events(l7["dsn"])] == [("failure", "schema_failure")]
+
+    # After a model fix, the next run reads the same rows and writes the listings.
+    for n in range(3):
+        rows[n] = homes(32, 10)[n]
+    result = await run_parts(l7, {"a": [(200, page(*rows))]})
+    assert result.outcome == "ok"
+    assert all(listing(l7["dsn"], pid(32, n))["status"] == "active" for n in range(10))
 
 
 # ------------------------------------------------------------------------------------------ E-5 and E-6

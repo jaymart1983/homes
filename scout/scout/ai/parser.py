@@ -10,6 +10,10 @@ One request for each submission:
 The submission text goes into an escaped <untrusted_submission> block. The block is JSON text in which
 each "<", ">" and "&" is written as a \\u escape. So no text of the submission can close the block.
 
+The Claude API permits at most 16 parameters with a union type in the strict schemas of one request.
+So only the enum, number and boolean fields are nullable. A text field is a plain string, and an empty
+string means "not set". ParsedItem changes an empty string to None.
+
 The parser only proposes. Code decides each item (scout.core.submission_handlers).
 The schema has no delete, hide, merge, auth, ops or setting action.
 """
@@ -23,13 +27,15 @@ from functools import cache
 from importlib import resources
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from scout.ai.budget import SONNET_5_5, Attempt, attempts_from_usage
 
 MODEL = SONNET_5_5
 EFFORT = "low"
-MAX_TOKENS = 4000
+# 25 items with 26 keys each need about 6,000 output tokens, and adaptive thinking uses the same limit.
+# The request is not streamed. 16,000 is the highest value that stays in the HTTP timeout of the SDK.
+MAX_TOKENS = 16000
 TOOL_NAME = "propose_changes"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_ITEMS = 25
@@ -114,6 +120,10 @@ def _object(props: dict[str, Any]) -> dict[str, Any]:
     return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
 
 
+# A text field with no union type. An empty string means "not set" (TEXT_FIELDS).
+_TEXT: dict[str, Any] = {"type": "string"}
+TEXT_FIELDS = ("title", "body", "field_value", "starts_at", "ends_at", "category", "venue", "address", "url")
+
 _LINK = _object({"type": _enum(LINK_TYPES), "id": {"type": "integer"}})
 
 _ITEM = _object(
@@ -126,23 +136,23 @@ _ITEM = _object(
         "reason": {"type": "string"},
         "note_kind": _nullable(_enum(NOTE_KINDS)),
         "stance": _nullable(_enum(STANCES)),
-        "title": _nullable({"type": "string"}),
-        "body": _nullable({"type": "string"}),
+        "title": _TEXT,
+        "body": _TEXT,
         "topics": {"type": "array", "items": _enum(TOPICS)},
         "links": {"type": "array", "items": _LINK},
         "field_name": _nullable(_enum(FIELD_NAMES)),
-        "field_value": _nullable({"type": "string"}),
+        "field_value": _TEXT,
         "mark": _nullable(_enum(MARKS)),
         "mark_value": _nullable({"type": "boolean"}),
         "rating": _nullable({"type": "integer"}),
-        "starts_at": _nullable({"type": "string"}),
-        "ends_at": _nullable({"type": "string"}),
-        "category": _nullable({"type": "string"}),
-        "venue": _nullable({"type": "string"}),
-        "address": _nullable({"type": "string"}),
+        "starts_at": _TEXT,
+        "ends_at": _TEXT,
+        "category": _TEXT,
+        "venue": _TEXT,
+        "address": _TEXT,
         "lat": _nullable({"type": "number"}),
         "lon": _nullable({"type": "number"}),
-        "url": _nullable({"type": "string"}),
+        "url": _TEXT,
         "status": _nullable(_enum(STATUS_VALUES)),
     }
 )
@@ -296,6 +306,14 @@ class ParsedItem(BaseModel):
     lon: float | None = None
     url: str | None = None
     status: str | None = None
+
+    @field_validator(*TEXT_FIELDS, mode="before")
+    @classmethod
+    def _empty_text_is_not_set(cls, value: Any) -> Any:
+        """Change an empty string to None. The schema has no null for a text field."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 class ParserOutput(BaseModel):

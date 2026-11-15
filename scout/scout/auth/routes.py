@@ -31,6 +31,7 @@ from scout.auth.deps import (
     require_any_session,
     require_user,
 )
+from scout.auth.oauth_store import revoke_user_grants
 from scout.auth.sessions import (
     SESSION_COOKIE,
     SessionInfo,
@@ -342,7 +343,10 @@ async def enroll_confirm(
     response: Response,
     session: Annotated[SessionInfo, Depends(require_any_session)],
 ) -> dict:
-    """Finish the TOTP enroll with one code. Return new recovery codes one time."""
+    """Finish the TOTP enroll with one code. Return new recovery codes one time.
+
+    The other sessions and the OAuth tokens of the user end.
+    """
     _may_enroll(session)
     if session.totp_enrolled:
         raise HTTPException(status.HTTP_409_CONFLICT, _ONE_TOTP)
@@ -385,6 +389,8 @@ async def enroll_confirm(
                         [(session.user_id, passwords.hash_password(c)) for c in codes],
                     )
                 await revoke_other_sessions(conn, session.user_id, session.id)
+                # A new TOTP secret also ends the OAuth access. The user approves each AI client again.
+                await revoke_user_grants(conn, session.user_id)
                 result = await _finish_second_step(request, response, session, conn)
                 result["user"]["totp_enrolled"] = True
                 result["recovery_codes"] = codes
@@ -509,7 +515,7 @@ async def totp_delete(
 async def change_password(
     body: PasswordChangeBody, request: Request, session: Annotated[SessionInfo, Depends(require_user)]
 ) -> dict:
-    """Change the password. The other sessions of the user end."""
+    """Change the password. The other sessions and the OAuth tokens of the user end."""
     problem = passwords.password_problem(body.new_password)
     if problem:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, problem)
@@ -520,4 +526,5 @@ async def change_password(
             (passwords.hash_password(body.new_password), session.user_id),
         )
         await revoke_other_sessions(conn, session.user_id, session.id)
+        await revoke_user_grants(conn, session.user_id)
     return {"status": "changed"}

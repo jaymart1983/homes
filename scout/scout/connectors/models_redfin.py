@@ -499,7 +499,7 @@ def error_reason(exc: ValidationError | ValueError) -> str:
     return str(exc)[:500]
 
 
-def _row_property_id(row: Any) -> str | None:
+def row_property_id(row: Any) -> str | None:
     """Return the propertyId of a raw row when it is a string of digits. Else None."""
     if isinstance(row, Mapping):
         home = row.get("homeData")
@@ -560,7 +560,7 @@ def parse_search(data: Any, *, fail_ratio: Decimal = SCHEMA_FAIL_RATIO) -> Parse
         except RedfinSchemaError as exc:
             home = raw.get("homeData") if isinstance(raw, Mapping) else None
             payload = home if isinstance(home, Mapping) else None
-            rejects.append(RowReject(index, _row_property_id(raw), str(exc), payload))
+            rejects.append(RowReject(index, row_property_id(raw), str(exc), payload))
             continue
         rows.append(parsed)
         warnings.update(w.split(":", 1)[0] for w in parsed.warnings)

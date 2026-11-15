@@ -69,6 +69,8 @@
 	let changed = $derived(changedCount(filters));
 	// MOB-01: "Drive with me". The mode uses the filtered listings that the map shows.
 	let driving = $state(false);
+	// The height of the Drive overlay. An open panel stays above the overlay (CSS variable --drive-h).
+	let driveHeight = $state(0);
 
 	onMount(() => {
 		syncPush().catch(() => {
@@ -206,7 +208,7 @@
 
 <svelte:head><title>Map · Scout Guide</title></svelte:head>
 
-<div class="wrap" data-basemap={basemapKind ?? ''}>
+<div class="wrap" data-basemap={basemapKind ?? ''} style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}>
 	<MapView
 		listings={mapData}
 		{campgrounds}
@@ -264,6 +266,8 @@
 			oncamera={(c) => (camera = { center: c, zoom: 16, nonce: Date.now() })}
 			onselect={(id) => (selection = { kind: 'listing', id })}
 			onstop={() => (driving = false)}
+			compact={selection !== null}
+			bind:height={driveHeight}
 		/>
 	{/if}
 

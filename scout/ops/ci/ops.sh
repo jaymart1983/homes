@@ -506,6 +506,10 @@ run_runtime() {
   [[ "$(sql -c "SELECT count(*) FROM ops.backup_log WHERE kind = 'restore_test' AND outcome = 'error'")" == "2" ]] ||
     fail "R5: the failed restore tests wrote no error rows."
   [[ -z "$(docker ps -a -q --filter name=scout-restore-test-)" ]] || fail "R5: a scratch container remains."
+  # The data volume of the scratch container holds a plain copy of the database. It must not remain.
+  [[ -z "$(docker volume ls -q --filter name=scout-restore-test-)" ]] || fail "R5: a scratch data volume remains."
+  grep -q -- '-v "\$scratch-data:/var/lib/postgresql/data"' "$OPS/backup/restore-test.sh" ||
+    fail "R5: restore-test.sh does not mount the named scratch volume on the data folder. An anonymous volume can remain."
   pass "R5: restore-test.sh gives equal row counts. A changed file or a different count fails."
 
   # R6 ---------------------------------------------------------------
