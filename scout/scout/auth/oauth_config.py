@@ -45,7 +45,8 @@ CODE_PREFIX = "sgac_"
 CLIENT_SECRET_PREFIX = "sgcs_"  # noqa: S105 (a prefix, not a secret)
 
 # Limits for request values.
-MAX_STATE_LENGTH = 1024
+# Gemini sends a state value of more than 1,000 characters (seen 2026-11-15: 1,036).
+MAX_STATE_LENGTH = 4096
 MAX_REDIRECT_URI_LENGTH = 400
 MAX_FORM_BYTES = 16 * 1024
 MAX_CLIENT_NAME_LENGTH = 80

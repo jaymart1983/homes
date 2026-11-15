@@ -211,3 +211,10 @@ def test_host_check_settings() -> None:
     sec = mcp_server.transport_security("https://app.scoutguide.net")
     assert sec.enable_dns_rebinding_protection is True
     assert sec.allowed_hosts == ["app.scoutguide.net"]
+
+
+def test_state_limit_accepts_the_long_gemini_state() -> None:
+    # Gemini sent a state value of 1,036 characters on 2026-11-15. A limit of 1,024 refused it.
+    from scout.auth import oauth_config
+
+    assert oauth_config.MAX_STATE_LENGTH >= 2048
