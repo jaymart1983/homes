@@ -13,6 +13,7 @@
 	import Gallery from './Gallery.svelte';
 	import { outsideLinks } from './links';
 	import MarkBar from './MarkBar.svelte';
+	import PropertyContext from './PropertyContext.svelte';
 	import Provenance from './Provenance.svelte';
 	import type { Listing, ListingEvent } from './types';
 
@@ -151,7 +152,6 @@
 			{#if l.hoa_fee_monthly}<dt>HOA</dt><dd>{price(l.hoa_fee_monthly)} each month</dd>{/if}
 			{#if l.mls_number}<dt>MLS</dt><dd>{text(l.mls_name)} {text(l.mls_number)}</dd>{/if}
 			{#if l.listing_office || l.listing_agent}<dt>Listed by</dt><dd>{[text(l.listing_agent), text(l.listing_office)].filter(Boolean).join(', ')}</dd>{/if}
-			{#if l.detail?.insurance_estimate}<dt>Insurance</dt><dd>{price(l.detail.insurance_estimate)} each year (source estimate)</dd>{/if}
 			{#if l.detail?.property_tax_rate}<dt>Tax rate</dt><dd>{l.detail.property_tax_rate}%</dd>{/if}
 			{#if l.detail?.parcel_apn}<dt>Parcel</dt><dd class="mono">{l.detail.parcel_apn}</dd>{/if}
 		</dl>
@@ -168,6 +168,9 @@
 				{/each}
 			</ul>
 		{/if}
+
+		<!-- PC-9: insurance estimate, tax lines, hazards and the permit portal link. Stored values only. -->
+		<PropertyContext listingId={l.id} />
 
 		<!-- AI-8b: the area report. The map draws its parcel polygon and items while the panel is open. -->
 		<AreaReport listingId={l.id} />

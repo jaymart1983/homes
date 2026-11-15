@@ -43,6 +43,8 @@ def test_each_phase_2_read_tool_of_mcp02_exists(tools: dict) -> None:
         "get_clusters",
         # AI-8a (phase 3).
         "get_listing_report",
+        # PC-9 (phase 3).
+        "get_property_context",
     }
     assert expected == set(read_tools.READ_TOOL_NAMES)
     assert expected <= set(tools)
