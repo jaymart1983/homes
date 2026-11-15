@@ -25,3 +25,8 @@ core.area_metric
 
 # L1 (0012). core.listing_photo and core.listing_external_id are not listed: they hold portal URLs (E-8).
 core.listing_detail
+
+# CH-0 (0210)
+core.note_topic
+core.scouting_note
+core.scouting_note_link
