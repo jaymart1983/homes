@@ -664,6 +664,10 @@ MCP_TOOLS = {
     "compare_areas",
     "get_market_trend",
     "get_map_snapshot",
+    # Phase 3 read tools: the listing report (AI-8a), the property context (PC-9) and the clusters (AI-11b).
+    "get_listing_report",
+    "get_property_context",
+    "get_clusters",
 }
 
 

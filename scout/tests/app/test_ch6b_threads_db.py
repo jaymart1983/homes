@@ -142,6 +142,9 @@ def world(client: TestClient, database: dict, db_settings: Settings) -> Iterator
         mia, otto = make_user(su), make_user(su, role="admin")
         mia_id, otto_id = _uid(su, mia), _uid(su, otto)
         gemini_id, _ = make_gemini(su, db_settings)
+        # OAUTH-UI: a generic client gets its kind at the first approval. The test sets the kind of a
+        # client that a Google redirect URI approved.
+        su.execute("UPDATE auth.oauth_client SET client_kind = 'gemini' WHERE client_id = %s", (gemini_id,))
         mixed_id = _mixed_client(su)
         su.execute("DELETE FROM ops.setting WHERE key = %s", (SETTING,))
         # Old threads first. The thread "main" gets the newest message, so it is the first row of the list.

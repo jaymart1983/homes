@@ -278,7 +278,7 @@ def test_cli_approve_and_deny(admin: TestClient, client: TestClient, superuser) 
     oauth_admin.open_register(superuser, cfg.REGISTER_DEFAULT_MINUTES, 1)
     assert cfg.REGISTER_DEFAULT_MINUTES == 15 and admin.get(URL).json()["on"] is True
     body = _register(client, "CLI app").json()
-    rows = {row[0]: row[7] for row in oauth_admin.list_clients(superuser)}
+    rows = {row[0]: row[6] for row in oauth_admin.list_clients(superuser)}
     assert rows[body["client_id"]] == "pending"
     oauth_admin.open_register(superuser, 5, 1)
     assert oauth_admin.deny_pending(superuser) == body["client_id"]
@@ -290,6 +290,6 @@ def test_cli_approve_and_deny(admin: TestClient, client: TestClient, superuser) 
     oauth_admin.open_register(superuser, 5, 1)
     assert oauth_admin.approve_pending(superuser) == body["client_id"]
     assert admin.get(URL).json()["on"] is False
-    rows = {row[0]: row[7] for row in oauth_admin.list_clients(superuser)}
+    rows = {row[0]: row[6] for row in oauth_admin.list_clients(superuser)}
     assert rows[body["client_id"]] is None
     assert oauth_admin.close_register(superuser) == 0

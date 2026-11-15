@@ -460,9 +460,9 @@ async def totp_delete(
 ) -> dict:
     """Delete the TOTP secret and the recovery codes of the session user.
 
-    The request needs the password and a current TOTP code. The other sessions of the user end.
-    The present session stays. The user then sets up a new authenticator app. Until then, the user
-    cannot approve an AI app on the OAuth consent page, and the next login starts with the setup.
+    The request needs the password and a current TOTP code. The other sessions and the OAuth tokens of
+    the user end. The present session stays. The user then sets up a new authenticator app. Until then,
+    the user cannot approve an AI app on the OAuth consent page, and the next login starts with the setup.
     """
     if not session.totp_enrolled:
         raise HTTPException(status.HTTP_409_CONFLICT, "No authenticator app is set up.")
@@ -500,6 +500,8 @@ async def totp_delete(
                         "DELETE FROM auth.recovery_code WHERE user_id = %s", (session.user_id,)
                     )
                     await revoke_other_sessions(conn, session.user_id, session.id)
+                    # A TOTP change ends each AI connection, as the command reset-totp does.
+                    await revoke_user_grants(conn, session.user_id)
                 outcome = "ok"
     if outcome == "blocked":
         raise _too_many()

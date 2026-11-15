@@ -204,6 +204,7 @@ def world(db_settings: Settings, database: dict) -> Iterator[dict]:
             "other": token(other, "scout:read", "mail:read"),
             "no_mail": token(owner, "scout:read", "scout:write"),
             "wife_write": token(wife, "scout:read", "scout:write"),
+            "token": token,
         }
     finally:
         mail_tools.set_reader(None)
@@ -492,6 +493,10 @@ def test_settings_api_changes_the_folders_and_the_keywords(world: dict, db_setti
     with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as c:
         assert c.get("/api/mail/ai").status_code == 401
         _enroll(c, world["names"]["owner"])
+        # A TOTP enroll ends each OAuth token of the user. The later calls need new tokens.
+        owner = world["names"]["owner"]
+        world["owner"] = world["token"](owner, "scout:read", "scout:write", "mail:read")
+        world["no_mail"] = world["token"](owner, "scout:read", "scout:write")
         body = c.get("/api/mail/ai").json()
         state = {(f["account"], f["name"]): f for f in body["folders"]}
         assert state[("own", "House")]["ai_visible"] and state[("own", "House")]["default"]

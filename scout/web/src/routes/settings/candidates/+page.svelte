@@ -9,7 +9,7 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { api, errorText } from '../../../lib/api';
-	import { originLabel, valueText, when } from '../../data/data';
+	import { originLabel, valueText, when } from '../../admin/data/data';
 
 	type Importance = 'must' | 'nice';
 	type WhereVisible = 'interior' | 'exterior' | 'view' | 'any';

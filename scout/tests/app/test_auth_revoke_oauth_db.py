@@ -12,6 +12,7 @@ The tokens of a different user stay.
 from __future__ import annotations
 
 import getpass
+import time
 from collections.abc import Iterator
 
 import pytest
@@ -19,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from scout.api.app import create_app
 from scout.api.config import Settings
-from scout.auth import cli
+from scout.auth import cli, totp
 from tests.app.conftest import ORIGIN, PASSWORD
 from tests.app.test_app_db import _code
 from tests.app.test_mcp00_oauth_db import (
@@ -122,7 +123,7 @@ def test_password_change_revokes_oauth_tokens_and_codes(
     call_overview(client, other["access_token"])
 
 
-def test_totp_enroll_confirm_revokes_oauth_tokens_and_codes(
+def test_totp_delete_and_enroll_revoke_oauth_tokens_and_codes(
     session_client: TestClient, client: TestClient, superuser, db_settings
 ) -> None:
     username, secret = enroll(superuser, db_settings)
@@ -131,6 +132,11 @@ def test_totp_enroll_confirm_revokes_oauth_tokens_and_codes(
 
     c = session_client
     login(c, username, secret)
+    # OAUTH-UI: a new authenticator app needs a delete of the old one first. The delete ends the grants.
+    code = totp.code_at(secret, int(time.time() // totp.STEP_SECONDS))
+    r = c.post("/api/auth/totp/delete", json={"password": PASSWORD, "code": code}, headers=_csrf(c))
+    assert r.status_code == 200, r.text
+    assert _counts(superuser, username) == (0, 0)
     r = c.post("/api/auth/totp/enroll/start", json={"password": PASSWORD}, headers=_csrf(c))
     assert r.status_code == 200, r.text
     start = r.json()
