@@ -342,6 +342,38 @@ def test_the_photo_filter_set_keeps_the_large_photos(keep_db: dict[str, str], su
     ]
 
 
+def test_an_off_market_or_sold_listing_leaves_the_filter_set(
+    keep_db: dict[str, str], su: psycopg.Connection
+) -> None:
+    """Review finding: closed listings stay in core.listing. They must not grow the filter set."""
+    set_keep(su, OWNER_FILTER)
+    favorite(su, 5)
+    try:
+        for status in ("off_market", "sold"):
+            su.execute("DELETE FROM ops.photo_keep")
+            # Listing 2 passes the price, bed and sqft limits. Listing 5 is a favorite.
+            su.execute("UPDATE core.listing SET status = %s WHERE id IN (2, 5)", (status,))
+            worker = MockWorker()
+            run_tick(keep_db["worker"], worker)
+            # The favorite keeps both sizes. The closed listing of the filter set gets no keep item.
+            assert {(r[0], r[2], r[3]) for r in keep_rows(su)} == {(5, "m", "favorite"), (5, "l", "favorite")}
+            assert not any(c["path"].startswith("/photo/48/bigphoto/002/") for c in worker.calls)
+            assert _filter_set_size(keep_db["worker"]) == 0
+        su.execute("UPDATE core.listing SET status = 'pending' WHERE id IN (2, 5)")
+        assert _filter_set_size(keep_db["worker"]) == 1
+    finally:
+        su.execute("UPDATE core.listing SET status = 'active' WHERE id IN (2, 5)")
+
+
+def _filter_set_size(dsn: str) -> int:
+    async def main() -> int:
+        async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+            settings = photos.KeepSettings.model_validate(OWNER_FILTER)
+            return await photos.filter_set_size(conn, photos.DetailFilter(), settings)
+
+    return asyncio.run(main())
+
+
 def test_a_filter_set_over_the_code_ceiling_keeps_nothing(
     keep_db: dict[str, str], su: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -474,6 +506,51 @@ def test_the_tick_budget_stops_the_tick_and_the_next_tick_resumes(
     second = run_tick(keep_db["worker"], worker)
     assert first.requests + second.requests == 4
     assert len({(c["size"], c["path"]) for c in worker.calls}) == 4
+
+
+# Worker runtime -----------------------------------------------------------------------------------
+
+
+def test_the_keep_step_does_not_delay_the_queue_start(
+    keep_db: dict[str, str], su: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review finding: the first maintenance step runs before the queues start. It must skip keep_tick."""
+    from scout.jobs import runtime
+    from tests.jobs.test_runtime import run_worker
+
+    seen: list[bool] = []
+    holder: dict[str, runtime.WorkerRuntime] = {}
+    original_init = runtime.WorkerRuntime.__init__
+
+    def init(self: runtime.WorkerRuntime, *args: Any, **kwargs: Any) -> None:
+        original_init(self, *args, **kwargs)
+        holder["rt"] = self
+
+    async def fake_keep_tick(_pool: Any, _egress: Any) -> TickReport:
+        seen.append(holder["rt"].ready.is_set())
+        return TickReport()
+
+    monkeypatch.setattr(runtime.WorkerRuntime, "__init__", init)
+    monkeypatch.setattr(runtime, "keep_tick", fake_keep_tick)
+
+    async def body(_rt: runtime.WorkerRuntime) -> None:
+        deadline = time.monotonic() + 20
+        while not seen and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+
+    asyncio.run(
+        run_worker(
+            keep_db["worker"],
+            body,
+            heartbeat_interval_s=0.3,
+            run_scheduler=False,
+            run_alerts=False,
+            run_key_state=False,
+            run_push=False,
+        )
+    )
+    # The maintenance loop calls keep_tick. Each call comes after the worker is ready.
+    assert seen and all(seen), seen
 
 
 # Switches -----------------------------------------------------------------------------------------

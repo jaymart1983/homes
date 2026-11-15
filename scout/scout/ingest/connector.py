@@ -129,6 +129,14 @@ class Connector(ABC):
         """
         return [dict(params)]
 
+    async def finish(self, conn: AsyncConnection, ctx: RunContext) -> None:  # noqa: B027
+        """Run the end step of a pull run, for example the listing reconcile (L7). The default does nothing.
+
+        The framework calls this function once after the last item of a pull run, inside the data
+        transaction. A reprocess run does not call it. An error stops the run. The run then keeps no data.
+        The function can set ctx.complete_pull to false. It sends no request.
+        """
+
     @abstractmethod
     async def fetch(self, ctx: RunContext, request: Any) -> Iterable[RawItem]:
         """Send the request through ctx.http and return the raw items.

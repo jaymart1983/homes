@@ -431,11 +431,17 @@ class SearchEnvelope(_Model):
 
 @dataclass(frozen=True)
 class RowReject:
-    """One row that failed the schema check. reason holds key paths and error types only."""
+    """One row that failed the schema check. reason holds key paths and error types only.
+
+    payload is the raw homeData object of the row when it is a JSON object. Else it is None.
+    The collector stores it as a raw record, so a reprocess after a model fix can read the row.
+    repr() does not show it, so a log line holds no listing value.
+    """
 
     index: int
     property_id: str | None
     reason: str
+    payload: Mapping[str, Any] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -552,7 +558,9 @@ def parse_search(data: Any, *, fail_ratio: Decimal = SCHEMA_FAIL_RATIO) -> Parse
         try:
             parsed = parse_row(raw)
         except RedfinSchemaError as exc:
-            rejects.append(RowReject(index, _row_property_id(raw), str(exc)))
+            home = raw.get("homeData") if isinstance(raw, Mapping) else None
+            payload = home if isinstance(home, Mapping) else None
+            rejects.append(RowReject(index, _row_property_id(raw), str(exc), payload))
             continue
         rows.append(parsed)
         warnings.update(w.split(":", 1)[0] for w in parsed.warnings)

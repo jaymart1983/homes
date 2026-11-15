@@ -325,3 +325,30 @@ async def test_a_run_area_reads_only_its_parts(l5: dict[str, Any]) -> None:
         )
     # An empty part list sends no request. The run reads no part, so it is not complete.
     assert result.outcome == "ok" and result.requests_made == 0 and result.complete_pull is False
+
+
+async def test_a_schema_reject_on_the_page_keeps_a_raw_record_and_counts_no_mismatch(
+    l5: dict[str, Any],
+) -> None:
+    # 1 bad row in 100 on part a (1 percent, below the 2 percent limit of the page).
+    # The bad row has no coordinates.
+    homes = [make_home(f"99000{n:04d}") for n in range(400, 500)]
+    bad = homes[37]
+    del bad["addressInfo"]["centroid"]
+    mock = Mock([page(*homes), page(make_home("990000610"))])
+    connector = r.RealtyApiRedfinConnector(api_key=ApiKey(FAKE_KEY))
+    async with chain(l5["worker"], mock) as (pool, budgeted):
+        result = await execute_run(pool, connector, egress=budgeted)
+
+    assert result.outcome == "ok" and result.complete_pull is True
+    raw = raw_rows(l5["dsn"])
+    assert raw[f"redfin:{bad['propertyId']}"][0] == "reject"
+    assert raw[f"redfin:{bad['propertyId']}"][2] is None
+    assert all(f"redfin:{h['propertyId']}" in raw for h in homes)
+    assert connector.stats.reject_rows == 1
+    with psycopg.connect(l5["dsn"], autocommit=True) as conn:
+        row = conn.execute(
+            "SELECT reasons, source_rows, unique_rows FROM jobs.run_area WHERE run_id = %s AND area_id = %s",
+            (result.run_id, l5["slco"]),
+        ).fetchone()
+    assert row is not None and list(row[0]) == [] and (row[1], row[2]) == (101, 101)
