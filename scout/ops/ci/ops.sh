@@ -234,7 +234,7 @@ cleanup() {
     SCOUT_APP_IMAGE=placeholder docker compose -p "$PROJECT" -f "$OPS/compose.yml" -f "$OPS/tests/compose.test.yml" \
       --profile tools down -v --remove-orphans >/dev/null 2>&1
   fi
-  docker rm -f "$REG_NAME" "$S3_NAME" >/dev/null 2>&1
+  docker rm -f -v "$REG_NAME" "$S3_NAME" >/dev/null 2>&1
   docker network rm "$NET_NAME" >/dev/null 2>&1
   for img in "${TEST_IMAGES[@]}"; do docker rmi -f "$img" >/dev/null 2>&1; done
   # The rclone container writes files as root. Remove them with a container.
