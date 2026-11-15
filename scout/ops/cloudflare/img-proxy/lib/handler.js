@@ -28,6 +28,7 @@
 // The R2 binding comes in through env.PHOTOS. The tests give a mock bucket.
 
 import { importKey, verifyUrl } from "./signing.js";
+import { createMailHandler, isMailPath } from "./mail.js";
 import { SIZES, groupKey, isPhotoPath, parseRoute, shortHash, sourceUrl } from "./route.js";
 
 export const IMAGE_MAX_AGE = 2_592_000; // 30 days
@@ -371,8 +372,12 @@ export function createHandler(deps) {
     return jsonResponse(200, await breaker.status());
   }
 
+  const handleMail = createMailHandler(deps);
+
   return async function fetchHandler(request, env, ctx) {
     const url = new URL(request.url);
+    // Mail images (row M6): a separate route with the signature purpose "mail".
+    if (isMailPath(url.pathname)) return handleMail(request, env);
     const route = parseRoute(url);
     if (route.kind === "admin") return handleAdmin(request, env, route);
     if (route.kind === "none") return textResponse(404, "Not found.");

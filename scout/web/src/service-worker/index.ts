@@ -4,6 +4,7 @@
 // - App shell cache: the built app files and the icons. A new build gets a new cache. The old cache goes.
 // - Page loads: network first. Without a network, the last app page from the cache.
 // - Push: each push shows one notification. A tap opens the app path of the push.
+//   A mail push (M8a) also sets the count on the app icon.
 //
 // Rules:
 // - The worker never stores an /api/ response, a tile or a request to an other host. Data stays fresh,
@@ -76,18 +77,28 @@ sw.addEventListener('fetch', (event) => {
 	}
 });
 
+/** Set the count on the app icon. A browser without the Badging API does nothing. */
+async function setBadge(count: number): Promise<void> {
+	const nav = sw.navigator as WorkerNavigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+	try {
+		if (count > 0) await nav.setAppBadge?.(count);
+		else await nav.clearAppBadge?.();
+	} catch {
+		// The badge is optional. The notification still shows.
+	}
+}
+
 sw.addEventListener('push', (event) => {
 	const note = readPush(event.data?.text());
 	// iOS and Chrome need one visible notification for each push.
-	event.waitUntil(
-		sw.registration.showNotification(note.title, {
-			body: note.body,
-			tag: note.tag,
-			icon: '/icons/icon-192.png',
-			badge: '/icons/icon-192.png',
-			data: { url: note.url }
-		})
-	);
+	const shown = sw.registration.showNotification(note.title, {
+		body: note.body,
+		tag: note.tag,
+		icon: '/icons/icon-192.png',
+		badge: '/icons/icon-192.png',
+		data: { url: note.url }
+	});
+	event.waitUntil(note.badge === undefined ? shown : Promise.all([shown, setBadge(note.badge)]));
 });
 
 sw.addEventListener('notificationclick', (event) => {

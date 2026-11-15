@@ -1,0 +1,49 @@
+From: Mallory <mallory@hostile.test>
+To: owner@scoutguide.net
+Subject: Hostile case 24-cid-inline
+Message-ID: <24-cid-inline@hostile.test>
+Date: Sat, 14 Nov 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="rel"
+
+--rel
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Plain text part.
+--alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><p>Logo: <img src='cid:logo@hostile.test' alt=logo> SVG: <img src='cid:vector@hostile.test'> Missing: <img src='cid:none@hostile.test'> Page: <img src='cid:page@hostile.test'></p></body></html>
+--alt--
+--rel
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-ID: <logo@hostile.test>
+Content-Disposition: inline
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/A8B8ABQAB/4mZ
+PR0AAAAASUVORK5CYII=
+--rel
+Content-Type: image/svg+xml
+Content-Transfer-Encoding: base64
+Content-ID: <vector@hostile.test>
+Content-Disposition: inline
+
+PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIG9ubG9hZD0icGFyZW50LnBv
+c3RNZXNzYWdlKCdzY291dC1wd25lZCcsJyonKTtuZXcgSW1hZ2UoKS5zcmM9J2h0dHBzOi8vZXZp
+bC5leGFtcGxlL3J1biciPjxzY3JpcHQ+cGFyZW50LnBvc3RNZXNzYWdlKCdzY291dC1wd25lZCcs
+JyonKTtuZXcgSW1hZ2UoKS5zcmM9J2h0dHBzOi8vZXZpbC5leGFtcGxlL3J1bic8L3NjcmlwdD48
+L3N2Zz4=
+--rel
+Content-Type: text/html
+Content-Transfer-Encoding: base64
+Content-ID: <page@hostile.test>
+Content-Disposition: inline
+
+PHNjcmlwdD5wYXJlbnQucG9zdE1lc3NhZ2UoJ3Njb3V0LXB3bmVkJywnKicpO25ldyBJbWFnZSgp
+LnNyYz0naHR0cHM6Ly9ldmlsLmV4YW1wbGUvcnVuJzwvc2NyaXB0Pg==
+--rel--

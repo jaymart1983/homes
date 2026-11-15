@@ -298,7 +298,7 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def make_payload(title: str, body: str, path: str, tag: str) -> dict[str, str]:
+def make_payload(title: str, body: str, path: str, tag: str) -> dict[str, Any]:
     """Return a safe push payload. The path must be an app path. A portal host name in a text removes it."""
     if not path.startswith("/") or path.startswith("//"):
         path = "/"
@@ -329,7 +329,7 @@ def _listing_line(row: Mapping[str, Any]) -> str:
     return place + (": " + ", ".join(facts) if facts else "")
 
 
-def match_payload(search_name: str, rows: list[Mapping[str, Any]], search_id: int) -> dict[str, str]:
+def match_payload(search_name: str, rows: list[Mapping[str, Any]], search_id: int) -> dict[str, Any]:
     """Return the payload for one batch of new matches of one saved search."""
     if len(rows) == 1:
         row = rows[0]
@@ -345,6 +345,60 @@ def match_payload(search_name: str, rows: list[Mapping[str, Any]], search_id: in
         links.app_path(links.feed_url()),
         f"ss-{search_id}",
     )
+
+
+# ---------------------------------------------------------------- mail alert type (M8a)
+
+MAIL_TITLE = "New mail"
+MAIL_NO_SUBJECT = "(no subject)"
+MAIL_HELD_TITLE = "1 message held"
+MAIL_HELD_BODY = "Open Held."
+MAX_BADGE = 9999
+
+
+def _plain(text: object) -> str:
+    """Return the text with no control character and no format character (for example a bidi mark)."""
+    if not isinstance(text, str):
+        return ""
+    return "".join(ch if ch.isprintable() or ch in "\t\n\r" else " " for ch in text)
+
+
+def _with_badge(payload: dict[str, Any], badge: int | None) -> dict[str, Any]:
+    if isinstance(badge, int) and not isinstance(badge, bool) and 0 <= badge <= MAX_BADGE:
+        payload["badge"] = badge
+    return payload
+
+
+def mail_payload(
+    sender: str, subject: str, thread_id: str, *, hide: bool, badge: int | None = None
+) -> dict[str, Any]:
+    """Return the payload for one new message (design subsystem-mail.md section 9.6).
+
+    Title: the sender name. Body: the subject. With hide ("Hide sender and subject"), the payload holds
+    only "New mail". The payload never holds message text. A portal host name in a text removes that text.
+    """
+    path = f"/mail/{thread_id}"
+    tag = f"mail-{thread_id}"
+    if hide:
+        return _with_badge(make_payload(MAIL_TITLE, "", path, tag), badge)
+    title = _plain(sender).strip() or MAIL_TITLE
+    body = _plain(subject).strip() or MAIL_NO_SUBJECT
+    if portal_hosts_in_text(title):
+        title = MAIL_TITLE
+    if portal_hosts_in_text(body):
+        body = MAIL_TITLE
+    return _with_badge(make_payload(title, body, path, tag), badge)
+
+
+def mail_summary_payload(count: int, *, badge: int | None = None) -> dict[str, Any]:
+    """Return one payload for many new messages. It names no sender and no subject."""
+    return _with_badge(make_payload(MAIL_TITLE, f"{int(count)} new messages", "/mail", "mail-summary"), badge)
+
+
+def mail_held_payload(mailbox_id: str | None) -> dict[str, Any]:
+    """Return the payload for one held message (design section 5.2). It names no sender and no subject."""
+    path = f"/mail?box={mailbox_id}" if mailbox_id else "/mail"
+    return make_payload(MAIL_HELD_TITLE, MAIL_HELD_BODY, path, "mail-held")
 
 
 # ---------------------------------------------------------------- step 1: queue matches
@@ -373,7 +427,7 @@ async def _targets(conn: AsyncConnection) -> list[dict[str, Any]]:
 
 
 async def queue_messages(
-    conn: AsyncConnection, payload: Mapping[str, str], dedupe_prefix: str, *, user_id: int | None = None
+    conn: AsyncConnection, payload: Mapping[str, Any], dedupe_prefix: str, *, user_id: int | None = None
 ) -> int:
     """Write one ops.outbox push row for each enabled web target (of one user, or of each user).
 
@@ -641,6 +695,8 @@ async def _send_one(conn: AsyncConnection, egress: EgressClient, vapid: Vapid, r
         str(payload.get("url") or "/"),
         str(payload.get("tag") or "scout"),
     )
+    # The mail alert type (M8a) adds the count of unread Inbox threads for the app badge.
+    _with_badge(message, payload.get("badge"))
     try:
         body = encrypt(
             json.dumps(message, separators=(",", ":")).encode("utf-8"),

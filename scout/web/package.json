@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@protomaps/basemaps": "5.7.2",
+    "dompurify": "3.4.17",
     "maplibre-gl": "6.16.0",
     "pmtiles": "4.5.0",
     "uqr": "0.1.3"

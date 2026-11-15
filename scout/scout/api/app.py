@@ -25,6 +25,7 @@ from scout.api import (
     area_research,
     candidates,
     changes,
+    content,
     criteria,
     deeplinks,
     heat,
@@ -32,7 +33,9 @@ from scout.api import (
     listing_ui,
     listings,
     mail,
+    mail_ai,  # Work package M10.
     mail_compose,
+    mail_events,  # Work package M8a.
     mail_links,
     map_layers,
     news,
@@ -142,7 +145,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = None
     app.state.pools = None
-    app.add_middleware(SecurityHeadersMiddleware)
+    # M6: the content origin serves only /content/*. The app origin never serves /content/*.
+    public_origin = settings.public_origin if settings else os.environ.get("SCOUT_PUBLIC_ORIGIN", "")
+    app.state.content = content.load_content_config(public_origin or "https://app.scoutguide.net")
+    app.add_middleware(SecurityHeadersMiddleware, content_host=app.state.content.host)
     # E-8 last guard: no /api/ response can hold a portal image URL.
     app.add_middleware(OutputGuardMiddleware)
     # MCP-00: the OAuth routes and the exact route /mcp sit on the root app, before the web app mount.
@@ -172,9 +178,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(photos.router)
     app.include_router(photos.alert_router)
     app.include_router(mail.router)
+    app.include_router(mail_ai.router)
     app.include_router(mail_compose.router)
     # M9: links between mail threads and listings, places and events.
     app.include_router(mail_links.router)
+    app.include_router(content.mail_router)
+    app.include_router(content.content_router)
+    app.include_router(mail_events.router)
     app.include_router(explorer_routes.router)
     app.include_router(explorer_write_routes.router)
     app.include_router(changes.router)

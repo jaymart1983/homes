@@ -1,0 +1,18 @@
+From: Mallory <mallory@hostile.test>
+To: owner@scoutguide.net
+Subject: Hostile case 35-internal-address
+Message-ID: <35-internal-address@hostile.test>
+Date: Sat, 14 Nov 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Plain text part.
+--alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><img src='http://192.168.1.1/admin.png'><img src='http://localhost/a.png'><img src='http://172.30.240.2:8080/jmap/session'><img src='/api/auth/logout'><img src='//app.scoutguide.net/api/x'><img src='https://app.scoutguide.net/api/mail/mailboxes'><img src='http://[::1]/a.png'><img src='http://2130706433/a.png'><img src='file:///etc/passwd'><a href='file:///etc/passwd'>f</a><img src='https://unraid.local/a.png'></body></html>
+--alt--

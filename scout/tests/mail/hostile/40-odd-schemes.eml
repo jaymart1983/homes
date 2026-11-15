@@ -1,0 +1,18 @@
+From: Mallory <mallory@hostile.test>
+To: owner@scoutguide.net
+Subject: Hostile case 40-odd-schemes
+Message-ID: <40-odd-schemes@hostile.test>
+Date: Sat, 14 Nov 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Plain text part.
+--alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><a href='tel:+18005550100'>tel</a><a href='sms:+18005550100'>sms</a><a href='intent://evil.example#Intent;scheme=http;end'>intent</a><a href='capacitor://localhost/x'>cap</a><a href='blob:https://app.scoutguide.net/1'>blob</a><a href='ftp://evil.example/f'>ftp</a><a href='ws://evil.example/'>ws</a><a href='mailto:a@example.org?subject=Hi'>mail</a></body></html>
+--alt--

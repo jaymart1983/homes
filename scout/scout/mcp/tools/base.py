@@ -594,6 +594,11 @@ def called_tools(body: bytes) -> list[tuple[Any, str]]:
     return out
 
 
+# Tools that need one more scope than scout:read: {tool name: scope}. M10 adds the mail tools (mail:read).
+# The tool body checks the scope again and writes the audit row of a refused call.
+TOOL_SCOPES: dict[str, str] = {}
+
+
 class ScoutMcpServer(MCPServer):
     """MCPServer that also audits a call that fails before the tool body runs.
 
@@ -618,9 +623,18 @@ class ScoutMcpServer(MCPServer):
         return frozenset(hidden)
 
     async def list_tools(self) -> list[Any]:
-        tools = await super().list_tools()
-        hidden = await self.hidden_tools(request_var.get())
-        return [t for t in tools if t.name not in hidden] if hidden else tools
+        """List the tools of the caller.
+
+        A tool in TOOL_SCOPES shows only when the token holds its scope. A gate can hide more tools.
+        """
+        ctx = request_var.get()
+        held = ctx.caller.scopes if ctx is not None else ()
+        hidden = await self.hidden_tools(ctx)
+        return [
+            t
+            for t in await super().list_tools()
+            if TOOL_SCOPES.get(t.name) in (None, *held) and t.name not in hidden
+        ]
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         ctx = request_var.get()

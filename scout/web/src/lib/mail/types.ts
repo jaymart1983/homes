@@ -98,3 +98,79 @@ export interface Thread {
 }
 
 export type MoveTarget = 'inbox' | 'archive' | 'junk' | 'trash';
+
+// ---------------------------------------------------------------- compose (scout/scout/api/mail_compose.py)
+
+export interface ComposeLimits {
+	max_message_bytes: number;
+	max_attachments_bytes: number;
+	max_attachments: number;
+	max_recipients: number;
+	max_subject_chars: number;
+	max_body_bytes: number;
+	max_sends_per_day: number;
+}
+
+/** One recipient of a draft. The backend refuses an address that is not plain ASCII. */
+export interface Recipient {
+	email: string;
+	name?: string | null;
+}
+
+export interface DraftAttachment {
+	blob_id: string;
+	name: string | null;
+	type: string | null;
+	size: number | null;
+}
+
+export interface ReplyRef {
+	account: Scope;
+	email_id: string;
+}
+
+export interface DraftBody {
+	to: Recipient[];
+	cc: Recipient[];
+	bcc: Recipient[];
+	subject: string;
+	body: string;
+	attachments: { blob_id: string; name: string; type: string }[];
+	reply?: ReplyRef;
+	replace_id?: string;
+}
+
+export interface DraftSaved {
+	draft_id: string;
+	size: number;
+	attachments_bytes: number;
+	saved_at: string;
+}
+
+export interface Draft {
+	draft_id: string;
+	to: Address[];
+	cc: Address[];
+	bcc: Address[];
+	subject: string;
+	body_text: string;
+	attachments: DraftAttachment[];
+	attachments_bytes: number;
+	size: number | null;
+	in_reply_to: string[];
+	saved_at: string | null;
+	/** null, "sending", "sent" or "failed". A draft in the send step cannot change. */
+	send_state: string | null;
+}
+
+export interface Uploaded {
+	blob_id: string;
+	size: number;
+	type: string | null;
+}
+
+export interface SendResult {
+	status: 'sent' | 'sending';
+	duplicate: boolean;
+	email_id: string;
+}

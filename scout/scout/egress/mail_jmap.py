@@ -16,6 +16,8 @@ Other rules:
 - The transport sends only POST to the configured API URL, GET to the session URL of the same server and
   POST to the upload path /jmap/upload/<account id>/ of the same server (work package M7a).
   The upload path comes from this module, not from the session object of the server.
+  GET to the download path /jmap/download/<account id>/<blob id>/blob of the same server (work package M6).
+  The account ID and the blob ID must have the JMAP Id form. No value from a message goes into the URL.
 - It follows no redirect, sends no cookie, reads no proxy variable and stores no response header.
 - It allows at most 4 requests at the same time for each key (the Stalwart default for each account).
 - It refuses a request body above 10 MB (the Stalwart default) and stops a response read at 16 MB.
@@ -32,6 +34,7 @@ import ipaddress
 import json
 import logging
 import re
+from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -46,6 +49,9 @@ MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 UPLOAD_PATH = "/jmap/upload/{account}/"
 MAX_UPLOAD_BYTES = 18 * 1024 * 1024
 UPLOAD_TIMEOUT_S = 120.0
+DOWNLOAD_PATH = "/jmap/download/{account}/{blob}/blob"
+# Cloudflare accepts an inbound message of 25 MiB at most. One part cannot be larger.
+MAX_DOWNLOAD_BYTES = 26 * 1024 * 1024
 MAX_CONCURRENT_PER_KEY = 4
 DEFAULT_TIMEOUT_S = 20.0
 # A Stalwart API key has the form "API_" plus base64url text. Accept each printable token form.
@@ -186,6 +192,55 @@ class JmapTransport:
         return await self._send(
             "POST", url, key, data, content_type=content_type, timeout=httpx.Timeout(UPLOAD_TIMEOUT_S)
         )
+
+    async def download(
+        self, key: str, account_id: str, blob_id: str, *, max_bytes: int = MAX_DOWNLOAD_BYTES
+    ) -> AsyncIterator[bytes]:
+        """GET one blob of the account. Give the bytes in chunks.
+
+        The first chunk comes only after the server answered with HTTP 200. An error before that point
+        raises the same errors as post(). The read stops with MailUnavailable above max_bytes.
+        """
+        check_key(key)
+        if not (
+            isinstance(account_id, str)
+            and _ID_RE.fullmatch(account_id)
+            and isinstance(blob_id, str)
+            and _ID_RE.fullmatch(blob_id)
+        ):
+            raise MailRequestRefused("The blob ID has a form that is not valid. The request did not leave.")
+        parts = urlsplit(self.api_url)
+        path = DOWNLOAD_PATH.format(account=account_id, blob=blob_id)
+        url = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+        headers = {"Authorization": f"Bearer {key}", "Accept": "*/*"}
+        async with self._gate(key):
+            try:
+                async with (
+                    httpx.AsyncClient(
+                        transport=self._transport,
+                        timeout=httpx.Timeout(UPLOAD_TIMEOUT_S),
+                        follow_redirects=False,
+                        trust_env=False,
+                    ) as client,
+                    client.stream("GET", url, headers=headers) as response,
+                ):
+                    code = response.status_code
+                    if code in (401, 403):
+                        raise MailAuthFailed(f"The mail server refused the API key (HTTP {code}).")
+                    if code == 404:
+                        raise MailRequestRefused("The mail server has no blob with this ID.", 404)
+                    if code != 200:
+                        raise MailUnavailable(f"The mail server did not send the blob (HTTP {code}).")
+                    total = 0
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise MailUnavailable("The blob is larger than the limit. The read stopped.")
+                        yield chunk
+            except httpx.TimeoutException:
+                raise MailUnavailable("The mail server did not answer in time.") from None
+            except httpx.HTTPError as exc:
+                raise MailUnavailable(f"The mail server cannot be reached ({type(exc).__name__}).") from None
 
     async def _send(
         self,

@@ -7,8 +7,17 @@
   "signature": {
     "message": "scout-img-proxy/v1\\n<purpose>\\n<size>\\n<path>\\n<expiry>",
     "algorithm": "HMAC-SHA256, first 16 bytes, base64url with no padding",
-    "purposes": ["view", "keep", "agent", "admin"],
-    "sizes": ["m", "l"]
+    "purposes": [
+      "view",
+      "keep",
+      "agent",
+      "admin",
+      "mail"
+    ],
+    "sizes": [
+      "m",
+      "l"
+    ]
   },
   "keep": {
     "description": "Row L10b. A keep URL has the purpose keep in its signature. The URL form does not change. The Worker reads R2, then the cache, then the image host, and writes R2. A view URL reads R2 first and never writes R2.",
@@ -16,7 +25,13 @@
     "r2_bucket": "scout-photos",
     "r2_key": "<size><path>",
     "result_header": "X-Scout-Kept",
-    "result_values": ["stored", "exists", "none", "failed", "no_bucket"],
+    "result_values": [
+      "stored",
+      "exists",
+      "none",
+      "failed",
+      "no_bucket"
+    ],
     "origin_header": "X-Scout-Origin"
   },
   "agent": {
@@ -30,7 +45,10 @@
   "alert_signature": {
     "message": "scout-img-alert/v1\\n<timestamp>\\n<body>",
     "algorithm": "HMAC-SHA256, all 32 bytes, base64url with no padding",
-    "headers": ["X-Scout-Timestamp", "X-Scout-Signature"]
+    "headers": [
+      "X-Scout-Timestamp",
+      "X-Scout-Signature"
+    ]
   },
   "test_hmac_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
   "vectors": [
@@ -102,8 +120,57 @@
     "/photo/48/a.jpg/"
   ],
   "group_keys": [
-    { "path": "/photo/48/islphoto/123/genIslnoResize.12345678_0_1.jpg", "group": "48:12345678" },
-    { "path": "/photo/48/bigphoto/123/12345678_5_1.jpg", "group": "48:12345678" },
-    { "path": "/photo/284/bigphoto/021/IN12345_1_2.jpg", "group": "284:IN12345" }
-  ]
+    {
+      "path": "/photo/48/islphoto/123/genIslnoResize.12345678_0_1.jpg",
+      "group": "48:12345678"
+    },
+    {
+      "path": "/photo/48/bigphoto/123/12345678_5_1.jpg",
+      "group": "48:12345678"
+    },
+    {
+      "path": "/photo/284/bigphoto/021/IN12345_1_2.jpg",
+      "group": "284:IN12345"
+    }
+  ],
+  "mail": {
+    "description": "Row M6. Remote images of a mail message. The path is /m/<base64url of the image address, no padding>. The signature has the purpose mail and the size -. The Worker fetches the address on the Cloudflare network and returns only a raster image of 10 MB or less. The route does not use R2 and the breaker.",
+    "url_form": "<proxy_origin>/m/<base64url>?e=<expiry>&s=<signature>",
+    "max_expiry_seconds": 10800,
+    "vector": {
+      "purpose": "mail",
+      "size": "-",
+      "target": "https://news.example.org/img/cafe.jpg?x=1",
+      "path": "/m/aHR0cHM6Ly9uZXdzLmV4YW1wbGUub3JnL2ltZy9jYWZlLmpwZz94PTE",
+      "expiry": 1767229200,
+      "signature": "oTjNoy6n-Rb1Q38wiE06pg"
+    },
+    "valid_targets": [
+      "https://news.example.org/img/cafe.jpg",
+      "http://example.org/",
+      "https://sub.example.co.uk/a.png?x=1&y=2"
+    ],
+    "invalid_targets": [
+      "",
+      "http://192.168.1.1/a.png",
+      "http://localhost/a.png",
+      "http://[::1]/a.png",
+      "http://2130706433/a.png",
+      "https://example.org:8443/a.png",
+      "https://user@example.org/a.png",
+      "https://app.scoutguide.net/api/x",
+      "https://img.scoutguide.net/r/m/photo/1.jpg",
+      "https://ssl.cdn-redfin.com/photo/1/a.jpg",
+      "https://photos.zillowstatic.com/fp/a.jpg",
+      "https://unraid.local/a.png",
+      "https://intranet/a.png",
+      "ftp://example.org/a.png",
+      "//example.org/a.png",
+      "/a.png",
+      "https://exa mple.org/a.png",
+      "https://example.org\\@evil.example/a.png",
+      "javascript:alert(1)",
+      "data:image/png;base64,AAAA"
+    ]
+  }
 }
