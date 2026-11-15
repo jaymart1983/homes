@@ -24,15 +24,21 @@ from tests.jobs.conftest import CLEAN_SQL, database, superuser, test_sink  # noq
 PROVIDER = "l2-test"
 HOST = "api.l2.invalid"
 
+#: A provider with the prefix realtyapi- uses paid credits. The budget module refuses billing mode free.
+#: The tests thus give these rows credits mode at the price floor (0.005 USD) and the code ceiling.
 L2_CLEAN_SQL = f"""
 DELETE FROM jobs.provider_usage;
+DELETE FROM jobs.provider_reservation;
 INSERT INTO jobs.provider (key, name, hosts) VALUES ('{PROVIDER}', 'L2 test provider', '{{{HOST}}}')
   ON CONFLICT (key) DO NOTHING;
 UPDATE jobs.provider
    SET billing_mode = 'free', credit_price_usd = NULL, credits_per_request = 1, plan_fee_usd = NULL,
        plan_included = NULL, overage_price_usd = NULL, monthly_cap_usd = NULL, cost_per_request_usd = 0,
        daily_request_budget = NULL, monthly_request_limit = NULL, daily_credit_limit = NULL,
-       first_load_daily_credit_limit = NULL, budget_phase = 'steady', alert_target_credits = NULL;
+       first_load_daily_credit_limit = NULL, budget_phase = 'steady', alert_target_credits = NULL,
+       billing_cycle_day = NULL;
+UPDATE jobs.provider SET billing_mode = 'credits', credit_price_usd = 0.005
+ WHERE starts_with(key, 'realtyapi-');
 """
 
 

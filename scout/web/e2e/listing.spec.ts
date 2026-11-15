@@ -1,0 +1,425 @@
+// UI-01 browser checks: filters, cluster and stack counts, price labels, local search, listing panel
+// (marks, proxy gallery, tap-only portal links, provenance), Feed > New counts and saved searches.
+// CSP test: no page loads a portal URL. The network guard aborts and records each host outside the
+// app, OpenFreeMap and the signed photo proxy (answered here with a test image).
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { cspViolations, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp, waitForMap } from './helpers';
+
+const PROXY = 'https://img.scoutguide.net';
+const PORTAL_HOSTS = /redfin\.com|zillow\.com|realtor\.com|homes\.com|trulia\.com|cdn-redfin\.com|rdcpix\.com|zillowstatic\.com/;
+const REDFIN_PAGE = 'https://www.redfin.com/UT/Salt-Lake-City/1-Test-St-84101/home/91000001';
+const STACK: [number, number] = [-111.85, 40.65];
+// A 1x1 PNG for the proxy answers.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+
+function day(offset: number): string {
+	const d = new Date();
+	d.setDate(d.getDate() + offset);
+	return d.toISOString().slice(0, 10);
+}
+
+function listing(id: number, coords: [number, number], props: Record<string, unknown>) {
+	return {
+		type: 'Feature',
+		id,
+		geometry: { type: 'Point', coordinates: coords },
+		properties: {
+			address_line: `${id} Test St`,
+			city: 'Salt Lake City',
+			state: 'UT',
+			postal_code: '84101',
+			status: 'active',
+			list_price: 450000,
+			in_band: true,
+			price_known: true,
+			is_builder_plan: false,
+			listing_kind: 'mls',
+			beds: 3,
+			baths: 2,
+			sqft: 1800,
+			list_date: day(-40),
+			legacy: false,
+			source: 'realtyapi-redfin',
+			...props
+		}
+	};
+}
+
+const LISTINGS = {
+	type: 'FeatureCollection',
+	features: [
+		listing(1, [-111.88, 40.76], { list_date: day(-2) }),
+		listing(2, [-111.95, 40.7], { list_price: 1500000, in_band: false }),
+		listing(3, [-111.9, 40.72], { is_builder_plan: true, listing_kind: 'builder_plan', list_price: 520000 }),
+		listing(4, STACK, { address_line: '400 Tower Ave', unit: '101', list_price: 300000 }),
+		listing(5, STACK, { address_line: '400 Tower Ave', unit: '202', list_price: 320000 }),
+		listing(6, STACK, { address_line: '400 Tower Ave', unit: '303', list_price: 340000 }),
+		listing(7, [-111.8, 40.6], { list_price: 700000, beds: 4, sqft: 3000 }),
+		listing(8, [-111.83, 40.62], { status: 'pending', list_price: 610000, beds: 5 })
+	]
+};
+
+const AREAS = [
+	{ id: 31, slug: 'ut-test-area', name: 'Test Area', kind: 'city', region: 'utah', parent_id: null, collect: false, label_lat: 40.75, label_lon: -111.88, west: -111.95, south: 40.7, east: -111.85, north: 40.8 },
+	{ id: 32, slug: 'ut-salt-lake-county', name: 'Salt Lake County', kind: 'county', region: 'utah', parent_id: null, collect: true, label_lat: 40.66, label_lon: -111.92, west: -112.26, south: 40.41, east: -111.55, north: 40.92 }
+];
+
+function detail(id: number, passes: boolean) {
+	const f = LISTINGS.features.find((x) => x.id === id)!;
+	return {
+		id,
+		lat: (f.geometry.coordinates as number[])[1],
+		lon: (f.geometry.coordinates as number[])[0],
+		...f.properties,
+		open_house_at: new Date(Date.now() + 3 * 86_400_000).toISOString(),
+		detail: { description: 'Bright home with a large yard.', insurance_estimate: 1200, property_tax_rate: 0.55, mls_disclaimer: 'Test MLS.' },
+		portal_links: [{ scheme: 'redfin', label: 'Redfin', url: REDFIN_PAGE }],
+		photos: passes
+			? { count: 3, passes_filter: true, reason: null, message: null, proxy_ready: true, cover: { seq: 0, medium: `${PROXY}/r/m/photo/48/a_0.jpg?e=1&s=x`, large: `${PROXY}/r/l/photo/48/a_0.jpg?e=1&s=x` } }
+			: { count: 3, passes_filter: false, reason: 'below_min_sqft', message: 'Photos outside your filter', proxy_ready: true, cover: null },
+		events: [
+			{ at: '2026-10-01T00:00:00Z', kind: 'listed', price: 470000, status: 'active', source: 'realtyapi-redfin' },
+			{ at: '2026-10-20T00:00:00Z', kind: 'price_change', price: 450000, status: null, source: 'realtyapi-redfin' }
+		]
+	};
+}
+
+const PROVENANCE = {
+	listing: {
+		source: 'realtyapi-redfin',
+		source_name: 'RealtyAPI Redfin',
+		source_kind: 'api',
+		trust_rank: 50,
+		first_seen_at: '2026-11-14T10:00:00Z',
+		last_seen_at: '2026-11-14T12:00:00Z',
+		updated_at: '2026-11-14T12:00:00Z',
+		created_by: 'connector:realtyapi-redfin',
+		updated_by: 'connector:realtyapi-redfin',
+		field_source: { list_price: 'realtyapi-redfin' },
+		locked_fields: [],
+		last_run_id: 5,
+		detail_state: 'done',
+		miss_count: 0
+	},
+	external_ids: [{ scheme: 'redfin', external_id: '91000001' }],
+	raw_records: [{ id: 9, source: 'realtyapi-redfin', external_id: 'redfin:91000001', first_seen_at: '2026-11-14T10:00:00Z', last_seen_at: '2026-11-14T12:00:00Z', is_current: true, parse_status: 'ok' }],
+	last_run: { id: 5, kind: 'pull', started_at: '2026-11-14T12:00:00Z', finished_at: '2026-11-14T12:01:00Z', outcome: 'ok', complete_pull: true },
+	detail: { fetched_at: '2026-11-14T12:05:00Z', mls_source_name: 'UtahRealEstate.com' }
+};
+
+interface Calls {
+	puts: { path: string; body: unknown; csrf: string | null }[];
+	posts: { path: string; body: unknown }[];
+	paths: string[];
+}
+
+/** UI-01 API answers. Playwright checks the last route first, so these answer before mockApi. */
+async function mockListingApi(ctx: BrowserContext): Promise<Calls> {
+	const calls: Calls = { puts: [], posts: [], paths: [] };
+	const marks: Record<string, unknown>[] = [];
+	const saved: Record<string, unknown>[] = [];
+	await ctx.route(/\/api\//, async (route) => {
+		const req = route.request();
+		const url = new URL(req.url());
+		const path = url.pathname;
+		const method = req.method();
+		calls.paths.push(path + url.search);
+		const json = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+		if (path === '/api/listings.geojson') return json(200, LISTINGS);
+		if (path === '/api/areas') return json(200, { areas: AREAS });
+		if (path === '/api/areas/31/listing-ids') return json(200, { area_id: 31, ids: [1, 2, 3] });
+		if (path === '/api/marks' && method === 'GET') return json(200, { marks });
+		const mark = path.match(/^\/api\/marks\/listing\/(\d+)$/);
+		if (mark && method === 'PUT') {
+			const body = req.postDataJSON() as Record<string, unknown>;
+			calls.puts.push({ path, body, csrf: req.headers()['x-csrf-token'] ?? null });
+			const id = Number(mark[1]);
+			let row = marks.find((m) => m.entity_id === id) as Record<string, unknown> | undefined;
+			if (!row) {
+				row = { entity_type: 'listing', entity_id: id, user_id: 1, user_name: 'Owner', is_favorite: false, dismissed: false, visited: false, want_to_go: false, rating: null, via: 'ui', updated_at: new Date().toISOString() };
+				marks.push(row);
+			}
+			if (body.is_favorite === true) row.dismissed = false;
+			if (body.dismissed === true) row.is_favorite = false;
+			for (const k of ['is_favorite', 'dismissed', 'visited', 'rating']) if (k in body) row[k] = body[k];
+			if (body.clear_rating) row.rating = null;
+			return json(200, { mark: row });
+		}
+		if (path === '/api/saved-searches' && method === 'GET') return json(200, { saved_searches: saved });
+		if (path === '/api/saved-searches' && method === 'POST') {
+			const body = req.postDataJSON() as Record<string, unknown>;
+			calls.posts.push({ path, body });
+			const row = { id: saved.length + 1, user_id: 1, user_name: 'Owner', entity_type: 'listing', created_via: 'ui', created_at: '', updated_at: '', mine: true, ...body };
+			saved.push(row);
+			return json(201, { saved_search: row });
+		}
+		if (path === '/api/listings/1') return json(200, detail(1, true));
+		if (path === '/api/listings/7') return json(200, detail(7, false));
+		if (/^\/api\/listings\/[456]$/.test(path)) return json(200, detail(Number(path.split('/').pop()), true));
+		if (path === '/api/listings/1/photos')
+			return json(200, {
+				listing_id: 1,
+				filter: { passes: true, reason: null, message: null },
+				proxy_ready: true,
+				photos: [0, 1, 2].map((seq) => ({ seq, medium: `${PROXY}/r/m/photo/48/a_${seq}.jpg?e=1&s=x`, large: `${PROXY}/r/l/photo/48/a_${seq}.jpg?e=1&s=x` }))
+			});
+		if (/^\/api\/listings\/\d+\/provenance$/.test(path)) return json(200, PROVENANCE);
+		if (path === '/api/feed/summary')
+			return json(200, { area: null, days: 7, counts: { new: 4, active: 120, pending: 9, unknown_status: 3, removed: 2 } });
+		if (path === '/api/feed/new')
+			return json(200, {
+				days: 7,
+				saved_searches: [{ saved_search: { id: 1, name: 'Three beds', notify: 'push', mine: true, user_name: 'Owner' }, error: null, matches: [{ id: 1, address_line: '1 Test St', city: 'Salt Lake City', status: 'active', list_price: 450000, beds: 3, baths: 2, sqft: 1800, list_date: day(-2) }] }],
+				price_changes: [{ id: 1, address_line: '1 Test St', city: 'Salt Lake City', status: 'active', list_price: 450000, at: '2026-11-13T00:00:00Z', old_price: 470000, new_price: 450000 }],
+				favorites: [{ id: 7, address_line: '7 Test St', city: 'Salt Lake City', status: 'active', list_price: 700000, favorite_of: ['Owner'] }]
+			});
+		return route.fallback();
+	});
+	// The signed photo proxy: answer with a test image. No request leaves the test computer.
+	await ctx.route(`${PROXY}/**`, (route) => route.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
+	return calls;
+}
+
+async function setup(page: Page, context: BrowserContext, baseURL: string) {
+	await recordCsp(page);
+	await mockApi(context);
+	const net = await guardNetwork(context, baseURL, 'mock');
+	const calls = await mockListingApi(context);
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	return { net, calls };
+}
+
+async function jump(page: Page, center: [number, number], zoom: number) {
+	await page.evaluate(
+		([c, z]) => (window as unknown as { __scoutMap: { map: { jumpTo(o: unknown): void } } }).__scoutMap.map.jumpTo({ center: c, zoom: z }),
+		[center, zoom] as const
+	);
+	await waitForMap(page, 'openfreemap');
+}
+
+async function clickAt(page: Page, lngLat: [number, number]) {
+	const box = await page.getByTestId('map').boundingBox();
+	const p = await page.evaluate((c) => (window as unknown as { __scoutMap: { map: { project(c: [number, number]): { x: number; y: number } } } }).__scoutMap.map.project(c), lngLat);
+	await page.mouse.click(box!.x + p.x, box!.y + p.y);
+}
+
+function layerFeatures(page: Page, layer: string) {
+	return page.evaluate((id) => {
+		const m = (window as unknown as { __scoutMap: { map: { queryRenderedFeatures(o: unknown): { properties: Record<string, unknown> }[] } } }).__scoutMap.map;
+		return m.queryRenderedFeatures({ layers: [id] }).map((f) => f.properties);
+	}, layer);
+}
+
+test('filters: builder plans and out-of-band rows hidden by default, each filter changes the map', async ({ page, context, baseURL }) => {
+	await setup(page, context, baseURL!);
+	const chip = page.getByRole('button', { name: /^Listings \(/ });
+	await expect(chip).toHaveText('Listings (6)');
+	await expect(page.getByTestId('hidden-note')).toContainText('1 builder plans, 1 outside the price band');
+	await page.getByTestId('filters-chip').click();
+	const sheet = page.getByTestId('filter-sheet');
+	await sheet.getByLabel('Beds').selectOption('4');
+	await expect(chip).toHaveText('Listings (2)');
+	await sheet.getByLabel('Price to (USD)').fill('650000');
+	await sheet.getByLabel('Price to (USD)').blur();
+	await expect(chip).toHaveText('Listings (1)');
+	await sheet.getByLabel('Beds').selectOption('');
+	await sheet.getByLabel('Pending').uncheck();
+	await expect(chip).toHaveText('Listings (4)');
+	await sheet.getByLabel('Builder plans').check();
+	await expect(chip).toHaveText('Listings (5)');
+	await sheet.getByLabel('Listed').selectOption('7');
+	await expect(chip).toHaveText('Listings (1)');
+	await sheet.getByLabel('Listed').selectOption('');
+	await sheet.getByLabel('Price to (USD)').fill('');
+	await sheet.getByLabel('Price to (USD)').blur();
+	await sheet.getByLabel('Outside the price band').check();
+	await expect(chip).toHaveText('Listings (7)');
+	// Area filter: the ids come from /api/areas/31/listing-ids.
+	await sheet.getByLabel('Test Area').check();
+	await expect(chip).toHaveText('Listings (3)');
+	await sheet.getByRole('button', { name: 'Reset' }).click();
+	await expect(chip).toHaveText('Listings (6)');
+	await expect(page.getByTestId('filters-chip')).toHaveText('Filters');
+	await noHorizontalScroll(page);
+	await sheet.getByRole('button', { name: 'Done' }).click();
+	await expect(sheet).toHaveCount(0);
+});
+
+test('each cluster and each stack shows its count, price labels at street zoom', async ({ page, context, baseURL }) => {
+	await setup(page, context, baseURL!);
+	await jump(page, [-111.86, 40.68], 8);
+	const clusters = await layerFeatures(page, 'listings-clusters');
+	const labels = await layerFeatures(page, 'listings-cluster-count');
+	expect(clusters.length).toBeGreaterThan(0);
+	expect(new Set(labels.map((l) => l.cluster_id))).toEqual(new Set(clusters.map((c) => c.cluster_id)));
+	// Three listings share one point. Above the cluster zoom they stay one circle with the count 3.
+	await jump(page, STACK, 17);
+	const stacks = await layerFeatures(page, 'listings-stacks');
+	expect(stacks.map((s) => s.stack_n)).toEqual([3]);
+	expect((await layerFeatures(page, 'listings-stack-count')).length).toBe(1);
+	expect((await layerFeatures(page, 'listings-points')).length).toBe(0);
+	await clickAt(page, STACK);
+	const list = page.getByTestId('stack-list');
+	await expect(list).toContainText('3 listings at this point');
+	await list.getByRole('button', { name: /Unit 202/ }).click();
+	await expect(page.getByTestId('listing-panel')).toContainText('400 Tower Ave');
+	// Street zoom: a price label for a single listing.
+	await jump(page, [-111.88, 40.76], 15);
+	await expect.poll(async () => (await layerFeatures(page, 'listings-price')).map((p) => p.price_label)).toContain('$450k');
+	await jump(page, [-111.88, 40.76], 12.5);
+	expect((await layerFeatures(page, 'listings-price')).length).toBe(0);
+});
+
+test('map search over local data: a listing address and an area name', async ({ page, context, baseURL }) => {
+	const { calls } = await setup(page, context, baseURL!);
+	const box = page.getByRole('combobox', { name: 'Search address or area' });
+	const before = calls.paths.length;
+	await box.fill('400 tower');
+	const results = page.getByTestId('search-results');
+	await expect(results.getByRole('option')).toHaveCount(3);
+	// A keystroke sends no request.
+	expect(calls.paths.length).toBe(before);
+	await box.fill('7 test');
+	await results.getByRole('button', { name: /7 Test St/ }).click();
+	await expect(page.getByTestId('listing-panel')).toContainText('$700,000');
+	await box.fill('test ar');
+	await results.getByRole('button', { name: /Test Area/ }).click();
+	await expect
+		.poll(() =>
+			page.evaluate(() => {
+				const c = (window as unknown as { __scoutMap: { map: { getCenter(): { lng: number; lat: number } } } }).__scoutMap.map.getCenter();
+				return c.lng > -111.95 && c.lng < -111.85 && c.lat > 40.7 && c.lat < 40.8;
+			})
+		)
+		.toBe(true);
+	await box.fill('zzzz');
+	await expect(results).toContainText('No listing address or area matches.');
+});
+
+test('listing panel: marks, proxy gallery, tap-only portal links, provenance, no portal request', async ({ page, context, baseURL }) => {
+	const { net, calls } = await setup(page, context, baseURL!);
+	await jump(page, [-111.88, 40.76], 15);
+	await clickAt(page, [-111.88, 40.76]);
+	const panel = page.getByTestId('listing-panel');
+	await expect(panel).toContainText('$450,000');
+	await expect(panel.getByTestId('open-houses').locator('li')).toHaveCount(1);
+	await expect(panel.getByTestId('history')).toContainText('Price change $450,000');
+
+	// Marks: the change request has the CSRF header. The map hides a "not for us" listing.
+	await panel.getByRole('button', { name: '☆ Favorite' }).click();
+	await expect(panel.getByRole('button', { name: '★ Favorite' })).toBeVisible();
+	await panel.getByRole('button', { name: '4 of 5' }).click();
+	await expect(panel.getByRole('button', { name: '4 of 5' })).toHaveAttribute('aria-pressed', 'true');
+	expect(calls.puts.map((p) => p.body)).toEqual([{ is_favorite: true }, { rating: 4 }]);
+	expect(calls.puts.every((p) => p.csrf !== null)).toBe(true);
+	await expect.poll(async () => (await layerFeatures(page, 'listings-points')).find((p) => p.id === 1)?.fav).toBe(true);
+	await panel.getByRole('button', { name: 'Not for us' }).click();
+	await expect(page.getByRole('button', { name: /^Listings \(/ })).toHaveText('Listings (5)');
+
+	// Gallery: the cover and the other photos come from the signed proxy only.
+	const cover = panel.getByTestId('gallery').locator('img');
+	await expect(cover).toHaveAttribute('src', /^https:\/\/img\.scoutguide\.net\/r\/m\/photo\//);
+	await expect(cover).toHaveAttribute('referrerpolicy', 'no-referrer');
+	await panel.getByRole('button', { name: 'Show all 3 photos' }).click();
+	await expect(panel.getByTestId('gallery').locator('img')).toHaveCount(3);
+	for (const src of await panel.getByTestId('gallery').locator('img').evaluateAll((els) => els.map((e) => e.getAttribute('src') ?? ''))) {
+		expect(src.startsWith(`${PROXY}/r/`)).toBe(true);
+	}
+
+	// Portal links: plain links that open only on a tap.
+	const links = panel.getByTestId('outside-links').locator('a');
+	await expect(links).toHaveText(['Open in Redfin', 'Open in Zillow', 'Open in Google Maps']);
+	await expect(links.nth(0)).toHaveAttribute('href', REDFIN_PAGE);
+	await expect(links.nth(1)).toHaveAttribute('href', /^https:\/\/www\.zillow\.com\/homes\/1-Test-St-Salt-Lake-City-UT-84101_rb\/$/);
+	for (const a of await links.all()) {
+		await expect(a).toHaveAttribute('target', '_blank');
+		await expect(a).toHaveAttribute('rel', 'noopener noreferrer');
+		await expect(a).toHaveAttribute('referrerpolicy', 'no-referrer');
+	}
+	// Hover on a portal link: no prefetch and no preload.
+	await links.nth(0).hover();
+	await links.nth(1).hover();
+	await page.waitForTimeout(300);
+
+	// Provenance drawer.
+	await panel.getByText('Where did this come from?').click();
+	await expect(panel.getByTestId('provenance')).toContainText('redfin: 91000001');
+	await expect(panel.getByTestId('provenance')).toContainText('UtahRealEstate.com');
+
+	// CSP test: no page element and no request names a portal host, except the tap-only links.
+	const portalRefs = await page.evaluate((rx) => {
+		const re = new RegExp(rx);
+		return [...document.querySelectorAll('img, link, script, iframe, source, video, audio, object, embed')]
+			.map((el) => el.getAttribute('src') ?? el.getAttribute('href') ?? el.getAttribute('data') ?? '')
+			.filter((v) => re.test(v));
+	}, PORTAL_HOSTS.source);
+	expect(portalRefs).toEqual([]);
+	expect(net.external.filter((u) => PORTAL_HOSTS.test(u))).toEqual([]);
+	expect([...net.hosts].filter((h) => PORTAL_HOSTS.test(h))).toEqual([]);
+	expect(await cspViolations(page)).toEqual([]);
+	expectOnlyAllowedHosts({ hosts: new Set([...net.hosts].filter((h) => h !== 'img.scoutguide.net')), external: net.external }, baseURL!);
+	await noHorizontalScroll(page);
+});
+
+test('a listing outside the photo filter shows no photo and loads no photo URL', async ({ page, context, baseURL }) => {
+	const { calls } = await setup(page, context, baseURL!);
+	await jump(page, [-111.8, 40.6], 15);
+	await clickAt(page, [-111.8, 40.6]);
+	const panel = page.getByTestId('listing-panel');
+	await expect(panel).toContainText('$700,000');
+	await expect(panel.getByTestId('photo-filter-note')).toContainText('Photos outside your filter');
+	expect(await panel.locator('img').count()).toBe(0);
+	expect(calls.paths.some((p) => p.startsWith('/api/listings/7/photos'))).toBe(false);
+});
+
+test('a link /?listing=<id> opens the listing', async ({ page, context, baseURL }) => {
+	await recordCsp(page);
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await mockListingApi(context);
+	await page.goto('/?listing=7');
+	await expect(page.getByTestId('listing-panel')).toContainText('$700,000');
+});
+
+test('saved search: save the filters with the notify choice push', async ({ page, context, baseURL }) => {
+	const { calls } = await setup(page, context, baseURL!);
+	await page.getByTestId('filters-chip').click();
+	const sheet = page.getByTestId('filter-sheet');
+	await sheet.getByLabel('Beds').selectOption('3');
+	await sheet.getByLabel('Name').fill('Three beds');
+	await sheet.getByLabel('New matches').selectOption('push');
+	await sheet.getByRole('button', { name: 'Save search' }).click();
+	await expect(sheet.getByRole('status')).toContainText('Saved search "Three beds" created.');
+	await expect(sheet.getByTestId('saved-searches')).toContainText('Three beds');
+	expect(calls.posts).toHaveLength(1);
+	const body = calls.posts[0].body as { name: string; notify: string; filters: Record<string, unknown> };
+	expect(body.name).toBe('Three beds');
+	expect(body.notify).toBe('push');
+	expect(body.filters.beds_min).toBe(3);
+	expect(body.filters.include_builder_plans).toBe(false);
+	expect(body.filters.include_out_of_band).toBe(false);
+});
+
+test('Feed > New shows the new, active and removed counts and the lists', async ({ page, context, baseURL }) => {
+	await recordCsp(page);
+	await mockApi(context);
+	const net = await guardNetwork(context, baseURL!, 'mock');
+	const calls = await mockListingApi(context);
+	await page.goto('/feed');
+	await expect(page.getByTestId('count-new')).toHaveText('4');
+	await expect(page.getByTestId('count-active')).toHaveText('120');
+	await expect(page.getByTestId('count-removed')).toHaveText('2');
+	await page.getByLabel('Area').selectOption({ label: 'Test Area (Utah)' });
+	await expect.poll(() => calls.paths.some((p) => p.startsWith('/api/feed/summary') && p.includes('area_id=31'))).toBe(true);
+	await expect(page.getByTestId('price-changes')).toContainText('$470,000 → $450,000');
+	await expect(page.getByTestId('favorites')).toContainText('7 Test St');
+	await expect(page.getByText('Three beds')).toBeVisible();
+	await noHorizontalScroll(page);
+	expect(await page.locator('img').count()).toBe(0);
+	expect(await cspViolations(page)).toEqual([]);
+	expectOnlyAllowedHosts(net, baseURL!);
+	await page.getByTestId('favorites').getByRole('button', { name: /7 Test St/ }).click();
+	await expect(page).toHaveURL(/\/\?listing=7$/);
+	await expect(page.getByTestId('listing-panel')).toContainText('$700,000');
+});

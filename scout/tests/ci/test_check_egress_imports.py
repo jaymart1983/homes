@@ -49,6 +49,14 @@ def _write(root: Path, rel: str, text: str) -> None:
         "import os\nos.system('wget u')\n",
         "import asyncio\nasyncio.create_subprocess_exec('curl', 'u')\n",
         "import os\nos.execvp('curl', ['curl', 'u'])\n",
+        # SDK modules that open their own connections (review finding of work package L3).
+        "import anthropic\n",
+        "from anthropic import AsyncAnthropic\n",
+        "def f():\n    import httpx2\n",
+        "from pywebpush import webpush\n",
+        "import aiobotocore.session\n",
+        "from aiohttp_retry import RetryClient\n",
+        "import h2.connection\n",
     ],
 )
 def test_banned_import_outside_egress_fails(tmp_path: Path, source: str) -> None:
@@ -59,6 +67,7 @@ def test_banned_import_outside_egress_fails(tmp_path: Path, source: str) -> None
 
 def test_banned_import_inside_egress_passes(tmp_path: Path) -> None:
     _write(tmp_path, "scout/egress/http.py", "import httpx\nimport socket\n")
+    _write(tmp_path, "scout/egress/sdk.py", "def f():\n    import anthropic\n    import httpx2\n")
     assert checker.check(tmp_path) == []
 
 

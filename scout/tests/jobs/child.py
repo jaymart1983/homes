@@ -1,7 +1,7 @@
 """Child process of the worker tests. It runs one connector run in a new process.
 
 Usage: python -m tests.jobs.child <mode>
-  hang   Start a run of 2 pages. Store page 0 in the open transaction. Write the ready file. Wait forever.
+  hang   Start a run of 2 pages. Commit the raw records of page 0. Write the ready file. Wait forever.
          The test kills the process with SIGKILL (a crash of the worker).
   probe  Start one run of 1 page with an egress client that answers 200. Print the result as JSON.
          A test uses it as the first run after a worker restart.

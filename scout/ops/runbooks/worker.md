@@ -57,11 +57,22 @@ The examples use the superuser `scout` (after the cutover). Use the name in `SCO
 Compose mounts two file secrets into the worker. The files must exist, also when they are empty.
 Do not put a key in them now. The packages L4 and SUB-01 tell you when to add each key.
 
+Compose file secrets outside swarm are bind mounts. They keep the owner and the mode of the host file.
+The worker runs as uid 10001 and gid 10001 (user `scout` of the image). Thus uid 10001 must own each file.
+
 ```sh
 SECD=/mnt/user/appdata/scout/secrets
-for f in realtyapi_key anthropic_key; do [ -e "$SECD/$f" ] || install -m 400 /dev/null "$SECD/$f"; done
-ls -l "$SECD"
+mkdir -p "$SECD"
+for f in realtyapi_key anthropic_key; do
+  [ -e "$SECD/$f" ] || install -m 400 /dev/null "$SECD/$f"
+  chown 10001:10001 "$SECD/$f"
+  chmod 400 "$SECD/$f"
+done
+ls -ln "$SECD"
 ```
+
+The `ls -ln` output must show `-r--------` and `10001 10001` for each file.
+When you write a key into a file later, keep the owner and the mode. Run the `chown` and `chmod` lines again after each write.
 
 ## 3. Turn on the profile and start the worker
 
@@ -98,7 +109,18 @@ q "select count(*), max(at) from jobs.worker_heartbeat"                 # 1 row 
 q "select count(*) from jobs.procrastinate_workers"                     # 2 (interactive and default)
 q "select value from ops.setting where key = 'egress.global_pause'"     # true
 q "select count(*) from jobs.provider where enabled"                    # 0
-q "select count(*) from jobs.request_log"                               # 0
+q "select count(*) from jobs.request_log where outcome not in ('paused', 'denied', 'budget')"  # 0
+```
+
+The last query counts only the requests that left the worker. The egress client also writes a row with
+outcome `paused`, `denied` or `budget` for each request that it refuses. Such a request did not leave.
+
+Check that the worker can read each secret file. Each command must show `ok`:
+
+```sh
+for f in realtyapi_key anthropic_key; do
+  ./dc.sh exec -T worker test -r "/run/secrets/$f" && echo "ok $f" || echo "FAIL $f: do step 2 again"
+done
 ```
 
 Check E-4 in the worker. Each portal name must resolve to `0.0.0.0` or `::` only:
@@ -113,8 +135,15 @@ done
 
 1. Record the start time: `q "select now()"`.
 2. Leave the global pause on for 24 hours. Do not change a provider.
-3. After 24 hours, run: `q "select count(*) from jobs.request_log where at > '<start time>'"`.
+3. After 24 hours, run this query. It counts only the requests that left the worker:
+
+   ```sh
+   q "select count(*) from jobs.request_log where at > '<start time>' and outcome not in ('paused', 'denied', 'budget')"
+   ```
+
 4. The result must be `0`. Write it in `docs/rebuild/phase-1-record.md` as the E-10 result.
+   Rows with outcome `paused`, `denied` or `budget` are refused requests. They did not leave.
+   Write their count in the record too: `q "select outcome, count(*) from jobs.request_log where at > '<start time>' group by outcome"`.
 5. Also check: `q "select count(*) from jobs.worker_heartbeat where at > '<start time>'"`. The result must be about 1440.
 
 The CI job `worker` (`scout/ops/ci/worker.sh`) tests E-10 and E-12 with a test database on each push.
@@ -143,8 +172,8 @@ Find the cause before you enable a disabled provider again.
 ./dc.sh stop worker
 ```
 
-The worker gives running jobs 45 seconds. Then it cancels them. A cancelled run ends with outcome `error`
-and keeps no partial data. To keep the worker off after the next deploy, remove `worker` from
+The worker gives running jobs 45 seconds. Then it cancels them. A cancelled run ends with outcome `error`.
+It keeps the raw records of the pages that it fetched, but no canonical row. To keep the worker off after the next deploy, remove `worker` from
 `COMPOSE_PROFILES` in `host.env`.
 
 ## 8. If the worker is not healthy
@@ -153,5 +182,6 @@ and keeps no partial data. To keep the worker off after the next deploy, remove 
 2. `The worker cannot start. These required settings are missing: SCOUT_DB_WORKER_PASSWORD`: do step 1 again.
 3. `password authentication failed for user "scout_worker"`: the password in `worker.env` and on the role differ. Do step 1 again.
 4. `bind source path does not exist: .../secrets/...`: do step 2.
-5. The health check reads the heartbeat file. If the database does not answer, the worker writes no heartbeat
+5. `Permission denied` on `/run/secrets/...`: uid 10001 does not own the file. Do step 2 again.
+6. The health check reads the heartbeat file. If the database does not answer, the worker writes no heartbeat
    and becomes unhealthy after 3 minutes. Check `./dc.sh ps db`.

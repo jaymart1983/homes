@@ -1,0 +1,281 @@
+"""Listing filters and saved searches (work package UI-01, proposal-data-first.md section 3.5).
+
+One Pydantic model, ListingFilters, validates the filters of the map filter sheet and the value of
+core.saved_search.filters. The web app applies the same rules in scout/web/src/lib/listing/filters.ts.
+Keep the two in step.
+
+Filter rules:
+- Hidden rows (hidden_at) never match.
+- Out-of-band rows (in_band = false) and builder plans match only when the filter includes them.
+- Listings that a person marked "not for us" match only when the filter includes them.
+- A bound on price, beds, baths or size excludes a listing with no value for that field.
+- "Listed within N days" excludes a listing with no list date.
+- An area filter matches a listing whose point is inside one of the areas.
+
+The notify value says how a person hears about new matches: none, feed or push.
+The push job (MOB-01) and the feed read the saved searches with new_matches().
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+
+Status = Literal["active", "coming_soon", "pending", "off_market", "sold", "unknown"]
+STATUSES: tuple[Status, ...] = ("active", "coming_soon", "pending", "off_market", "sold", "unknown")
+# Legacy rows have the status unknown. The default keeps them on the map.
+DEFAULT_STATUSES: tuple[Status, ...] = ("active", "coming_soon", "pending", "unknown")
+NOTIFY_CHOICES = ("none", "feed", "push")
+MAX_SEARCHES_PER_USER = 50
+MAX_AREAS = 20
+MAX_MATCHES = 200
+
+Price = Annotated[int, Field(ge=0, le=100_000_000, strict=True)]
+Size = Annotated[int, Field(ge=0, le=1_000_000, strict=True)]
+
+
+class SavedSearchError(ValueError):
+    """A saved search request breaks a rule. The message is safe to show to the person."""
+
+
+class SavedSearchNotFound(SavedSearchError):
+    """The saved search does not exist or belongs to the other person."""
+
+
+class ListingFilters(BaseModel):
+    """Filters of the listing layer and of a listing saved search."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    price_min: Price | None = None
+    price_max: Price | None = None
+    beds_min: Annotated[int, Field(ge=0, le=20, strict=True)] | None = None
+    baths_min: Annotated[float, Field(ge=0, le=20)] | None = None
+    sqft_min: Size | None = None
+    sqft_max: Size | None = None
+    statuses: tuple[Status, ...] = Field(default=DEFAULT_STATUSES, min_length=1, max_length=len(STATUSES))
+    listed_within_days: Annotated[int, Field(ge=1, le=3650, strict=True)] | None = None
+    area_ids: tuple[Annotated[int, Field(ge=1, strict=True)], ...] = Field(default=(), max_length=MAX_AREAS)
+    include_builder_plans: StrictBool = False
+    include_out_of_band: StrictBool = False
+    include_dismissed: StrictBool = False
+
+    @field_validator("statuses", "area_ids")
+    @classmethod
+    def _unique(cls, value: tuple[Any, ...]) -> tuple[Any, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("Each value must occur one time only.")
+        return value
+
+    @model_validator(mode="after")
+    def _ranges(self) -> ListingFilters:
+        for low, high in (("price_min", "price_max"), ("sqft_min", "sqft_max")):
+            lo, hi = getattr(self, low), getattr(self, high)
+            if lo is not None and hi is not None and lo > hi:
+                raise ValueError(f"{low} must not be more than {high}.")
+        return self
+
+
+def where_sql(filters: ListingFilters, alias: str = "l") -> tuple[str, dict[str, Any]]:
+    """Return a WHERE condition over core.listing with the given alias, and its bound values.
+
+    The text holds only constant names. Each value is a named parameter with the prefix f_.
+    """
+    if not alias.isidentifier():
+        raise ValueError("The alias must be an identifier.")
+    a = alias
+    parts = [f"{a}.hidden_at IS NULL", f"{a}.status = ANY(%(f_statuses)s)"]
+    params: dict[str, Any] = {"f_statuses": list(filters.statuses)}
+    if not filters.include_out_of_band:
+        parts.append(f"{a}.in_band")
+    if not filters.include_builder_plans:
+        parts.append(f"NOT {a}.is_builder_plan")
+    bounds = (
+        ("price_min", "list_price", ">="),
+        ("price_max", "list_price", "<="),
+        ("beds_min", "beds", ">="),
+        ("baths_min", "baths", ">="),
+        ("sqft_min", "sqft", ">="),
+        ("sqft_max", "sqft", "<="),
+    )
+    for name, column, op in bounds:
+        value = getattr(filters, name)
+        if value is not None:
+            parts.append(f"{a}.{column} {op} %(f_{name})s")
+            params[f"f_{name}"] = value
+    if filters.listed_within_days is not None:
+        parts.append(f"{a}.list_date >= current_date - %(f_days)s::int")
+        params["f_days"] = filters.listed_within_days
+    if filters.area_ids:
+        inside = f"ST_Covers(fa.geom, {a}.geom)"
+        parts.append(f"EXISTS (SELECT 1 FROM core.area fa WHERE fa.id = ANY(%(f_area_ids)s) AND {inside})")  # noqa: S608
+        params["f_area_ids"] = list(filters.area_ids)
+    if not filters.include_dismissed:
+        mark = (
+            f"fn.entity_type = 'listing' AND fn.entity_id = {a}.id AND fn.dismissed AND fn.deleted_at IS NULL"
+        )
+        parts.append(f"NOT EXISTS (SELECT 1 FROM core.note fn WHERE {mark})")  # noqa: S608
+    return " AND ".join(parts), params
+
+
+class SavedSearchIn(BaseModel):
+    """Body of a create or an update of a listing saved search."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: Annotated[str, Field(min_length=1, max_length=80)]
+    filters: ListingFilters = ListingFilters()
+    notify: Literal["none", "feed", "push"] = "feed"
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("The name must not be empty.")
+        return value
+
+
+_COLUMNS = """
+    s.id, s.user_id, u.display_name AS user_name, s.name, s.entity_type, s.filters, s.notify,
+    s.created_via, s.created_at, s.updated_at
+"""
+
+
+def _row(row: dict[str, Any], user_id: int) -> dict[str, Any]:
+    return {**row, "mine": row["user_id"] == user_id}
+
+
+async def list_searches(conn: psycopg.AsyncConnection, user_id: int) -> list[dict[str, Any]]:
+    """Return the listing saved searches of both persons. The field mine is true for the caller's searches."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            f"""
+            SELECT {_COLUMNS} FROM core.saved_search s JOIN auth.app_user u ON u.id = s.user_id
+             WHERE s.entity_type = 'listing'
+             ORDER BY (s.user_id = %s) DESC, lower(s.name), s.id
+            """,  # noqa: S608 - _COLUMNS is a module constant.
+            (user_id,),
+        )
+        rows = await cur.fetchall()
+    return [_row(r, user_id) for r in rows]
+
+
+async def get_search(conn: psycopg.AsyncConnection, user_id: int, search_id: int) -> dict[str, Any]:
+    """Return one listing saved search of either person."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            f"""
+            SELECT {_COLUMNS} FROM core.saved_search s JOIN auth.app_user u ON u.id = s.user_id
+             WHERE s.id = %s AND s.entity_type = 'listing'
+            """,  # noqa: S608 - _COLUMNS is a module constant.
+            (search_id,),
+        )
+        row = await cur.fetchone()
+    if row is None:
+        raise SavedSearchNotFound("The saved search does not exist.")
+    return _row(row, user_id)
+
+
+async def create_search(
+    conn: psycopg.AsyncConnection, user_id: int, data: SavedSearchIn, via: str = "ui"
+) -> dict[str, Any]:
+    """Create a listing saved search for the person. Return the new row."""
+    try:
+        async with conn.transaction(), conn.cursor() as cur:
+            await cur.execute(
+                "SELECT count(*) FROM core.saved_search WHERE user_id = %s AND entity_type = 'listing'",
+                (user_id,),
+            )
+            count = await cur.fetchone()
+            if count is not None and count[0] >= MAX_SEARCHES_PER_USER:
+                raise SavedSearchError(f"A person can have {MAX_SEARCHES_PER_USER} saved searches at most.")
+            await cur.execute(
+                """
+                INSERT INTO core.saved_search (user_id, name, entity_type, filters, notify, created_via)
+                VALUES (%s, %s, 'listing', %s, %s, %s) RETURNING id
+                """,
+                (user_id, data.name, Jsonb(data.filters.model_dump(mode="json")), data.notify, via),
+            )
+            new = await cur.fetchone()
+    except psycopg.errors.UniqueViolation:
+        raise SavedSearchError("You have a saved search with this name. Use a different name.") from None
+    assert new is not None
+    return await get_search(conn, user_id, new[0])
+
+
+async def update_search(
+    conn: psycopg.AsyncConnection, user_id: int, search_id: int, data: SavedSearchIn
+) -> dict[str, Any]:
+    """Replace the name, the filters and the notify value of one of the person's own saved searches."""
+    try:
+        async with conn.transaction(), conn.cursor() as cur:
+            await cur.execute(
+                """
+                UPDATE core.saved_search SET name = %s, filters = %s, notify = %s, updated_at = now()
+                 WHERE id = %s AND user_id = %s AND entity_type = 'listing'
+                RETURNING id
+                """,
+                (data.name, Jsonb(data.filters.model_dump(mode="json")), data.notify, search_id, user_id),
+            )
+            done = await cur.fetchone()
+    except psycopg.errors.UniqueViolation:
+        raise SavedSearchError("You have a saved search with this name. Use a different name.") from None
+    if done is None:
+        raise SavedSearchNotFound("The saved search does not exist or belongs to the other person.")
+    return await get_search(conn, user_id, search_id)
+
+
+async def delete_search(conn: psycopg.AsyncConnection, user_id: int, search_id: int) -> None:
+    """Delete one of the person's own saved searches."""
+    async with conn.transaction(), conn.cursor() as cur:
+        await cur.execute(
+            "DELETE FROM core.saved_search WHERE id = %s AND user_id = %s AND entity_type = 'listing'",
+            (search_id, user_id),
+        )
+        if cur.rowcount != 1:
+            raise SavedSearchNotFound("The saved search does not exist or belongs to the other person.")
+
+
+# A listing is new when its list date or its first sighting is on or after the start time.
+NEW_SINCE_SQL = (
+    "(l.first_seen_at >= %(since)s OR l.list_date >= (%(since)s AT TIME ZONE 'America/Denver')::date)"
+)
+
+
+async def new_matches(
+    conn: psycopg.AsyncConnection,
+    filters: ListingFilters,
+    since: datetime,
+    limit: int = MAX_MATCHES,
+) -> list[dict[str, Any]]:
+    """Return the listings that match the filters and are new since the given time, newest first."""
+    where, params = where_sql(filters)
+    params.update({"since": since, "limit": max(1, min(limit, MAX_MATCHES))})
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            f"""
+            SELECT l.id, l.address_line, l.unit, l.city, l.state, l.postal_code, l.status, l.list_price,
+                   l.beds, l.baths, l.sqft, l.list_date, l.first_seen_at,
+                   ST_Y(l.geom::geometry) AS lat, ST_X(l.geom::geometry) AS lon
+              FROM core.listing l
+             WHERE {where} AND {NEW_SINCE_SQL}
+             ORDER BY coalesce(l.list_date, l.first_seen_at::date) DESC, l.id DESC
+             LIMIT %(limit)s
+            """,  # noqa: S608 - the WHERE text holds constant names only. Values are bound.
+            params,
+        )
+        return await cur.fetchall()
+
+
+def parse_filters(value: Any) -> ListingFilters:
+    """Validate a stored filters value. Raise SavedSearchError when it is not valid."""
+    try:
+        return ListingFilters.model_validate(value)
+    except ValueError as exc:
+        raise SavedSearchError("The stored filters are not valid.") from exc

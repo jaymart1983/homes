@@ -19,7 +19,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from scout import __version__
-from scout.api import listings, mail, photos, read
+from scout.api import jobs, listing_ui, listings, mail, photos, pwa, read
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
@@ -115,6 +115,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_routes.user_router)
     app.include_router(read.router)
     app.include_router(listings.router)
+    app.include_router(listing_ui.router)
+    app.include_router(pwa.router)
+    app.include_router(jobs.router)
     app.include_router(photos.router)
     app.include_router(photos.alert_router)
     app.include_router(mail.router)

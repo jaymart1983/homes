@@ -9,6 +9,15 @@
     "purposes": ["view", "keep", "admin"],
     "sizes": ["m", "l"]
   },
+  "keep": {
+    "description": "Row L10b. A keep URL has the purpose keep in its signature. The URL form does not change. The Worker reads R2, then the cache, then the image host, and writes R2. A view URL reads R2 first and never writes R2.",
+    "r2_binding": "PHOTOS",
+    "r2_bucket": "scout-photos",
+    "r2_key": "<size><path>",
+    "result_header": "X-Scout-Kept",
+    "result_values": ["stored", "exists", "none", "failed", "no_bucket"],
+    "origin_header": "X-Scout-Origin"
+  },
   "alert_signature": {
     "message": "scout-img-alert/v1\\n<timestamp>\\n<body>",
     "algorithm": "HMAC-SHA256, all 32 bytes, base64url with no padding",

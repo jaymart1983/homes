@@ -9,6 +9,9 @@ Acceptance checks (PLAN.md section 13.3 row L3, subsystem-listings.md section 11
   each write one jobs.request_log row for each call.
 - The key does not appear in any log line or ledger row (test with a fake key).
 - The allowlist has img.scoutguide.net (class photo, signed path only) and the Web Push hosts.
+- Class licensed_api sends one request at a time to a host: the next request starts after the response.
+- The money guard: a paid provider sends no request with no run id, except the free openapi.json.
+- GuardedExchange: the budget and the block rule for an SDK adapter.
 
 Rules of these tests:
 - No test sends a request to the network. Allowed requests go to an httpx.MockTransport.
@@ -35,7 +38,7 @@ import pytest
 from psycopg_pool import AsyncConnectionPool
 
 from scout.egress.allowlist import EgressDenied
-from scout.egress.budget import BudgetedClient
+from scout.egress.budget import BudgetedClient, BudgetExceeded
 from scout.egress.deny import EGRESS_DENIED_DOMAINS
 from scout.egress.http import (
     GAP_LOCK_NS,
@@ -44,12 +47,14 @@ from scout.egress.http import (
     EgressNetworkError,
     EgressTimeout,
 )
-from scout.egress.sdk import SyncEgress, async_transport, attach_botocore, requests_session
+from scout.egress.sdk import GuardedExchange, SyncEgress, async_transport, attach_botocore, requests_session
 from scout.ingest.provider_state import GlobalPauseOn, ProviderDisabled, ProviderPaused
 
 PROVIDER = "l3-test"
 HOST = "neutral.l3.invalid"
 HOST2 = "neutral2.l3.invalid"
+# The provider row of class licensed_api (SQL parameter, not a literal in the SQL text).
+LICENSED = "l3-anthropic"
 FAKE_KEY = "fake-key-L3-" + "7f3a9c1e5b"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -500,13 +505,226 @@ async def test_advisory_lock_of_the_host_holds_the_request(
 async def test_a_long_gap_queue_refuses_the_request(
     l3: dict[str, str], superuser: psycopg.Connection
 ) -> None:
+    # A next free time far after the gap means a held host. The request checks it again until the limit.
     superuser.execute(
         "INSERT INTO jobs.egress_host (host, next_at) VALUES (%s, now() + interval '1 hour')", (HOST,)
     )
-    async with egress(l3["worker"], ok(), max_gap_wait_s=5) as client:
+    async with egress(l3["worker"], ok(), max_gap_wait_s=1) as client:
+        began = time.monotonic()
         with pytest.raises(EgressBusy):
             await client.get(f"https://{HOST}/", provider_key=PROVIDER)
+        assert 0.9 <= time.monotonic() - began < 5
     assert [r["outcome"] for r in rows(l3["dsn"])] == ["paused"]
+
+
+async def test_a_gap_longer_than_the_wait_limit_refuses_at_once(
+    l3: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    superuser.execute("UPDATE jobs.provider SET min_gap_ms = 3600000 WHERE key = %s", (PROVIDER,))
+    superuser.execute(
+        "INSERT INTO jobs.egress_host (host, next_at) VALUES (%s, now() + interval '10 minutes')", (HOST,)
+    )
+    async with egress(l3["worker"], ok(), max_gap_wait_s=5) as client:
+        began = time.monotonic()
+        with pytest.raises(EgressBusy):
+            await client.get(f"https://{HOST}/", provider_key=PROVIDER)
+        assert time.monotonic() - began < 1
+    assert [r["outcome"] for r in rows(l3["dsn"])] == ["paused"]
+
+
+# ---------------------------------------------------------------- one request at a time (licensed_api)
+
+
+async def test_licensed_api_sends_one_request_at_a_time(
+    l3: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    """The mock response takes longer than min_gap_ms. The second request starts after the first ends."""
+    superuser.execute("UPDATE jobs.provider SET min_gap_ms = 200 WHERE key = %s", (LICENSED,))
+    spans: list[tuple[float, float]] = []
+    holds: list[float] = []
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        start = time.monotonic()
+        with psycopg.connect(l3["dsn"], autocommit=True) as conn:
+            row = conn.execute(
+                "SELECT extract(epoch FROM next_at - clock_timestamp())::float8 FROM jobs.egress_host "
+                "WHERE host = 'api.l3.invalid'"
+            ).fetchone()
+        holds.append(float(row[0]) if row else 0.0)
+        await asyncio.sleep(0.8)
+        spans.append((start, time.monotonic()))
+        return httpx.Response(200)
+
+    # Two clients with two pools act as two worker processes.
+    async with (
+        egress(l3["worker"], slow, timeout_s=10) as a,
+        egress(l3["worker"], slow, timeout_s=10) as b,
+    ):
+        results = await asyncio.gather(
+            a.post("https://api.l3.invalid/v1/messages", provider_key=LICENSED),
+            b.post("https://api.l3.invalid/v1/messages", provider_key=LICENSED),
+        )
+    assert [r.status_code for r in results] == [200, 200]
+    spans.sort()
+    (_, first_end), (second_start, _) = spans
+    assert second_start >= first_end + 0.18, spans
+    # While a request is in flight, the host is held for about timeout + gap + margin.
+    assert all(hold > 10 for hold in holds), holds
+    with psycopg.connect(l3["dsn"], autocommit=True) as conn:
+        left = conn.execute(
+            "SELECT extract(epoch FROM next_at - clock_timestamp())::float8 FROM jobs.egress_host "
+            "WHERE host = 'api.l3.invalid'"
+        ).fetchone()
+    # After the last response, only the gap stays.
+    assert left is not None and left[0] <= 0.2
+    assert [r["outcome"] for r in rows(l3["dsn"])] == ["ok", "ok"]
+
+
+async def test_other_classes_keep_the_gap_between_request_starts(
+    l3: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    superuser.execute("UPDATE jobs.provider SET min_gap_ms = 200 WHERE key = %s", (PROVIDER,))
+    spans: list[tuple[float, float]] = []
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        start = time.monotonic()
+        await asyncio.sleep(0.8)
+        spans.append((start, time.monotonic()))
+        return httpx.Response(200)
+
+    async with egress(l3["worker"], slow) as a, egress(l3["worker"], slow) as b:
+        await asyncio.gather(
+            a.get(f"https://{HOST}/1", provider_key=PROVIDER),
+            b.get(f"https://{HOST}/2", provider_key=PROVIDER),
+        )
+    spans.sort()
+    (first_start, first_end), (second_start, _) = spans
+    assert second_start - first_start >= 0.18
+    assert second_start < first_end
+
+
+# ---------------------------------------------------------------- money guard
+
+
+async def test_paid_provider_with_no_run_id_writes_a_budget_row(
+    l3: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    """The worker egress client (scout.jobs.run_budget) refuses a paid request with no run id."""
+    from scout.jobs.run_budget import RunBudgetEgress
+
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={})
+
+    superuser.execute(
+        "UPDATE jobs.provider SET billing_mode = 'credits', credit_price_usd = 0.01 WHERE key = %s",
+        (LICENSED,),
+    )
+    saved = superuser.execute(
+        "SELECT enabled, min_gap_ms, path_prefixes, paused_until FROM jobs.provider "
+        "WHERE key = 'realtyapi-redfin'"
+    ).fetchone()
+    assert saved is not None
+    superuser.execute(
+        "UPDATE jobs.provider SET enabled = true, min_gap_ms = 0, path_prefixes = '{}', paused_until = NULL "
+        "WHERE key = 'realtyapi-redfin'"
+    )
+    try:
+        async with egress(l3["worker"], handler) as inner:
+            client = RunBudgetEgress(inner._pool, inner)  # noqa: SLF001 - the test reuses the pool.
+            with pytest.raises(BudgetExceeded) as caught:
+                await client.request(
+                    "POST", "https://api.l3.invalid/v1/messages", provider_key=LICENSED, run_id=None
+                )
+            assert caught.value.limit == "no_run"
+            # The billing mode of realtyapi-redfin is free in this test. The key prefix still marks it paid.
+            with pytest.raises(BudgetExceeded):
+                await client.request(
+                    "GET",
+                    "https://redfin.realtyapi.io/search/bylocation",
+                    provider_key="realtyapi-redfin",
+                    run_id=None,
+                )
+            # The free file needs no run.
+            spec = await client.request(
+                "GET",
+                "https://redfin.realtyapi.io/openapi.json",
+                provider_key="realtyapi-redfin",
+                run_id=None,
+            )
+            assert spec.status_code == 200
+            # A provider with no billing settings sends with no run id.
+            other = await client.request("GET", f"https://{HOST}/x", provider_key=PROVIDER, run_id=None)
+            assert other.status_code == 200
+    finally:
+        superuser.execute(
+            "UPDATE jobs.provider SET enabled = %s, min_gap_ms = %s, path_prefixes = %s, paused_until = %s "
+            "WHERE key = 'realtyapi-redfin'",
+            saved,
+        )
+    assert calls == ["/openapi.json", "/x"]
+    assert [(r["provider_key"], r["host"], r["outcome"]) for r in rows(l3["dsn"])] == [
+        (LICENSED, "api.l3.invalid", "budget"),
+        ("realtyapi-redfin", "redfin.realtyapi.io", "budget"),
+        ("realtyapi-redfin", "redfin.realtyapi.io", "ok"),
+        (PROVIDER, HOST, "ok"),
+    ]
+
+
+# ---------------------------------------------------------------- SDK budget and block hook
+
+
+async def test_guarded_exchange_reserves_settles_and_applies_the_block_rule(
+    l3: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    superuser.execute("UPDATE jobs.provider SET daily_request_budget = 3 WHERE key = %s", (LICENSED,))
+    statuses = [200, 429, 200]
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(statuses.pop(0), headers={"retry-after": "120"})
+
+    async with egress(l3["worker"], handler) as client:
+        pool = client._pool  # noqa: SLF001 - the test reuses the pool of the client.
+        guarded = GuardedExchange(pool, client)
+        transport = async_transport(guarded, provider_key=LICENSED)
+        async with httpx.AsyncClient(transport=transport) as http:
+            first = await http.post("https://api.l3.invalid/v1/messages", content=b"{}")
+            blocked = await http.post("https://api.l3.invalid/v1/messages", content=b"{}")
+            # The block rule paused the provider. The egress client refuses and the credits come back.
+            with pytest.raises(ProviderPaused):
+                await http.post("https://api.l3.invalid/v1/messages", content=b"{}")
+            with psycopg.connect(l3["dsn"], autocommit=True) as conn:
+                count = conn.execute(
+                    "SELECT block_count FROM jobs.provider WHERE key = %s", (LICENSED,)
+                ).fetchone()
+            assert count == (1,)
+            superuser.execute("UPDATE jobs.provider SET paused_until = NULL WHERE key = %s", (LICENSED,))
+            again = await http.post("https://api.l3.invalid/v1/messages", content=b"{}")
+            # The daily request budget of 3 is used. The budget refuses before the egress client.
+            with pytest.raises(BudgetExceeded):
+                await http.post("https://api.l3.invalid/v1/messages", content=b"{}")
+    assert (first.status_code, blocked.status_code, again.status_code) == (200, 429, 200)
+    assert calls == ["/v1/messages"] * 3
+    with psycopg.connect(l3["dsn"], autocommit=True) as conn:
+        usage = conn.execute(
+            "SELECT sum(requests), sum(refused) FROM jobs.provider_usage WHERE provider_key = %s", (LICENSED,)
+        ).fetchone()
+        block = conn.execute("SELECT block_count FROM jobs.provider WHERE key = %s", (LICENSED,)).fetchone()
+    # The paused request got its credits back. The budget refusal counts as refused.
+    assert usage == (3, 1)
+    # A response below 400 ends the block sequence.
+    assert block == (0,)
+    assert [r["outcome"] for r in rows(l3["dsn"], "provider_key = %s", LICENSED)] == [
+        "ok",
+        "http_error",
+        "paused",
+        "ok",
+        "budget",
+    ]
 
 
 # ---------------------------------------------------------------- download
