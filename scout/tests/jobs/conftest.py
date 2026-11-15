@@ -10,6 +10,7 @@ scout_worker, so the tests also prove the grants of the worker role.
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
 import secrets
@@ -22,7 +23,13 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from scout.ingest import sinks
+from scout.jobs import runtime
 from tests.jobs import fakes
+
+# Import each connector module of the worker now. A module registers its real sink at import.
+# The test sink below then replaces the real sink. A later import in the worker does not register again.
+for _module in runtime.CONNECTOR_MODULES:
+    importlib.import_module(_module)
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
 WORKER_PASSWORD = "w01-role-" + secrets.token_hex(8)

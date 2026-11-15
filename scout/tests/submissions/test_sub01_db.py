@@ -745,7 +745,8 @@ def test_feedback_note_stores_the_note_only(db: dict) -> None:
         one(db, "SELECT count(*) FROM core.scouting_note WHERE submission_id = %s AND kind = 'feedback'", sid)
         == 1
     )
-    assert one(db, "SELECT to_regclass('core.finding_feedback') IS NULL")
+    # AG-1 adds core.finding_feedback. With no FEEDBACK_HOOKS entry, the note writes no feedback row.
+    assert one(db, "SELECT count(*) FROM core.finding_feedback") == 0
     tables = {r[0] for r in q(db, "SELECT DISTINCT table_name FROM ops.audit_log")}
     assert tables == {"core.scouting_note"}
 
