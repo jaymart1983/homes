@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import subprocess
@@ -77,6 +78,25 @@ def test_settings_refuse_each_missing_key(missing: str) -> None:
 def test_settings_refuse_equal_keys() -> None:
     env = make_env()
     env["SCOUT_SECRET_STORE_KEY"] = env["SCOUT_SESSION_KEY"]
+    with pytest.raises(ConfigError):
+        load_settings(env)
+
+
+@pytest.mark.parametrize("other", ["SCOUT_SECRET_STORE_KEY", "SCOUT_SESSION_KEY"])
+def test_settings_refuse_an_ai_key_equal_to_another_key(other: str) -> None:
+    env = make_env()
+    env["SCOUT_AI_KEY_STORE_KEY"] = env[other]
+    with pytest.raises(ConfigError) as info:
+        load_settings(env)
+    assert env[other] not in str(info.value)
+
+
+def test_settings_ai_key_store_key_is_optional() -> None:
+    env = make_env()
+    assert load_settings(env).ai_key_store_key is not None
+    env.pop("SCOUT_AI_KEY_STORE_KEY")
+    assert load_settings(env).ai_key_store_key is None
+    env["SCOUT_AI_KEY_STORE_KEY"] = base64.b64encode(b"x" * 16).decode()
     with pytest.raises(ConfigError):
         load_settings(env)
 

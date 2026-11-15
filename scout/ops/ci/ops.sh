@@ -307,6 +307,7 @@ EOF
   {
     echo "SCOUT_SESSION_KEY=$(openssl rand -base64 32)"
     echo "SCOUT_SECRET_STORE_KEY=$(openssl rand -base64 32)"
+    echo "SCOUT_AI_KEY_STORE_KEY=$(openssl rand -base64 32)"
     echo "SCOUT_DB_APP_PASSWORD=$pw_app"
     echo "SCOUT_DB_EXPLORER_PASSWORD=t$(openssl rand -hex 12)"
     echo "SCOUT_DB_READONLY_PASSWORD=t$(openssl rand -hex 12)"

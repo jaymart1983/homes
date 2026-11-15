@@ -41,7 +41,12 @@ OPTIONAL_KEYS = {
     "SCOUT_WEB_DIR": "/opt/scout/web",
 }
 
-ALL_KEYS = frozenset(REQUIRED_KEYS) | frozenset(OPTIONAL_KEYS)
+# Optional secret with no default. Empty turns the feature off.
+# SCOUT_AI_KEY_STORE_KEY encrypts the Claude API key of Settings, "AI Service", only.
+# The worker gets this key and not SCOUT_SECRET_STORE_KEY (ops.sh check S5).
+AI_KEY_STORE_KEY = "SCOUT_AI_KEY_STORE_KEY"
+
+ALL_KEYS = frozenset(REQUIRED_KEYS) | frozenset(OPTIONAL_KEYS) | {AI_KEY_STORE_KEY}
 
 MIN_SESSION_KEY_BYTES = 32
 
@@ -68,6 +73,8 @@ class Settings:
     public_origin: str = "https://app.scoutguide.net"
     trusted_proxies: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
     web_dir: str = "/opt/scout/web"
+    # None means that no AI key store key is set. Then the app cannot store a Claude API key.
+    ai_key_store_key: bytes | None = field(default=None, repr=False)
 
 
 def _read(env: Mapping[str, str], name: str) -> str | None:
@@ -114,6 +121,16 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         raise ConfigError("SCOUT_SECRET_STORE_KEY must hold exactly 32 bytes (AES-256).")
     if secret_store_key == session_key[:32]:
         raise ConfigError("SCOUT_SESSION_KEY and SCOUT_SECRET_STORE_KEY must be two different keys.")
+    ai_key_store_key = None
+    ai_value = _read(env, AI_KEY_STORE_KEY)
+    if ai_value:
+        ai_key_store_key = _decode_key(AI_KEY_STORE_KEY, ai_value)
+        if len(ai_key_store_key) != 32:
+            raise ConfigError(f"{AI_KEY_STORE_KEY} must hold exactly 32 bytes (AES-256).")
+        if ai_key_store_key in (secret_store_key, session_key[:32]):
+            raise ConfigError(
+                f"{AI_KEY_STORE_KEY} must differ from SCOUT_SECRET_STORE_KEY and SCOUT_SESSION_KEY."
+            )
 
     opt = {name: (_read(env, name) or default) for name, default in OPTIONAL_KEYS.items()}
     try:
@@ -153,4 +170,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         public_origin=origin,
         trusted_proxies=proxies,
         web_dir=opt["SCOUT_WEB_DIR"],
+        ai_key_store_key=ai_key_store_key,
     )

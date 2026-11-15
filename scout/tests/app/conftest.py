@@ -41,6 +41,7 @@ def make_env(**extra: str) -> dict[str, str]:
     env = {
         "SCOUT_SESSION_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
         "SCOUT_SECRET_STORE_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
+        "SCOUT_AI_KEY_STORE_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
         "SCOUT_DB_APP_PASSWORD": ROLE_PASSWORD,
         "SCOUT_DB_EXPLORER_PASSWORD": ROLE_PASSWORD,
         "SCOUT_DB_READONLY_PASSWORD": ROLE_PASSWORD,

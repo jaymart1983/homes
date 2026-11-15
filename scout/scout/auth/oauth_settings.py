@@ -364,11 +364,20 @@ async def deny_registration(
 MAX_KEY_BODY_BYTES = 2048
 
 
+def _ai_box(request: Request) -> SecretBox | None:
+    """Return the SecretBox of SCOUT_AI_KEY_STORE_KEY, or None when the app has no such key.
+
+    The Claude API key never uses SCOUT_SECRET_STORE_KEY. The worker holds the AI key store key only.
+    """
+    key = get_settings(request).ai_key_store_key
+    return None if key is None else SecretBox(key)
+
+
 @admin_router.get("/service")
 async def ai_service(request: Request, response: Response) -> dict:
     """Return the state of the Claude API key. The answer never holds the full key."""
     _no_store(response)
-    box = SecretBox(get_settings(request).secret_store_key)
+    box = _ai_box(request)
     async with get_pools(request).app.connection() as conn:
         return {"claude_key": await ai_key.status(conn, box)}
 
@@ -397,10 +406,15 @@ async def _key_from_body(request: Request) -> str:
 async def set_claude_key(
     request: Request, response: Response, session: Annotated[SessionInfo, Depends(require_admin)]
 ) -> dict:
-    """Store a new Claude API key, encrypted with the secret store key. Replace the old key."""
+    """Store a new Claude API key, encrypted with the AI key store key. Replace the old key."""
     _no_store(response)
     key = await _key_from_body(request)
-    box = SecretBox(get_settings(request).secret_store_key)
+    box = _ai_box(request)
+    if box is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "The app has no SCOUT_AI_KEY_STORE_KEY. The owner must set it in app.env and worker.env.",
+        )
     async with get_pools(request).app.connection() as conn:
         state = await ai_key.store(conn, box, key, f"user:{session.user_id}")
     log.info("AI service audit: user %s set a new Claude API key.", session.user_id)
@@ -413,7 +427,7 @@ async def remove_claude_key(
 ) -> dict:
     """Remove the Claude API key. The worker then uses the key file, if it exists."""
     _no_store(response)
-    box = SecretBox(get_settings(request).secret_store_key)
+    box = _ai_box(request)
     async with get_pools(request).app.connection() as conn:
         if not await ai_key.remove(conn):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "No Claude API key is set.")
