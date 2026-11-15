@@ -130,6 +130,22 @@ jobs:
         env:
           CI_TAG: egress-${{ github.run_id }}
 
+  records:
+    # PC-2: parcel match storage (core.parcel, core.listing_context).
+    name: Records tests on postgis 16-3.6 (parcel match)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/records.sh
+        env:
+          CI_TAG: records-${{ github.run_id }}
+
   migrations:
     name: Migrations on empty postgis 16-3.6 and migration rule
     runs-on: ubuntu-24.04
