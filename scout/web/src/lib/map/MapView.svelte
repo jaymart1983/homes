@@ -34,6 +34,8 @@
 		type FeatureCollection,
 		type SourceData
 	} from './layers';
+	import { areaReportOverlay } from './areaReportOverlay.svelte';
+	import { addAreaReportLayers, AREA_REPORT, readAreaReportColors, setAreaReportData } from './layers/areaReport';
 	import { addClusterLayers, AMENITY_CLUSTER_CLICK_LAYERS, AMENITY_CLUSTER_LAYERS, AMENITY_CLUSTERS, setClusterColor, setClusterData } from './layers/clusters';
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
@@ -157,6 +159,8 @@
 			addClusterLayers(m, clusters, clustersOn, clusterColor);
 			addPlaceLayers(m, places, readPlaceColors());
 			addEventLayers(m, events, eventsOn, readEventColors());
+			// AI-8b: the parcel polygon and the report items of the open listing. They draw below the listing pins.
+			addAreaReportLayers(m, areaReportOverlay.data, readAreaReportColors());
 			addOverlays(m, overlayData(), visible, readColors());
 			addPlanNotesLayer(m, planNotes ?? EMPTY_FC, !!visible.planNotes, readPlanNoteColors());
 		});
@@ -233,6 +237,7 @@
 			id !== PLACES &&
 			id !== EVENTS &&
 			id !== AMENITY_CLUSTERS &&
+			id !== AREA_REPORT &&
 			id !== PLAN_NOTES
 		);
 	}
@@ -383,6 +388,12 @@
 	$effect(() => {
 		const on = clustersOn;
 		if (map) setGroupVisible(map, AMENITY_CLUSTER_LAYERS, on);
+	});
+
+	// AI-8b: the area report features of the open listing panel.
+	$effect(() => {
+		const data = areaReportOverlay.data;
+		if (map) setAreaReportData(map, data);
 	});
 
 	// Plan notes data (CH-9).

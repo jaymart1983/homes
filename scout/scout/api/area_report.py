@@ -6,6 +6,7 @@ Routes:
 - GET  /api/listings/{id}/area-report              the newest report and the newest stored (finished) report,
                                                    each with the source list and the items, and the limits.
 - GET  /api/listings/{id}/area-report/{rid}/features  GeoJSON: listing point, parcel polygon and items.
+- GET  /api/listings/{id}/area-report/{rid}/detail    Parcel data, official attributes and links (AI-8b).
 
 Rules:
 - Each route needs a full session. The POST needs the CSRF token and the app origin.
@@ -28,6 +29,7 @@ from scout.api.output_filter import scrub
 from scout.api.read import GEOJSON_MEDIA_TYPE, etag_response
 from scout.auth.deps import check_change, get_pools, require_user
 from scout.auth.sessions import SessionInfo
+from scout.core import area_report_detail
 from scout.core import area_reports as ar
 
 ListingId = Annotated[int, Path(ge=1, le=2**63 - 1)]
@@ -151,6 +153,19 @@ async def get_area_report_features(listing_id: ListingId, report_id: ReportId, r
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"The report {report_id} does not exist.")
         collection = await ar.report_features(conn, row)
     return etag_response(request, collection, GEOJSON_MEDIA_TYPE)
+
+
+@router.get("/listings/{listing_id}/area-report/{report_id}/detail")
+async def get_area_report_detail(
+    listing_id: ListingId, report_id: ReportId, request: Request
+) -> dict[str, Any]:
+    """Return the parcel data, the official attributes and the links of one report (AI-8b)."""
+    async with get_pools(request).app.connection() as conn:
+        row = await ar.report_row(conn, report_id)
+        if row is None or row["listing_id"] != listing_id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"The report {report_id} does not exist.")
+        data = await area_report_detail.report_detail(conn, row)
+    return scrub(_jsonable(data))
 
 
 def _jsonable(value: Any) -> Any:

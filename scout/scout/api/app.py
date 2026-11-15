@@ -41,6 +41,7 @@ from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
 from scout.auth import oauth_routes, oauth_settings
 from scout.auth import routes as auth_routes
+from scout.explorer import quote_routes as explorer_quote_routes
 from scout.explorer import routes as explorer_routes
 from scout.explorer import write_routes as explorer_write_routes
 from scout.mcp import server as mcp_server
@@ -157,6 +158,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(photos.alert_router)
     app.include_router(explorer_routes.router)
     app.include_router(explorer_write_routes.router)
+    # PC-8: the quote entry form and the calibration of the insurance model.
+    app.include_router(explorer_quote_routes.router)
     app.include_router(changes.router)
     app.include_router(oauth_settings.router)
     app.include_router(oauth_settings.admin_router)

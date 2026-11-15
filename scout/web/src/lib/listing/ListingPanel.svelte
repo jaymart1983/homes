@@ -9,6 +9,7 @@
 	import ListingClusters from '../cluster/ListingClusters.svelte';
 	import { count, date, price } from '../format';
 	import PlanSection from '../plan/PlanSection.svelte';
+	import AreaReport from './AreaReport.svelte';
 	import Gallery from './Gallery.svelte';
 	import { outsideLinks } from './links';
 	import MarkBar from './MarkBar.svelte';
@@ -167,6 +168,9 @@
 				{/each}
 			</ul>
 		{/if}
+
+		<!-- AI-8b: the area report. The map draws its parcel polygon and items while the panel is open. -->
+		<AreaReport listingId={l.id} />
 
 		<Provenance listingId={l.id} />
 		<!-- CH-9: the Plan section shows the notes of the context function for this listing. -->
