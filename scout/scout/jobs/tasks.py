@@ -117,6 +117,12 @@ def build_blueprint() -> procrastinate.Blueprint:
     from scout.jobs.submission_parse import add_tasks as add_submission_tasks
 
     add_submission_tasks(bp)
+
+    # Work package AI-4: the area report task (queue "interactive"). The import is here, because
+    # scout.jobs.area_report reads the worker dependencies of this module.
+    from scout.jobs.area_report import register_tasks
+
+    register_tasks(bp)
     return bp
 
 

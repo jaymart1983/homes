@@ -82,6 +82,7 @@ CONNECTOR_MODULES: tuple[str, ...] = (
     "scout.connectors.ticketmaster",  # EVT-01
     "scout.connectors.nowplayingutah",  # EVT-01
     "scout.connectors.events_maintain",  # EVT-01
+    "scout.connectors.parcel_points",  # AI-9
 )
 
 
