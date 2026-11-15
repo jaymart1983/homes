@@ -43,8 +43,8 @@ BEGIN
     ('id-kuna', 'city', 'boise', 'id-ada-county'),
     ('id-meridian', 'city', 'boise', 'id-ada-county'),
     ('id-star', 'city', 'boise', 'id-ada-county'),
-    ('id-boise-southeast', 'district', 'boise', 'id-boise'),
-    ('id-boise-barber-valley', 'district', 'boise', 'id-boise')
+    ('id-boise-southeast', 'district', 'boise', 'id-ada-county'),
+    ('id-boise-barber-valley', 'district', 'boise', 'id-ada-county')
   ) AS v(slug, kind, region, parent) LOOP
     IF NOT EXISTS (
       SELECT 1 FROM core.area a LEFT JOIN core.area p ON p.id = a.parent_id
@@ -182,6 +182,22 @@ BEGIN
   IF EXISTS (SELECT 1 FROM core.area a JOIN core.source s ON s.id = a.source_id
              WHERE a.created_by = 'seed:areas' AND s.slug NOT IN ('ugrc', 'census-tiger', 'boise-gis')) THEN
     RAISE EXCEPTION 'Check failed: a seeded area has a source other than ugrc, census-tiger or boise-gis.';
+  END IF;
+END $$;
+
+-- 9. Each child polygon is inside its parent polygon.
+-- The tolerance is 1000 m2 for small differences at shared edges.
+DO $$
+DECLARE
+  got text[];
+BEGIN
+  SELECT array_agg(c.slug || ' (' || round(ST_Area(ST_Difference(c.geom::geometry, p.geom::geometry)::geography))::text || ' m2)'
+                   ORDER BY c.slug) INTO got
+  FROM core.area c JOIN core.area p ON p.id = c.parent_id
+  WHERE c.hidden_at IS NULL
+    AND ST_Area(ST_Difference(c.geom::geometry, p.geom::geometry)::geography) >= 1000;
+  IF got IS NOT NULL THEN
+    RAISE EXCEPTION 'Check failed: these areas extend past their parent: %', got;
   END IF;
 END $$;
 

@@ -12,8 +12,10 @@
 --   5. scout_explorer and scout_readonly have no privilege on the schema auth or its tables.
 --   6. The five roles exist when a managed table exists.
 --   7. After the last migration, each listed table exists.
--- Managed objects: all relations outside pg_catalog, information_schema, pg_toast and public,
--- except objects that an extension owns.
+-- Managed objects: all relations outside pg_catalog, information_schema and pg_toast,
+-- except objects that an extension owns (for example public.spatial_ref_sys of PostGIS)
+-- and the dbmate table public.schema_migrations. The rule checks the schema public too,
+-- because an unqualified CREATE TABLE lands there with the search_path 'public, jobs'.
 
 WITH managed AS (
     SELECT c.oid, n.nspname, c.relname, c.relkind, c.relacl,
@@ -23,7 +25,8 @@ WITH managed AS (
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
       AND NOT c.relispartition
-      AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+      AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND NOT (n.nspname = 'public' AND c.relname = 'schema_migrations')
       AND n.nspname NOT LIKE 'pg\_toast%'
       AND n.nspname NOT LIKE 'pg\_temp%'
       AND NOT EXISTS (

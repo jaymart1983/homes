@@ -67,8 +67,10 @@ def test_required_areas_exist():
     for slug in ADA_CITIES:
         a = BY_SLUG[slug]
         assert (a.kind, a.parent, a.region) == ("city", "id-ada-county", "boise"), slug
-    assert BY_SLUG["id-boise-southeast"].parent == "id-boise"
-    assert BY_SLUG["id-boise-barber-valley"].parent == "id-boise"
+    # The planning areas include unincorporated land outside the Boise city limits.
+    # Thus their parent is Ada County, not Boise.
+    assert BY_SLUG["id-boise-southeast"].parent == "id-ada-county"
+    assert BY_SLUG["id-boise-barber-valley"].parent == "id-ada-county"
     assert len(AREAS) == 34
 
 

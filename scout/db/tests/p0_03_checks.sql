@@ -196,11 +196,30 @@ SELECT pg_temp.expect_error(format(
   (SELECT id FROM auth.app_user WHERE username = 'p003-test'), 'claude', repeat('x', 4001)),
   'a submission text with 4,001 characters');
 
--- 8. The audit log stores no value of a table in the schema auth.
+-- 8. The audit log stores no value of a table that scout_readonly cannot read.
 SELECT pg_temp.expect_error(
   $q$INSERT INTO ops.audit_log (actor, channel, table_name, row_id, action, field, old_value, new_value)
      VALUES ('user:1', 'ui', 'auth.app_user', '1', 'update', 'pw_hash', '"a"', '"b"')$q$,
   'an audit row with a value of auth.app_user');
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['ops.push_subscription', 'ops.setting', 'core.submission',
+                           'core.submission_item', 'raw.record'] LOOP
+    PERFORM pg_temp.expect_error(format(
+      $q$INSERT INTO ops.audit_log (actor, channel, table_name, row_id, action, field, old_value, new_value)
+         VALUES ('user:1', 'ui', %L, '1', 'update', 'secret', NULL, '"b"')$q$, t),
+      'an audit row with a value of ' || t);
+  END LOOP;
+END $$;
+-- A row without a value is allowed for these tables. A row with a value is allowed for other tables.
+INSERT INTO ops.audit_log (actor, channel, table_name, row_id, action, field)
+  VALUES ('user:1', 'ui', 'ops.push_subscription', '1', 'delete', NULL);
+INSERT INTO ops.audit_log (actor, channel, table_name, row_id, action, field, old_value, new_value)
+  VALUES ('user:1', 'ui', 'ops.settings_extra', '1', 'update', 'x', '"a"', '"b"'),
+         ('user:1', 'ui', 'core.submission_note', '1', 'update', 'x', '"a"', '"b"'),
+         ('user:1', 'ui', 'core.listing', '1', 'update', 'price', '1', '2');
 
 -- 9. Procrastinate: objects in the schema jobs, function search_path, and a defer as scout_app.
 DO $$

@@ -601,8 +601,8 @@ WHERE (NOT 'name' = ANY (a.locked_fields) AND a.name IS DISTINCT FROM EXCLUDED.n
 UPDATE core.area c SET parent_id = p.id, updated_at = now(), updated_by = 'seed:areas'
 FROM (VALUES
   ('id-boise', 'id-ada-county'),
-  ('id-boise-barber-valley', 'id-boise'),
-  ('id-boise-southeast', 'id-boise'),
+  ('id-boise-barber-valley', 'id-ada-county'),
+  ('id-boise-southeast', 'id-ada-county'),
   ('id-eagle', 'id-ada-county'),
   ('id-garden-city', 'id-ada-county'),
   ('id-kuna', 'id-ada-county'),

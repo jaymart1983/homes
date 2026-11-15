@@ -19,7 +19,7 @@ INSERT INTO listings (id, source_site, address, geom, price, beds, baths, sqft, 
 SELECT v.id, v.site, v.address, (SELECT g FROM pt WHERE name = v.p), v.price, v.beds, v.baths, v.sqft, v.status,
        v.thumb, v.details::jsonb, now() - interval '200 days', now() - interval '12 days'
 FROM (VALUES
-  ('redfin:1001', 'redfin', '123 W Main St, Boise, ID 83702', 'boise', 450000, 3, 2.5::real, 1850, 'Active',
+  ('redfin:1001', 'redfin', '123 W Main St, Boise, ID, 83702', 'boise', 450000, 3, 2.5::real, 1850, 'Active',
    'https://ssl.cdn-redfin.com/photo/92/bigphoto/123/1001_0.jpg',
    '{"listing_url": "https://www.redfin.com/ID/Boise/123-W-Main-St-83702/home/1001", "agent": "Pat Agent",
      "pull_area": "Boise, ID", "miss": 0,
@@ -46,7 +46,7 @@ FROM (VALUES
   ('redfin:1011', 'redfin', '1200 W Franklin St, Boise, ID 83702', 'boise', 650000, 99, -1::real, -5, 'Active', NULL,
    '{"facts": {"year_built": "unknown", "hoa": "call agent", "list_date": "2026-13-45", "lot_sqft": "big",
                "property_type": "Condo/Co-op"}}'),
-  ('redfin:1012', 'redfin', '456 Oak Ave #12, Meridian, ID 83642', 'meridian', 380000, 2, 2, 1100, 'Active', NULL,
+  ('redfin:1012', 'redfin', '456 Oak Ave #12, Meridian, ID, 83642', 'meridian', 380000, 2, 2, 1100, 'Active', NULL,
    '{"facts": {"property_type": "Townhouse", "hoa": "$1,200/year"}}'),
   ('redfin:1013', 'redfin', '1300 W Washington St, Boise, ID 83702', 'boise', 700000, 3, 2, 1900, 'Active',
    'http://ssl.cdn-redfin.com/photo/92/bigphoto/130/1013_0.jpg', '{}'),
@@ -61,7 +61,10 @@ FROM (VALUES
 INSERT INTO listings (id, source_site, address, geom, price, beds, baths, sqft, status, thumbnail_url, details, first_seen, last_seen)
 SELECT CASE WHEN i % 130 = 0 THEN 'zillow:' || (900000 + i) ELSE 'redfin:' || (100000 + i) END,
        CASE WHEN i % 130 = 0 THEN 'zillow' ELSE 'redfin' END,
-       i || ' N Test St, ' || CASE WHEN i % 3 = 0 THEN 'Caldwell, ID 83605' ELSE 'Boise, ID 83702' END,
+       -- Redfin rows use the old scraper form "street, city, ST, zip". Zillow rows use "street, city, ST zip".
+       i || ' N Test St, ' || CASE WHEN i % 3 = 0 THEN 'Caldwell, ID' ELSE 'Boise, ID' END
+         || CASE WHEN i % 130 = 0 THEN ' ' ELSE ', ' END
+         || CASE WHEN i % 3 = 0 THEN '83605' ELSE '83702' END,
        CASE WHEN i % 3 = 0
             THEN ST_SetSRID(ST_MakePoint(-116.72 + (i % 41) * 0.001, 43.64 + (i % 37) * 0.001), 4326)::geography
             ELSE ST_SetSRID(ST_MakePoint(-116.35 + (i % 101) * 0.002, 43.56 + (i % 53) * 0.0019), 4326)::geography END,

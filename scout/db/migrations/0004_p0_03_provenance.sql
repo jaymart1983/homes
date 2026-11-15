@@ -377,8 +377,12 @@ CREATE TABLE ops.audit_log (
   new_value      jsonb,
   change_set_id  bigint REFERENCES ops.change_set(id),
   mcp_call_id    bigint REFERENCES ops.mcp_call(id),
-  -- query_data can read this table. A row about the schema auth never holds a value.
-  CHECK (table_name !~ '^auth\.' OR (old_value IS NULL AND new_value IS NULL))
+  -- query_data can read this table. A row about a table that scout_readonly cannot read never holds a value.
+  -- These tables are the schema auth, raw.record, core.submission, core.submission_item,
+  -- ops.push_subscription and ops.setting (PLAN.md section 4.1).
+  CONSTRAINT audit_log_no_secret_value CHECK (
+    table_name !~ '^(auth\.|raw\.record$|core\.submission(_item)?$|ops\.push_subscription$|ops\.setting$)'
+    OR (old_value IS NULL AND new_value IS NULL))
 );
 CREATE INDEX audit_log_row_ix ON ops.audit_log (table_name, row_id, at);
 CREATE INDEX audit_log_change_set_ix ON ops.audit_log (change_set_id) WHERE change_set_id IS NOT NULL;
@@ -392,8 +396,8 @@ COMMENT ON COLUMN ops.audit_log.table_name IS 'Changed table as schema.table.';
 COMMENT ON COLUMN ops.audit_log.row_id IS 'Key of the changed row as text.';
 COMMENT ON COLUMN ops.audit_log.action IS 'Action: insert, update, hide, unhide, undo or delete.';
 COMMENT ON COLUMN ops.audit_log.field IS 'Changed column. Null for a row action.';
-COMMENT ON COLUMN ops.audit_log.old_value IS 'Old value as JSON. Always null for a table in the schema auth.';
-COMMENT ON COLUMN ops.audit_log.new_value IS 'New value as JSON. Always null for a table in the schema auth.';
+COMMENT ON COLUMN ops.audit_log.old_value IS 'Old value as JSON. Always null for the schema auth, raw.record, core.submission, core.submission_item, ops.push_subscription and ops.setting.';
+COMMENT ON COLUMN ops.audit_log.new_value IS 'New value as JSON. Always null for the schema auth, raw.record, core.submission, core.submission_item, ops.push_subscription and ops.setting.';
 COMMENT ON COLUMN ops.audit_log.change_set_id IS 'Change set of the change.';
 COMMENT ON COLUMN ops.audit_log.mcp_call_id IS 'MCP call of the change, for a change from an AI client.';
 

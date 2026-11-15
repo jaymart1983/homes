@@ -34,6 +34,21 @@ def _write(root: Path, rel: str, text: str) -> None:
         "__import__('httpx')\n",
         "import importlib\nimportlib.import_module('socket')\n",
         "import asyncio\nasyncio.open_connection('h', 1)\n",
+        "from asyncio import open_connection\n",
+        "from asyncio import open_connection as oc\noc('h', 1)\n",
+        "from asyncio.streams import open_connection\n",
+        "open_connection('h', 1)\n",
+        "async def f(loop, s):\n    await loop.sock_connect(s, ('h', 1))\n",
+        "async def f(loop):\n    await loop.create_datagram_endpoint(object, remote_addr=('h', 1))\n",
+        "import asyncio\nasyncio.start_server(None, 'h', 1)\n",
+        "import asyncio\nasyncio.start_unix_server(None, '/tmp/s')\n",
+        "from asyncio import start_server\n",
+        "import subprocess\nsubprocess.run(['curl', 'https://example.test'])\n",
+        "import subprocess\nsubprocess.check_output(['/usr/bin/wget', '-q', 'u'])\n",
+        "import subprocess\nsubprocess.Popen('curl -s u', shell=True)\n",
+        "import os\nos.system('wget u')\n",
+        "import asyncio\nasyncio.create_subprocess_exec('curl', 'u')\n",
+        "import os\nos.execvp('curl', ['curl', 'u'])\n",
     ],
 )
 def test_banned_import_outside_egress_fails(tmp_path: Path, source: str) -> None:
@@ -65,6 +80,9 @@ def test_name_prefix_of_egress_is_not_allowed(tmp_path: Path) -> None:
         "import http\nfrom http import HTTPStatus\n",
         "import json\nimport asyncio\n",
         "from scout.egress import http\n",
+        "from asyncio import gather, sleep\n",
+        "import subprocess\nsubprocess.run(['git', 'status'])\n",
+        "import os\nos.system('ls')\n",
     ],
 )
 def test_allowed_imports_pass(tmp_path: Path, source: str) -> None:

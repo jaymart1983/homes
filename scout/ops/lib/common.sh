@@ -185,15 +185,61 @@ on_exit() {
   EXIT_HOOKS+=("$1")
 }
 
-take_lock() {
-  # Allow one deploy, rollback or backup at a time. mkdir is atomic.
+boot_id() {
+  # Print an ID that changes at each boot of the host. Print "-" if the host has no such ID.
+  cat /proc/sys/kernel/random/boot_id 2>/dev/null || printf -- '-\n'
+}
+
+try_lock() {
+  # Allow one deploy, rollback or backup at a time.
+  # Return 0 if the script has the lock. Return 1 and set LOCK_ERROR if another script holds it.
   # A child script of a script that holds the lock gets SCOUT_LOCK_HELD=1 and skips the lock.
+  LOCK_ERROR=""
   [[ "${SCOUT_LOCK_HELD:-0}" == "1" ]] && return 0
-  local lock="$SCOUT_STATE_DIR/ops.lock"
+  local lock="$SCOUT_STATE_DIR/ops.lock" owner="" pid="" boot=""
   mkdir -p "$SCOUT_STATE_DIR"
-  if ! mkdir "$lock" 2>/dev/null; then
-    die "Another ops script runs now ($lock exists). If no script runs, remove the folder $lock."
+
+  if command -v flock >/dev/null 2>&1; then
+    # The Linux host uses flock on file descriptor 9. The kernel releases the lock when the process ends.
+    # This is also true after SIGKILL, a power loss or a reboot. Thus a lock never stays after its owner.
+    # Do not remove the lock file. Another script can hold a lock on it.
+    exec 9>>"$lock"
+    if ! flock -n 9; then
+      owner="$(head -c 200 "$lock" 2>/dev/null | tr -d '\n' || true)"
+      exec 9>&-
+      LOCK_ERROR="Another ops script holds the lock $lock now (owner: ${owner:-unknown})."
+      return 1
+    fi
+    printf '%s %s %s\n' "$$" "$(boot_id)" "${SCRIPT_NAME:-}" >"$lock"
+    return 0
   fi
-  printf '%s %s\n' "$$" "${SCRIPT_NAME:-}" >"$lock/owner"
+
+  # A host with no flock (for example macOS for local tests) uses a folder. mkdir is atomic.
+  # The owner file holds the process ID and the boot ID. A lock of a stopped process or an earlier boot is stale.
+  if ! mkdir "$lock" 2>/dev/null; then
+    read -r pid boot _ <"$lock/owner" 2>/dev/null || true
+    if [[ -z "$pid" ]]; then
+      # The owner can be between mkdir and the write of the owner file. Wait for 60 seconds before removal.
+      if [[ -z "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+        LOCK_ERROR="Another ops script takes the lock $lock now."
+        return 1
+      fi
+    elif [[ "$boot" == "$(boot_id)" ]] && kill -0 "$pid" 2>/dev/null; then
+      LOCK_ERROR="Another ops script holds the lock $lock now (process $pid)."
+      return 1
+    fi
+    log "Remove the stale lock $lock (process ${pid:-unknown} does not run)."
+    rm -rf "$lock"
+    if ! mkdir "$lock" 2>/dev/null; then
+      LOCK_ERROR="Another ops script took the lock $lock first."
+      return 1
+    fi
+  fi
+  printf '%s %s %s\n' "$$" "$(boot_id)" "${SCRIPT_NAME:-}" >"$lock/owner"
   on_exit "rm -rf '$lock'"
+}
+
+take_lock() {
+  # Get the lock or stop the script.
+  try_lock || die "$LOCK_ERROR"
 }

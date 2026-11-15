@@ -11,6 +11,7 @@ import base64
 import json
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
 import pytest
@@ -210,6 +211,30 @@ def test_login_rate_limit_stops_attempt_six(db_settings: Settings, superuser: ps
     )
     with _new_client(db_settings) as c:
         assert c.post("/api/auth/login", json={"username": username, "password": PASSWORD}).status_code == 200
+
+
+def test_login_rate_limit_holds_for_parallel_requests(
+    db_settings: Settings, superuser: psycopg.Connection
+) -> None:
+    username = make_user(superuser)
+    with _new_client(db_settings) as c:
+
+        def attempt(_: int) -> int:
+            body = {"username": username, "password": "wrong password"}
+            return c.post("/api/auth/login", json=body).status_code
+
+        # Ten parallel requests share the event loop and the pool. Each check must see the earlier failures.
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            codes = list(pool.map(attempt, range(10)))
+    assert set(codes) <= {401, 429}, codes
+    assert codes.count(401) <= 5, codes
+    assert codes.count(429) >= 5, codes
+    count = superuser.execute(
+        "SELECT count(*) FROM auth.login_attempt"
+        " WHERE NOT success AND user_id = (SELECT id FROM auth.app_user WHERE username = %s)",
+        (username,),
+    ).fetchone()
+    assert count is not None and count[0] <= 5
 
 
 def test_bad_session_cookie_gives_401(db_settings: Settings) -> None:

@@ -97,8 +97,15 @@ expect_one "SELECT bool_and(price_known = (list_price IS NOT NULL)) FROM core.li
 expect_one "SELECT bool_and(detail_state = 'none' AND photo_count = 0 AND NOT is_builder_plan) FROM core.listing" \
   "Existing rows get the column defaults"
 
-# Step 4: run the database checks of P0-03 and L1 on the upgraded database.
+# Step 4: load the seed files like migrations.sh. Some checks need the seed rows.
+for s in "$SCOUT_DIR"/db/seeds/*.sql; do
+  [[ -e "$s" ]] || continue
+  log "Load the seed $(basename "$s")."
+  psql_db -o /dev/null <"$s" || fail "The seed $(basename "$s") failed."
+done
+# Then run each database check on the upgraded database.
 for t in "$SCOUT_DIR"/db/tests/*.sql; do
+  [[ -e "$t" ]] || continue
   log "Run the checks in $(basename "$t")."
   psql_db -o /dev/null <"$t" || fail "The checks in $(basename "$t") failed."
 done

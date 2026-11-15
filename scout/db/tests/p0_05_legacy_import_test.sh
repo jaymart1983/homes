@@ -231,6 +231,15 @@ expect_one "SELECT l.unit = '12' AND l.address_line = '456 Oak Ave #12' AND l.ad
               FROM core.listing l JOIN core.area a ON a.id = l.city_area_id
              WHERE l.id = (SELECT new_id FROM legacy.import_log WHERE old_id = 'redfin:1012')" \
   "redfin:1012 gets the unit, the yearly HOA as a monthly value and the city Meridian"
+expect_one "SELECT count(*) > 1000
+              AND bool_and(l.city = 'Boise' AND l.state = 'ID' AND l.postal_code = '83702' AND l.unit IS NULL
+                           AND l.address_line ~ '^[0-9]+ N Test St\$'
+                           AND l.address_key = lower(l.address_line) || '||83702')
+              AND count(*) FILTER (WHERE i.old_id LIKE 'zillow:%') > 0
+              AND count(*) FILTER (WHERE i.old_id LIKE 'redfin:%') > 0
+              FROM legacy.import_log i JOIN core.listing l ON l.id = i.new_id
+             WHERE i.old_id ~ '^(redfin:1[0-9]{5}|zillow:9[0-9]{5})\$'" \
+  "the generated rows parse in the 4-part Redfin form and the 3-part Zillow form"
 expect_one "SELECT url_medium = 'https://ssl.cdn-redfin.com/photo/92/bigphoto/130/1013_0.jpg' FROM core.listing_photo
              WHERE listing_id = (SELECT new_id FROM legacy.import_log WHERE old_id = 'redfin:1013')" \
   "an http Redfin thumbnail becomes an https photo URL"

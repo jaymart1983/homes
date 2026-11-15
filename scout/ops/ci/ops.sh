@@ -11,11 +11,13 @@
 #   S3. Each portal name maps to 0.0.0.0 and :: in app, worker, mail and migrate. The list equals PORTAL_HOSTS.
 #   S4. Without a profile, compose starts db and app only. The tiles folder is mounted read-only in app.
 #   S5. Secrets for each container: the app has no worker or owner credential. The worker has no app secret.
+#   S6. Only one ops script holds the lock. The lock of a killed process (SIGKILL) does not block the next script.
 # Runtime test (temporary database, local registry, local S3 mock):
 #   R1. deploy.sh: dump, pull by digest, migrations one time, start app, health check, E-4, no host port.
 #   R2. A failing migration leaves the old version running with no restart loop.
 #   R3. An app that is not healthy causes an automatic rollback. rollback.sh switches the release.
 #   R4. backup.sh writes an encrypted set to the local folder and the S3 mock, and writes ops.backup_log.
+#       A backup.sh with no lock writes an ops.backup_log error row.
 #   R5. restore-test.sh into an empty database gives equal row counts. A changed file or count fails.
 #   R6. The retention keeps 7 daily, 4 weekly and 6 monthly sets, local and remote.
 #
@@ -168,6 +170,53 @@ for e in errors:
     print("[ci] " + e)
 sys.exit(1 if errors else 0)
 PY
+}
+
+start_lock_holder() {
+  # Start a process that takes the ops lock in the state folder $1 and keeps it. Set LOCK_HOLDER to its process ID.
+  local ready="$1/holder.ready" i
+  [[ ! -e "$ready" ]] || fail "The file $ready exists from an earlier holder."
+  SCOUT_STATE_DIR="$1" SCOUT_LOCK_HELD=0 bash -c \
+    'SCRIPT_NAME=lock-holder; source "$1"; take_lock; : >"$2"; exec sleep 300' _ "$OPS/lib/common.sh" "$ready" &
+  LOCK_HOLDER=$!
+  for i in $(seq 1 50); do
+    if [[ -e "$ready" ]]; then
+      mv "$ready" "$ready.done"
+      return 0
+    fi
+    sleep 0.1
+  done
+  fail "The lock holder did not get the lock."
+}
+
+try_lock_in() {
+  # Try to take the ops lock in the state folder $1 in a new process. Return the result of take_lock.
+  SCOUT_STATE_DIR="$1" SCOUT_LOCK_HELD=0 bash -c 'SCRIPT_NAME=lock-test; source "$1"; take_lock' _ "$OPS/lib/common.sh"
+}
+
+check_lock() {
+  # S6. One ops script at a time. A SIGKILL, a power loss or a reboot must not leave a lock that blocks backup.sh.
+  local dir="$WORK/lock-test"
+  mkdir -p "$dir"
+  start_lock_holder "$dir"
+  if try_lock_in "$dir" 2>/dev/null; then
+    fail "S6: a second script got the lock while another script held it."
+  fi
+  kill -9 "$LOCK_HOLDER"
+  wait "$LOCK_HOLDER" 2>/dev/null || true
+  try_lock_in "$dir" 2>/dev/null || fail "S6: the lock of a killed process blocks the next script."
+  try_lock_in "$dir" 2>/dev/null || fail "S6: the lock of a script that ended blocks the next script."
+  if command -v flock >/dev/null 2>&1; then
+    # The flock path: an owner file from an earlier boot must not block.
+    printf '%s old-boot-id backup\n' "$$" >"$dir/ops.lock"
+    try_lock_in "$dir" 2>/dev/null || fail "S6: an old owner file blocks the lock."
+  else
+    # The mkdir path: a lock folder from an earlier boot must not block, also if its process ID runs now.
+    mkdir "$dir/ops.lock"
+    printf '%s old-boot-id backup\n' "$$" >"$dir/ops.lock/owner"
+    try_lock_in "$dir" 2>/dev/null || fail "S6: a lock folder from an earlier boot blocks the lock."
+  fi
+  pass "S6: only one ops script holds the lock. The lock of a killed process does not block ($(command -v flock >/dev/null && echo flock || echo mkdir))."
 }
 
 # ---------------------------------------------------------------- runtime test
@@ -423,6 +472,17 @@ run_runtime() {
     fail "R4: ops.backup_log has a row with no outcome."
   pass "R4: backup.sh wrote an encrypted set to the local folder and the S3 mock, and ops.backup_log rows."
 
+  log "R4: backup.sh with no lock."
+  start_lock_holder "$SCOUT_STATE_DIR"
+  if "$OPS/backup/backup.sh" --local-only 2>/dev/null; then
+    fail "R4: backup.sh ran while another script held the lock."
+  fi
+  kill -9 "$LOCK_HOLDER"
+  wait "$LOCK_HOLDER" 2>/dev/null || true
+  [[ "$(sql -c "SELECT count(*) FROM ops.backup_log WHERE kind = 'dump' AND target = 'local' AND outcome = 'error' AND finished_at IS NOT NULL AND error LIKE 'No lock.%'")" == "1" ]] ||
+    fail "R4: backup.sh with no lock wrote no ops.backup_log error row."
+  pass "R4: backup.sh with no lock stops and writes an ops.backup_log error row."
+
   # R5 ---------------------------------------------------------------
   log "R5: restore tests."
   "$OPS/backup/restore-test.sh" || fail "R5: restore-test.sh failed on the local set."
@@ -492,6 +552,7 @@ list_predeploy() { find "$SCOUT_BACKUP_DIR/predeploy" -name 'scout-*.manifest' 2
 
 check_env_templates
 check_compose_static
+check_lock
 if [[ "${1:-}" == "--static" ]]; then
   log "The static ops checks passed."
   exit 0

@@ -45,8 +45,51 @@ BANNED_MODULES = frozenset(
     }
 )
 
-# Calls that open a connection with no banned import, for example asyncio.open_connection().
-BANNED_ATTRIBUTES = frozenset({"open_connection", "create_connection", "open_unix_connection"})
+# Calls that open a connection or a listener with no banned import, for example asyncio.open_connection().
+# The check flags these names as a method call, as a plain call and as a "from asyncio import" name.
+BANNED_ATTRIBUTES = frozenset(
+    {
+        "create_connection",
+        "create_datagram_endpoint",
+        "create_server",
+        "create_unix_connection",
+        "create_unix_server",
+        "open_connection",
+        "open_unix_connection",
+        "sock_connect",
+        "start_server",
+        "start_unix_server",
+    }
+)
+
+# Programs that send network requests. The check flags a subprocess or os call that starts one of them.
+BANNED_PROGRAMS = frozenset({"curl", "wget", "nc", "ncat", "netcat", "socat", "ssh", "scp", "telnet"})
+# The os.exec* and os.spawn* functions. The program name can be in the first or the second argument.
+EXEC_FUNCTIONS = frozenset({"execl", "execlp", "execv", "execvp", "spawnl", "spawnlp", "spawnv", "spawnvp"})
+# Functions that start a program.
+PROCESS_FUNCTIONS = frozenset(
+    {
+        "Popen",
+        "call",
+        "check_call",
+        "check_output",
+        "create_subprocess_exec",
+        "create_subprocess_shell",
+        "execl",
+        "execlp",
+        "execv",
+        "execvp",
+        "getoutput",
+        "getstatusoutput",
+        "popen",
+        "run",
+        "spawnl",
+        "spawnlp",
+        "spawnv",
+        "spawnvp",
+        "system",
+    }
+)
 
 # Package folders that may open outbound connections. Paths are relative to ROOT.
 ALLOWED_DIRS = ("scout/egress",)
@@ -58,6 +101,21 @@ def _is_banned(module: str) -> bool:
     """Return True when the module or one of its parents is in the banned list."""
     parts = module.split(".")
     return any(".".join(parts[: i + 1]) in BANNED_MODULES for i in range(len(parts)))
+
+
+def _program_name(arg: ast.expr) -> str:
+    """Return the program name of a literal command, or an empty string."""
+    text = ""
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        text = arg.value
+    elif isinstance(arg, (ast.List, ast.Tuple)) and arg.elts:
+        first = arg.elts[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            text = first.value
+    words = text.strip().split()
+    if not words:
+        return ""
+    return words[0].rsplit("/", 1)[-1]
 
 
 def _violations_in_source(source: str, filename: str) -> list[str]:
@@ -77,10 +135,27 @@ def _violations_in_source(source: str, filename: str) -> list[str]:
                     full = f"{node.module}.{alias.name}"
                     if _is_banned(full):
                         found.append(f"{filename}:{node.lineno}: from {node.module} import {alias.name}")
+                    elif node.module.split(".")[0] == "asyncio" and alias.name in BANNED_ATTRIBUTES:
+                        found.append(f"{filename}:{node.lineno}: from {node.module} import {alias.name}")
         elif isinstance(node, ast.Call):
             func = node.func
             if isinstance(func, ast.Attribute) and func.attr in BANNED_ATTRIBUTES:
                 found.append(f"{filename}:{node.lineno}: call .{func.attr}()")
+            elif isinstance(func, ast.Name) and func.id in BANNED_ATTRIBUTES:
+                found.append(f"{filename}:{node.lineno}: call {func.id}()")
+            # A subprocess or os call that starts a network program.
+            # Example: subprocess.run(["curl", url]).
+            func_name = ""
+            if isinstance(func, ast.Attribute):
+                func_name = func.attr
+            elif isinstance(func, ast.Name):
+                func_name = func.id
+            if func_name in PROCESS_FUNCTIONS and node.args:
+                count = 2 if func_name in EXEC_FUNCTIONS else 1
+                programs = {_program_name(a) for a in node.args[:count]}
+                program = next(iter(sorted(programs & BANNED_PROGRAMS)), "")
+                if program:
+                    found.append(f"{filename}:{node.lineno}: start the network program {program}")
             # Dynamic imports: __import__("httpx") and importlib.import_module("httpx").
             name = ""
             if isinstance(func, ast.Name):

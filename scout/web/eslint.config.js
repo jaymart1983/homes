@@ -14,7 +14,10 @@ const htmlSinkRules = {
 		{ property: 'outerHTML', message: 'Do not use outerHTML. Use text nodes or Svelte markup.' },
 		{ property: 'insertAdjacentHTML', message: 'Do not use insertAdjacentHTML.' },
 		{ object: 'document', property: 'write', message: 'Do not use document.write.' },
-		{ property: 'createContextualFragment', message: 'Do not parse HTML strings.' }
+		{ property: 'createContextualFragment', message: 'Do not parse HTML strings.' },
+		{ property: 'setHTMLUnsafe', message: 'Do not use setHTMLUnsafe.' },
+		{ property: 'parseHTMLUnsafe', message: 'Do not parse HTML strings.' },
+		{ property: 'parseFromString', message: 'Do not parse HTML strings.' }
 	],
 	'no-restricted-syntax': [
 		'error',
@@ -25,6 +28,30 @@ const htmlSinkRules = {
 		{
 			selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']",
 			message: 'Do not set raw HTML.'
+		},
+		{
+			// Svelte directive bind:innerHTML={value} or bind:outerHTML={value}.
+			selector: "SvelteDirective[kind='Binding'][key.name.name=/^(innerHTML|outerHTML)$/]",
+			message: 'Do not bind innerHTML or outerHTML.'
+		},
+		{
+			// Object.assign(el, { innerHTML: s }) and other object keys with the name innerHTML.
+			selector: "Property[key.name=/^(innerHTML|outerHTML)$/]",
+			message: 'Do not use innerHTML or outerHTML as an object key.'
+		},
+		{
+			selector: "Property > Literal.key[value=/^(innerHTML|outerHTML)$/]",
+			message: 'Do not use innerHTML or outerHTML as an object key.'
+		},
+		{
+			// Reflect.set(el, 'innerHTML', s) and Reflect.set(el, `innerHTML`, s).
+			selector:
+				"CallExpression[callee.object.name='Reflect'][callee.property.name=/^(set|defineProperty)$/] > :matches(Literal[value=/^(innerHTML|outerHTML)$/], TemplateLiteral[quasis.0.value.cooked=/^(innerHTML|outerHTML)$/])",
+			message: 'Do not set innerHTML or outerHTML through Reflect.'
+		},
+		{
+			selector: "MemberExpression[computed=true] > TemplateLiteral[quasis.0.value.cooked=/^(innerHTML|outerHTML)$/]",
+			message: 'Do not use innerHTML or outerHTML.'
 		}
 	]
 };

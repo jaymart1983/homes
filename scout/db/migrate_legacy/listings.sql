@@ -55,20 +55,25 @@ CROSS JOIN LATERAL (
   SELECT CASE WHEN jsonb_typeof(l.details -> 'facts') = 'object' THEN l.details -> 'facts' END AS facts
 ) f
 CROSS JOIN LATERAL (
-  -- Address "street, city, ST 12345". The street can contain a comma (unit text).
+  -- Two address forms occur. The old Redfin scraper writes "street, city, ST, 12345" (4 parts).
+  -- Other rows use "street, city, ST 12345" (3 parts). The street can contain a comma (unit text).
   SELECT p, cardinality(p) AS n, p[cardinality(p)] AS last,
-         cardinality(p) >= 2 AND p[cardinality(p)] ~* '^[a-z]{2}([[:space:]]+[0-9]{5}(-[0-9]{4})?)?$' AS last_is_state
+         cardinality(p) >= 2 AND p[cardinality(p)] ~* '^[a-z]{2}([[:space:]]+[0-9]{5}(-[0-9]{4})?)?$' AS last_is_state,
+         cardinality(p) >= 4 AND p[cardinality(p)] ~ '^[0-9]{5}(-[0-9]{4})?$'
+                             AND p[cardinality(p) - 1] ~* '^[a-z]{2}$' AS zip_part
     FROM (SELECT array_remove(array(SELECT btrim(x) FROM unnest(string_to_array(coalesce(l.address, ''), ',')) x), '') AS p) s
 ) a
 CROSS JOIN LATERAL (
   SELECT
     CASE WHEN a.n = 0                         THEN NULL
-         WHEN a.last_is_state AND a.n >= 3    THEN array_to_string(a.p[1:a.n - 2], ', ')
+         WHEN a.zip_part                      THEN array_to_string(a.p[1:a.n - 3], ', ')
          WHEN a.n >= 3                        THEN array_to_string(a.p[1:a.n - 2], ', ')
          ELSE a.p[1] END                                          AS street,
-    CASE WHEN a.n >= 3                        THEN a.p[a.n - 1]
+    CASE WHEN a.zip_part                      THEN a.p[a.n - 2]
+         WHEN a.n >= 3                        THEN a.p[a.n - 1]
          WHEN a.n = 2 AND NOT a.last_is_state THEN a.p[2] END     AS city,
-    CASE WHEN a.last_is_state THEN upper(substring(a.last FROM '^([A-Za-z]{2})')) END AS state,
+    CASE WHEN a.zip_part      THEN upper(a.p[a.n - 1])
+         WHEN a.last_is_state THEN upper(substring(a.last FROM '^([A-Za-z]{2})')) END AS state,
     CASE WHEN a.n >= 2 THEN substring(a.last FROM '([0-9]{5})(?:-[0-9]{4})?[[:space:]]*$') END AS zip
 ) addr;
 

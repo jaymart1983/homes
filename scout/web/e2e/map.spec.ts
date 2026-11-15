@@ -98,6 +98,60 @@ test('the map changes to the local file when OpenFreeMap tiles fail during use',
 	expect(await rendered(page, ['listings-points', 'listings-clusters'])).toBeGreaterThan(0);
 });
 
+/** Answer the first request for the local file with 503. Send each later request to the server. */
+async function failFirstLocalFileRequest(context: import('@playwright/test').BrowserContext) {
+	const seen = { count: 0 };
+	await context.route('**/tiles/ut_id.pmtiles', (r) => {
+		seen.count++;
+		if (seen.count === 1) return r.fulfill({ status: 503, body: '{"detail":"Try again later."}' });
+		return r.fallback();
+	});
+	return seen;
+}
+
+test('one failed check of the local file does not block the start choice later', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'block');
+	const seen = await failFirstLocalFileRequest(context);
+	await page.goto('/');
+	await waitForMap(page, 'none');
+	expect(seen.count).toBe(1);
+	// A client navigation keeps the module state. The map must check the file again.
+	const nav = page.getByRole('navigation', { name: 'Main' });
+	await nav.getByRole('link', { name: 'Plan' }).click();
+	await expect(page).toHaveURL(/\/plan$/);
+	await nav.getByRole('link', { name: 'Map' }).click();
+	await waitForMap(page, 'local');
+	expect(seen.count).toBeGreaterThan(1);
+	expect(await rendered(page, ['earth'])).toBeGreaterThan(0);
+});
+
+test('one failed check of the local file does not block a later failover', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'tiles-fail');
+	const seen = await failFirstLocalFileRequest(context);
+	await page.goto('/');
+	// The first failover checks the local file and gets 503. The map keeps OpenFreeMap.
+	await expect.poll(() => seen.count, { timeout: 30_000 }).toBe(1);
+	const first = await page.evaluate(() => {
+		const s = (window as unknown as { __scoutMap: { kind: string | null; stats: { failovers: number } } }).__scoutMap;
+		return { kind: s.kind, failovers: s.stats.failovers };
+	});
+	expect(first.kind).toBe('openfreemap');
+	expect(first.failovers).toBe(0);
+	// A new map in the same page session fails over again. This time the file answers.
+	const nav = page.getByRole('navigation', { name: 'Main' });
+	await nav.getByRole('link', { name: 'Plan' }).click();
+	await expect(page).toHaveURL(/\/plan$/);
+	await nav.getByRole('link', { name: 'Map' }).click();
+	await page.waitForFunction(() => (window as unknown as { __scoutMap?: { stats: { failovers: number } } }).__scoutMap?.stats.failovers === 1, null, {
+		timeout: 30_000
+	});
+	await waitForMap(page, 'local');
+	await expect(page.getByTestId('basemap-notice')).toContainText('changed to the local basemap file');
+	expect(await rendered(page, ['earth'])).toBeGreaterThan(0);
+});
+
 test('with no basemap source, the overlays still work', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'block');

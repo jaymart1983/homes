@@ -6007,7 +6007,7 @@ CREATE TABLE ops.audit_log (
     mcp_call_id bigint,
     CONSTRAINT audit_log_action_check CHECK ((action = ANY (ARRAY['insert'::text, 'update'::text, 'hide'::text, 'unhide'::text, 'undo'::text, 'delete'::text]))),
     CONSTRAINT audit_log_channel_check CHECK ((channel = ANY (ARRAY['connector'::text, 'ui'::text, 'explorer'::text, 'mcp'::text, 'parser'::text, 'agent'::text, 'migration'::text, 'job'::text]))),
-    CONSTRAINT audit_log_check CHECK (((table_name !~ '^auth\.'::text) OR ((old_value IS NULL) AND (new_value IS NULL)))),
+    CONSTRAINT audit_log_no_secret_value CHECK (((table_name !~ '^(auth\.|raw\.record$|core\.submission(_item)?$|ops\.push_subscription$|ops\.setting$)'::text) OR ((old_value IS NULL) AND (new_value IS NULL)))),
     CONSTRAINT audit_log_table_name_check CHECK ((table_name ~ '^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$'::text))
 );
 
@@ -6086,14 +6086,14 @@ COMMENT ON COLUMN ops.audit_log.field IS 'Changed column. Null for a row action.
 -- Name: COLUMN audit_log.old_value; Type: COMMENT; Schema: ops; Owner: -
 --
 
-COMMENT ON COLUMN ops.audit_log.old_value IS 'Old value as JSON. Always null for a table in the schema auth.';
+COMMENT ON COLUMN ops.audit_log.old_value IS 'Old value as JSON. Always null for the schema auth, raw.record, core.submission, core.submission_item, ops.push_subscription and ops.setting.';
 
 
 --
 -- Name: COLUMN audit_log.new_value; Type: COMMENT; Schema: ops; Owner: -
 --
 
-COMMENT ON COLUMN ops.audit_log.new_value IS 'New value as JSON. Always null for a table in the schema auth.';
+COMMENT ON COLUMN ops.audit_log.new_value IS 'New value as JSON. Always null for the schema auth, raw.record, core.submission, core.submission_item, ops.push_subscription and ops.setting.';
 
 
 --

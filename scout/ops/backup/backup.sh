@@ -37,7 +37,14 @@ case "${1:-}" in
   *) die "Unknown option '$1'. Use --local-only, --predeploy or --prune-only." ;;
 esac
 
-take_lock
+if ! try_lock; then
+  # Write an error row so that a monitor sees the missed backup. The insert needs no lock.
+  lock_kind="dump"
+  [[ "$mode" == "prune" ]] && lock_kind="prune"
+  lock_row="$(blog_start "$lock_kind" local || true)"
+  blog_fail_open "$lock_row" "No lock. $LOCK_ERROR"
+  die "$LOCK_ERROR"
+fi
 
 daily_dir="$SCOUT_BACKUP_DIR/daily"
 pre_dir="$SCOUT_BACKUP_DIR/predeploy"

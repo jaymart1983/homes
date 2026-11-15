@@ -2,6 +2,11 @@
 
 Design value: 5 failed attempts in 15 minutes. The sixth attempt is refused before the check.
 The limit counts by login name (or user) and by visitor address. Either count can block.
+
+The check and the write of an attempt must be in one transaction. is_blocked takes a transaction-level
+advisory lock for each key before it counts. A parallel request with the same key waits until the first
+transaction ends. Thus each check sees all earlier failures. Do not use is_blocked on an autocommit
+connection, because the lock then ends immediately.
 """
 
 from __future__ import annotations
@@ -15,6 +20,29 @@ MAX_FAILURES = 5
 RETRY_AFTER_SECONDS = int(WINDOW.total_seconds())
 
 
+async def _lock_keys(
+    conn: AsyncConnection,
+    kind: str,
+    *,
+    user_id: int | None,
+    name_hash: bytes | None,
+    client_ip: str | None,
+) -> None:
+    """Take one advisory lock for each rate-limit key. The locks stay until the transaction ends."""
+    if conn.autocommit:
+        raise RuntimeError("The rate limit needs a transaction. The connection uses autocommit.")
+    keys = set()
+    if user_id is not None:
+        keys.add(f"{kind}:user:{user_id}")
+    if name_hash is not None:
+        keys.add(f"{kind}:name:{name_hash.hex()}")
+    if client_ip is not None:
+        keys.add(f"{kind}:ip:{client_ip}")
+    # Lock in sorted order, so that two requests cannot wait for each other.
+    for key in sorted(keys):
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+
+
 async def is_blocked(
     conn: AsyncConnection,
     kind: str,
@@ -23,7 +51,8 @@ async def is_blocked(
     name_hash: bytes | None = None,
     client_ip: str | None = None,
 ) -> bool:
-    """Return True when the failures in the window reach the limit for the user, the name or the address."""
+    """Lock the keys, then return True when the failures in the window reach the limit for a key."""
+    await _lock_keys(conn, kind, user_id=user_id, name_hash=name_hash, client_ip=client_ip)
     cur = await conn.execute(
         """
         SELECT count(*) FILTER (WHERE %(user_id)s::int IS NOT NULL AND user_id = %(user_id)s::int),

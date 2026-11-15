@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
@@ -28,20 +29,48 @@ from scout.web.security import SecurityHeadersMiddleware
 
 log = logging.getLogger("scout.app")
 
+INDEX_CACHE = "no-cache"
+IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
+
 
 class SpaStaticFiles(StaticFiles):
     """Serve the static web app. A path with no file gets index.html (client-side routes).
 
     The web app files hold no data. The data routes under /api need a session.
+    A missing asset under _app/ or map/ gets 404, not index.html. A module script that gets
+    index.html fails under nosniff, and the page stays blank.
+    index.html has "no-cache", so that a phone gets the new asset names after a deploy.
     """
+
+    _NO_FALLBACK = ("api", "_app", "map")
+
+    def _no_fallback(self, path: str) -> bool:
+        first = path.replace("\\", "/").lstrip("/").split("/", 1)[0]
+        return first in self._NO_FALLBACK
 
     async def get_response(self, path: str, scope: Scope):  # type: ignore[override]
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:
-            if exc.status_code != 404 or path.startswith("api/") or path == "api":
+            if exc.status_code != 404 or self._no_fallback(path):
                 raise
             return await super().get_response("index.html", scope)
+
+    def file_response(  # type: ignore[override]
+        self,
+        full_path: str | os.PathLike[str],
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        # Set the header here, so that a 304 response gets it too.
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        file = Path(full_path)
+        if file.suffix == ".html":
+            response.headers["Cache-Control"] = INDEX_CACHE
+        elif "_app/immutable" in "/".join(file.parts):
+            response.headers["Cache-Control"] = IMMUTABLE_CACHE
+        return response
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

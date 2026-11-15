@@ -48,3 +48,13 @@ export function localArchive(origin: string): PMTiles {
 	}
 	return archive;
 }
+
+/**
+ * Drop the PMTiles archive of the app.
+ * The pmtiles header cache keeps a failed header fetch until the page reloads.
+ * Call this function after a failed check. The next localArchive() call then makes a new archive,
+ * and protocol.add() replaces the old entry of the protocol.
+ */
+export function resetLocalArchive(): void {
+	archive = null;
+}

@@ -4,7 +4,7 @@ import type { StyleSpecification } from 'maplibre-gl';
 import type { BasemapPref } from '../prefs';
 import { OPENFREEMAP_STYLE_URL, PROBE_TIMEOUT_MS } from './config';
 import { emptyStyle, fallbackStyle } from './fallback-style';
-import { localArchive } from './protocols';
+import { localArchive, resetLocalArchive } from './protocols';
 
 export type BasemapKind = 'openfreemap' | 'local' | 'none';
 
@@ -47,8 +47,12 @@ export async function localFileReady(origin: string): Promise<boolean> {
 				]),
 			PROBE_TIMEOUT_MS
 		);
-		return header.specVersion >= 3;
+		if (header.specVersion >= 3) return true;
+		resetLocalArchive();
+		return false;
 	} catch {
+		// The archive keeps the failed header. Drop it so that the next check fetches the file again.
+		resetLocalArchive();
 		return false;
 	}
 }
