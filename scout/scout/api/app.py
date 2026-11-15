@@ -20,6 +20,8 @@ from starlette.types import Scope
 
 from scout import __version__
 from scout.api import (
+    agent_manifest,
+    candidates,
     changes,
     criteria,
     deeplinks,
@@ -29,6 +31,7 @@ from scout.api import (
     news,
     photos,
     plan,
+    profile,
     pwa,
     read,
     threads,
@@ -160,14 +163,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(explorer_write_routes.router)
     app.include_router(changes.router)
     app.include_router(criteria.router)
+    # AG-9: candidate inbox, research tab and Settings > AI agents.
+    app.include_router(candidates.router)
     app.include_router(oauth_settings.router)
     app.include_router(oauth_settings.admin_router)
     app.include_router(plan.router)
     app.include_router(threads.router)
+    # JRN-02: the Journal and Profile tabs of the Plan destination.
+    app.include_router(profile.router)
     app.include_router(tiles.router)
     # DL-01: the deep link views and the two app-link documents of the phone shells.
     app.include_router(deeplinks.router)
     app.include_router(wellknown.router)
+    # AG-5: the run manifest of the cloud agents. The manifest token is its only credential.
+    app.include_router(agent_manifest.router)
 
     web_dir = Path(settings.web_dir if settings else os.environ.get("SCOUT_WEB_DIR", "/opt/scout/web"))
     if web_dir.is_dir() and (web_dir / "index.html").is_file():

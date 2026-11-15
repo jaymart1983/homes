@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-import { BreakerCore } from "../lib/breaker.js";
+import { BreakerCore, agentLimit } from "../lib/breaker.js";
 import { urlSignature, importKey } from "../lib/signing.js";
 
 export const contract = JSON.parse(
@@ -148,7 +148,8 @@ export function memoryBreaker(clk) {
     core,
     reports,
     client: {
-      status: async () => core.status(clk.now()),
+      status: async () => ({ ...core.status(clk.now()), agent: core.agentStatus(clk.now(), agentLimit(ENV)) }),
+      agentRequest: async () => core.agentRequest(clk.now(), agentLimit(ENV)),
       report: async (entry) => {
         reports.push(entry);
         return core.report(entry, clk.now());

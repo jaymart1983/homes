@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
@@ -35,6 +36,7 @@ from scout.auth.oauth_store import Caller, token_role, verify_access_token
 from scout.core import links
 from scout.mcp import instructions as mcp_instructions
 from scout.mcp import prompts as mcp_prompts
+from scout.mcp.tools import base as tool_base
 from scout.mcp.tools import read_tools
 from scout.mcp.tools.base import RequestContext, ScoutMcpServer, current, request_var  # noqa: F401
 
@@ -72,6 +74,14 @@ def build_server() -> MCPServer:
     from scout.mcp.tools import candidates
 
     candidates.register(server)
+    # CH-6b: the thread read tools, with the gate of the Gemini rule.
+    from scout.mcp.tools import threads
+
+    threads.register(server)
+    # JRN-02: the preference profile and the journal read tools.
+    from scout.mcp.tools import preferences
+
+    preferences.register(server)
     return server
 
 
@@ -83,6 +93,46 @@ def transport_security(public_origin: str) -> TransportSecuritySettings:
         allowed_hosts=[parts.netloc],
         allowed_origins=[cfg.issuer(public_origin)],
     )
+
+
+# CH-6b: the largest request body that the hidden tool check reads.
+MAX_GATE_BODY_BYTES = 1024 * 1024
+# JSON-RPC error code of a refused call. The value is in the range of server errors.
+HIDDEN_TOOL_RPC_CODE = -32003
+
+
+async def _read_body(receive: Receive, limit: int) -> tuple[bytes | None, bool]:
+    """Read the request body. Return the body and True when the client is still connected.
+
+    Return None for a body that is larger than the limit.
+    """
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            return b"".join(chunks), False
+        chunk = message.get("body", b"")
+        size += len(chunk)
+        if size > limit:
+            return None, True
+        chunks.append(chunk)
+        if not message.get("more_body", False):
+            return b"".join(chunks), True
+
+
+def _replay(body: bytes, receive: Receive) -> Receive:
+    """Return a receive function that gives the body one time and then uses the first function."""
+    sent = False
+
+    async def replay() -> dict:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await receive()
+
+    return replay
 
 
 def _bearer(scope: Scope) -> str | None:
@@ -108,6 +158,8 @@ class McpEndpoint:
 
     def __init__(self) -> None:
         self.session_manager: StreamableHTTPSessionManager | None = None
+        # The MCP server of the endpoint. running() sets it. The hidden tool check uses it (CH-6b).
+        self.server: MCPServer | None = None
         # The image proxy settings of the photo tools (MCP-02). __call__ loads them one time.
         self.img_proxy: photos.ProxyConfig | None = None
 
@@ -140,10 +192,51 @@ class McpEndpoint:
         manager = server.session_manager
         async with manager.run():
             self.session_manager = manager
+            self.server = server
             try:
                 yield
             finally:
                 self.session_manager = None
+                self.server = None
+
+    async def hidden_tool_check(self, scope: Scope, receive: Receive) -> tuple[Receive, JSONResponse | None]:
+        """Refuse a tools/call request for a tool that a gate hides from the caller (CH-6b).
+
+        Return the receive function for the SDK and no response when the request can continue.
+        Return a 403 response when the request calls a hidden tool. The check reads the body only when a
+        gate hides a tool from this caller. ScoutMcpServer.call_tool() applies the same rule again.
+        """
+        server = self.server
+        ctx = request_var.get()
+        if scope.get("method") != "POST" or ctx is None or not isinstance(server, ScoutMcpServer):
+            return receive, None
+        started = time.monotonic()
+        hidden = await server.hidden_tools(ctx)
+        if not hidden:
+            return receive, None
+        body, connected = await _read_body(receive, MAX_GATE_BODY_BYTES)
+        if body is None:
+            return receive, JSONResponse(
+                {"error": "payload_too_large", "error_description": "The request body is too large."},
+                status_code=413,
+                headers={"Cache-Control": "no-store"},
+            )
+        if not connected:
+            return _replay(body, receive), None
+        refused = [(rid, name) for rid, name in tool_base.called_tools(body) if name in hidden]
+        if not refused:
+            return _replay(body, receive), None
+        request_id, name = refused[0]
+        await tool_base.audit_alone(ctx, name, "forbidden", started, tool_base.HIDDEN_TOOL_CODE)
+        return receive, JSONResponse(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "error": {"code": HIDDEN_TOOL_RPC_CODE, "message": tool_base.HIDDEN_TOOL_MESSAGE},
+            },
+            status_code=403,
+            headers={"Cache-Control": "no-store"},
+        )
 
     def route(self) -> Route:
         """Return the exact route of the endpoint. It is not a mount, so the path gives no redirect."""
@@ -197,6 +290,10 @@ class McpEndpoint:
         self.img_proxy = app.state.img_proxy
         reset = self.enter(caller, pools, settings)
         try:
+            receive, refusal = await self.hidden_tool_check(scope, receive)
+            if refusal is not None:
+                await refusal(scope, receive, send)
+                return
             await manager.handle_request(scope, receive, send)
         finally:
             self.leave(reset)

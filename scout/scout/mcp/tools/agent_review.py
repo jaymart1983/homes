@@ -468,7 +468,8 @@ async def get_listing_photos(
             for r in rows[: rules.MAX_PHOTO_SEQS]:
                 # A photo with no large source URL gets no large URL.
                 source = r["url_large"] if code == "l" else r["url_medium"]
-                url = photos.proxy_url(config.key, code, source, expiry, config.origin)
+                # An agent URL: the Worker counts it in the agent limit of the day (AG-5).
+                url = photos.agent_proxy_url(config.key, code, source, expiry, config.origin)
                 if url is None:
                     continue
                 result["photos"].append({"seq": r["seq"], "photo_key": r["photo_key"], "url": url})

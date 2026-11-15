@@ -23,6 +23,19 @@ READ_TOOL_NAMES = frozenset(name for name, _, _, _ in TOOLS)
 
 # Each read tool of phase 2 (PLAN.md section 7.2), from MCP-02 and CH-6.
 PHASE_2_READ_TOOLS = READ_TOOL_NAMES | {"get_scout_context", "search_scouting_notes"}
+# Each read tool that phase 5 adds (PLAN.md section 7.2): AG-12, CH-6b and JRN-02.
+PHASE_5_READ_TOOLS = frozenset(
+    {
+        "list_candidates",
+        "get_research_report",
+        "get_screen_criteria",
+        "get_job_status",
+        "list_threads",
+        "get_thread",
+        "get_preference_profile",
+        "get_journal",
+    }
+)
 # The only write tool on /mcp (SUB-01).
 WRITE_TOOLS = frozenset({"send_to_scout"})
 # Names that must never be on /mcp (PLAN.md section 7.2, removed tools). A test checks the list.

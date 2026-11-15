@@ -2,7 +2,7 @@
 // on the server for MCP results, push payloads, mail templates and chat chips.
 //
 // Each form opens a view of the app:
-//   /l/<id>          the map with the listing panel (/?listing=<id>)
+//   /l/<id>          the map with the listing panel (/?listing=<id>). ?tab=research opens the Research tab (AG-9).
 //   /p/<id>          the map with the place selected, or the place page when the map layer does not show it
 //   /e/<id>          the event page (phase 2 has no event layer)
 //   /a/<slug>        the map fitted to the area (/?sel=area:<slug>)
@@ -72,8 +72,8 @@ export function parseCenter(value: string | null | undefined): string | null {
 	return `${lat},${lon},${zoom}`;
 }
 
-export function listingTarget(id: number, view: string | null = null): string {
-	return `/?listing=${id}` + (view === 'photos' ? '&view=photos' : '');
+export function listingTarget(id: number, view: string | null = null, tab: string | null = null): string {
+	return `/?listing=${id}` + (view === 'photos' ? '&view=photos' : '') + (tab === 'research' ? '&tab=research' : '');
 }
 
 export function noteTarget(id: number): string {

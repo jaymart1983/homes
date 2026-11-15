@@ -143,6 +143,8 @@
 		<h2 id="candidates-h">Candidate search</h2>
 		<p class="muted">The photo criteria of the candidate agent for each saved search.</p>
 		<a href={resolve('/settings/candidates')}>Edit the photo criteria</a>
+		<!-- AG-9: queue, last run and the "Wrong" share of each criterion. -->
+		<p><a href={resolve('/settings/agents')}>AI agent status</a></p>
 	</section>
 
 	<section class="card" aria-labelledby="ai-h">

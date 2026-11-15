@@ -30,6 +30,7 @@ from psycopg.rows import dict_row
 from scout.api.output_filter import scrub
 from scout.auth.deps import check_change, get_pools, require_user
 from scout.auth.sessions import SessionInfo
+from scout.core import candidates as candidates_core
 from scout.core import marks as marks_core
 from scout.core import saved_search as ss
 
@@ -75,13 +76,14 @@ async def put_mark(
     """Change the caller's own marks on one record. A rating on a record that is not a listing gets 422."""
     async with get_pools(request).app.connection() as conn:
         try:
-            row = await marks_core.set_mark(
+            # AG-9: the favorite hook of AG-12 runs in the same transaction. A new favorite of a
+            # listing queues the research job.
+            row, _hook = await candidates_core.set_mark_with_hook(
                 conn,
                 user_id=user.user_id,
                 entity_type=entity_type,
                 entity_id=entity_id,
                 change=change,
-                via="ui",
                 route=f"PUT /api/marks/{entity_type}",
             )
         except marks_core.MarkTargetMissing as exc:

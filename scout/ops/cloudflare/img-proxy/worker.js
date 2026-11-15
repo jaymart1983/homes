@@ -1,12 +1,13 @@
 // Photo Worker scout-img-proxy on img.scoutguide.net (subsystem-listings.md section 7.1, PLAN.md rows L10
 // and L10b). The R2 binding PHOTOS holds the kept photos. lib/handler.js has the R2 rules.
+// The breaker object also counts the agent photo requests of each day (row AG-5).
 //
 // Do not run this Worker with a plain "wrangler dev". The local runtime fetches from the image host
 // with the home IP address (E-14). Test with the mock origin in test/ only. The deploy steps are in
 // scout/ops/runbooks/img-proxy.md.
 
 import { sendAlert } from "./lib/alert.js";
-import { BreakerCore } from "./lib/breaker.js";
+import { BreakerCore, agentLimit } from "./lib/breaker.js";
 import { createHandler } from "./lib/handler.js";
 
 const BREAKER_ORIGIN = "https://breaker.internal";
@@ -25,6 +26,7 @@ export function breakerClient(env) {
     report: (entry) => call("/report", entry),
     reset: () => call("/reset", {}),
     testAlert: () => call("/test-alert", {}),
+    agentRequest: () => call("/agent-request", {}),
   };
 }
 
@@ -44,6 +46,10 @@ export class ProxyBreaker {
     let result;
     if (pathname === "/status" && request.method === "GET") {
       result = this.core.status(now);
+      result.agent = this.core.agentStatus(now, agentLimit(this.env));
+    } else if (pathname === "/agent-request" && request.method === "POST") {
+      // AG-5: count one agent photo request. The answer says if the request is inside the daily limit.
+      result = this.core.agentRequest(now, agentLimit(this.env));
     } else if (pathname === "/report" && request.method === "POST") {
       result = this.core.report(await request.json(), now);
       if (result.tripped) await this.state.storage.setAlarm(now);

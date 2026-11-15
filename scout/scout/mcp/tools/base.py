@@ -566,12 +566,61 @@ async def run_tool(tool: str, args: dict[str, Any], body: Body, *, include_photo
 # Server ------------------------------------------------------------------------------------------------
 
 
+ToolGate = Callable[[RequestContext], Awaitable[frozenset[str]]]
+
+HIDDEN_TOOL_MESSAGE = "This tool is not available for this AI app."
+HIDDEN_TOOL_CODE = "tool_hidden"
+
+
+def called_tools(body: bytes) -> list[tuple[Any, str]]:
+    """Return the request id and the tool name of each tools/call request in a JSON-RPC body.
+
+    The body can be one request or a list of requests. A body that is not valid gives an empty list.
+    The SDK refuses such a body later.
+    """
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return []
+    out: list[tuple[Any, str]] = []
+    for item in data if isinstance(data, list) else [data]:
+        if not isinstance(item, dict) or item.get("method") != "tools/call":
+            continue
+        params = item.get("params")
+        name = params.get("name") if isinstance(params, dict) else None
+        if isinstance(name, str):
+            request_id = item.get("id")
+            out.append((request_id if isinstance(request_id, (str, int)) else None, name))
+    return out
+
+
 class ScoutMcpServer(MCPServer):
     """MCPServer that also audits a call that fails before the tool body runs.
 
     A tool body writes its own ops.mcp_call row. This class writes the row for an unknown tool name and
     for arguments that fail the schema check. Then each call has exactly one row.
+
+    Tool gates (CH-6b): a gate returns the tool names that the caller of the request must not see.
+    list_tools() removes these tools. call_tool() refuses them with the status forbidden.
     """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.tool_gates: list[ToolGate] = []
+
+    async def hidden_tools(self, ctx: RequestContext | None) -> frozenset[str]:
+        """Return the tool names that the gates hide from the caller. No request context hides nothing."""
+        if ctx is None or not self.tool_gates:
+            return frozenset()
+        hidden: set[str] = set()
+        for gate in self.tool_gates:
+            hidden |= await gate(ctx)
+        return frozenset(hidden)
+
+    async def list_tools(self) -> list[Any]:
+        tools = await super().list_tools()
+        hidden = await self.hidden_tools(request_var.get())
+        return [t for t in tools if t.name not in hidden] if hidden else tools
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         ctx = request_var.get()
@@ -581,6 +630,10 @@ class ScoutMcpServer(MCPServer):
             if ctx is not None:
                 await audit_alone(ctx, "unknown_tool", "refused", started, "unknown_tool")
             raise ToolError(f"Unknown tool: {name}")
+        if name in await self.hidden_tools(ctx):
+            if ctx is not None:
+                await audit_alone(ctx, name, "forbidden", started, HIDDEN_TOOL_CODE)
+            raise ToolError(HIDDEN_TOOL_MESSAGE)
         try:
             return await super().call_tool(name, arguments, context)
         except ToolError as exc:
@@ -760,8 +813,10 @@ __all__ = [
     "Place",
     "RequestContext",
     "ScoutMcpServer",
+    "ToolGate",
     "ToolInputError",
     "add_read_tool",
+    "called_tools",
     "current",
     "fit_page",
     "read_annotations",

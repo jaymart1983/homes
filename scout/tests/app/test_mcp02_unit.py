@@ -45,7 +45,7 @@ def test_each_phase_2_read_tool_of_mcp02_exists(tools: dict) -> None:
 
 
 def test_tool_list_has_read_tools_and_send_to_scout_only(tools: dict) -> None:
-    allowed = read_tools.PHASE_2_READ_TOOLS | read_tools.WRITE_TOOLS
+    allowed = read_tools.PHASE_2_READ_TOOLS | read_tools.PHASE_5_READ_TOOLS | read_tools.WRITE_TOOLS
     assert set(tools) <= allowed, sorted(set(tools) - allowed)
     assert not set(tools) & read_tools.FORBIDDEN_TOOLS
     assert "write_note" not in tools and "submit_to_scout" not in tools
