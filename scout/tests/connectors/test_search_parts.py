@@ -2,6 +2,8 @@
 
 These tests need no database and no network. The database checks (exact gap and overlap checks with
 PostGIS) are in scout/db/tests/l1c_search_parts.sql. scout/ops/ci/migrations.sh runs them.
+The database tests of the seed rules (switches, old tiles, cover and overlap check) are in
+scout/tests/egress/test_l1c_search_parts_db.py. scout/ops/ci/egress.sh runs them.
 
 The test with the real test coordinates runs only when the gitignored folder .realtyapi-samples/
 exists. CI does not have it. The other tests use synthetic points.
@@ -133,10 +135,27 @@ def test_seed_sql_needs_no_network():
         assert not re.search(banned, code, re.IGNORECASE | re.MULTILINE), banned
     assert code.lstrip().startswith("BEGIN;")
     assert code.rstrip().endswith("COMMIT;")
-    assert code.count("INSERT INTO jobs.search_part") == len(PLAN.parts)
-    # The seed sets enabled only on a new row. The owner or the job owns the switch after that.
-    assert "enabled = EXCLUDED.enabled" not in code
+    # One upsert writes each plan part. Each plan part is one row of the VALUES list.
+    assert code.count("INSERT INTO jobs.search_part") == 1
+    for part in PLAN.parts:
+        assert len(re.findall(rf"^\s+\('{re.escape(part.label)}'(::text)?, ", code, re.M)) == 1, part.label
+    assert f"v_count    constant int  := {len(PLAN.parts)};" in code
+    # The seed keeps each switch, except for a new plan. The owner or the job owns the switch.
+    assert "enabled = CASE WHEN v_new_plan THEN EXCLUDED.enabled ELSE p.enabled END" in code
     assert "last_rows" not in code
+
+
+def test_seed_sql_turns_off_old_tiles_and_checks_the_cover():
+    sql = sp.SEED_FILE.read_text(encoding="utf-8")
+    code = "\n".join(line for line in sql.splitlines() if not line.startswith("--"))
+    # Finding L1c-2: a new plan turns off each polygon part that is not in the plan.
+    assert re.search(r"IF v_new_plan THEN\s+UPDATE jobs\.search_part s\s+SET enabled = false", code)
+    assert "s.kind = 'polygon'" in code
+    assert "s.label NOT IN (SELECT n.label FROM jsonb_to_recordset(v_plan)" in code
+    # The seed checks the enabled polygon parts of each area: cover and overlap.
+    assert "ST_Covers(ST_Union(p.g), a.geom::geometry)" in code
+    assert f"IF r.overlap_m2 > {sp.OVERLAP_LIMIT_M2} THEN" in code
+    assert code.count("RAISE EXCEPTION") == 3
 
 
 @pytest.mark.skipif(not SAMPLES.is_dir(), reason="The local folder .realtyapi-samples/ is not present.")

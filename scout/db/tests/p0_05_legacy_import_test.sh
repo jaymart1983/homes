@@ -143,7 +143,12 @@ docker create --name "dbmate-$CI_TAG" --network "$NET_NAME" \
 docker cp "$WORK_DIR/migrations/." "dbmate-$CI_TAG:/tmp/migrations" >/dev/null
 docker start -a "dbmate-$CI_TAG" >/dev/null
 docker rm -f "dbmate-$CI_TAG" >/dev/null
-psql_su scoutguide -o /dev/null <"$SCOUT_DIR/db/seeds/areas.sql"
+# Load each seed in name order (areas.sql first). The checks in db/tests/ need all seeds.
+# runbooks/search-parts.md loads search_parts.sql on the server.
+for s in "$SCOUT_DIR"/db/seeds/*.sql; do
+  log "Load the seed $(basename "$s")."
+  psql_su scoutguide -o /dev/null <"$s"
+done
 
 # Step 7 (runbook step 9): import. ------------------------------------------------------------------
 docker cp "$ML" "$PG_NAME:/tmp/migrate_legacy" >/dev/null

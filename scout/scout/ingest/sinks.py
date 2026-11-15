@@ -4,7 +4,7 @@ See proposal-data-first.md section 3.6, steps 3 to 6.
 
 W-01 supplies the interface and the registry only. Each entity work package registers its sink:
 listings in L6 (scout/ingest/merge.py), places, events and news in phase 3.
-A candidate of a type with no sink stops the run with an error. The run keeps no partial data.
+A candidate of a type with no sink stops the run with an error. The run keeps no canonical row.
 """
 
 from __future__ import annotations

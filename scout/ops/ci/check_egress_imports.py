@@ -15,22 +15,30 @@ import sys
 from pathlib import Path
 
 # Top-level modules that open outbound connections. Keep this list in sync with CLAUDE.md.
+# The SDK modules (anthropic, httpx2, pywebpush, aiobotocore, aiohttp_retry, h2) open their own connections.
+# Production code reaches them only through scout/scout/egress/sdk.py.
 BANNED_MODULES = frozenset(
     {
+        "aiobotocore",
         "aiohttp",
+        "aiohttp_retry",
+        "anthropic",
         "asyncssh",
         "botocore",
         "boto3",
         "ftplib",
         "grpc",
+        "h2",
         "http.client",
         "httpcore",
         "httplib2",
         "httpx",
+        "httpx2",
         "imaplib",
         "paramiko",
         "poplib",
         "pycurl",
+        "pywebpush",
         "requests",
         "smtplib",
         "socket",

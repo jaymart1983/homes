@@ -55,3 +55,5 @@ core.amenity_cluster_place
 
 # NEWS-01 (0400). The publisher feed list of the news feed.
 core.news_feed
+# UI-01 (0090)
+core.saved_search

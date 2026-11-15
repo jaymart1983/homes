@@ -1,0 +1,264 @@
+<!--
+	Listing panel (PLAN.md section 9.4, work package UI-01): facts, marks, proxy gallery, outside links,
+	open houses, price and status history, detail text and the provenance drawer.
+	- Outside links open only on a tap, in a new tab, with no referrer. The page never loads a portal URL.
+	- Each text comes from the API as plain text. No value reaches the page as HTML.
+-->
+<script lang="ts">
+	import { api, errorText } from '../api';
+	import { count, date, price } from '../format';
+	import Gallery from './Gallery.svelte';
+	import { outsideLinks } from './links';
+	import MarkBar from './MarkBar.svelte';
+	import Provenance from './Provenance.svelte';
+	import type { Listing, ListingEvent } from './types';
+
+	interface Props {
+		listingId: number;
+		onclose: () => void;
+	}
+	let { listingId, onclose }: Props = $props();
+
+	let listing = $state<Listing | null>(null);
+	let error = $state('');
+
+	$effect(() => {
+		const id = listingId;
+		listing = null;
+		error = '';
+		const ctrl = new AbortController();
+		api<Listing>(`/api/listings/${id}`, { signal: ctrl.signal })
+			.then((r) => (listing = r))
+			.catch((err) => {
+				if (!ctrl.signal.aborted) error = errorText(err);
+			});
+		return () => ctrl.abort();
+	});
+
+	const STATUS_TEXT: Record<string, string> = {
+		active: 'Active',
+		coming_soon: 'Coming soon',
+		pending: 'Pending',
+		off_market: 'Off market',
+		sold: 'Sold',
+		unknown: 'Status unknown'
+	};
+	const EVENT_TEXT: Record<string, string> = {
+		listed: 'Listed',
+		price_change: 'Price change',
+		status_change: 'Status change',
+		off_market: 'Off market',
+		relisted: 'Relisted',
+		sold: 'Sold',
+		alert: 'Alert'
+	};
+
+	function text(v: unknown): string {
+		return v === null || v === undefined || v === '' ? '' : String(v);
+	}
+
+	function facts(l: Listing): string[] {
+		return [
+			count(l.beds, 'beds'),
+			count(l.baths, 'baths'),
+			count(l.sqft, 'sq ft'),
+			count(l.lot_sqft, 'sq ft lot'),
+			l.year_built ? `Built ${l.year_built}` : null,
+			text(l.property_type).replace('_', ' ') || null
+		].filter((x): x is string => !!x);
+	}
+
+	function daysOnMarket(l: Listing): number | null {
+		if (typeof l.list_date !== 'string') return null;
+		const d = new Date(`${l.list_date.slice(0, 10)}T00:00:00`);
+		if (Number.isNaN(d.getTime())) return null;
+		return Math.max(0, Math.floor((Date.now() - d.getTime()) / 86_400_000));
+	}
+
+	function when(v: string): string {
+		const d = new Date(v);
+		return Number.isNaN(d.getTime()) ? v : d.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+	}
+
+	/** Future open houses from the events and the open_house_at field, sorted, no duplicates. */
+	function openHouses(l: Listing): string[] {
+		const now = Date.now();
+		const all = l.events.filter((e) => e.kind === 'open_house').map((e) => e.at);
+		if (typeof l.open_house_at === 'string') all.push(l.open_house_at);
+		const future = all.filter((t, i) => Date.parse(t) >= now && all.indexOf(t) === i);
+		return future.sort((a, b) => Date.parse(a) - Date.parse(b));
+	}
+
+	function history(l: Listing): ListingEvent[] {
+		return l.events.filter((e) => e.kind !== 'open_house');
+	}
+</script>
+
+<aside class="panel" aria-label="Listing details" data-testid="listing-panel">
+	<button class="close" onclick={onclose} aria-label="Close">×</button>
+	{#if error}
+		<p class="error" role="alert">{error}</p>
+	{:else if !listing}
+		<p class="muted">Loading the listing…</p>
+	{:else}
+		{@const l = listing}
+		{@const dom = daysOnMarket(l)}
+		{@const opens = openHouses(l)}
+		<p class="kind">{STATUS_TEXT[text(l.status)] ?? text(l.status)}{l.status_detail ? ` (${text(l.status_detail)})` : ''} · {text(l.source)}</p>
+		<h2>{price(l.list_price)}</h2>
+		<p class="addr">{[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city), [text(l.state), text(l.postal_code)].filter(Boolean).join(' ')].filter(Boolean).join(', ')}</p>
+		<p>{facts(l).join(' · ')}</p>
+		{#if l.is_builder_plan}<p class="note">Builder plan: not a built home.</p>{/if}
+		{#if l.in_band === false}<p class="note">Outside the price band (225,000 to 1,200,000 USD).</p>{/if}
+		{#if l.data_note}<p class="note" data-testid="legacy-note">{text(l.data_note)}</p>{/if}
+
+		<MarkBar listingId={l.id} />
+
+		<Gallery listingId={l.id} summary={l.photos} />
+
+		<div class="links" data-testid="outside-links">
+			{#each outsideLinks(l) as link (link.key)}
+				<!-- An outside link on a tap only. resolve() is for app routes, not for an outside host. -->
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+				<a href={link.url}
+					class="button"
+					target="_blank"
+					rel="noopener noreferrer"
+					referrerpolicy="no-referrer"
+					data-sveltekit-preload-data="off"
+					data-sveltekit-preload-code="off"
+					data-sveltekit-reload>{link.label}</a
+				>
+			{/each}
+		</div>
+
+		{#if opens.length}
+			<h3>Open houses</h3>
+			<ul class="list" data-testid="open-houses">
+				{#each opens as t (t)}<li>{when(t)}</li>{/each}
+			</ul>
+		{/if}
+
+		<h3>Facts</h3>
+		<dl class="facts">
+			{#if l.list_date}<dt>Listed</dt><dd>{date(l.list_date)}{dom !== null ? ` (${dom} days on market)` : ''}</dd>{/if}
+			{#if l.hoa_fee_monthly}<dt>HOA</dt><dd>{price(l.hoa_fee_monthly)} each month</dd>{/if}
+			{#if l.mls_number}<dt>MLS</dt><dd>{text(l.mls_name)} {text(l.mls_number)}</dd>{/if}
+			{#if l.listing_office || l.listing_agent}<dt>Listed by</dt><dd>{[text(l.listing_agent), text(l.listing_office)].filter(Boolean).join(', ')}</dd>{/if}
+			{#if l.detail?.insurance_estimate}<dt>Insurance</dt><dd>{price(l.detail.insurance_estimate)} each year (source estimate)</dd>{/if}
+			{#if l.detail?.property_tax_rate}<dt>Tax rate</dt><dd>{l.detail.property_tax_rate}%</dd>{/if}
+			{#if l.detail?.parcel_apn}<dt>Parcel</dt><dd class="mono">{l.detail.parcel_apn}</dd>{/if}
+		</dl>
+		{#if l.detail?.description}
+			<h3>Description</h3>
+			<p class="desc">{l.detail.description}</p>
+		{/if}
+
+		{#if history(l).length}
+			<h3>History</h3>
+			<ul class="list" data-testid="history">
+				{#each history(l) as ev, i (i)}
+					<li>{date(ev.at)}: {EVENT_TEXT[ev.kind] ?? ev.kind}{ev.price != null ? ` ${price(ev.price)}` : ''}{ev.status ? ` (${ev.status})` : ''}</li>
+				{/each}
+			</ul>
+		{/if}
+
+		<Provenance listingId={l.id} />
+		{#if l.detail?.mls_disclaimer}<p class="muted fine">{l.detail.mls_disclaimer}</p>{/if}
+	{/if}
+</aside>
+
+<style>
+	.panel {
+		position: absolute;
+		z-index: 15;
+		background: var(--surface);
+		box-shadow: var(--shadow);
+		padding: 16px;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		left: 8px;
+		right: 8px;
+		bottom: 8px;
+		max-height: 62%;
+		border-radius: var(--radius);
+	}
+	@media (min-width: 800px) {
+		.panel {
+			left: auto;
+			right: 12px;
+			top: 72px;
+			bottom: 12px;
+			width: 380px;
+			max-height: none;
+		}
+	}
+	.close {
+		position: absolute;
+		top: 4px;
+		right: 4px;
+		width: var(--touch);
+		padding: 0;
+		border: none;
+		background: none;
+		font-size: 1.6rem;
+	}
+	.kind {
+		color: var(--text-2);
+		font-size: 0.85rem;
+		margin: 0 0 4px;
+	}
+	h2 {
+		padding-right: 40px;
+		margin-bottom: 4px;
+	}
+	h3 {
+		font-size: 1rem;
+		margin: 16px 0 6px;
+	}
+	.addr {
+		margin: 0 0 4px;
+	}
+	.links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin: 12px 0;
+	}
+	a.button {
+		display: inline-flex;
+		align-items: center;
+		min-height: var(--touch);
+		padding: 0 12px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		color: var(--accent);
+		text-decoration: none;
+		font-size: 0.9rem;
+	}
+	.list {
+		padding-left: 18px;
+		font-size: 0.9rem;
+		margin: 0;
+	}
+	.facts {
+		display: grid;
+		grid-template-columns: max-content 1fr;
+		gap: 4px 12px;
+		font-size: 0.9rem;
+		margin: 0;
+	}
+	.facts dt {
+		color: var(--text-2);
+	}
+	.facts dd {
+		margin: 0;
+	}
+	.desc {
+		white-space: pre-line;
+		font-size: 0.9rem;
+	}
+	.fine {
+		font-size: 0.75rem;
+	}
+</style>

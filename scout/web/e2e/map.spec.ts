@@ -191,7 +191,7 @@ test('the map recovers after a lost WebGL context', async ({ page, context, base
 	expect(await page.locator('canvas.maplibregl-canvas').count()).toBe(1);
 });
 
-test('listing layer: out-of-band rows hidden, legacy note, text-only panel, no photo', async ({ page, context, baseURL }) => {
+test('listing layer: out-of-band rows hidden, legacy note, panel with tap-only links, no photo', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
@@ -215,11 +215,17 @@ test('listing layer: out-of-band rows hidden, legacy note, text-only panel, no p
 		return m.project([-111.88, 40.76]);
 	});
 	await page.mouse.click(box!.x + point.x, box!.y + point.y);
-	const panel = page.getByTestId('detail-panel');
+	const panel = page.getByTestId('listing-panel');
 	await expect(panel).toContainText('$450,000');
 	await expect(panel.getByTestId('legacy-note')).toHaveText('data from before 2026-11-03');
 	expect(await page.locator('img').count()).toBe(0);
-	expect(await panel.locator('a').count()).toBe(0);
+	// Phase 1 (UI-01, owner decision): outside links open only on a tap, in a new tab, with no referrer.
+	const links = panel.locator('a');
+	expect(await links.count()).toBeGreaterThan(0);
+	for (const a of await links.all()) {
+		expect(await a.getAttribute('target')).toBe('_blank');
+		expect(await a.getAttribute('rel')).toBe('noopener noreferrer');
+	}
 });
 
 test('layer chips hide and show the campground layer', async ({ page, context, baseURL }) => {

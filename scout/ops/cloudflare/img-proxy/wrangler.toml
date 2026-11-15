@@ -21,6 +21,13 @@ routes = [
 # The breaker sends its alert to this app route. The app checks the signature.
 ALERT_URL = "https://app.scoutguide.net/api/photo-proxy/alert"
 
+# Private R2 bucket for kept photos (PLAN.md row L10b). The owner makes the bucket before the deploy
+# (scout/ops/runbooks/photo-keep.md). The bucket has no public access: no r2.dev URL and no custom domain.
+# Only this Worker reads and writes it. The Worker writes only on a signed "keep" request.
+[[r2_buckets]]
+binding = "PHOTOS"
+bucket_name = "scout-photos"
+
 # One Durable Object holds the breaker state (403 counts, pause time, alert queue).
 [[durable_objects.bindings]]
 name = "BREAKER"

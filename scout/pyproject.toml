@@ -18,6 +18,8 @@ dependencies = [
     "psycopg[binary]==3.3.6",
     # PC-1: read the seed files in scout/data/*.yaml.
     "pyyaml==6.0.3",
+    # L4: the RealtyAPI response models. The same version that fastapi already locks.
+    "pydantic==2.14.2",
     "uvicorn==0.54.0",
 ]
 
