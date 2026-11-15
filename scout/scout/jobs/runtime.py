@@ -27,6 +27,7 @@ import procrastinate
 from procrastinate.worker import Worker
 from psycopg_pool import AsyncConnectionPool
 
+from scout.egress.http import worker_egress
 from scout.ingest.connector import QUEUE_DEFAULT, QUEUE_INTERACTIVE
 from scout.ingest.gate import EgressClient
 from scout.jobs.agents_fire import agents_tick
@@ -70,10 +71,18 @@ class WorkerRuntime:
     """One worker process: two queue workers and the maintenance loop."""
 
     def __init__(
-        self, conninfo: str, *, egress: EgressClient | None = None, options: RuntimeOptions | None = None
+        self,
+        conninfo: str,
+        *,
+        egress: EgressClient | None = None,
+        options: RuntimeOptions | None = None,
+        egress_factory: Callable[[AsyncConnectionPool], EgressClient] | None = None,
     ):
         self.conninfo = conninfo
         self.egress = egress
+        # Work package L3: the factory builds the egress client on the pool of the worker.
+        self.egress_factory = egress_factory
+        self._own_egress = False
         self.options = options or RuntimeOptions()
         self.ident = WorkerIdentity()
         self.ready = asyncio.Event()
@@ -143,6 +152,9 @@ class WorkerRuntime:
             name="scout-worker",
         )
         await self.pool.open(wait=True, timeout=60)
+        if self.egress is None and self.egress_factory is not None:
+            self.egress = self.egress_factory(self.pool)
+            self._own_egress = True
         self.app = make_app(self.conninfo, blueprints=self.options.blueprints)
         try:
             async with self.app.open_async():
@@ -186,6 +198,10 @@ class WorkerRuntime:
                 if failed:
                     raise RuntimeError("A part of the worker failed. Read the log lines above.")
         finally:
+            aclose = getattr(self.egress, "aclose", None)
+            if self._own_egress and aclose is not None:
+                await aclose()
+                self.egress, self._own_egress = None, False
             await self.pool.close()
             log.info("The worker %s stopped.", self.ident.instance)
 
@@ -200,9 +216,8 @@ async def _amain() -> int:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    # Work package L3 supplies the egress client.
-    # Until then, a connector that sends a request stops with an error.
-    runtime = WorkerRuntime(settings.conninfo(), egress=None)
+    # Work package L3: the egress client of the worker container (scout.egress.http).
+    runtime = WorkerRuntime(settings.conninfo(), egress_factory=worker_egress)
     await runtime.run(stop)
     return 0
 

@@ -300,7 +300,8 @@ def test_listing_geojson_with_etag(full_client: TestClient) -> None:
     assert props["legacy"] is True and props["data_note"] == "data from before 2026-11-03"
     assert "in_band" in props and "price_known" in props
     keys = {k for f in data["features"] for k in f["properties"]}
-    assert not {k for k in keys if any(w in k for w in ("photo", "image", "thumb", "url"))}
+    # L11: photo_count is a number. No GeoJSON field holds a photo URL or a portal URL.
+    assert {k for k in keys if any(w in k for w in ("photo", "image", "thumb", "url"))} == {"photo_count"}
     _assert_no_portal_image(r.text)
     r2 = full_client.get("/api/listings.geojson", headers={"If-None-Match": etag})
     assert r2.status_code == 304 and r2.headers["etag"] == etag
@@ -309,12 +310,16 @@ def test_listing_geojson_with_etag(full_client: TestClient) -> None:
     assert 0 < len(r3.json()["features"]) < 249
 
 
-def test_listing_detail_has_no_photo_field(full_client: TestClient) -> None:
+def test_listing_detail_has_no_source_photo_url(full_client: TestClient) -> None:
     r = full_client.get("/api/listings/1")
     assert r.status_code == 200
     body = r.json()
     assert body["events"][0]["kind"] == "listed"
-    assert not [k for k in body if any(w in k for w in ("photo", "image", "thumb", "url"))]
+    # L11: the photo summary counts the photo of listing 1. This app has no proxy key, so no cover URL.
+    assert body["photos"]["count"] == 1 and body["photos"]["cover"] is None
+    assert body["photos"]["proxy_ready"] is False
+    photo_keys = {k for k in body if any(w in k for w in ("photo", "image", "thumb", "url"))}
+    assert photo_keys == {"photos", "photo_count"}
     _assert_no_portal_image(r.text)
     assert full_client.get("/api/listings/7").status_code == 404  # Hidden row.
 

@@ -1,12 +1,12 @@
 <!--
-	Data explorer (proposal-data-first.md 9.4, PLAN.md E-9, work package AUD-01).
-	Each cell is Svelte text. A URL in a cell is plain text: no link element and no image element.
+	Data explorer (proposal-data-first.md 9.4, PLAN.md E-9, subsystem-listings.md P8, work package AUD-01).
+	Each cell is the Cell component: Svelte text only. A URL in a cell is plain text: no link and no image.
 	Edit is possible only on core tables. "Open" shows one row with edit, hide, provenance and history.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, errorText } from '../../lib/api';
-	import { cellText } from '../../lib/format';
+	import Cell from '../../lib/explorer/Cell.svelte';
 	import AiMark from './AiMark.svelte';
 	import RowPanel from './RowPanel.svelte';
 	import { isAiChanged, isAiRow, rowKey, type Column, type EditInfo, type Row, type TableInfo, type TableRef } from './data';
@@ -109,6 +109,10 @@
 	<p class="muted">
 		Tables in core, raw, jobs, ops and ref. You can edit core tables. Each edit has an undo in Recent changes.
 	</p>
+	<p class="muted">
+		Each value is plain text. Portal page URLs show as text. Portal image URLs show in a safe text form
+		(hxxps and [.]). The app never loads them.
+	</p>
 
 	<label for="table">Table</label>
 	<select id="table" value={selected} onchange={(e) => open(e.currentTarget.value)}>
@@ -162,8 +166,7 @@
 								{#if hasProvenance && isAiChanged(row)}<AiMark compact kind="changed" />{/if}
 							</td>
 							{#each current.columns as col (col.name)}
-								{@const t = cellText(row[col.name])}
-								<td title={t.length > 60 ? t : undefined}>{t.length > 200 ? t.slice(0, 200) + '…' : t}</td>
+								<Cell value={row[col.name]} />
 							{/each}
 						</tr>
 					{/each}
@@ -204,8 +207,7 @@
 		border-collapse: collapse;
 		font-size: 0.85rem;
 	}
-	.grid th,
-	.grid td {
+	.grid th {
 		border-bottom: 1px solid var(--border);
 		padding: 4px 8px;
 		text-align: left;

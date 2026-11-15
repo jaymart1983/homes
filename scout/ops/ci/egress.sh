@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Egress job (work package L2, later L3). Database tests of scout/tests/egress on an empty postgis:16-3.6 server:
-# provider budget and counter, parallel reservations, credit correction, check E-11.
+# Egress job (work packages L2 and L3). Database tests of scout/tests/egress on an empty postgis:16-3.6 server:
+# provider budget and counter, parallel reservations, credit correction, check E-11 (L2).
+# Deny list before DNS (E-1), allowlist, path prefixes, per-host gap and advisory lock,
+# ledger rows, no key in a log line, SDK transports (L3). No test sends a request to the network.
 #
 # Environment:
 #   CI_TAG          Unique suffix for names. Default: l2-<process id>.
@@ -40,4 +42,4 @@ log "The database is ready after about $i seconds."
 docker rm -f "$name" >/dev/null 2>&1 || true
 trap - EXIT
 [[ $rc -eq 0 ]] || fail "The egress database tests failed."
-log "PASS: the egress database tests (budget, counter, E-11)."
+log "PASS: the egress database tests (budget, counter, E-11, E-1, allowlist, gap, SDK transports)."
