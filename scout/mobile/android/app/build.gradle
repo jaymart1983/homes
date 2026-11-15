@@ -1,0 +1,133 @@
+apply plugin: 'com.android.application'
+
+// Scout Android shell (MOB-03). PLAN.md section 10 item 3.
+//
+// Signing: the upload key stays outside the repository (owner action 6.8).
+// The build reads one properties file with these keys: storeFile, storePassword, keyAlias, keyPassword.
+// The default path is ~/.scout-guide/android/upload-keystore.properties.
+// Set the Gradle property scoutSigningProperties or the environment variable
+// SCOUT_ANDROID_SIGNING_PROPERTIES to use another path.
+// A release build stops with an error when the file is missing or when it is in the repository.
+
+def repoRoot = rootProject.projectDir.toPath().resolve('../../..').normalize().toFile().canonicalFile
+
+def signingPropsPath = (project.findProperty('scoutSigningProperties')
+        ?: System.getenv('SCOUT_ANDROID_SIGNING_PROPERTIES')
+        ?: "${System.getProperty('user.home')}/.scout-guide/android/upload-keystore.properties").toString()
+
+def isInsideRepo = { File f ->
+    def path = f.canonicalFile.toPath()
+    return path.startsWith(repoRoot.toPath())
+}
+
+def signingProblem = null
+def signingProps = new Properties()
+def signingPropsFile = file(signingPropsPath)
+if (!signingPropsFile.isFile()) {
+    signingProblem = "The signing properties file does not exist: ${signingPropsPath}"
+} else if (isInsideRepo(signingPropsFile)) {
+    signingProblem = "The signing properties file is in the repository. Move it outside: ${signingPropsPath}"
+} else {
+    signingPropsFile.withInputStream { signingProps.load(it) }
+    def missing = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].findAll { !signingProps.getProperty(it) }
+    if (!missing.isEmpty()) {
+        signingProblem = "The signing properties file has no value for: ${missing.join(', ')}"
+    } else if (!file(signingProps.getProperty('storeFile')).isFile()) {
+        signingProblem = "The upload keystore does not exist at the storeFile path."
+    } else if (isInsideRepo(file(signingProps.getProperty('storeFile')))) {
+        signingProblem = "The upload keystore is in the repository. Move it outside."
+    }
+}
+
+def scoutVersionCode = (project.findProperty('scoutVersionCode') ?: '1').toString().toInteger()
+def scoutVersionName = (project.findProperty('scoutVersionName') ?: '2.0.0').toString()
+
+android {
+    namespace = "net.scoutguide.app"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "net.scoutguide.app"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode scoutVersionCode
+        versionName scoutVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        if (signingProblem == null) {
+            upload {
+                storeFile file(signingProps.getProperty('storeFile'))
+                storePassword signingProps.getProperty('storePassword')
+                keyAlias signingProps.getProperty('keyAlias')
+                keyPassword signingProps.getProperty('keyPassword')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            debuggable false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (signingProblem == null) {
+                signingConfig signingConfigs.upload
+            }
+        }
+    }
+    lint {
+        abortOnError true
+        checkReleaseBuilds true
+    }
+}
+
+// Stop a release build early when the upload key is not ready. Debug builds and tests do not need the key.
+gradle.taskGraph.whenReady { graph ->
+    def releaseOutput = graph.allTasks.any { t ->
+        t.project == project && t.name ==~ /(assemble|bundle|package)Release.*/
+    }
+    if (releaseOutput && signingProblem != null) {
+        throw new GradleException("Release signing is not ready. ${signingProblem}. See docs/rebuild/runbooks/mob-03-android.md.")
+    }
+    if (releaseOutput && !file('google-services.json').isFile()) {
+        throw new GradleException("google-services.json is missing in scout/mobile/android/app. A release build needs it for FCM push. See docs/rebuild/runbooks/mob-03-android.md.")
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    // ScoutShellPlugin uses WebViewCompat.addDocumentStartJavaScript.
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
+    implementation project(':capacitor-android')
+    // Scout car app (AA-01): the Android Auto screens, the car code store and the setup screen.
+    implementation project(':car')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+// FCM needs google-services.json from the Firebase project (owner action 6.7).
+// The file is not in the repository. Copy it to scout/mobile/android/app/ before a release build.
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.warn("google-services.json is missing. The build does not apply the google-services plugin. FCM push does not work in this build.")
+}

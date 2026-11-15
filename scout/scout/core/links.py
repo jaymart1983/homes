@@ -8,6 +8,7 @@ URL forms. Each URL is on the public origin of the app (default https://app.scou
 - /p/<place id>, /e/<event id>, /a/<area slug>
 - /n/<note id> (a Scouting plan note), /s/<submission id> (a send_to_scout submission)
 - /map?c=<lat>,<lon>,<zoom>&layers=<list>&sel=<type>:<id>
+- /plan/journal, /plan/journal?entry=<journal entry id>, /plan/profile (JRN-02)
 
 The functions do not read the database. The caller gives the id or the slug.
 """
@@ -119,6 +120,17 @@ def feed_url(origin: str | None = None) -> str:
     return clean_origin(origin) + "/feed"
 
 
+def journal_url(entry_id: int | None = None, origin: str | None = None) -> str:
+    """Return the URL of Plan > Journal. With an entry id, the page opens at that entry."""
+    base = clean_origin(origin) + "/plan/journal"
+    return base if entry_id is None else f"{base}?entry={_positive_id(entry_id)}"
+
+
+def profile_url(origin: str | None = None) -> str:
+    """Return the URL of Plan > Profile (the preference profile)."""
+    return clean_origin(origin) + "/plan/profile"
+
+
 def app_path(url: str) -> str:
     """Return the path and the query of a Scout URL from this module, for a push payload.
 
@@ -197,11 +209,13 @@ __all__ = [
     "event_url",
     "feed_url",
     "home_url",
+    "journal_url",
     "listing_gallery_url",
     "listing_url",
     "map_url",
     "note_url",
     "place_url",
+    "profile_url",
     "record_url",
     "submission_url",
     "zoom_for_radius",

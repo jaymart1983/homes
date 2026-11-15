@@ -13,6 +13,9 @@ Rules:
   did not mark "not for us", and a listing in the photo filter set of the setting photos.keep
   (OWNER-DECISIONS.md, Architecture). The filter set gets the sizes in photos.keep (default: large only).
   Each other listing gets "view" URLs. The Worker writes R2 only on a "keep" URL.
+- Agent URLs (row AG-5, subsystem-ai-agents.md section 4.3 step 7): a URL for a cloud agent has the
+  purpose "agent" in its signature and the flag "&a=1". The Worker counts agent requests and refuses more
+  than 2,500 each day. An agent URL never writes R2. The run manifest and get_listing_photos use it.
 - The app sends no request to the Worker and no request to the image host. It only signs URLs.
 - The photo Worker sends its block alert to POST /api/photo-proxy/alert. The route checks a signature
   with the same key and writes one ops.notification row for each pause.
@@ -23,6 +26,7 @@ With no key, the app signs no photo URL and the listing shows no photo.
 Command line (run in the app container, the key comes from the environment):
   python -m scout.api.photos sign-url --size m --source-url https://ssl.cdn-redfin.com/photo/...
   python -m scout.api.photos sign-url --purpose keep --size l --source-url https://ssl.cdn-redfin.com/photo/...
+  python -m scout.api.photos sign-url --purpose agent --size m --source-url https://ssl.cdn-redfin.com/photo/...
   python -m scout.api.photos admin-url status|reset|test-alert
 """
 
@@ -238,6 +242,23 @@ def proxy_url(
     return f"{origin}/r/{size}{path}?e={expiry}&s={signature}"
 
 
+def agent_proxy_url(
+    key: bytes, size: str, source_url: str | None, expiry: int, origin: str = DEFAULT_PROXY_ORIGIN
+) -> str | None:
+    """Return the signed agent URL for one source URL. Return None when the size or the URL is not valid.
+
+    The caller gives the expiry: the lease end of the run, or 6 hours for get_listing_photos.
+    The caller must apply listings.detail_filter to the listing first.
+    """
+    if size not in SIZES:
+        return None
+    path = source_path(source_url)
+    if path is None:
+        return None
+    signature = url_signature(key, AGENT_PURPOSE, size, path, expiry)
+    return f"{origin}/r/{size}{path}?e={expiry}&s={signature}&{AGENT_FLAG}"
+
+
 def admin_url(key: bytes, action: str, now: float, origin: str = DEFAULT_PROXY_ORIGIN) -> str:
     """Return a signed admin URL of the Worker. It is valid for 10 minutes."""
     if action not in ("status", "reset", "test-alert"):
@@ -305,6 +326,9 @@ async def load_detail_filter(conn: Any) -> DetailFilter | None:
 # Keep rules (row L10b) ----------------------------------------------------------------------------
 
 PURPOSES = ("view", "keep")
+# Purpose and URL flag of an agent URL (row AG-5). The Worker has a daily limit for this purpose.
+AGENT_PURPOSE = "agent"
+AGENT_FLAG = "a=1"
 KEEP_SETTING_KEY = "photos.keep"
 # Reasons in priority order. The keep job copies favorites first.
 KEEP_REASONS = ("favorite", "candidate", "filter_set")
@@ -672,7 +696,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sign = sub.add_parser("sign-url", help="Print a signed proxy URL for one source photo URL.")
     sign.add_argument("--size", choices=SIZES, default="m")
-    sign.add_argument("--purpose", choices=PURPOSES, default="view")
+    sign.add_argument("--purpose", choices=(*PURPOSES, AGENT_PURPOSE), default="view")
     sign.add_argument("--source-url", required=True)
     admin = sub.add_parser("admin-url", help="Print a signed admin URL. It is valid for 10 minutes.")
     admin.add_argument("action", choices=("status", "reset", "test-alert"))
@@ -683,9 +707,13 @@ def main(argv: list[str] | None = None) -> int:
         print("Set SCOUT_IMG_PROXY_KEY or SCOUT_IMG_PROXY_KEY_FILE first.", file=sys.stderr)
         return 2
     if args.command == "sign-url":
-        url = proxy_url(
-            config.key, args.size, args.source_url, expiry_for(datetime.now(UTC)), config.origin, args.purpose
-        )
+        if args.purpose == AGENT_PURPOSE:
+            # An agent URL for the runbook check. It is valid for 1 hour and counts in the agent limit.
+            expiry = int(time.time()) + 3600
+            url = agent_proxy_url(config.key, args.size, args.source_url, expiry, config.origin)
+        else:
+            expiry = expiry_for(datetime.now(UTC))
+            url = proxy_url(config.key, args.size, args.source_url, expiry, config.origin, args.purpose)
         if url is None:
             print("The source URL is not an https://ssl.cdn-redfin.com/photo/ URL.", file=sys.stderr)
             return 2

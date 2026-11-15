@@ -1,7 +1,7 @@
 <!--
 	Main navigation (PLAN.md section 9.2): bottom bar on a phone, left column on a desktop.
 	First item: the profile button (initials) with a menu "Profile settings" and "Log out".
-	Then the five destinations. Last item: the light or dark theme button.
+	Then the six destinations. Last item: the light or dark theme button.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
@@ -10,6 +10,7 @@
 	import { page } from '$app/state';
 	import Menu from '../admin/Menu.svelte';
 	import { api } from '../api';
+	import { disableShellPush } from '../push/push';
 	import { session } from '../session.svelte';
 	import { theme } from '../theme.svelte';
 
@@ -18,6 +19,7 @@
 		{ href: '/plan' as const, label: 'Plan', icon: 'M6 3h12v18H6z M9 8h6 M9 12h6 M9 16h4' },
 		{ href: '/mail' as const, label: 'Mail', icon: 'M3 6h18v12H3z M3 6l9 7 9-7' },
 		{ href: '/feed' as const, label: 'Feed', icon: 'M5 5h14 M5 12h14 M5 19h9' },
+		{ href: '/compare' as const, label: 'Compare', icon: 'M3 20h18 M6 16V9 M12 16V5 M18 16v-4' },
 		{ href: '/admin/settings' as const, label: 'Admin', icon: 'M4 7h10 M18 7h2 M4 17h2 M10 17h10 M16 5v4 M8 15v4' }
 	];
 	// Old paths of the Admin pages. A redirect page replaces each of them.
@@ -52,6 +54,8 @@
 
 	async function logout() {
 		try {
+			// MOB-02: in the phone app, remove the push target of this phone while the session exists.
+			await disableShellPush();
 			await api('/api/auth/logout', { method: 'POST' });
 		} finally {
 			session.signedOut();

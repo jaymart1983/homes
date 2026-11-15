@@ -1,0 +1,60 @@
+# Census geographies of the Scout areas for the connector census-acs (work package OPT-HEAT).
+# This seed file sits in the Python package, because the app image does not hold scout/data/.
+#
+# Rules:
+# - Each key under "areas" is a core.area slug.
+# - Give exactly one of these geography forms for each area:
+#     county: "<3-digit county code>"            one county
+#     place: "<5-digit place code>"              one incorporated place or census-designated place
+#     tracts: {county: "<code>", ids: [...]}     a list of 6-digit tract codes in one county
+# - An area with one county or one place gets each measure.
+#   An area with a list of tracts gets only the sums and the shares. A median cannot be added.
+# - The state codes are Utah 49 and Idaho 16.
+# - Sources of the codes: the Utah place codes are the external ids of the UGRC seed file
+#   scout/data/areas/utah-municipalities.geojson. The Idaho place codes are from
+#   docs/rebuild/research/boise-compare.md section 8.2 (Census 2024 gazetteer).
+# - Southeast Boise (id-boise-southeast) has no entry yet. It needs a tract list. See the runbook
+#   scout/ops/runbooks/optional-heat-census.md, step "Southeast Boise".
+#
+# The connector sends one request for each state and each geography level (county, place, tract).
+
+dataset: acs/acs5
+# Last year of the ACS 5-year period. 2024 means the period 2020 to 2024.
+# The 2025 5-year data is due in December 2026. Change the year here after the release.
+year: 2024
+
+areas:
+  # Utah
+  ut-salt-lake-county: {state: "49", county: "035"}
+  ut-lehi: {state: "49", place: "44320"}
+  ut-alta: {state: "49", place: "00650"}
+  ut-bluffdale: {state: "49", place: "06810"}
+  ut-brighton: {state: "49", place: "08570"}
+  ut-copperton: {state: "49", place: "15720"}
+  ut-cottonwood-heights: {state: "49", place: "16270"}
+  ut-draper: {state: "49", place: "20120"}
+  ut-emigration-canyon: {state: "49", place: "22875"}
+  ut-herriman: {state: "49", place: "34970"}
+  ut-holladay: {state: "49", place: "36070"}
+  ut-kearns: {state: "49", place: "40470"}
+  ut-magna: {state: "49", place: "47290"}
+  ut-midvale: {state: "49", place: "49710"}
+  ut-millcreek: {state: "49", place: "50150"}
+  ut-murray: {state: "49", place: "53230"}
+  ut-riverton: {state: "49", place: "64340"}
+  ut-salt-lake-city: {state: "49", place: "67000"}
+  ut-sandy: {state: "49", place: "67440"}
+  ut-south-jordan: {state: "49", place: "70850"}
+  ut-south-salt-lake: {state: "49", place: "71070"}
+  ut-taylorsville: {state: "49", place: "75360"}
+  ut-west-jordan: {state: "49", place: "82950"}
+  ut-west-valley-city: {state: "49", place: "83470"}
+  ut-white-city: {state: "49", place: "84050"}
+  # Idaho
+  id-ada-county: {state: "16", county: "001"}
+  id-boise: {state: "16", place: "08830"}
+  id-meridian: {state: "16", place: "52120"}
+  id-eagle: {state: "16", place: "23410"}
+  id-garden-city: {state: "16", place: "29620"}
+  id-kuna: {state: "16", place: "44290"}
+  id-star: {state: "16", place: "76870"}

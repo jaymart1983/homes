@@ -77,7 +77,16 @@ async def places_geojson(
                            'name', p.name, 'category', p.category, 'status', p.status,
                            'address_line', p.address_line, 'city', p.city, 'state', p.state,
                            'phone', p.phone, 'website', p.website, 'source', s.slug,
-                           'legacy', s.slug LIKE 'legacy%%')) AS feature
+                           'legacy', s.slug LIKE 'legacy%%',
+                           -- OPT-LAYERS: the optional Google place ID and the Utah DABS licence type.
+                           'google_place_id', p.google_place_id, 'alcohol_licence', p.alcohol_licence,
+                           -- PLC-02: the attribution of each source of the row (for example ODbL for OSM).
+                           'attribution', (SELECT coalesce(json_agg(DISTINCT a.attribution), '[]'::json)
+                                             FROM core.source a
+                                            WHERE a.attribution IS NOT NULL
+                                              AND (a.id = p.source_id OR a.id::text IN (
+                                                     SELECT e.value FROM jsonb_each_text(p.field_source) e)))
+                         )) AS feature
                   FROM core.place p
                   JOIN core.source s ON s.id = p.source_id
                  WHERE {where}) f

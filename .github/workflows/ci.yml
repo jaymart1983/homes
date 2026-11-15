@@ -37,6 +37,18 @@ jobs:
           cache-dependency-glob: scout/uv.lock
       - run: scout/ops/ci/python.sh
 
+  agents-repo:
+    # AG-7: the scout-agents/ copy (hooks, tools, prompts, contract copy, secret and listing-data scan).
+    name: Agent repository checks (AG-7)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: scout/ops/ci/agents-repo.sh
+
   web:
     name: Web eslint, HTML rule, svelte-check, build
     runs-on: ubuntu-24.04
@@ -73,6 +85,32 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: scout/ops/ci/egress-relay.sh
+
+  mobile:
+    # MOB-02 and MOB-03: phone shell code, tests and project files. No phone build and no signing.
+    name: Phone shell tests (links, push, resume, offline page)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: scout/mobile/package-lock.json
+      - run: scout/ops/ci/mobile.sh
+
+  mail-edge:
+    # M2: Email Worker tests with mock bindings, Worker shape rules and the address check.
+    name: Email Worker tests (mock bindings) and address check (M2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: scout/ops/ci/mail-edge.sh
 
   web-e2e:
     # P0-07: map under the E-7 policy, basemap fallback, WebGL recovery, E-9, 390-pixel layout.
@@ -158,6 +196,22 @@ jobs:
         env:
           CI_TAG: sub-${{ github.run_id }}
 
+  chat-db:
+    # CH-4: the AI turn of the shared chat with a scripted model, the proposal cards and the digest.
+    name: Chat AI turn tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/chat-db-tests.sh
+        env:
+          CI_TAG: chat-${{ github.run_id }}
+
   egress:
     # L2: provider budget and counter, parallel reservations, credit correction, E-11.
     name: Egress tests on postgis 16-3.6 (budget, E-11)
@@ -173,6 +227,134 @@ jobs:
       - run: scout/ops/ci/egress.sh
         env:
           CI_TAG: egress-${{ github.run_id }}
+
+  records:
+    # PC-2: parcel match storage (core.parcel, core.listing_context).
+    name: Records tests on postgis 16-3.6 (parcel match)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/records.sh
+        env:
+          CI_TAG: records-${{ github.run_id }}
+
+  zillow:
+    # Z-01: Zillow sweep (mock transport), match to Redfin, Zillow-only listings, prices, 0-request import.
+    name: Zillow source tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/zillow.sh
+        env:
+          CI_TAG: zillow-${{ github.run_id }}
+
+  overture-places:
+    # PLC-01: Overture places connector (egress ledger, filters, duplicate merge, gone rule).
+    name: Overture places tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/overture-places.sh
+        env:
+          CI_TAG: overture-${{ github.run_id }}
+
+  osm-places:
+    # PLC-02: OSM places connector (lifecycle votes, merge rules, campground scope, daily request limit).
+    name: OSM places tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/osm-places.sh
+        env:
+          CI_TAG: osm-places-${{ github.run_id }}
+
+  place-status:
+    # AI-10: open-status votes through the Overture load and the OSM load, and the person vote.
+    name: Open-status vote tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/place-status.sh
+        env:
+          CI_TAG: place-status-${{ github.run_id }}
+
+  parcel-points:
+    # AI-9: residential parcel points (paged import, request limits, shrink guard, Lehi units, Ada files).
+    name: Parcel point tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/parcel-points.sh
+        env:
+          CI_TAG: parcel-points-${{ github.run_id }}
+
+  events:
+    # EVT-01: Ticketmaster, NowPlayingUtah, geocode cache, dedupe, daily limit, stop rule, purge.
+    name: Event connector tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/events.sh
+        env:
+          CI_TAG: events-${{ github.run_id }}
+
+  news:
+    # NEWS-01: news connectors and API (feed table, provider sync, area rule, daily limits, admin edits).
+    name: News feed tests on postgis 16-3.6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/news.sh
+        env:
+          CI_TAG: news-${{ github.run_id }}
 
   migrations:
     name: Migrations on empty postgis 16-3.6 and migration rule
@@ -236,10 +418,56 @@ jobs:
         env:
           CI_TAG: ops-${{ github.run_id }}
 
+  mail:
+    name: Mail server, settings script and egress rules (M1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scout/ops/ci/mail.sh
+        env:
+          CI_TAG: mail-${{ github.run_id }}
+
+  mail-api:
+    # M5a: the JMAP client and the mail service against a real Stalwart server on an internal network.
+    name: Mail API against a real Stalwart server (M5a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build --target app -t scout-app:m5a scout
+      - run: scout/ops/ci/mail-api-live.sh
+        env:
+          CI_TAG: mail-api-${{ github.run_id }}
+
+  mail-ingest:
+    # M3: the ingest run on postgis 16-3.6 (no loss, 0 duplicates, lock, Held), then against a real Stalwart server.
+    name: Mail ingest job, database tests and a real Stalwart server (M3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: scout/uv.lock
+      - run: scout/ops/ci/mail-ingest.sh
+        env:
+          CI_TAG: m3-${{ github.run_id }}
+      # M9: the alert parser run on postgis 16-3.6 with synthetic alert messages.
+      - run: scout/ops/ci/mail-alerts.sh
+        env:
+          CI_TAG: m9-${{ github.run_id }}
+      - run: docker build --target app -t scout-app:m3 scout
+      - run: scout/ops/ci/mail-ingest-live.sh
+        env:
+          CI_TAG: m3-live-${{ github.run_id }}
+
   image:
     name: Image build, no-browser image check (E-3), publish to GHCR
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [python, web, app-db, worker, plan-db, submissions-db, egress, migrations, secrets, audit, no-browser-source, ops]
+    needs: [python, web, app-db, worker, plan-db, submissions-db, egress, migrations, secrets, audit, no-browser-source, ops, mail]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # P0-08a: the job publishes the image to the private GitHub registry. Only this job can write packages.

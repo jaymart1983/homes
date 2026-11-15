@@ -104,6 +104,11 @@ class GatedHttp:
         if chosen is not None and provider_key is not None:
             self.guard = RunGuard(pool, provider_key=provider_key, run_id=run_id, policy=chosen)
 
+    @property
+    def pool(self) -> AsyncConnectionPool:
+        """The database pool of the run. A connector can read its request counts with it (PLC-02)."""
+        return self._pool
+
     async def _count_request(self) -> None:
         self.requests_made += 1
         if self._run_id is not None:

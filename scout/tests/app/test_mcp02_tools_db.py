@@ -299,7 +299,14 @@ def test_tool_list_over_http(client: TestClient, mia: str) -> None:
     r = mcp_call(client, mia, "tools/list", rid=2)
     tools = {t["name"]: t for t in r.json()["result"]["tools"]}
     assert read_tools.READ_TOOL_NAMES <= set(tools)
-    assert set(tools) <= read_tools.PHASE_2_READ_TOOLS | read_tools.WRITE_TOOLS
+    # The optional tools are not in this set. A gate hides each one until its switch is on.
+    allowed = (
+        read_tools.PHASE_2_READ_TOOLS
+        | read_tools.PHASE_5_READ_TOOLS
+        | read_tools.PHASE_7_READ_TOOLS
+        | read_tools.WRITE_TOOLS
+    )
+    assert set(tools) <= allowed
     assert "write_note" not in tools and "submit_to_scout" not in tools
     for name in read_tools.READ_TOOL_NAMES:
         assert tools[name]["annotations"]["readOnlyHint"] is True

@@ -1,0 +1,50 @@
+# Optional crime layers (work package OPT-LAYERS, PLAN.md section 13.9 and question Q9).
+# The import job (scout/scout/connectors/optional/crime.py) reads this file. It uses the import code and the
+# rules of the reference layers (work package REF-01, scout/scout/connectors/ref_layers.py).
+# Each layer belongs to one source. The source key is the core.source slug and the jobs.provider key
+# (migration 1080_opt_layers_providers.sql). The provider path prefixes must allow each url.
+# The provider is off after install.
+#
+# Extra value of a crime layer:
+# - window: {field: <date field>, days: <1 to 365>}. The import reads only the features with a date in
+#   the last <days> days. An older feature leaves the layer at the next complete import.
+#
+# Rules for out_fields: no address, no case number, no name. Store the crime group and the date only.
+#
+# Utah: the research of 2026-11-15 found no public point layer with current data for Salt Lake County
+# or Lehi. Add an entry here when a police department publishes one. Then add its provider row.
+
+version: 1
+
+# Box of Ada County (WGS 84), from scout/data/areas/idaho-ada-county.geojson with a small margin.
+# [west, south, east, north]
+extent: [-116.52, 43.10, -115.97, 43.82]
+
+layers:
+  - key: crime_boise
+    name: Crime reports (Boise, last 90 days)
+    group: other
+    source: opt-crime-boise
+    # Layer 0 "BPD Crimes" of the City of Boise. One point for each charge. Read on 2026-11-15:
+    # 1,090 points in the last 90 days.
+    url: https://services1.arcgis.com/WHM6qC35aMtyAAlN/arcgis/rest/services/BPD_Crimes_Public/FeatureServer/0
+    info_url: https://opendata.cityofboise.org/
+    geometry: point
+    id_field: ChargeID
+    name_field: CrimeCodeGroup
+    out_fields: [ChargeID, CrimeCodeGroup, CrimeType, ChargeGroup, Severity, OccurredDateTime]
+    window: {field: OccurredDateTime, days: 90}
+    chunk_size: 200
+    timeout_s: 60
+    refresh_days: 1
+    attribution: Boise Police Department, City of Boise
+    note: One point for each charge. The police moved each point to the nearest street. Not a full crime record.
+    map_style:
+      type: circle
+      color_field: CrimeType
+      colors: {Person: "#d7191c", Property: "#fdae61", Society: "#7b6fd0"}
+      popup:
+        - {field: CrimeCodeGroup, label: Group}
+        - {field: ChargeGroup, label: Charge}
+        - {field: Severity, label: Severity}
+        - {field: OccurredDateTime, label: Date, kind: date_ms}

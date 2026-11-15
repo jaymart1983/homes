@@ -1,0 +1,11 @@
+{
+  "session_id": "fixture",
+  "transcript_path": "/tmp/fixture.jsonl",
+  "cwd": "/repo",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Help",
+    "prompt": "x"
+  }
+}

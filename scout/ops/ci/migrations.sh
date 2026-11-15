@@ -22,7 +22,7 @@ PG_PASSWORD="ci-only-$RANDOM$RANDOM"
 WORK_DIR="$(mktemp -d)"
 
 cleanup() {
-  docker rm -fv "$PG_NAME" >/dev/null 2>&1 || true
+  docker rm -f -v "$PG_NAME" >/dev/null 2>&1 || true
   docker network rm "$NET_NAME" >/dev/null 2>&1 || true
   rm -rf "$WORK_DIR"
 }

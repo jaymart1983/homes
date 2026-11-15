@@ -230,9 +230,9 @@ test('the Plan destination has the tabs Notes, Journal, Profile and Threads', as
 	const tabs = page.getByRole('navigation', { name: 'Plan' });
 	for (const name of ['Notes', 'Journal', 'Profile', 'Threads']) await expect(tabs.getByRole('link', { name })).toBeVisible();
 	await tabs.getByRole('link', { name: 'Journal' }).click();
-	await expect(page.getByRole('main')).toContainText('phase 5');
+	await expect(page.getByRole('heading', { level: 1, name: 'Scouting journal' })).toBeVisible();
 	await tabs.getByRole('link', { name: 'Profile' }).click();
-	await expect(page.getByRole('main')).toContainText('phase 5');
+	await expect(page.getByRole('heading', { level: 1, name: 'Profile' })).toBeVisible();
 	await tabs.getByRole('link', { name: 'Notes' }).click();
 	await expect(page.getByRole('heading', { name: 'Scouting plan' })).toBeVisible();
 });

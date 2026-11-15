@@ -1,0 +1,12 @@
+source,geo_kind,geo_id,area_slug,note
+realtor-research,county,16001,id-ada-county,Ada County FIPS 16001
+realtor-research,county,49035,ut-salt-lake-county,Salt Lake County FIPS 49035
+redfin-data-center,neighborhood,503904,id-boise-southeast,Redfin neighborhood Southeast Boise (research/boise-compare.md 4.1)
+redfin-data-center,neighborhood,767849,id-boise-barber-valley,Redfin neighborhood Barber Valley (research/boise-compare.md 4.1)
+redfin-data-center,city,"Boise, ID",id-boise,Redfin city row name
+redfin-data-center,city,"Meridian, ID",id-meridian,Redfin city row name
+redfin-data-center,city,"Eagle, ID",id-eagle,Redfin city row name
+redfin-data-center,city,"Salt Lake City, UT",ut-salt-lake-city,Redfin city row name
+redfin-data-center,city,"Millcreek, UT",ut-millcreek,Redfin city row name
+redfin-data-center,city,"Sandy, UT",ut-sandy,Redfin city row name
+redfin-data-center,city,"Lehi, UT",ut-lehi,Redfin city row name

@@ -1,0 +1,1243 @@
+# Layer catalog of the area report (subsystem-area-intel.md section 5, work package AI-2).
+#
+# scout/scout/records/gis_layers_seed.py reads this file, checks it and writes scout/db/seeds/gis_layers.sql.
+# The seed loads each layer with state "off". The metadata check (scout/scout/records/gis_layer_check.py)
+# sends one metadata request for each layer through scout.egress. It sets the layer to its planned
+# state only when the layer has each field of out_fields, field_map and group_field.
+#
+# Rules (the seed builder and its tests enforce them):
+# - Each url is https and ends with a numeric layer id.
+# - No out_fields entry matches (?i)owner|own_|care_|applicant|contact|phone|e_?mail|mgr.
+#   No out_fields entry names a staff or person field (inspector, engineer, manager, creator, editor).
+# - Only slc_parcels has out_fields ["*"]. It has a strip_fields list for each personal field of the layer.
+# - field_map: item column -> source field. Other forms:
+#     {const: value}                     a fixed value
+#     {join: [field, ...], sep: " "}     the non-empty values of the fields, joined
+#     {field: name, map: {key: value}}   a lookup, for example the RTP phase to a start year
+#   Each other allowlisted field goes to the "detail" JSON of the item.
+# - Each layer of section 5 has a row, except:
+#   A2 udot_events and A3 idaho511_events (statewide JSON feeds, AI-7, owner keys),
+#   and the "off" layers of section 5.2 (accela_Transportation, the SLC CIP layers, TIP_2026_2031_gdb).
+#
+# research_checked_on: the date of the AI-2 research request that read the layer metadata.
+# The fields of each row match that metadata (fixture scout/tests/records/fixtures/gis_layer_metadata_2026-11-14.json).
+
+version: "2026.1"
+research_checked_on: 2026-11-14
+
+# core.source rows of the layer owners (subsystem-area-intel.md section 6.4).
+# PC-4 (0360_pc_4_parcel_providers.sql) adds slco-gis, slc-gis, ugrc and ada-gis.
+sources:
+  - slug: udot
+    name: UDOT projects layer
+    provider: arcgis-services
+    licence: Not read. Personal use only.
+    attribution: Utah Department of Transportation
+  - slug: wfrc
+    name: Wasatch Front Regional Council plan layers (RTP, TIP, future land use, MAG roadway)
+    provider: arcgis-services1
+    licence: Not read. Personal use only.
+    attribution: WFRC and MAG
+  - slug: lehi-gis
+    name: Lehi City GIS layers
+    provider: arcgis-services5
+    licence: Layer licence field empty. Personal use only.
+    attribution: Lehi City
+  - slug: achd
+    name: Ada County Highway District GIS layers (RITA, Five-Year Work Plan)
+    provider: achd-gis
+    licence: Not read. Personal use only.
+    attribution: ACHD
+  - slug: itd
+    name: Idaho Transportation Department ITIP layers
+    provider: itd-gis
+    licence: Not read. Personal use only.
+    attribution: Idaho Transportation Department
+  - slug: compass
+    name: COMPASS regional data (entitlements, TIP)
+    provider: compass-gis
+    licence: Not read. Personal use only.
+    attribution: COMPASS (Community Planning Association of Southwest Idaho)
+  - slug: boise-gis
+    name: City of Boise open data layers
+    provider: arcgis-services1
+    licence: Not read. Personal use only.
+    attribution: City of Boise
+  - slug: draper-gis
+    name: Draper City developments layer
+    provider: arcgis-services2
+    licence: Not read. Personal use only.
+    attribution: Draper City
+  - slug: southjordan-gis
+    name: South Jordan capital projects layer
+    provider: southjordan-gis
+    licence: Not read. Personal use only.
+    attribution: City of South Jordan
+  - slug: millcreek-gis
+    name: Millcreek capital improvement projects layer
+    provider: arcgis-services9
+    licence: Not read. Personal use only.
+    attribution: City of Millcreek
+
+layers:
+  # ---------------------------------------------------------------- 5.1 Parcel part (P)
+
+  - key: slco_parcels
+    design_ref: P1
+    provider: slco-gis
+    source: slco-gis
+    parts: [parcel, house_permit]
+    item_table: parcel
+    item_kind: parcel
+    url: https://apps.saltlakecounty.gov/slcogis/rest/services/Land/MapServer/1
+    geometry: polygon
+    areas: [ut-salt-lake-county]
+    query_mode: apn
+    out_fields: [parcel_id, parcel_acres, property_type, lot_use, tax_year, total_full_mkt, full_mkt_total_land,
+                 full_mkt_total_bldg, taxable_value, tax_rate, tax_dist, year_built, total_sq_ft, abv_grnd_sf,
+                 num_housing_units, neighborhood_code, parent_parcel, last_vesting, date_created]
+    field_map:
+      apn_raw: parcel_id
+      acres: parcel_acres
+      land_use_code: property_type
+      tax_year: tax_year
+      market_value: total_full_mkt
+      land_value: full_mkt_total_land
+      building_value: full_mkt_total_bldg
+      taxable_value: taxable_value
+      tax_rate: tax_rate
+      tax_district: tax_dist
+      year_built: year_built
+      building_sqft: total_sq_ft
+      housing_units: num_housing_units
+      last_vesting_entry: last_vesting
+    state: active
+    licence_note: "Salt Lake County Assessor disclaimer: information only, no resale, no sublicense, no commercial reproduction."
+
+  - key: slco_legal
+    design_ref: P2
+    provider: slco-gis
+    source: slco-gis
+    parts: [parcel]
+    item_table: parcel
+    item_kind: legal
+    url: https://apps.saltlakecounty.gov/slcogis/rest/services/Recorder/ParcelLegalDesciptions/MapServer/0
+    geometry: polygon
+    areas: [ut-salt-lake-county]
+    query_mode: apn
+    out_fields: [parcel_id, LegalDescription]
+    field_map:
+      apn_raw: parcel_id
+      legal_desc: LegalDescription
+    state: active
+    state_note: Free text. The app parses lot, block and book-page numbers.
+    licence_note: "Salt Lake County Assessor disclaimer: information only, no resale, no sublicense, no commercial reproduction."
+
+  - key: slco_zones
+    design_ref: P3
+    provider: slco-gis
+    source: slco-gis
+    parts: [parcel]
+    item_table: parcel
+    item_kind: zoning
+    url: https://apps.saltlakecounty.gov/slcogis/rest/services/Land/MapServer/7
+    geometry: polygon
+    areas: [ut-salt-lake-county]
+    query_mode: point
+    out_fields: [municipal_, regional_c, zone_descr, municipali, authority_, ordinance_]
+    field_map:
+      zoning: municipal_
+      zoning_class: regional_c
+      zoning_code_url: ordinance_
+    state: active
+    state_note: The date field of the layer is a 1900 placeholder.
+    licence_note: "Salt Lake County disclaimer: information only, no resale, no sublicense, no commercial reproduction."
+
+  - key: ugrc_lir_slco
+    design_ref: P4
+    provider: arcgis-services1
+    source: ugrc
+    parts: [parcel]
+    item_table: parcel
+    item_kind: parcel
+    url: https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_SaltLake_LIR/FeatureServer/0
+    geometry: polygon
+    areas: [ut-salt-lake-county]
+    query_mode: apn
+    out_fields: [PARCEL_ID, SUBDIV_NAME, EFFBUILT_YR, CONST_MATERIAL, FLOORS_CNT, PRIMARY_RES, PROP_CLASS, HOUSE_CNT]
+    field_map:
+      apn_raw: PARCEL_ID
+      subdivision: SUBDIV_NAME
+      construction: CONST_MATERIAL
+    state: active
+    licence_note: CC BY 4.0. Credit "UGRC SGID".
+
+  - key: ugrc_tax_entities
+    design_ref: P5
+    provider: arcgis-services1
+    source: ugrc
+    parts: [parcel]
+    item_table: parcel_district
+    item_kind: tax_entity
+    url: https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/economy_tax_entities_2026/FeatureServer/0
+    geometry: polygon
+    areas: [ut-salt-lake-county, ut-lehi]
+    query_mode: point
+    out_fields: [ENT_DESC, ENT_NBR, ENT_CODE, ENT_YR, ENT_RATE]
+    field_map:
+      name: ENT_DESC
+      rate_info: ENT_RATE
+    state: active
+    state_note: Information only. The sum of the entity rates does not equal the county tax rate.
+    licence_note: CC BY 4.0. Credit "UGRC SGID".
+
+  - key: slc_parcels
+    design_ref: P6
+    provider: slc-gis
+    source: slc-gis
+    parts: [parcel]
+    item_table: parcel
+    item_kind: parcel
+    url: https://maps.slc.gov/server/rest/services/Accela/AccelaPermit/FeatureServer/0
+    geometry: polygon
+    areas: [ut-salt-lake-city]
+    query_mode: apn
+    # An explicit field list failed with error 400 (design section 5.1). The client strips the
+    # personal fields in memory before any storage. The metadata check confirms that each personal
+    # field of the layer matches a strip pattern.
+    out_fields: ["*"]
+    strip_fields: [OWN_*, CAREOF_*, MULTI_NAMES]
+    field_map:
+      apn_raw: PARCEL_PIN
+      unit: UNIT
+      zoning: ZONING
+      subdivision: SUBDIVISION
+      block: BLOCK
+      lot: Lot
+      legal_desc: LEGAL_DESC
+    state: active
+    state_note: Zoning, overlays and flags only. Values come from slco_parcels.
+    licence_note: No licence text found. Personal use only.
+
+  - key: lehi_parcels
+    design_ref: P7
+    provider: arcgis-services5
+    source: lehi-gis
+    parts: [parcel, house_permit]
+    item_table: parcel
+    item_kind: parcel
+    url: https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Parcels_for_AGOL/FeatureServer/51
+    geometry: polygon
+    areas: [ut-lehi]
+    query_mode: apn
+    # AI-5 selects PARCELID or PARCEL_NO, the field that equals the APN.
+    out_fields: [PARCELID, PARCEL_NO, ACREAGE, MKT_CUR_VALUE, TXBL_CUR_VALUE, TOT_CUR_TAXES, TAX_DISTRICT,
+                 YEARBLT_RES, GLA_RES, GLA_BEDROOMS_RES, BATHROOMS_RES, VESTING_DOC, BOOK_PAGE, LEGAL_DESCR,
+                 SUB_NAME, ASMT_YEAR, PROP_TYPE, TOTAL_UNIT_COUNT, UNIT_COUNT_1]
+    field_map:
+      apn_raw: PARCELID
+      acres: ACREAGE
+      market_value: MKT_CUR_VALUE
+      taxable_value: TXBL_CUR_VALUE
+      tax_district: TAX_DISTRICT
+      tax_year: ASMT_YEAR
+      year_built: YEARBLT_RES
+      building_sqft: GLA_RES
+      land_use_code: PROP_TYPE
+      housing_units: TOTAL_UNIT_COUNT
+      subdivision: SUB_NAME
+      legal_desc: LEGAL_DESCR
+      last_vesting_entry: VESTING_DOC
+    state: active
+    licence_note: Licence not checked. Layer copyright text empty. Personal use only.
+
+  - key: ugrc_lir_utah
+    design_ref: P8
+    provider: arcgis-services1
+    source: ugrc
+    parts: [parcel, house_permit]
+    item_table: parcel
+    item_kind: parcel
+    url: https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_Utah_LIR/FeatureServer/0
+    geometry: polygon
+    areas: [ut-lehi]
+    query_mode: apn
+    fallback_for: lehi_parcels
+    out_fields: [PARCEL_ID, PARCEL_ACRES, TOTAL_MKT_VALUE, LAND_MKT_VALUE, PROP_CLASS, PRIMARY_RES, BUILT_YR,
+                 BLDG_SQFT, SUBDIV_NAME, TAX_DISTRICT, HOUSE_CNT, CURRENT_ASOF]
+    field_map:
+      apn_raw: PARCEL_ID
+      acres: PARCEL_ACRES
+      market_value: TOTAL_MKT_VALUE
+      land_value: LAND_MKT_VALUE
+      land_use_code: PROP_CLASS
+      year_built: BUILT_YR
+      building_sqft: BLDG_SQFT
+      subdivision: SUBDIV_NAME
+      tax_district: TAX_DISTRICT
+      housing_units: HOUSE_CNT
+    state: active
+    state_note: Lehi fallback only. The report queries it when lehi_parcels gives no parcel.
+    licence_note: CC BY 4.0. Credit "UGRC SGID".
+
+  - key: lehi_zoning
+    design_ref: P9
+    provider: arcgis-services5
+    source: lehi-gis
+    parts: [parcel]
+    item_table: parcel
+    item_kind: zoning
+    url: https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Lehi_Zoning/FeatureServer/0
+    geometry: polygon
+    areas: [ut-lehi]
+    query_mode: point
+    out_fields: [Zone]
+    field_map:
+      zoning: Zone
+    state: active
+    licence_note: Layer licence field empty. Personal use only.
+
+  - key: lehi_general_plan
+    design_ref: P10
+    provider: arcgis-services5
+    source: lehi-gis
+    parts: [parcel, plan]
+    item_table: plan_item
+    item_kind: future_land_use
+    url: https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Lehi_General_Plan/FeatureServer/0
+    geometry: polygon
+    areas: [ut-lehi]
+    query_mode: point
+    out_fields: [FID, Code, Descriptio, Acres, Link]
+    field_map:
+      external_id: FID
+      plan_name: {const: Lehi General Plan}
+      title: Descriptio
+      land_use: Code
+      plan_url: Link
+    state: active
+    licence_note: Layer licence field empty. Personal use only.
+
+  - key: lehi_subdivisions
+    design_ref: P11
+    provider: arcgis-services5
+    source: lehi-gis
+    parts: [parcel]
+    item_table: parcel
+    item_kind: subdivision
+    url: https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Lehi_Subdivisions/FeatureServer/0
+    geometry: polygon
+    areas: [ut-lehi]
+    query_mode: point
+    out_fields: [Name, Acres, Effective_, Type]
+    field_map:
+      subdivision: Name
+    state: active
+    licence_note: Layer licence field empty. Personal use only.
+
+  - key: ada_parcels
+    design_ref: P12
+    provider: arcgis-services2
+    source: ada-gis
+    parts: [parcel, house_permit]
+    item_table: parcel
+    item_kind: parcel
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Parcels/FeatureServer/5
+    geometry: polygon
+    areas: [id-ada-county]
+    query_mode: apn
+    # HOMEEXEMPT is a negative number. It keeps its sign in the detail JSON (AI-5).
+    out_fields: [PARCEL, PROPYEAR, PROPCODE, ZONING, CODEAREA, TOTALVALUE, HOMEEXEMPT, ACRES, SUBNM,
+                 LEGAL1, LEGAL2, LEGAL3, LEGAL4, LEGAL5, SECTION]
+    field_map:
+      apn_raw: PARCEL
+      tax_year: PROPYEAR
+      land_use_code: PROPCODE
+      zoning: ZONING
+      tax_district: CODEAREA
+      market_value: TOTALVALUE
+      acres: ACRES
+      subdivision: SUBNM
+      legal_desc: {join: [LEGAL1, LEGAL2, LEGAL3, LEGAL4, LEGAL5], sep: " "}
+    state: active
+    state_note: Trim trailing spaces. Point and buffer results are sorted by containment, then distance.
+    licence_note: "Item licence CC0. Ada County Assessor page: do not re-distribute this record."
+
+  - key: ada_subdivisions
+    design_ref: P13
+    provider: arcgis-services2
+    source: ada-gis
+    parts: [parcel]
+    item_table: parcel_document
+    item_kind: plat
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Subdivisions/FeatureServer/6
+    geometry: polygon
+    areas: [id-ada-county]
+    query_mode: point
+    out_fields: [SubdivisionName, Instrument, RecordedDate, RecorderPage, InitialTaxYear]
+    field_map:
+      doc_ref: Instrument
+      ref_kind: {const: instrument}
+      doc_type: {const: plat}
+      recorded_on: RecordedDate
+    state: active
+    licence_note: Ada County organization. Licence not read. Personal use only.
+
+  - key: ada_school_zones
+    design_ref: P14
+    provider: arcgis-services2
+    source: ada-gis
+    parts: [parcel]
+    item_table: parcel_district
+    item_kind: school
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Ada_County_School_Zones/FeatureServer/0
+    geometry: polygon
+    areas: [id-ada-county]
+    query_mode: point
+    out_fields: [District, Zone]
+    field_map:
+      name: District
+    state: active
+    state_note: School district only. No attendance school. Data edit 2022-02-11.
+    licence_note: Ada County organization. Licence not read. Personal use only.
+
+  - key: ada_districts_fire
+    design_ref: P15
+    provider: arcgis-services2
+    source: ada-gis
+    parts: [parcel]
+    item_table: parcel_district
+    item_kind: fire
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Fire_Districts/FeatureServer/0
+    geometry: polygon
+    areas: [id-ada-county]
+    query_mode: point
+    out_fields: [NAME, DISTCAT]
+    field_map:
+      name: NAME
+    state: active
+    state_note: Data edit 2025-04-14.
+    licence_note: Ada County organization. Licence not read. Personal use only.
+
+  - key: ada_districts_sewer_water
+    design_ref: P15
+    provider: arcgis-services2
+    source: ada-gis
+    parts: [parcel]
+    item_table: parcel_district
+    item_kind: sewer_water
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Sewer_and_Water_Districts/FeatureServer/11
+    geometry: polygon
+    areas: [id-ada-county]
+    query_mode: point
+    out_fields: [NAME]
+    field_map:
+      name: NAME
+    state: active
+    state_note: Data edit 2024-07-02.
+    licence_note: Ada County organization. Licence not read. Personal use only.
+
+  # ---------------------------------------------------------------- 5.2 Activity and plan parts (A)
+
+  - key: udot_projects
+    design_ref: A1
+    provider: arcgis-services
+    source: udot
+    parts: [activity]
+    item_table: activity_item
+    item_kind: road_project
+    url: https://services.arcgis.com/pA2nEVnB6tquxgOW/arcgis/rest/services/Projects_as_Lines/FeatureServer/0
+    geometry: line
+    areas: [ut-salt-lake-county, ut-lehi]
+    query_mode: radius
+    out_fields: [pin, pin_desc, public_desc, pin_stat_nm, proj_typ_nm, forecast_st_yr, projected_start_date,
+                 est_compl_dat, substantially_complete_date, project_value, cnty_name, route_id]
+    # Design section 3.4 step 11: keep these 5 statuses. Remove the statewide programs.
+    where_filter: "pin_stat_nm IN ('Under Construction', 'Advertised', 'Awarded', 'Active', 'STIP')"
+    deny_ids: ["18818", "18819"]
+    group_field: pin
+    field_map:
+      external_id: pin
+      group_id: pin
+      title: pin_desc
+      description: public_desc
+      status: pin_stat_nm
+      agency: {const: UDOT}
+      starts_on: projected_start_date
+      ends_on: est_compl_dat
+      value_usd: project_value
+    state: active
+    state_note: Daily data edit. Segments group by pin.
+    licence_note: Terms not read. Personal use only.
+
+  - key: slc_closures
+    design_ref: A4
+    provider: slc-gis
+    source: slc-gis
+    parts: [activity]
+    item_table: activity_item
+    item_kind: closure
+    url: https://maps.slc.gov/server/rest/services/RoadClosures/Active_Road_Closures/MapServer/1
+    geometry: line
+    areas: [ut-salt-lake-city]
+    query_mode: radius
+    out_fields: [PermitNumber, fullClosure, StartDate, EndDate, ClosureType, StAddr]
+    field_map:
+      external_id: PermitNumber
+      title: StAddr
+      status: ClosureType
+      agency: {const: Salt Lake City}
+      starts_on: StartDate
+      ends_on: EndDate
+      full_closure: fullClosure
+    state: active
+    state_note: The dates are text fields. Ended items are removed.
+    licence_note: No licence text found. Personal use only.
+
+  - key: lehi_closures
+    design_ref: A5
+    provider: arcgis-services5
+    source: lehi-gis
+    parts: [activity]
+    item_table: activity_item
+    item_kind: closure
+    url: https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Road_Closures_view/FeatureServer/1
+    geometry: line
+    areas: [ut-lehi]
+    query_mode: radius
+    out_fields: [OBJECTID, ProjectOverview, Contractor, WorkArea, Description, Reason, RoadName, BeginDate, EndDate]
+    field_map:
+      external_id: OBJECTID
+      title: ProjectOverview
+      description: Description
+      agency: {const: Lehi City}
+      starts_on: BeginDate
+      ends_on: EndDate
+    state: active
+    licence_note: Layer licence field empty. Personal use only.
+
+  - key: lehi_encroachments
+    design_ref: A6
+    provider: arcgis-services5
+    source: lehi-gis
+    parts: [activity]
+    item_table: permit
+    item_kind: right_of_way
+    url: https://services5.arcgis.com/rObWD7PYeLl9jJPT/arcgis/rest/services/Road_Encroachment_Permits_WFL1_view/FeatureServer/0
+    geometry: point
+    areas: [ut-lehi]
+    query_mode: radius
+    out_fields: [GlobalID, ProjectOverview, Contractor, WorkArea, Description, Reason, RoadName, BeginDate, EndDate]
+    field_map:
+      external_id: GlobalID
+      permit_type: ProjectOverview
+      work_desc: Description
+      address_line: RoadName
+      issued_on: BeginDate
+    state: active
+    licence_note: Layer licence field empty. Personal use only.
+
+  - key: achd_rita_projects
+    design_ref: A7
+    provider: achd-gis
+    source: achd
+    parts: [activity]
+    item_table: activity_item
+    item_kind: road_project
+    url: https://gis.achdidaho.org/server/rest/services/RITA/RITA_Public/FeatureServer/0
+    geometry: line
+    areas: [id-ada-county]
+    query_mode: radius
+    out_fields: [GlobalID, PROJECT_STATUS, ROADWAY, LOCATION, START, FINISH, CITY, PURPOSE, TYPE, CONTRACTOR,
+                 PERMITNO, PROJ_NO]
+    field_map:
+      external_id: GlobalID
+      title: ROADWAY
+      description: PURPOSE
+      status: PROJECT_STATUS
+      agency: {const: ACHD}
+      starts_on: START
+      ends_on: FINISH
+    state: active
+    state_note: Items with FINISH before today are removed.
+    licence_note: Terms not read. Personal use only.
+
+  - key: achd_rita_workzones
+    design_ref: A7
+    provider: achd-gis
+    source: achd
+    parts: [activity]
+    item_table: activity_item
+    item_kind: roadwork_event
+    url: https://gis.achdidaho.org/server/rest/services/RITA/RITA_Public/FeatureServer/1
+    geometry: polygon
+    areas: [id-ada-county]
+    query_mode: radius
+    out_fields: [GlobalID, Name, Comments, Start, Finish, PermitNo]
+    field_map:
+      external_id: GlobalID
+      title: Name
+      description: Comments
+      agency: {const: ACHD}
+      starts_on: Start
+      ends_on: Finish
+    state: active
+    licence_note: Terms not read. Personal use only.
+
+  - key: achd_fyp_roads
+    design_ref: A8
+    provider: achd-gis
+    source: achd
+    parts: [plan]
+    item_table: plan_item
+    item_kind: five_year_plan
+    url: https://gis.achdidaho.org/server/rest/services/ArcGIS_Hub/FYP_Road_Projects/FeatureServer/1
+    geometry: line
+    areas: [id-ada-county]
+    query_mode: radius
+    out_fields: [ProjectID, ProjectName, PrjDesc, DesignYear, ROWYear, CNYear, MapCategory, Program, ProjectCost]
+    field_map:
+      external_id: ProjectID
+      plan_name: {const: ACHD Integrated Five-Year Work Plan}
+      title: ProjectName
+      description: PrjDesc
+      phase: MapCategory
+      start_year: CNYear
+      cost_usd: ProjectCost
+    state: active
+    licence_note: Terms not read. Personal use only.
+
+  - key: achd_fyp_intersections
+    design_ref: A8
+    provider: achd-gis
+    source: achd
+    parts: [plan]
+    item_table: plan_item
+    item_kind: five_year_plan
+    url: https://gis.achdidaho.org/server/rest/services/ArcGIS_Hub/FYP_Intersections/FeatureServer/1
+    geometry: point
+    areas: [id-ada-county]
+    query_mode: radius
+    out_fields: [ProjectID, ProjectName, PrjDesc, DesignYear, ROWYear, CNYear, MapCategory, Program, ProjectCost]
+    field_map:
+      external_id: ProjectID
+      plan_name: {const: ACHD Integrated Five-Year Work Plan}
+      title: ProjectName
+      description: PrjDesc
+      phase: MapCategory
+      start_year: CNYear
+      cost_usd: ProjectCost
+    state: active
+    licence_note: Terms not read. Personal use only.
+
+  - key: itd_itip_lines_state
+    design_ref: A9
+    provider: itd-gis
+    source: itd
+    parts: [plan]
+    item_table: plan_item
+    item_kind: tip_project
+    url: https://gisp.itd.idaho.gov/server/rest/services/GDWarehouse/Capital_Projects/FeatureServer/3
+    geometry: line
+    areas: [id-ada-county]
+    query_mode: radius
+    out_fields: &itip_fields [KeyNo, ProgramYear, Program, Location, Route, City, County, PublicDescription,
+                              Category, MajorProgram, Total_Est]
+    group_field: KeyNo
+    field_map: &itip_map
+      external_id: KeyNo
+      plan_name: {const: ITD ITIP 2027-2033}
+      title: Location
+      description: PublicDescription
+      phase: Program
+      start_year: ProgramYear
+      cost_usd: Total_Est
+    state: active
+    state_note: Some ProgramYear values are "Preliminary".
+    licence_note: Terms not read. Personal use only.
+
+  - key: itd_itip_lines_regional
+    design_ref: A9
+    provider: itd-gis
+    source: itd
+    parts: [plan]
+    item_table: plan_item
+    item_kind: tip_project
+    url: https://gisp.itd.idaho.gov/server/rest/services/GDWarehouse/Capital_Projects/FeatureServer/4
+    geometry: line
+    areas: [id-ada-county]
+    query_mode: radius
+    out_fields: *itip_fields
+    group_field: KeyNo
+    field_map: *itip_map
+    state: active
+    state_note: Local projects in Ada County. Some ProgramYear values are "Preliminary".
+    licence_note: Terms not read. Personal use only.
+
+  - key: itd_itip_points_state
+    design_ref: A9
+    provider: itd-gis
+    source: itd
+    parts: [plan]
+    item_table: plan_item
+    item_kind: tip_project
+    url: https://gisp.itd.idaho.gov/server/rest/services/GDWarehouse/Capital_Projects/FeatureServer/5
+    geometry: point
+    areas: [id-ada-county]
+    query_mode: radius
+    out_fields: *itip_fields
+    group_field: KeyNo
+    field_map: *itip_map
+    state: active
+    state_note: Some ProgramYear values are "Preliminary".
+    licence_note: Terms not read. Personal use only.
+
+  - key: itd_itip_points_regional
+    design_ref: A9
+    provider: itd-gis
+    source: itd
+    parts: [plan]
+    item_table: plan_item
+    item_kind: tip_project
+    url: https://gisp.itd.idaho.gov/server/rest/services/GDWarehouse/Capital_Projects/FeatureServer/6
+    geometry: point
+    areas: [id-ada-county]
+    query_mode: radius
+    out_fields: *itip_fields
+    group_field: KeyNo
+    field_map: *itip_map
+    state: active
+    state_note: Some ProgramYear values are "Preliminary".
+    licence_note: Terms not read. Personal use only.
+
+  - key: compass_entitlements
+    design_ref: A10
+    provider: compass-gis
+    source: compass
+    parts: [activity]
+    item_table: activity_item
+    item_kind: development
+    url: https://swidrdc.org/arcgis/rest/services/COMPASSData/PreliminaryPlats/FeatureServer/0
+    geometry: polygon
+    areas: [id-ada-county]
+    query_mode: radius
+    out_fields: [projectid, dev_name, agency, appdate, type, status, resunits_total, sfunits, mfunits, thunits,
+                 commsqft, landusetype]
+    # Design section 3.4 step 11: remove "Built", "Denied" and "Withdrawn". Keep rows with no status.
+    where_filter: "status IS NULL OR status NOT IN ('Built', 'Denied', 'Withdrawn')"
+    field_map:
+      external_id: projectid
+      title: dev_name
+      status: status
+      agency: agency
+      housing_units: resunits_total
+    state: active
+    state_note: Newest appdate 2026-11-02. Only 82 records in the last 12 months.
+    licence_note: Terms not read. Personal use only.
+
+  - key: compass_tip
+    design_ref: A11
+    provider: compass-gis
+    source: compass
+    parts: [plan]
+    item_table: plan_item
+    item_kind: tip_project
+    url: https://swidrdc.org/arcgis/rest/services/COMPASSData/TIP_Reporting_Updated/MapServer/3
+    geometry: line
+    areas: [id-ada-county]
+    query_mode: radius
+    out_fields: [project_id, project_name, project_description, key_number, tip_years, project_construction_year,
+                 total_cost, status, project_type]
+    field_map:
+      external_id: project_id
+      plan_name: {const: COMPASS TIP}
+      title: project_name
+      description: project_description
+      phase: status
+      start_year: project_construction_year
+      cost_usd: total_cost
+    state: active
+    licence_note: Terms not read. Personal use only.
+
+  - key: boise_tracker
+    design_ref: A12
+    provider: arcgis-services1
+    source: boise-gis
+    parts: [activity]
+    item_table: activity_item
+    item_kind: development
+    url: https://services1.arcgis.com/WHM6qC35aMtyAAlN/ArcGIS/rest/services/Development_Tracker_Open_Data/FeatureServer/0
+    geometry: polygon
+    areas: [id-boise]
+    query_mode: radius
+    out_fields: [RecordID, ParentRecordID, RecordName, RecordType, Status, AddToTrackerDate, PropertyAddress,
+                 HearingBody, NextHearingDate, ZoningCode, Description, Website]
+    group_field: ParentRecordID
+    field_map:
+      external_id: RecordID
+      group_id: ParentRecordID
+      title: RecordName
+      description: Description
+      status: Status
+      agency: {const: City of Boise}
+      hearing_on: NextHearingDate
+      link_url: Website
+    state: active
+    state_note: Child records group under ParentRecordID.
+    licence_note: Terms not read. Personal use only.
+
+  - key: boise_hi_permits
+    design_ref: A13
+    provider: arcgis-services1
+    source: boise-gis
+    parts: [house_permit, activity]
+    item_table: permit
+    item_kind: building
+    url: https://services1.arcgis.com/WHM6qC35aMtyAAlN/ArcGIS/rest/services/PDS_BuildingPermits_HighImpact/FeatureServer/0
+    geometry: point
+    areas: [id-boise]
+    query_mode: radius
+    # PermitStatus is the permit status. The field "Status" is a geocoder match code.
+    out_fields: [RecordID, ParcelNumber, PropertyAddress, RecordTypeAlias, TypeOfPermit, TypeOfWork, Description,
+                 JobValue, ReceiveDate, IssuedDate, FinaledDate, Units, ZoningDistrict, PermitStatus]
+    field_map:
+      external_id: RecordID
+      apn_raw: ParcelNumber
+      address_line: PropertyAddress
+      permit_type: TypeOfPermit
+      work_desc: Description
+      job_value: JobValue
+      units: Units
+      applied_on: ReceiveDate
+      issued_on: IssuedDate
+      finaled_on: FinaledDate
+      status: PermitStatus
+    state: active
+    state_note: High-impact permits only, mostly commercial.
+    licence_note: Terms not read. Personal use only.
+
+  - key: boise_flu
+    design_ref: A14
+    provider: arcgis-services1
+    source: boise-gis
+    parts: [parcel, plan]
+    item_table: plan_item
+    item_kind: future_land_use
+    url: https://services1.arcgis.com/WHM6qC35aMtyAAlN/ArcGIS/rest/services/FutureLandUse/FeatureServer/0
+    geometry: polygon
+    areas: [id-boise]
+    query_mode: point
+    out_fields: [OBJECTID, LandUse, Acres]
+    field_map:
+      external_id: OBJECTID
+      plan_name: {const: Boise Comprehensive Plan future land use}
+      title: LandUse
+      land_use: LandUse
+    state: active
+    licence_note: Terms not read. Personal use only.
+
+  - key: slc_petitions
+    design_ref: A15
+    provider: slc-gis
+    source: slc-gis
+    parts: [activity]
+    item_table: activity_item
+    item_kind: development
+    url: https://maps.slc.gov/server/rest/services/Accela/Accela_Permits_v2/MapServer/3
+    geometry: point
+    areas: [ut-salt-lake-city]
+    query_mode: radius
+    # Never the applicant fields or the joined parcel owner fields (CitySDE_DBO_parcels_*).
+    out_fields: [freshFromSQL_PermitNum, freshFromSQL_ApplicationType, freshFromSQL_ApplicationSubType,
+                 freshFromSQL_ProjectName, freshFromSQL_Description, freshFromSQL_WorkType,
+                 freshFromSQL_AppliedDate, freshFromSQL_ApplicationStatus, freshFromSQL_Location,
+                 freshFromSQL_parcelNumber, freshFromSQL_link]
+    field_map:
+      external_id: freshFromSQL_PermitNum
+      title: freshFromSQL_ProjectName
+      description: freshFromSQL_Description
+      status: freshFromSQL_ApplicationStatus
+      agency: {const: Salt Lake City}
+      link_url: freshFromSQL_link
+    state: stale
+    state_note: Newest application 2025-11-05 (79 records).
+    licence_note: No licence text found. Personal use only.
+
+  - key: slc_bldg_permits
+    design_ref: A16
+    provider: slc-gis
+    source: slc-gis
+    parts: [house_permit, activity]
+    item_table: permit
+    item_kind: building
+    url: https://maps.slc.gov/server/rest/services/Accela/Accela_Permits_v2/MapServer/1
+    geometry: point
+    areas: [ut-salt-lake-city]
+    query_mode: radius
+    # ParcelNumber uses the dashed form, for example 07-25-301-003-0000 (AI-2 research sample).
+    out_fields: [PermitNumber, PermitType, RecordType, ParcelNumber, FULL_, ProjectName, WorkDescription,
+                 TypeOfWork, JobValue, TotalSqFt, NumberOfResidentialUnits, OpenedDate, AppliedDate,
+                 PermitIssuance, CertificateIssuance, ApplicationStatus]
+    field_map:
+      external_id: PermitNumber
+      permit_type: PermitType
+      apn_raw: ParcelNumber
+      address_line: FULL_
+      work_desc: WorkDescription
+      job_value: JobValue
+      units: NumberOfResidentialUnits
+      applied_on: AppliedDate
+      issued_on: PermitIssuance
+      finaled_on: CertificateIssuance
+      status: ApplicationStatus
+    state: stale
+    state_note: Active permits only. Newest opened 2025-04-03. A finaled permit is not in the layer.
+    licence_note: No licence text found. Personal use only.
+
+  - key: wfrc_rtp_roads
+    design_ref: A17
+    provider: arcgis-services1
+    source: wfrc
+    parts: [plan]
+    item_table: plan_item
+    item_kind: rtp_project
+    url: https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/2023_2050_RTP_Roadway_Projects_lines/FeatureServer/0
+    geometry: line
+    areas: [ut-salt-lake-county]
+    query_mode: radius
+    out_fields: [unique_id, name, description, jurisdiction, route_name, mode, improvement_type, phase, cost,
+                 current_lanes, future_lanes, begin_place, end_place, factsheet]
+    field_map: &wfrc_rtp_map
+      external_id: unique_id
+      plan_name: {const: WFRC RTP 2023-2050}
+      title: name
+      description: description
+      phase: phase
+      # Estimate from the WFRC phase scheme (design section 3.2). Phase 4 is after 2050 (estimate).
+      start_year: {field: phase, map: {"1": 2023, "2": 2033, "3": 2043, "4": 2051}}
+      cost_usd: cost
+      plan_url: factsheet
+    state: active
+    licence_note: Terms not read. Personal use only.
+
+  - key: wfrc_rtp_transit_points
+    design_ref: A18
+    provider: arcgis-services1
+    source: wfrc
+    parts: [plan]
+    item_table: plan_item
+    item_kind: rtp_project
+    url: https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/2023_2050_RTP_Transit_Projects_points/FeatureServer/0
+    geometry: point
+    areas: [ut-salt-lake-county]
+    query_mode: radius
+    out_fields: &wfrc_transit_fields [unique_id, name, description, jurisdiction, route_name, mode,
+                                      improvement_type, phase, cost, begin_place, end_place, factsheet]
+    field_map: *wfrc_rtp_map
+    state: active
+    licence_note: Terms not read. Personal use only.
+
+  - key: wfrc_rtp_transit_lines
+    design_ref: A18
+    provider: arcgis-services1
+    source: wfrc
+    parts: [plan]
+    item_table: plan_item
+    item_kind: rtp_project
+    url: https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/2023_RTP_Transit_Projects_lines/FeatureServer/0
+    geometry: line
+    areas: [ut-salt-lake-county]
+    query_mode: radius
+    out_fields: *wfrc_transit_fields
+    field_map: *wfrc_rtp_map
+    state: active
+    licence_note: Terms not read. Personal use only.
+
+  - key: wfrc_tip_points
+    design_ref: A19
+    provider: arcgis-services1
+    source: wfrc
+    parts: [plan]
+    item_table: plan_item
+    item_kind: tip_project
+    url: https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/TIP_2027_2032/FeatureServer/0
+    geometry: point
+    areas: [ut-salt-lake-county]
+    query_mode: radius
+    out_fields: &wfrc_tip_fields [pin, pin_desc, public_desc, proj_typ_nm, pin_stat_nm, forecast_st_yr,
+                                  project_value, cnty_name, mstr_pin_desc]
+    group_field: pin
+    field_map: &wfrc_tip_map
+      external_id: pin
+      plan_name: {const: WFRC TIP 2027-2032}
+      title: pin_desc
+      description: public_desc
+      phase: pin_stat_nm
+      start_year: forecast_st_yr
+      cost_usd: project_value
+    state: active
+    state_note: Data edit 2026-06-30. Replaces TIP_2026_2031_gdb.
+    licence_note: Terms not read. Personal use only.
+
+  - key: wfrc_tip_lines
+    design_ref: A19
+    provider: arcgis-services1
+    source: wfrc
+    parts: [plan]
+    item_table: plan_item
+    item_kind: tip_project
+    url: https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/TIP_2027_2032/FeatureServer/1
+    geometry: line
+    areas: [ut-salt-lake-county]
+    query_mode: radius
+    out_fields: *wfrc_tip_fields
+    group_field: pin
+    field_map: *wfrc_tip_map
+    state: active
+    state_note: Data edit 2026-06-30. Replaces TIP_2026_2031_gdb.
+    licence_note: Terms not read. Personal use only.
+
+  - key: wfrc_flu
+    design_ref: A20
+    provider: arcgis-services1
+    source: wfrc
+    parts: [parcel, plan]
+    item_table: plan_item
+    item_kind: future_land_use
+    url: https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/Generalized_Future_Land_Use_(MAG_and_WFRC_2025)/FeatureServer/0
+    geometry: polygon
+    areas: [ut-salt-lake-county]
+    query_mode: point
+    out_fields: [OBJECTID, CityLUType, City, County, GenLUType, MaxDUA, PlanSource, AnnexArea]
+    field_map:
+      external_id: OBJECTID
+      plan_name: {const: WFRC and MAG generalized future land use 2025}
+      title: CityLUType
+      land_use: GenLUType
+      max_du_acre: MaxDUA
+      plan_url: PlanSource
+    state: active
+    state_note: 98 of 1,634 polygons have no PlanSource. The app then links the city plan page.
+    licence_note: Terms not read. Personal use only.
+
+  - key: mag_roadway
+    design_ref: A21
+    provider: arcgis-services1
+    source: wfrc
+    parts: [plan]
+    item_table: plan_item
+    item_kind: rtp_project
+    url: https://services1.arcgis.com/taguadKoI1XFwivx/arcgis/rest/services/MAG_Roadway_lines_gdb/FeatureServer/0
+    geometry: line
+    areas: [ut-lehi]
+    query_mode: radius
+    out_fields: [unique_id, name, description, jurisdiction, route_name, mode, improvement_type, phase, cost,
+                 current_lanes, future_lanes, begin_place, end_place, factsheet]
+    field_map:
+      external_id: unique_id
+      plan_name: {const: MAG RTP roadway projects (2021 data)}
+      title: name
+      description: description
+      phase: phase
+      # Estimate from the MAG 2019-2050 phase scheme. Confirm with MAG before a user relies on it.
+      start_year: {field: phase, map: {"1": 2019, "2": 2031, "3": 2041, "4": 2051}}
+      cost_usd: cost
+      plan_url: factsheet
+    state: stale
+    state_note: Data edit 2021-03-09.
+    licence_note: Terms not read. Personal use only.
+
+  - key: draper_dev
+    design_ref: A22
+    provider: arcgis-services2
+    source: draper-gis
+    parts: [activity]
+    item_table: activity_item
+    item_kind: development
+    url: https://services2.arcgis.com/nAPVXppTJAHM40Se/ArcGIS/rest/services/DC_Developments/FeatureServer/6
+    geometry: polygon
+    areas: [ut-draper]
+    query_mode: radius
+    out_fields: [GlobalID, NAME, ADDRESS, YEAR, RECORDED_APPROVED_DATE, TYPE, CLASS, UNITS, NEW_UNITS, STATUS,
+                 ACRES, DENSITY]
+    field_map:
+      external_id: GlobalID
+      title: NAME
+      status: STATUS
+      agency: {const: Draper City}
+      housing_units: UNITS
+    state: active
+    state_note: Approved developments, not applications.
+    licence_note: Terms not read. Personal use only.
+
+  - key: southjordan_cip_points
+    design_ref: A23
+    provider: southjordan-gis
+    source: southjordan-gis
+    parts: [plan]
+    item_table: plan_item
+    item_kind: cip_project
+    url: https://gis2.southjordanutah.gov/server/rest/services/Planning/CapitalProjects_public/MapServer/0
+    geometry: point
+    areas: [ut-south-jordan]
+    query_mode: radius
+    out_fields: &sj_fields [OBJECTID, Project_Name, Project_Phase, Project_Status, Project_Description, Location,
+                            URL]
+    where_filter: "make_public = 'Yes'"
+    field_map: &sj_map
+      external_id: OBJECTID
+      plan_name: {const: South Jordan capital projects}
+      title: Project_Name
+      description: Project_Description
+      phase: Project_Phase
+      plan_url: URL
+    state: active
+    state_note: Project_Status is free text.
+    licence_note: Terms not read. Personal use only.
+
+  - key: southjordan_cip_lines
+    design_ref: A23
+    provider: southjordan-gis
+    source: southjordan-gis
+    parts: [plan]
+    item_table: plan_item
+    item_kind: cip_project
+    url: https://gis2.southjordanutah.gov/server/rest/services/Planning/CapitalProjects_public/MapServer/1
+    geometry: line
+    areas: [ut-south-jordan]
+    query_mode: radius
+    out_fields: *sj_fields
+    where_filter: "make_public = 'Yes'"
+    field_map: *sj_map
+    state: active
+    state_note: Project_Status is free text.
+    licence_note: Terms not read. Personal use only.
+
+  - key: millcreek_cip
+    design_ref: A24
+    provider: arcgis-services9
+    source: millcreek-gis
+    parts: [plan]
+    item_table: plan_item
+    item_kind: cip_project
+    url: https://services9.arcgis.com/XRrSFvEwSsReIxuA/arcgis/rest/services/CityCapitalImprovementProjects/FeatureServer/0
+    geometry: polygon
+    areas: [ut-millcreek]
+    query_mode: radius
+    out_fields: [ProjectID, ProjectName, ProjectType, Status, StartDate, EndDate, Budget, Webpage]
+    field_map:
+      external_id: ProjectID
+      plan_name: {const: Millcreek capital improvement projects}
+      title: ProjectName
+      phase: Status
+      cost_usd: Budget
+      plan_url: Webpage
+    state: active
+    licence_note: Terms not read. Personal use only.
+
+  - key: ada_city_flu_meridian
+    design_ref: A25
+    provider: arcgis-services2
+    source: ada-gis
+    parts: [parcel, plan]
+    item_table: plan_item
+    item_kind: future_land_use
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Meridian_Future_Land_Use/FeatureServer/0
+    geometry: polygon
+    areas: [id-meridian]
+    query_mode: point
+    out_fields: [OBJECTID, class2]
+    field_map:
+      external_id: OBJECTID
+      plan_name: {const: Meridian future land use}
+      title: class2
+      land_use: class2
+    state: active
+    state_note: Data edit 2022-01-28. The city plan can be newer.
+    licence_note: Ada County organization. Licence not read. Personal use only.
+
+  - key: ada_city_flu_eagle
+    design_ref: A25
+    provider: arcgis-services2
+    source: ada-gis
+    parts: [parcel, plan]
+    item_table: plan_item
+    item_kind: future_land_use
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Eagle_Future_Land_Use/FeatureServer/0
+    geometry: polygon
+    areas: [id-eagle]
+    query_mode: point
+    out_fields: [OBJECTID, citycode, general_, regionalge, usedensity]
+    field_map:
+      external_id: OBJECTID
+      plan_name: {const: Eagle future land use}
+      title: citycode
+      land_use: citycode
+    state: active
+    state_note: Data edit 2022-01-28. The city plan can be newer.
+    licence_note: Ada County organization. Licence not read. Personal use only.
+
+  - key: ada_city_flu_star
+    design_ref: A25
+    provider: arcgis-services2
+    source: ada-gis
+    parts: [parcel, plan]
+    item_table: plan_item
+    item_kind: future_land_use
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Star_Future_Land_Use/FeatureServer/0
+    geometry: polygon
+    areas: [id-star]
+    query_mode: point
+    out_fields: [OBJECTID, Land_Use]
+    field_map:
+      external_id: OBJECTID
+      plan_name: {const: Star future land use}
+      title: Land_Use
+      land_use: Land_Use
+    state: active
+    state_note: Data edit 2022-01-28. The city plan can be newer.
+    licence_note: Ada County organization. Licence not read. Personal use only.
+
+  - key: ada_city_flu_garden_city
+    design_ref: A25
+    provider: arcgis-services2
+    source: ada-gis
+    parts: [parcel, plan]
+    item_table: plan_item
+    item_kind: future_land_use
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Garden_City_Future_Land_Use/FeatureServer/0
+    geometry: polygon
+    areas: [id-garden-city]
+    query_mode: point
+    # The future land-use class of this layer is in the field ZONING.
+    out_fields: [OBJECTID, ZONING]
+    field_map:
+      external_id: OBJECTID
+      plan_name: {const: Garden City future land use}
+      title: ZONING
+      land_use: ZONING
+    state: active
+    state_note: Data edit 2022-01-28. The city plan can be newer.
+    licence_note: Ada County organization. Licence not read. Personal use only.
+
+  - key: ada_city_flu_county
+    design_ref: A25
+    provider: arcgis-services2
+    source: ada-gis
+    parts: [parcel, plan]
+    item_table: plan_item
+    item_kind: future_land_use
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Ada_County_Future_Land_Use/FeatureServer/0
+    geometry: polygon
+    areas: [id-ada-county]
+    query_mode: point
+    # Inside a city the layer gives only "Incorporated Cities" (AI-2 research, 4 test points).
+    out_fields: [OBJECTID, NAME, CATEGORY]
+    field_map:
+      external_id: OBJECTID
+      plan_name: {const: Ada County future land use}
+      title: NAME
+      land_use: CATEGORY
+    state: active
+    state_note: Unincorporated Ada County only. A city point gives "Incorporated Cities". Data edit 2022-01-28.
+    licence_note: Ada County organization. Licence not read. Personal use only.

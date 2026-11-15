@@ -1,0 +1,18 @@
+From: Mallory <mallory@hostile.test>
+To: owner@scoutguide.net
+Subject: Hostile case 36-portal-image
+Message-ID: <36-portal-image@hostile.test>
+Date: Sat, 14 Nov 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Plain text part.
+--alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><img src='https://ssl.cdn-redfin.com/photo/92/bigphoto/123/1234567_0.jpg'><img src='https://photos.zillowstatic.com/fp/abc123-p_e.jpg'><a href='https://www.redfin.com/UT/Salt-Lake-City/1-Test-St-84101/home/91000001'>Listing</a></body></html>
+--alt--

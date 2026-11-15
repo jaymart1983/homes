@@ -23,7 +23,7 @@ docker run -d --name "$name" --platform "${PG_PLATFORM:-linux/amd64}" -p "127.0.
   -e POSTGRES_PASSWORD="$pw" "$POSTGIS_IMAGE" >/dev/null
 # Remove only the container that this script started.
 # shellcheck disable=SC2064
-trap "docker rm -fv '$name' >/dev/null 2>&1 || true" EXIT
+trap "docker rm -f -v '$name' >/dev/null 2>&1 || true" EXIT
 for i in $(seq 1 120); do
   if docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres 2>/dev/null; then
     ready=1
@@ -39,7 +39,7 @@ log "The database is ready after about $i seconds."
   SCOUT_TEST_PG_URL="postgresql://postgres:$pw@127.0.0.1:$EGRESS_DB_PORT/postgres" SCOUT_TEST_REQUIRE_DB=1 \
     uv run --locked pytest tests/egress -q
 ) || rc=$?
-docker rm -fv "$name" >/dev/null 2>&1 || true
+docker rm -f -v "$name" >/dev/null 2>&1 || true
 trap - EXIT
 [[ $rc -eq 0 ]] || fail "The egress database tests failed."
 log "PASS: the egress database tests (budget, counter, E-11, E-1, allowlist, gap, SDK transports)."

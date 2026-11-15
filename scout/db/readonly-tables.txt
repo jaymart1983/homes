@@ -26,10 +26,60 @@ core.area_metric
 # L1 (0012). core.listing_photo and core.listing_external_id are not listed: they hold portal URLs (E-8).
 core.listing_detail
 
-# UI-01 (0090)
-core.saved_search
+# AG-1 (0810). The agent jobs, the screen pool and the feedback notes are not listed.
+core.photo_criterion
+core.photo_finding
+core.candidate
+core.research_report
 
 # CH-0 (0210)
 core.note_topic
 core.scouting_note
 core.scouting_note_link
+
+# AG-2 (0850)
+core.criteria_version
+
+# PC-1 (0300). core.insurance_quote is not listed: the couple enters it.
+ref.tax_rate
+ref.tax_rule
+ref.insurance_param
+ref.insurance_band
+ref.flood_policy_cost
+core.parcel
+core.tax_history
+core.listing_context
+core.insurance_estimate
+
+# AI-1 (0320). Area report and amenity clusters.
+core.gis_layer
+core.city_link
+core.listing_report
+core.listing_report_layer
+core.permit
+core.activity_item
+core.plan_item
+core.listing_item_link
+core.parcel_district
+core.parcel_document
+core.parcel_point
+core.cluster_rule
+core.amenity_cluster
+core.amenity_cluster_place
+
+# Z-01 (1020). core.listing_zillow is not listed: a zpid gives a portal link.
+core.listing_source_price
+
+# UI-01 (0090)
+core.saved_search
+
+# NEWS-01 (0400). The publisher feed list of the news feed.
+core.news_feed
+
+# JRN-01 (0890). Journal entries and the preference profile.
+core.journal_entry
+core.preference_item
+
+# OPT-RESEARCH (1090). Area research questions and reports (optional part).
+core.area_research_request
+core.area_research_report

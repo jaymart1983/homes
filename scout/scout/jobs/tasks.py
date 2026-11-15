@@ -108,10 +108,26 @@ def build_blueprint() -> procrastinate.Blueprint:
         ),
     )(connector_run)
     bp.task(name="connector.reprocess", pass_context=True)(connector_reprocess)
+    # JRN-01: the Scouting journal task. The import is here because journal.py imports this module.
+    from scout.jobs.journal import register_journal_tasks
+
+    register_journal_tasks(bp)
+
     # SUB-01: the parse job of the send_to_scout submissions. The import is late to avoid an import cycle.
     from scout.jobs.submission_parse import add_tasks as add_submission_tasks
 
     add_submission_tasks(bp)
+
+    # CH-4: the AI turn of the shared chat. The import is late to avoid an import cycle.
+    from scout.jobs.chat_turn import add_tasks as add_chat_tasks
+
+    add_chat_tasks(bp)
+
+    # Work package AI-4: the area report task (queue "interactive"). The import is here, because
+    # scout.jobs.area_report reads the worker dependencies of this module.
+    from scout.jobs.area_report import register_tasks
+
+    register_tasks(bp)
     return bp
 
 

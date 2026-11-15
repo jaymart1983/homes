@@ -8,6 +8,7 @@
    (scout.jobs.submission_parse.recover_submissions). This is the exception to rule 2: a person waits for
    the result of a submission and no schedule starts it again. After 3 ended jobs with no result, the
    submission gets the state failed with the code interrupted.
+4. Each area report in state "running" whose run ended gets state "error" (scout.jobs.area_report).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ class RecoveryResult:
     jobs: list[int] = field(default_factory=list)
     submissions_queued: list[int] = field(default_factory=list)
     submissions_failed: list[int] = field(default_factory=list)
+    reports: list[int] = field(default_factory=list)
 
 
 async def recover(
@@ -41,6 +43,10 @@ async def recover(
 ) -> RecoveryResult:
     """End interrupted runs and stalled queue jobs. Start interrupted submissions again. Return the ids."""
     result = RecoveryResult(runs=await recover_interrupted_runs(pool))
+    # Work package AI-4: a report whose run ended in a worker stop gets the state "error".
+    from scout.jobs.area_report import recover_reports
+
+    result.reports = await recover_reports(pool)
     for job in await app.job_manager.get_stalled_jobs(seconds_since_heartbeat=stalled_after_s):
         if job.id is None:
             continue

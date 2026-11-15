@@ -1,0 +1,37 @@
+{
+  "claim_token": "example_claim_token_not_a_secret_00000000",
+  "run_id": 77,
+  "results": [
+    {
+      "listing_id": 5001,
+      "findings": [
+        {
+          "criterion_id": 11,
+          "stage": "verify",
+          "model": "claude-opus-5-5",
+          "verdict": "yes",
+          "confidence": "high",
+          "evidence": [
+            {
+              "photo_key": "2196291_1_4",
+              "seq": 1
+            }
+          ],
+          "reason": "Large photo confirms windows cover most of the living room wall.",
+          "source": "photo"
+        },
+        {
+          "criterion_id": 12,
+          "stage": "verify",
+          "model": "claude-opus-5-5",
+          "verdict": "no",
+          "confidence": "medium",
+          "evidence": [],
+          "reason": "The description says \"unfinished basement ready for your ideas\".",
+          "source": "text"
+        }
+      ],
+      "staging_or_edit_signs": "Sky in photo 0 looks replaced."
+    }
+  ]
+}

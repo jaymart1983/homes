@@ -1,0 +1,27 @@
+{
+  "description": "Contract between the Email Worker scout/ops/cloudflare/mail-edge (M2, writer) and the ingest job scout/scout/mail/ingest.py (M3, reader). The Worker writes one R2 object for each accepted message. The object body is the raw message bytes with no change. Both test suites read this file.",
+  "bucket": "scout-mail-inbound",
+  "version": "1",
+  "key": {
+    "form": "inbound/<UTC time YYYYMMDDTHHMMSSmmmZ>-<32 lower-case hex characters>.eml",
+    "regex": "^inbound/[0-9]{8}T[0-9]{9}Z-[0-9a-f]{32}\\.eml$",
+    "example": "inbound/20261114T183005123Z-0123456789abcdef0123456789abcdef.eml",
+    "note": "The time is the receive time in the Worker. Sort by key to get the receive order. The random part makes each key unique."
+  },
+  "content_type": "message/rfc822",
+  "custom_metadata": {
+    "edge-version": "Always \"1\". A new value means a new contract.",
+    "mail-from": "The envelope sender (SMTP MAIL FROM). A null sender is the literal \"<>\". Encoded as in value_encoding.",
+    "rcpt-to": "The original envelope recipient (SMTP RCPT TO), with the +tag and the original case. Encoded as in value_encoding.",
+    "raw-size": "The raw message size in bytes, as a decimal string. It equals the object size.",
+    "received-at": "The receive time in the Worker, ISO 8601 UTC with milliseconds, for example 2026-11-14T18:30:05.123Z."
+  },
+  "value_encoding": "Each code point outside printable ASCII 0x21 to 0x7E, and each \"%\", is written as the percent-encoded UTF-8 bytes. Decode with urllib.parse.unquote (Python) or decodeURIComponent (JavaScript). An address with only printable ASCII and no \"%\" does not change.",
+  "vectors": [
+    { "value": "pat@example.org", "encoded": "pat@example.org" },
+    { "value": "<>", "encoded": "<>" },
+    { "value": "100%@example.org", "encoded": "100%25@example.org" },
+    { "value": "josé@example.org", "encoded": "jos%C3%A9@example.org" },
+    { "value": "a b@example.org", "encoded": "a%20b@example.org" }
+  ]
+}

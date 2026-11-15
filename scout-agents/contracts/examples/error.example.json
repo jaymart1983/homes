@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "not_in_claim",
+    "message": "Listing 5099 is not part of the claim.",
+    "details": [
+      "listing_id:5099"
+    ]
+  }
+}

@@ -106,6 +106,8 @@ run_compose() {
   sql <"$SCOUT_DIR/db/migrations/0001_p0_03_roles.sql" >/dev/null
   sql -c "ALTER ROLE scout_owner LOGIN PASSWORD '$pw_owner'; ALTER ROLE scout_worker LOGIN PASSWORD '$pw_worker';" >/dev/null
   dc --profile tools run --rm --no-deps migrate >/dev/null || fail "C2: the migrations failed."
+  # deploy.sh calls the same function before it starts the worker. The token files do not exist here.
+  ensure_agent_trigger_files >/dev/null
   COMPOSE_PROFILES=worker dc up -d --no-deps worker >/dev/null
   if ! wait_healthy worker 180; then
     dc logs --tail 80 worker >&2 || true
@@ -128,6 +130,11 @@ run_compose() {
   [[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$id")" == "true" ]] || fail "C3: the root file system is not read-only."
   for f in realtyapi_key anthropic_key; do
     dc exec -T worker test -r "/run/secrets/$f" || fail "C3: the worker cannot read the secret file $f."
+  done
+  # The three token files are empty placeholders. The mount must exist. The owner sets the read permission.
+  for f in "${AGENT_TRIGGER_FILES[@]}"; do
+    [[ -f "$work/secrets/$f" && ! -s "$work/secrets/$f" ]] || fail "C3: the empty token file $f was not made."
+    dc exec -T worker test -e "/run/secrets/$f" || fail "C3: the worker has no mount for the token file $f."
   done
   log "PASS: C3: $n heartbeat row(s), 2 queue workers, providers disabled, global pause on, 0 ledger rows, E-4, secrets readable."
 

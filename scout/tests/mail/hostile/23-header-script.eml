@@ -1,0 +1,18 @@
+From: "<script>parent.postMessage('scout-pwned','*')</script><img src=x onerror=alert(1)>" <mallory@hostile.test>
+To: owner@scoutguide.net
+Subject: <script>parent.postMessage('scout-pwned','*')</script><b>bold</b><img src=x onerror=alert(2)>
+Message-ID: <"<script>alert(3)</script>"@hostile.test>
+Date: Sat, 14 Nov 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Plain text part.
+--alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><p>The From name, the subject and the Message-ID of this message hold a script tag.</p></body></html>
+--alt--

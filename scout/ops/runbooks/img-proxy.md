@@ -10,6 +10,7 @@ Work package L10. The owner does each step in this runbook. An agent does not de
 - The Worker caches a photo for 30 days. It caches a 403, 404 or 410 from the image host for 5 minutes.
 - A sudden rise of 403 or 429 responses stops all requests to the image host for 1 hour. The Worker then serves cached photos only. It sends one alert to the app. The app shows the alert in the notification inbox of each admin.
 - The app signs photo URLs only for a listing that passes the setting `listings.detail_filter`.
+- A URL for a cloud agent has the flag `&a=1`. The Worker refuses each agent request after 2,500 in one UTC day (work package AG-5, `scout/ops/runbooks/agent-manifest.md`).
 
 Code:
 

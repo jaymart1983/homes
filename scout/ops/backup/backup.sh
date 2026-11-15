@@ -14,6 +14,7 @@
 #   3. It encrypts each file with openssl (AES-256-CBC, PBKDF2 with 600,000 rounds) and the passphrase file.
 #      A plain dump never touches the disk.
 #   4. It also encrypts a tar of the env folder and the secrets folder (without the passphrase file).
+#      With mail (work package M1), it also dumps the database stalwart and encrypts a tar of $SCOUT_MAIL_DIR/etc.
 #   5. It checks the encrypted dump with pg_restore --list. It writes a manifest with the SHA-256 of each file.
 #   6. It copies the set to the rclone remote (R2) and checks the copy.
 #   7. It keeps 7 daily, 4 weekly and 6 monthly sets, in the local folder and on the remote.
@@ -117,6 +118,19 @@ on_exit 'blog_fail_open "$ROW_LOCAL" "The backup script stopped before the end. 
 log "Dump database $SCOUT_DB_NAME and the roles. Write the encrypted set $base.*"
 counts="$(dump_db_snapshot "$work/scout-$stamp.dump.enc")"
 docker exec "$(db_ctr)" pg_dumpall -U "$SCOUT_DB_SUPERUSER" --globals-only | encrypt_to "$work/scout-$stamp.globals.sql.enc"
+
+# Mail (work package M1): the database stalwart holds all mail. The folder etc holds config.json.
+# Both exist only after scout/ops/mail/stalwart/apply-config.sh ran one time.
+if [[ "$(db_psql postgres -At -c "SELECT 1 FROM pg_database WHERE datname = 'stalwart'")" == "1" ]]; then
+  log "Dump database stalwart (mail)."
+  docker exec "$(db_ctr)" pg_dump -U "$SCOUT_DB_SUPERUSER" -Fc stalwart | encrypt_to "$work/scout-$stamp.stalwart.pgdump.enc"
+  mail_entries="$(decrypt_from "$work/scout-$stamp.stalwart.pgdump.enc" | docker exec -i "$(db_ctr)" pg_restore --list | grep -c ';' || true)"
+  [[ "$mail_entries" -gt 0 ]] || die "pg_restore --list found no entries in the dump of the database stalwart."
+fi
+mail_dir="${SCOUT_MAIL_DIR:-/mnt/user/appdata/scout/mail}"
+if [[ -d "$mail_dir/etc" ]]; then
+  tar -C "$mail_dir" -cf - etc | encrypt_to "$work/scout-$stamp.mail-etc.tar.enc"
+fi
 
 # The env files and the file secrets. The passphrase file stays out: it must never be in the set that it protects.
 cfg_parent="$(dirname "$SCOUT_ENV_DIR")"

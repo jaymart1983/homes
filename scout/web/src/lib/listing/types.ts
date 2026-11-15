@@ -36,6 +36,8 @@ export type Listing = Record<string, unknown> & {
 	lon: number;
 	events: ListingEvent[];
 	portal_links?: PortalLink[];
+	/** Z-02: the Zillow subtype of the listing, or null when no Zillow row has this listing. */
+	zillow_subtype?: string | null;
 	photos?: PhotoSummary;
 	detail?: ListingDetailText | null;
 };

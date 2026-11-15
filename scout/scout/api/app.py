@@ -14,19 +14,57 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import Request
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from scout import __version__
-from scout.api import changes, deeplinks, jobs, listing_ui, listings, photos, plan, pwa, read, wellknown
+from scout.api import (
+    agent_manifest,
+    area_demographics,
+    area_research,
+    candidates,
+    changes,
+    chat_cards,
+    cloud_jobs,
+    content,
+    criteria,
+    deeplinks,
+    events,
+    heat,
+    jobs,
+    listing_ui,
+    listings,
+    mail,
+    mail_ai,  # Work package M10.
+    mail_compose,
+    mail_events,  # Work package M8a.
+    mail_links,
+    map_layers,
+    near,  # Work package AA-01.
+    news,
+    optional_layers,
+    photos,
+    places,
+    plan,
+    profile,
+    pwa,
+    read,
+    settings_ai,
+    threads,
+    wellknown,
+)
+from scout.api import compare as compare_api
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
-from scout.auth import oauth_routes, oauth_settings
+from scout.auth import device_tokens, oauth_routes, oauth_settings
 from scout.auth import routes as auth_routes
+from scout.core import favorites  # noqa: F401 - registers the needs_research review handler (AG-12)
 from scout.explorer import routes as explorer_routes
 from scout.explorer import write_routes as explorer_write_routes
+from scout.mcp import agent_server
 from scout.mcp import server as mcp_server
 from scout.web import tiles
 from scout.web.security import SecurityHeadersMiddleware
@@ -34,6 +72,9 @@ from scout.web.security import SecurityHeadersMiddleware
 log = logging.getLogger("scout.app")
 
 INDEX_CACHE = "no-cache"
+# MOB-03: the local origins of the phone shells. Android uses https://localhost. iPhone uses capacitor://localhost.
+# The offline page of a shell (scout/mobile/src/offline.ts) reads GET /healthz from these origins.
+SHELL_ORIGINS = frozenset({"https://localhost", "capacitor://localhost"})
 IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
 
 
@@ -94,9 +135,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.pools = pools
         log.info("The app started. Authentication is always on.")
         try:
-            async with mcp_endpoint.running(active.public_origin):
+            async with (
+                mcp_endpoint.running(active.public_origin),
+                agent_endpoint.running(active.public_origin),
+            ):
                 yield
         finally:
+            # CH-3: stop the event listener and end each event stream before the pools close.
+            await events.shutdown(app)
             await pools.close()
             app.state.pools = None
 
@@ -110,17 +156,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = None
     app.state.pools = None
-    app.add_middleware(SecurityHeadersMiddleware)
+    # M6: the content origin serves only /content/*. The app origin never serves /content/*.
+    public_origin = settings.public_origin if settings else os.environ.get("SCOUT_PUBLIC_ORIGIN", "")
+    app.state.content = content.load_content_config(public_origin or "https://app.scoutguide.net")
+    app.add_middleware(SecurityHeadersMiddleware, content_host=app.state.content.host)
     # E-8 last guard: no /api/ response can hold a portal image URL.
     app.add_middleware(OutputGuardMiddleware)
+    # AA-01: a device token of the car app gets 403 on each route other than GET /api/near.
+    # This gate is the last middleware in the list. Thus it runs first, before the content host rule.
+    app.add_middleware(device_tokens.DeviceTokenGate)
     # MCP-00: the OAuth routes and the exact route /mcp sit on the root app, before the web app mount.
     mcp_endpoint = mcp_server.McpEndpoint()
+    # AG-4a: the exact route /mcp/agent for the cloud agents. Only the role agent can use it.
+    agent_endpoint = agent_server.AgentMcpEndpoint()
     app.include_router(oauth_routes.router)
     app.router.routes.append(mcp_endpoint.route())
+    app.router.routes.append(agent_endpoint.route())
 
     @app.get("/healthz", include_in_schema=False)
-    def healthz() -> dict[str, str]:
-        """Return a static status. This route reads no data."""
+    def healthz(request: Request, response: Response) -> dict[str, str]:
+        """Return a static status. This route reads no data.
+
+        MOB-03: the offline page of a phone shell reads this route with a CORS request.
+        Only the two shell origins get the header. The answer holds no data and uses no credentials.
+        """
+        response.headers["Vary"] = "Origin"
+        origin = request.headers.get("origin")
+        if origin in SHELL_ORIGINS:
+            response.headers["Access-Control-Allow-Origin"] = origin
         return {"status": "ok"}
 
     app.include_router(auth_routes.public_router)
@@ -131,18 +194,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(listing_ui.router)
     app.include_router(pwa.router)
     app.include_router(jobs.router)
+    app.include_router(news.router)
+    app.include_router(places.router)
+    app.include_router(map_layers.router)
     app.include_router(photos.router)
     app.include_router(photos.alert_router)
+    app.include_router(mail.router)
+    app.include_router(mail_ai.router)
+    app.include_router(mail_compose.router)
+    # M9: links between mail threads and listings, places and events.
+    app.include_router(mail_links.router)
+    app.include_router(content.mail_router)
+    app.include_router(content.content_router)
+    app.include_router(mail_events.router)
     app.include_router(explorer_routes.router)
     app.include_router(explorer_write_routes.router)
     app.include_router(changes.router)
+    app.include_router(criteria.router)
+    # AG-9: candidate inbox, research tab and Settings > AI agents.
+    app.include_router(candidates.router)
     app.include_router(oauth_settings.router)
     app.include_router(oauth_settings.admin_router)
     app.include_router(plan.router)
+    app.include_router(threads.router)
+    # CH-3: the event stream of the shared chat (SSE).
+    app.include_router(events.router)
+    # CH-7: the Start, Cancel and Try again taps of the cloud job cards.
+    app.include_router(cloud_jobs.router)
+    # CH-4: the Save and Not now taps of the proposal cards of the chat tools.
+    app.include_router(chat_cards.router)
+    # JRN-02: the Journal and Profile tabs of the Plan destination.
+    app.include_router(profile.router)
+    # CH-5: Settings > AI cost. The caps of the AI features and their settings.
+    app.include_router(settings_ai.router)
     app.include_router(tiles.router)
+    # CMP-01: compare view and market numbers. The routes read the database only.
+    app.include_router(compare_api.router)
+    # OPT-HEAT: optional price heat layer and Census demographics. Both are off after install.
+    app.include_router(heat.router)
+    app.include_router(area_demographics.router)
+    # OPT-RESEARCH: optional free-text area research (third cloud task). It is off after install.
+    app.include_router(area_research.router)
+    # OPT-LAYERS: optional crime, air quality and weather layers. Each provider is off after install.
+    app.include_router(optional_layers.router)
     # DL-01: the deep link views and the two app-link documents of the phone shells.
     app.include_router(deeplinks.router)
     app.include_router(wellknown.router)
+    # AA-01: the device tokens of the car app (Settings) and the one route that they open.
+    app.include_router(device_tokens.router)
+    app.include_router(near.router)
+    # AG-5: the run manifest of the cloud agents. The manifest token is its only credential.
+    app.include_router(agent_manifest.router)
 
     web_dir = Path(settings.web_dir if settings else os.environ.get("SCOUT_WEB_DIR", "/opt/scout/web"))
     if web_dir.is_dir() and (web_dir / "index.html").is_file():

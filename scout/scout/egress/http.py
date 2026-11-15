@@ -134,6 +134,8 @@ PAID_KEY_PREFIX = "realtyapi-"
 FREE_REQUESTS = frozenset({("realtyapi-redfin", "redfin.realtyapi.io", "/openapi.json")})
 USER_AGENT = "ScoutGuide/2 (personal use)"
 _HOST_MAX = 253
+#: Hosts that get an HTTP/2 connection (work package M8b). The provider row apns names these hosts.
+HTTP2_HOSTS = ("api.push.apple.com", "api.sandbox.push.apple.com")
 _BAD_PATH_PARTS = ("%2e", "%2f", "%5c", "\\")
 _HOP_HEADERS = frozenset({"cookie", "cookie2", "proxy-authorization", "proxy-connection"})
 
@@ -676,8 +678,15 @@ class EgressHttpClient:
         self._max_gap_wait_s = max_gap_wait_s
         # Check 11: only a relay transport can send a request for a relay_only provider.
         self._relay = transport if isinstance(transport, RelayTransport) else None
+        # M8b: APNs accepts HTTP/2 only. Each other host keeps HTTP/1.1. A test transport gets no mount.
+        mounts: dict[str, httpx.AsyncBaseTransport] = {}
+        if transport is None:
+            mounts = {
+                f"https://{host}": httpx.AsyncHTTPTransport(retries=0, http2=True) for host in HTTP2_HOSTS
+            }
         self._http = httpx.AsyncClient(
             transport=transport or httpx.AsyncHTTPTransport(retries=0),
+            mounts=mounts,
             trust_env=False,
             follow_redirects=False,
             cookies=httpx.Cookies(_cookie_jar()),

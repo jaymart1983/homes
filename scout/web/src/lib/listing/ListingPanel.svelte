@@ -2,23 +2,51 @@
 	Listing panel (PLAN.md section 9.4, work package UI-01): facts, marks, proxy gallery, outside links,
 	open houses, price and status history, detail text and the provenance drawer.
 	- Outside links open only on a tap, in a new tab, with no referrer. The page never loads a portal URL.
+	- Z-02: the buttons "Open in Redfin" and "Open in Zillow" use the two link forms of ./links.ts.
+	  A badge shows the Zillow subtype FSBO, auction or new construction.
 	- Each text comes from the API as plain text. No value reaches the page as HTML.
+	- AG-9: the tabs Details and Research. The Research tab shows the report of the research agent.
+	  A status line under the marks shows the state of the research.
 -->
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { api, errorText } from '../api';
+	import ResearchStatus from '../candidates/ResearchStatus.svelte';
 	import { count, date, price } from '../format';
+	import MailLinks from '../mail/MailLinks.svelte';
 	import PlanSection from '../plan/PlanSection.svelte';
 	import Gallery from './Gallery.svelte';
-	import { outsideLinks } from './links';
+	import { outsideLinks, subtypeBadge } from './links';
 	import MarkBar from './MarkBar.svelte';
 	import Provenance from './Provenance.svelte';
+	import ResearchTab from './ResearchTab.svelte';
 	import type { Listing, ListingEvent } from './types';
 
 	interface Props {
 		listingId: number;
 		onclose: () => void;
+		/** AG-9: a link /l/<id>?tab=research opens the Research tab. */
+		startTab?: 'details' | 'research';
 	}
-	let { listingId, onclose }: Props = $props();
+	let { listingId, onclose, startTab = 'details' }: Props = $props();
+
+	let tab = $state<'details' | 'research'>('details');
+	let root = $state<HTMLElement | null>(null);
+
+	$effect(() => {
+		void listingId;
+		tab = startTab;
+	});
+
+	/** AG-9: a refs key of the report opens its panel in the Details tab. An unknown panel opens the facts. */
+	async function openPanel(panel: string) {
+		tab = 'details';
+		await tick();
+		const safe = panel.replace(/[^a-z0-9_]/g, '');
+		const el = root?.querySelector(`[data-panel="${safe}"]`) ?? root?.querySelector('[data-panel="facts"]');
+		el?.scrollIntoView({ block: 'start' });
+		if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+	}
 
 	let listing = $state<Listing | null>(null);
 	let error = $state('');
@@ -95,7 +123,7 @@
 	}
 </script>
 
-<aside class="panel" aria-label="Listing details" data-testid="listing-panel">
+<aside class="panel" aria-label="Listing details" data-testid="listing-panel" bind:this={root}>
 	<button class="close" onclick={onclose} aria-label="Close">×</button>
 	{#if error}
 		<p class="error" role="alert">{error}</p>
@@ -105,15 +133,26 @@
 		{@const l = listing}
 		{@const dom = daysOnMarket(l)}
 		{@const opens = openHouses(l)}
+		{@const badge = subtypeBadge(l)}
 		<p class="kind">{STATUS_TEXT[text(l.status)] ?? text(l.status)}{l.status_detail ? ` (${text(l.status_detail)})` : ''} · {text(l.source)}</p>
 		<h2>{price(l.list_price)}</h2>
 		<p class="addr">{[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city), [text(l.state), text(l.postal_code)].filter(Boolean).join(' ')].filter(Boolean).join(', ')}</p>
 		<p>{facts(l).join(' · ')}</p>
+		{#if badge}<p class="badges"><span class="badge" data-testid="subtype-badge" data-subtype={badge.key} title={badge.title}>{badge.label}</span></p>{/if}
 		{#if l.is_builder_plan}<p class="note">Builder plan: not a built home.</p>{/if}
 		{#if l.in_band === false}<p class="note">Outside the price band (225,000 to 1,200,000 USD).</p>{/if}
 		{#if l.data_note}<p class="note" data-testid="legacy-note">{text(l.data_note)}</p>{/if}
 
 		<MarkBar listingId={l.id} />
+		<ResearchStatus listingId={l.id} onopen={() => (tab = 'research')} />
+
+		<div class="ptabs" role="tablist" aria-label="Listing">
+			<button role="tab" aria-selected={tab === 'details'} class:on={tab === 'details'} onclick={() => (tab = 'details')}>Details</button>
+			<button role="tab" aria-selected={tab === 'research'} class:on={tab === 'research'} data-testid="tab-research" onclick={() => (tab = 'research')}>Research</button>
+		</div>
+		{#if tab === 'research'}
+			<ResearchTab listingId={l.id} onref={openPanel} />
+		{:else}
 
 		<Gallery listingId={l.id} summary={l.photos} />
 
@@ -140,7 +179,7 @@
 			</ul>
 		{/if}
 
-		<h3>Facts</h3>
+		<h3 data-panel="facts" tabindex="-1">Facts</h3>
 		<dl class="facts">
 			{#if l.list_date}<dt>Listed</dt><dd>{date(l.list_date)}{dom !== null ? ` (${dom} days on market)` : ''}</dd>{/if}
 			{#if l.hoa_fee_monthly}<dt>HOA</dt><dd>{price(l.hoa_fee_monthly)} each month</dd>{/if}
@@ -164,9 +203,12 @@
 			</ul>
 		{/if}
 
+		<!-- M9: the mail threads that are linked to this listing. -->
+		<MailLinks entityType="listing" entityId={l.id} />
 		<Provenance listingId={l.id} />
 		<!-- CH-9: the Plan section shows the notes of the context function for this listing. -->
 		<PlanSection type="listing" id={l.id} />
+		{/if}
 		{#if l.detail?.mls_disclaimer}<p class="muted fine">{l.detail.mls_disclaimer}</p>{/if}
 	{/if}
 </aside>
@@ -207,6 +249,24 @@
 		background: none;
 		font-size: 1.6rem;
 	}
+	.ptabs {
+		display: flex;
+		gap: 4px;
+		border-bottom: 1px solid var(--border);
+		margin: 8px 0;
+	}
+	.ptabs button {
+		border: none;
+		background: none;
+		border-radius: 0;
+		border-bottom: 3px solid transparent;
+		padding: 0 12px;
+	}
+	.ptabs button.on {
+		border-bottom-color: var(--accent);
+		color: var(--accent);
+		font-weight: 600;
+	}
 	.kind {
 		color: var(--text-2);
 		font-size: 0.85rem;
@@ -222,6 +282,18 @@
 	}
 	.addr {
 		margin: 0 0 4px;
+	}
+	.badges {
+		margin: 6px 0;
+	}
+	.badge {
+		display: inline-block;
+		padding: 2px 8px;
+		border: 1px solid var(--accent);
+		border-radius: 999px;
+		color: var(--accent);
+		font-size: 0.8rem;
+		font-weight: 600;
 	}
 	.links {
 		display: flex;

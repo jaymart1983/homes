@@ -124,7 +124,8 @@ SELECT pg_temp.l1_expect_error($$UPDATE core.listing SET status = 'withdrawn' WH
   'an unknown status');
 SELECT pg_temp.l1_expect_error($$UPDATE core.listing SET detail_state = 'fetching' WHERE address_key = '2 l1 test st|83702'$$,
   'an unknown detail_state');
-SELECT pg_temp.l1_expect_error($$UPDATE core.listing SET listing_kind = 'auction' WHERE address_key = '2 l1 test st|83702'$$,
+-- Z-01 (1020) adds the kinds auction, bank_owned and new_construction and the scheme zillow.
+SELECT pg_temp.l1_expect_error($$UPDATE core.listing SET listing_kind = 'rental' WHERE address_key = '2 l1 test st|83702'$$,
   'an unknown listing_kind');
 SELECT pg_temp.l1_expect_error($$UPDATE core.listing SET is_builder_plan = true, listing_kind = 'mls' WHERE address_key = '2 l1 test st|83702'$$,
   'a builder plan row with the kind mls');
@@ -139,7 +140,7 @@ SELECT pg_temp.l1_expect_error($$INSERT INTO core.listing_external_id (scheme, e
   SELECT 'redfin', '91726399', id FROM core.listing WHERE address_key = '2 l1 test st|83702'$$,
   'a second listing with the same redfin id');
 SELECT pg_temp.l1_expect_error($$INSERT INTO core.listing_external_id (scheme, external_id, listing_id)
-  SELECT 'zillow', '1', id FROM core.listing WHERE address_key = '2 l1 test st|83702'$$,
+  SELECT 'trulia', '1', id FROM core.listing WHERE address_key = '2 l1 test st|83702'$$,
   'an unknown id scheme');
 SELECT pg_temp.l1_expect_error($$INSERT INTO core.listing_external_id (scheme, external_id, listing_id, portal_path)
   SELECT 'redfin', '2', id, 'https://www.redfin.com/x' FROM core.listing WHERE address_key = '2 l1 test st|83702'$$,

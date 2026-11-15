@@ -1,1 +1,1 @@
-"""Tools of the couple endpoint /mcp. Each module adds its tools to the MCP server with register()."""
+"""Tool modules of the couple MCP endpoint /mcp. Each module has a register(server) function."""

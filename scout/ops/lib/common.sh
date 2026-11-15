@@ -86,6 +86,29 @@ worker_profile_on() {
   [[ ",${profiles// /}," == *",worker,"* ]]
 }
 
+# Token files of the cloud tasks. compose.yml mounts each one in the worker as a file secret.
+AGENT_TRIGGER_FILES=(agent_trigger_favorite agent_trigger_candidates agent_trigger_area)
+# The worker runs as this uid and gid (user scout of the image, scout/ops/runbooks/worker.md).
+WORKER_UID_GID="10001:10001"
+
+ensure_agent_trigger_files() {
+  # Make an empty file for each absent token file in SCOUT_SECRETS_DIR. Compose cannot start the worker
+  # when the source file of a secret is absent. An empty file means "no token" for the worker.
+  # The function never changes a file that exists.
+  local f path
+  [[ -d "$SCOUT_SECRETS_DIR" ]] || die "The folder $SCOUT_SECRETS_DIR does not exist. Read scout/ops/runbooks/worker.md, step 2."
+  for f in "${AGENT_TRIGGER_FILES[@]}"; do
+    path="$SCOUT_SECRETS_DIR/$f"
+    [[ -e "$path" ]] && continue
+    install -m 400 /dev/null "$path" || die "Cannot make the empty token file $path."
+    # Only root can give the file to the worker user. A test run without root keeps the owner.
+    if [[ "$(id -u)" == "0" ]]; then
+      chown "$WORKER_UID_GID" "$path" || die "Cannot set the owner of $path."
+    fi
+    log "Made the empty token file $path. Its task fires nothing until the owner writes a token."
+  done
+}
+
 container_id() {
   # Print the container ID of service $1. Print nothing if it does not exist.
   dc ps -a -q "$1" 2>/dev/null | head -1

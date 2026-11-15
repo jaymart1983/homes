@@ -5,6 +5,8 @@ Routes:
 - GET    /api/push/subscriptions      The push targets of the caller. The response has no endpoint and no key.
 - POST   /api/push/subscriptions      Add one browser push subscription of the caller ("Turn on push").
                                       With "renew": true (the daily sync), update an enabled device only.
+                                      With "platform": "ios" or "android" (M8b): store the device token of
+                                      the phone app. The body then has no keys.
 - DELETE /api/push/subscriptions/{id} Remove one push target of the caller.
 - POST   /api/push/test               Queue one test push to each target of the caller.
 - GET    /api/drive/marks             Ids of the listings with a "new" or a "price change" mark.
@@ -13,6 +15,8 @@ Rules:
 - Each route needs a full session. Each change route needs the CSRF token and the app Origin.
 - The app sends no push. It writes ops.outbox rows. The worker sends them through scout.egress.
 - A subscription endpoint must be on a host and a path of the provider row web-push. The deny list wins.
+- A device token of the phone app must have the form of its platform (scout.jobs.push_native). The worker
+  builds the APNs URL from the token, so the form check is a security check.
 - "Drive with me" calls /api/drive/marks one time when the mode starts. The mode sends no request for each
   position. No route of this module sends a request to a data source.
 """
@@ -22,7 +26,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
@@ -36,6 +40,7 @@ from scout.auth.sessions import SessionInfo
 from scout.egress.deny import is_egress_denied_host
 from scout.egress.http import normalize_host, path_allowed
 from scout.jobs import push as push_core
+from scout.jobs import push_native
 
 log = logging.getLogger("scout.api.pwa")
 
@@ -59,8 +64,10 @@ class SubscriptionIn(BaseModel):
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
+    # "web": a browser subscription with keys. "ios" or "android": the device token of the phone app (M8b).
+    platform: Literal["web", "ios", "android"] = "web"
     endpoint: Annotated[str, Field(min_length=12, max_length=1024)]
-    keys: SubscriptionKeys
+    keys: SubscriptionKeys | None = None
     device_label: Annotated[str | None, Field(max_length=120)] = None
     # True for the daily sync of the app. It updates only an enabled device of the caller.
     renew: bool = False
@@ -116,6 +123,14 @@ def _host(endpoint: str) -> str:
         return ""
 
 
+#: The push service host that the device list shows for a phone app target.
+NATIVE_SERVICE_HOSTS = {"ios": push_native.APNS_HOSTS["production"], "android": "fcm.googleapis.com"}
+
+
+def _service_host(platform: str, endpoint: str) -> str:
+    return NATIVE_SERVICE_HOSTS.get(platform) or _host(endpoint)
+
+
 # Push ----------------------------------------------------------------------------------------------
 
 
@@ -145,7 +160,7 @@ async def list_subscriptions(request: Request, user: User) -> dict:
         )
         rows = await cur.fetchall()
     for row in rows:
-        row["service_host"] = _host(row.pop("endpoint"))
+        row["service_host"] = _service_host(row["platform"], row.pop("endpoint"))
     return scrub({"subscriptions": rows})
 
 
@@ -157,7 +172,12 @@ async def add_subscription(body: SubscriptionIn, request: Request, response: Res
     the caller. renew true (the daily sync): update the keys of an enabled device of the caller only.
     It adds no device and does not clear disabled_at. Without such a device, the answer is 404.
     """
+    label = " ".join((body.device_label or "").split())[:120] or None
+    if body.platform != "web":
+        return await _add_native(body, request, user.user_id, label)
     try:
+        if body.keys is None:
+            raise push_core.PushConfigError("A browser subscription needs its keys.")
         push_core.load_public_key(body.keys.p256dh)
         if len(push_core.b64u_decode(body.keys.auth)) != 16:
             raise push_core.PushConfigError("The auth secret must hold 16 bytes.")
@@ -165,7 +185,6 @@ async def add_subscription(body: SubscriptionIn, request: Request, response: Res
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "The subscription keys are not valid."
         ) from None
-    label = " ".join((body.device_label or "").split())[:120] or None
     async with get_pools(request).app.connection() as conn:
         if not endpoint_allowed(body.endpoint, await _provider(conn)):
             raise HTTPException(
@@ -217,8 +236,51 @@ async def add_subscription(body: SubscriptionIn, request: Request, response: Res
     return scrub({"subscription": row})
 
 
+async def _add_native(body: SubscriptionIn, request: Request, user_id: int, label: str | None) -> dict:
+    """Store the device token of the phone app for the caller (M8b). The response holds no token.
+
+    The shell sends the token at each start with the push permission, and again after 7 days. A known
+    token moves to the caller and is on again. "renew" has no effect for a phone app.
+    """
+    if not push_native.valid_device_token(body.platform, body.endpoint):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The device token is not valid.")
+    async with get_pools(request).app.connection() as conn, conn.transaction():
+        cur = await conn.execute(
+            """
+            SELECT count(*) FROM ops.push_subscription
+             WHERE user_id = %s AND disabled_at IS NULL AND endpoint <> %s
+            """,
+            (user_id, body.endpoint),
+        )
+        count = await cur.fetchone()
+        if count is not None and count[0] >= MAX_TARGETS_PER_USER:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"You have {MAX_TARGETS_PER_USER} push devices. Remove one device first.",
+            )
+        dcur = conn.cursor(row_factory=dict_row)
+        await dcur.execute(
+            """
+            INSERT INTO ops.push_subscription (user_id, platform, endpoint, device_label)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (endpoint) DO UPDATE
+               SET user_id = EXCLUDED.user_id, platform = EXCLUDED.platform,
+                   p256dh = NULL, auth_secret = NULL,
+                   device_label = coalesce(EXCLUDED.device_label, ops.push_subscription.device_label),
+                   failure_count = 0, disabled_at = NULL
+            RETURNING id, platform, device_label, created_at, last_success_at, failure_count, disabled_at
+            """,
+            (user_id, body.platform, body.endpoint, label),
+        )
+        row = await dcur.fetchone()
+    assert row is not None
+    row["service_host"] = _service_host(body.platform, body.endpoint)
+    return scrub({"subscription": row})
+
+
 async def _renew(conn: AsyncConnection, body: SubscriptionIn, user_id: int) -> dict | None:
     """Update the keys of an enabled web device of the user. Return the row, or None when there is no row."""
+    assert body.keys is not None
     cur = conn.cursor(row_factory=dict_row)
     await cur.execute(
         """

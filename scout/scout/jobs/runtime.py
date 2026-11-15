@@ -4,11 +4,14 @@ The process runs these parts at the same time:
 1. A Procrastinate worker on the queue "interactive" with concurrency 1. This is the reserved slot.
    A long job never runs there, because long jobs use the queue "default".
 2. A Procrastinate worker on the queue "default" with DEFAULT_CONCURRENCY slots.
-3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, key state (L12: each hour,
-   the state of the RealtyAPI key file for the Jobs page), alert step (L8: the push of
-   alerts, and each hour the ledger checks E-5 and E-6), push step (MOB-01), one time each day the removal
-   of old finished queue jobs, and last the photo keep step (L10b). The first step runs before the queues
-   start. It does not include the push step and the photo keep step.
+3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, agent queue tick (AG-6),
+   journal tick (JRN-01), key state (L12: each hour, the state of the RealtyAPI key file for the Jobs page),
+   alert step (L8: the push of alerts, and each hour the ledger checks E-5 and E-6), push step (MOB-01),
+   one time each day the iPhone build age (MOB-02: a system alert at day 60, 80 and 90 of the build),
+   one time each day the removal of old finished queue jobs, and last the photo keep step (L10b). The first
+   step runs before the queues start. It does not include the push step and the photo keep step.
+4. Only when the mail ingest is on (work package M3, scout.jobs.mail): a Procrastinate worker on the queue
+   "mail" with one slot, and a timer that queues one ingest job each 30 seconds.
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
 cancels them. A cancelled run ends with outcome "error". It keeps its raw records and no canonical row.
@@ -30,12 +33,18 @@ import procrastinate
 from procrastinate.worker import Worker
 from psycopg_pool import AsyncConnectionPool
 
+from scout.core.chat.cloud_jobs import cards_tick
 from scout.ingest.connector import QUEUE_DEFAULT, QUEUE_INTERACTIVE
 from scout.ingest.gate import EgressClient
+from scout.jobs.agents_fire import agents_tick
 from scout.jobs.alerts import AlertTick
+from scout.jobs.build_reminder import BuildReminderTick
 from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
+from scout.jobs.journal import journal_tick
 from scout.jobs.key_state import KeyStateTick
+from scout.jobs.mail import INTERVAL_S as MAIL_INTERVAL_S
+from scout.jobs.mail import MAIL_DEPS_KEY, MAIL_QUEUE, MailIngestDeps, load_deps, mail_timer
 from scout.jobs.photo_keep import keep_tick
 from scout.jobs.push import PushTick
 from scout.jobs.queue import BlueprintFactory, make_app
@@ -43,6 +52,7 @@ from scout.jobs.recovery import STALLED_AFTER_S, recover
 from scout.jobs.run_budget import budgeted_worker_egress
 from scout.jobs.scheduler import schedule_tick
 from scout.jobs.tasks import DEPS_KEY, WorkerDeps
+from scout.mail.listener import MailListener, load_listener
 
 log = logging.getLogger("scout.worker")
 
@@ -56,8 +66,28 @@ OLD_JOBS_HOURS = 30 * 24
 OLD_JOBS_EVERY_S = 24 * 3600.0
 
 # Modules that register connectors and schedule kinds. Each connector package adds its module here.
-# Work package L9b: the listing jobs (search refresh, details, OpenAPI watch).
-CONNECTOR_MODULES: tuple[str, ...] = ("scout.jobs.listings",)
+CONNECTOR_MODULES: tuple[str, ...] = (
+    # Work package L9b: the listing jobs (search refresh, details, OpenAPI watch).
+    "scout.jobs.listings",
+    # OPT-HEAT: Census ACS demographics for areas. The provider row stays disabled after install.
+    "scout.connectors.census_acs",
+    # OPT-LAYERS: crime, air quality, weather, Google place IDs and Utah DABS.
+    # Each provider is off after install.
+    "scout.connectors.optional",
+    # CMP-01: market files (Realtor.com, Redfin disabled) and the Scout listing statistics.
+    "scout.connectors.market_files",
+    # Z-01: Zillow daily sweep and the first-pull import. The provider row stays disabled after install.
+    "scout.connectors.zillow",
+    "scout.connectors.osm_places",  # PLC-02
+    "scout.connectors.overture_places",  # PLC-01
+    "scout.connectors.ref_layers_utah",  # REF-01
+    "scout.connectors.ref_layers_idaho",  # PC-5
+    "scout.connectors.news_rss",  # NEWS-01
+    "scout.connectors.ticketmaster",  # EVT-01
+    "scout.connectors.nowplayingutah",  # EVT-01
+    "scout.connectors.events_maintain",  # EVT-01
+    "scout.connectors.parcel_points",  # AI-9
+)
 
 
 @dataclass
@@ -74,10 +104,21 @@ class RuntimeOptions:
     run_alerts: bool = True
     # Work package L12: write the state of the RealtyAPI key file to jobs.provider at start and each hour.
     run_key_state: bool = True
+    # Work package MOB-02: one time each day, write a system alert when the iPhone build is 60 days old.
+    run_build_reminder: bool = True
     # Work package MOB-01: queue and send Web Push messages for saved searches in each maintenance step.
     run_push: bool = True
     # Work package L10b: R2 copies of kept photos. The step runs last and ends after 40 s at most.
     run_photo_keep: bool = True
+    # Work package M3: the mail ingest job on its own queue "mail" with one slot, each 30 s.
+    # It runs only when SCOUT_MAIL_INGEST is on (scout.jobs.mail). Tests give mail_ingest directly.
+    run_mail_ingest: bool = True
+    mail_ingest: MailIngestDeps | None = None
+    mail_interval_s: float = MAIL_INTERVAL_S
+    # Work package M8a: the mail push listener. It runs only when SCOUT_MAIL_LISTENER is on
+    # (scout.mail.listener). Tests give mail_listener directly.
+    run_mail_listener: bool = True
+    mail_listener: MailListener | None = None
     blueprints: Sequence[BlueprintFactory] = ()
     connector_modules: Iterable[str] = field(default_factory=lambda: CONNECTOR_MODULES)
 
@@ -107,6 +148,7 @@ class WorkerRuntime:
         self._push: PushTick | None = None
         self._alerts = AlertTick()
         self._key_state = KeyStateTick()
+        self._build_reminder = BuildReminderTick()
 
     async def _maintenance_step(self, *, initial: bool = False) -> None:
         """Run one maintenance step.
@@ -123,8 +165,16 @@ class WorkerRuntime:
         ]
         if self.options.run_scheduler:
             steps.append(("scheduler", partial(schedule_tick, pool, app)))
+            # AG-6: the repair rules and the fires of the agent queue.
+            steps.append(("agents", partial(agents_tick, pool, egress=self.egress)))
+            # CH-7: update the job cards of the chat. Write the result message of each done job.
+            steps.append(("chat job cards", partial(cards_tick, pool)))
+            # JRN-01: queue the Scouting journal from 21:30 local time.
+            steps.append(("journal", partial(journal_tick, pool, app)))
         if self.options.run_key_state:
             steps.append(("key state", partial(self._key_state, pool)))
+        if self.options.run_build_reminder:
+            steps.append(("iPhone build age", partial(self._build_reminder, pool)))
         if self.options.run_alerts:
             # Before the push step, so that the push step sends the new alert messages at once.
             steps.append(("alerts", partial(self._alerts, pool)))
@@ -150,6 +200,15 @@ class WorkerRuntime:
                     "The maintenance step %r failed. The worker tries again at the next interval.", name
                 )
 
+    async def _send_push_now(self) -> None:
+        """Send the due push rows at once (M8a). A new mail notification does not wait for the loop."""
+        if self.pool is None:
+            return
+        if self._push is None:
+            self._push = PushTick.from_env()
+        # M8b: Web Push, APNs and FCM. Each sender has its own key and provider row.
+        await self._push.send(self.pool, self.egress)
+
     async def _maintenance_loop(self) -> None:
         # A fixed time grid keeps one heartbeat in each interval. A slow step does not move the grid.
         next_at = time.monotonic()
@@ -158,7 +217,9 @@ class WorkerRuntime:
             await asyncio.sleep(max(0.0, next_at - time.monotonic()))
             await self._maintenance_step()
 
-    def _worker(self, name: str, queue: str, concurrency: int, deps: WorkerDeps) -> Worker:
+    def _worker(
+        self, name: str, queue: str, concurrency: int, deps: WorkerDeps, mail: MailIngestDeps | None = None
+    ) -> Worker:
         assert self.app is not None
         return Worker(
             self.app,
@@ -167,7 +228,7 @@ class WorkerRuntime:
             concurrency=concurrency,
             fetch_job_polling_interval=self.options.fetch_poll_s,
             shutdown_graceful_timeout=self.options.shutdown_grace_s,
-            additional_context={DEPS_KEY: deps},
+            additional_context={DEPS_KEY: deps} if mail is None else {DEPS_KEY: deps, MAIL_DEPS_KEY: mail},
             install_signal_handlers=False,
         )
 
@@ -195,12 +256,32 @@ class WorkerRuntime:
                     self._worker("interactive", QUEUE_INTERACTIVE, INTERACTIVE_CONCURRENCY, deps),
                     self._worker("default", QUEUE_DEFAULT, self.options.default_concurrency, deps),
                 ]
+                # Work package M3: one more queue worker and a timer, only when the mail ingest is on.
+                mail = self.options.mail_ingest
+                if mail is None and self.options.run_mail_ingest:
+                    mail = load_deps(self.egress)
+                if mail is not None:
+                    workers.append(self._worker("mail", MAIL_QUEUE, 1, deps, mail))
                 # The first maintenance step runs before the queues start: recovery, heartbeat, scheduler.
                 # It skips the push step and the photo keep step. The maintenance loop runs them later.
                 await self._maintenance_step(initial=True)
                 tasks = [asyncio.create_task(w.run(), name=f"queue {w.worker_name}") for w in workers]
                 maintenance = asyncio.create_task(self._maintenance_loop(), name="maintenance")
                 stopper = asyncio.create_task(stop.wait(), name="stop")
+                timers = [maintenance]
+                if mail is not None:
+                    timers.append(
+                        asyncio.create_task(
+                            mail_timer(self.app, interval_s=self.options.mail_interval_s), name="mail timer"
+                        )
+                    )
+                    log.info("The mail ingest job is on: queue %s with 1 slot.", MAIL_QUEUE)
+                # Work package M8a: one task holds the JMAP event streams of the personal mail accounts.
+                listener = self.options.mail_listener
+                if listener is None and self.options.run_mail_listener:
+                    listener = await load_listener(self.pool, self._send_push_now)
+                if listener is not None:
+                    timers.append(asyncio.create_task(listener.run(), name="mail listener"))
                 log.info(
                     "The worker %s started: queue %s with %s slot, queue %s with %s slots.",
                     self.ident.instance,
@@ -210,9 +291,7 @@ class WorkerRuntime:
                     self.options.default_concurrency,
                 )
                 self.ready.set()
-                done, _ = await asyncio.wait(
-                    [*tasks, maintenance, stopper], return_when=asyncio.FIRST_COMPLETED
-                )
+                done, _ = await asyncio.wait([*tasks, *timers, stopper], return_when=asyncio.FIRST_COMPLETED)
                 failed = [t for t in done if t is not stopper and not t.cancelled() and t.exception()]
                 for t in failed:
                     log.error("The part %s of the worker stopped: %r", t.get_name(), t.exception())
@@ -224,7 +303,7 @@ class WorkerRuntime:
                 for w in workers:
                     w.stop()
                 await asyncio.gather(*tasks, return_exceptions=True)
-                for t in (maintenance, stopper):
+                for t in (*timers, stopper):
                     t.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await t

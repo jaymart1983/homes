@@ -1,0 +1,46 @@
+From: Mallory <mallory@hostile.test>
+To: owner@scoutguide.net
+Subject: Hostile case 38-attachments
+Message-ID: <38-attachments@hostile.test>
+Date: Sat, 14 Nov 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix"
+
+--mix
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Plain text part.
+--alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><p>This message has an HTML attachment, an SVG attachment and a file with a hostile name.</p></body></html>
+--alt--
+--mix
+Content-Type: text/html
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="invoice.html"
+
+PGh0bWw+PHNjcmlwdD5wYXJlbnQucG9zdE1lc3NhZ2UoJ3Njb3V0LXB3bmVkJywnKicpO25ldyBJ
+bWFnZSgpLnNyYz0naHR0cHM6Ly9ldmlsLmV4YW1wbGUvcnVuJzwvc2NyaXB0PjwvaHRtbD4=
+--mix
+Content-Type: image/svg+xml
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="logo.svg"
+
+PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIG9ubG9hZD0icGFyZW50LnBv
+c3RNZXNzYWdlKCdzY291dC1wd25lZCcsJyonKTtuZXcgSW1hZ2UoKS5zcmM9J2h0dHBzOi8vZXZp
+bC5leGFtcGxlL3J1biciPjxzY3JpcHQ+cGFyZW50LnBvc3RNZXNzYWdlKCdzY291dC1wd25lZCcs
+JyonKTtuZXcgSW1hZ2UoKS5zcmM9J2h0dHBzOi8vZXZpbC5leGFtcGxlL3J1bic8L3NjcmlwdD48
+L3N2Zz4=
+--mix
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment;
+ filename*=UTF-8''report%0D%0ASet-Cookie%3A%20a%3Db%22%3B%20x%3D%22.pdf
+
+JVBERi0xLjQK
+--mix--

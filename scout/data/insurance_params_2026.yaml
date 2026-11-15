@@ -1,0 +1,231 @@
+# Constants of the home insurance estimate model (subsystem-property-context.md sections 6.2 and 6.3).
+# Work package PC-1. scout/scout/records/property_context_seed.py reads this file and writes
+# scout/db/seeds/property_context.sql. Regenerate the seed after each change:
+#   cd scout && uv run python -m scout.records.property_context_seed
+#
+# Each params row: param (the key in ref.insurance_param), value, unit, basis, source_url, note.
+# basis:
+#   source        A published value. source_url is required.
+#   estimate      A value with no data. The design marks it "estimate".
+#   design_value  A value that the design selects. It has no source.
+#
+# Each value is an input of an estimate. No value is a quote.
+
+version: "2026.1"
+
+naic:
+  report: >-
+    Dwelling Fire, Homeowners Owner-Occupied, and Homeowners Tenant and Condominium/Cooperative
+    Unit Owner's Insurance Report: Data for 2023 (NAIC, July 2026)
+  source_url: https://content.naic.org/sites/default/files/publication-hmr-zu-homeowners-report.pdf
+  source_table: Table 4
+  policy_form: HO-3
+  data_year: 2023
+  # The open top band (1,000,000 and over) has no midpoint. The design selects 1,250,000 (section 6.3, step 2).
+  top_band_anchor_usd: 1250000
+  # The open bottom band (149,999 and under) gives no anchor. The design has no value for it.
+  # PC-7 holds the curve flat below the lowest anchor (section 6.3, step 2, item 4).
+  # Values: band_low, band_high (null for the open top band), avg_premium (USD each year),
+  # exposure (house-years), in_research (true if research/home-insurance.md 5.1 lists the band).
+  # Each band row records its printed page and its PDF page through the state block.
+  states:
+    UT:
+      source_page_printed: 121
+      source_page_pdf: 124
+      all_policies_avg_premium: 1107
+      bands:
+        - {band_low: 0, band_high: 149999, avg_premium: 876, exposure: 3739.8, in_research: false}
+        - {band_low: 150000, band_high: 199999, avg_premium: 730, exposure: 11892.6, in_research: false}
+        - {band_low: 200000, band_high: 224999, avg_premium: 795, exposure: 14578.6, in_research: false}
+        - {band_low: 225000, band_high: 249999, avg_premium: 810, exposure: 21859.3, in_research: false}
+        - {band_low: 250000, band_high: 274999, avg_premium: 853, exposure: 27628.6, in_research: true}
+        - {band_low: 275000, band_high: 299999, avg_premium: 871, exposure: 32582.5, in_research: false}
+        - {band_low: 300000, band_high: 324999, avg_premium: 889, exposure: 36531.2, in_research: true}
+        - {band_low: 325000, band_high: 349999, avg_premium: 908, exposure: 36680.6, in_research: false}
+        - {band_low: 350000, band_high: 399999, avg_premium: 948, exposure: 69925.6, in_research: true}
+        - {band_low: 400000, band_high: 449999, avg_premium: 984, exposure: 61516.9, in_research: true}
+        - {band_low: 450000, band_high: 499999, avg_premium: 1055, exposure: 47930.4, in_research: true}
+        - {band_low: 500000, band_high: 599999, avg_premium: 1140, exposure: 64755.1, in_research: true}
+        - {band_low: 600000, band_high: 699999, avg_premium: 1282, exposure: 36228.9, in_research: true}
+        - {band_low: 700000, band_high: 999999, avg_premium: 1937, exposure: 52719.8, in_research: true}
+        - {band_low: 1000000, band_high: null, avg_premium: 2594, exposure: 10264.1, in_research: true}
+    ID:
+      source_page_printed: 57
+      source_page_pdf: 60
+      all_policies_avg_premium: 1135
+      bands:
+        - {band_low: 0, band_high: 149999, avg_premium: 686, exposure: 3987.2, in_research: false}
+        - {band_low: 150000, band_high: 199999, avg_premium: 789, exposure: 15649.4, in_research: false}
+        - {band_low: 200000, band_high: 224999, avg_premium: 851, exposure: 15748.6, in_research: false}
+        - {band_low: 225000, band_high: 249999, avg_premium: 860, exposure: 21150.0, in_research: false}
+        - {band_low: 250000, band_high: 274999, avg_premium: 885, exposure: 24549.0, in_research: true}
+        - {band_low: 275000, band_high: 299999, avg_premium: 921, exposure: 24858.5, in_research: false}
+        - {band_low: 300000, band_high: 324999, avg_premium: 933, exposure: 25888.5, in_research: true}
+        - {band_low: 325000, band_high: 349999, avg_premium: 972, exposure: 23681.9, in_research: false}
+        - {band_low: 350000, band_high: 399999, avg_premium: 1028, exposure: 41765.8, in_research: true}
+        - {band_low: 400000, band_high: 449999, avg_premium: 1090, exposure: 34373.0, in_research: true}
+        - {band_low: 450000, band_high: 499999, avg_premium: 1185, exposure: 25020.9, in_research: true}
+        - {band_low: 500000, band_high: 599999, avg_premium: 1297, exposure: 32001.1, in_research: true}
+        - {band_low: 600000, band_high: 699999, avg_premium: 1460, exposure: 16895.4, in_research: true}
+        - {band_low: 700000, band_high: 999999, avg_premium: 2109, exposure: 23745.9, in_research: true}
+        - {band_low: 1000000, band_high: null, avg_premium: 3074, exposure: 4663.1, in_research: true}
+
+params:
+  # Step 1: dwelling coverage C.
+  - param: icc_cost_per_sqft
+    value: 175.92
+    unit: USD/sqft
+    basis: source
+    source_url: https://www.hermiston.gov/sites/default/files/fileattachments/community_development/page/2531/valuationdatatable2026.pdf
+    note: ICC Building Valuation Data, effective 2026-04-01, group R-3, type VB. ICC says that the table is for permit fees.
+  - param: k_region
+    value: 1.0
+    unit: factor
+    basis: design_value
+    note: Regional factor of the ICC cost. 1.0 at the start.
+  - param: price_share_for_coverage
+    value: 0.75
+    unit: factor
+    basis: estimate
+    note: C = 0.75 x price, only when the square feet are missing.
+
+  # Reference scenario of the Utah 2025 carrier table.
+  - param: ut_reference_dwelling
+    value: 450000
+    unit: USD
+    basis: source
+    source_url: https://insurance.utah.gov/?p=20400
+    note: >-
+      Utah Insurance Department 2025 Comparison Tables, Taylorsville 84123. HO-3, dwelling 450,000 USD,
+      house 10 years old, fire protection class 1 to 6, liability 300,000 USD, deductible 1,000 USD, no discounts.
+      15 carriers.
+  - param: ut_taylorsville_brick_p25
+    value: 939
+    unit: USD/year
+    basis: source
+    source_url: https://insurance.utah.gov/?p=20400
+    note: 25th percentile of 15 carriers, brick. Calculated by research/home-insurance.md 5.2.
+  - param: ut_taylorsville_brick_median
+    value: 1382
+    unit: USD/year
+    basis: source
+    source_url: https://insurance.utah.gov/?p=20400
+    note: Median of 15 carriers, brick.
+  - param: ut_taylorsville_brick_p75
+    value: 3057
+    unit: USD/year
+    basis: source
+    source_url: https://insurance.utah.gov/?p=20400
+    note: 75th percentile of 15 carriers, brick.
+  - param: ut_taylorsville_frame_p25
+    value: 956
+    unit: USD/year
+    basis: source
+    source_url: https://insurance.utah.gov/?p=20400
+    note: 25th percentile of 15 carriers, frame.
+  - param: ut_taylorsville_frame_median
+    value: 1488
+    unit: USD/year
+    basis: source
+    source_url: https://insurance.utah.gov/?p=20400
+    note: >-
+      Median of 15 carriers, frame. A different carrier than the brick median. The model does not use it for
+      the frame mid. The frame mid is 1,382 x frame_mid_ratio.
+  - param: ut_taylorsville_frame_p75
+    value: 2652
+    unit: USD/year
+    basis: source
+    source_url: https://insurance.utah.gov/?p=20400
+    note: 75th percentile of 15 carriers, frame.
+  - param: frame_mid_ratio
+    value: 1.02
+    unit: factor
+    basis: source
+    source_url: https://insurance.utah.gov/?p=20400
+    note: >-
+      Median carrier frame/brick ratio in the Taylorsville table (verifier calculation). Utah: mid only.
+      Idaho: low, mid and high. Frame is the default when the type is not known.
+
+  # Idaho base range (section 6.3, step 3).
+  - param: id_trend
+    value: 1.15
+    unit: factor
+    basis: estimate
+    note: T_ID, trend from 2023 to 2026. Unsourced estimate.
+  - param: id_low_factor
+    value: 0.80
+    unit: factor
+    basis: estimate
+    note: Idaho low = mid x 0.80. No data.
+  - param: id_high_factor
+    value: 1.35
+    unit: factor
+    basis: estimate
+    note: Idaho high = mid x 1.35. No data.
+
+  # House factors (section 6.3, step 4).
+  - param: factor_built_before_1960
+    value: 1.10
+    unit: factor
+    basis: estimate
+    note: Applies when the year built is before 1960.
+  - param: factor_built_after_2015
+    value: 0.90
+    unit: factor
+    basis: estimate
+    note: Applies when the year built is after 2015.
+  - param: factor_private_pool
+    value: 1.05
+    unit: factor
+    basis: estimate
+    note: Applies when RealtyAPI hasPrivatePool is true.
+  - param: factor_ut_wildfire
+    value: 1.25
+    unit: factor
+    basis: estimate
+    note: Inside the Utah high-risk wildfire boundary. The panel also shows the HB 48 fee as a note.
+  - param: factor_id_wildfire
+    value: 1.15
+    unit: factor
+    basis: estimate
+    note: Inside the Ada or Boise WUI polygon, or tract wildfire rating "Relatively High" or higher.
+  - param: factor_roof_unknown_high
+    value: 1.15
+    unit: factor
+    basis: estimate
+    note: Multiplies the high value only, when the roof age is not known.
+
+  # Flood line and calibration rules.
+  - param: floodinfo_monthly_cap
+    value: 200
+    unit: calls/month
+    basis: design_value
+    note: Monthly cap of RealtyAPI floodInfo calls. Each call costs 1 credit.
+  - param: calibration_min_quotes
+    value: 3
+    unit: quotes
+    basis: design_value
+    note: An area needs 3 or more HO-3 quotes for k_area and for the check of section 6.5.
+  - param: calibration_error_limit
+    value: 0.35
+    unit: fraction
+    basis: design_value
+    note: Median error limit of the check that keeps or drops the model (section 6.5).
+
+# OpenFEMA NFIP v3 policy cost quartiles (section 6.3, step 6).
+# Filter: single-family (occupancyType 1 or 11), primary residence, policy effective date 2025-10-01 to 2026-09-30.
+# Value: policyCost (premium plus fees), USD each year. Median building coverage: 250,000 USD in each row.
+flood_policy_cost:
+  source_url: https://www.fema.gov/api/open/v3/NfipPolicies
+  period_start: 2025-10-01
+  period_end: 2026-09-30
+  rows:
+    - {county_fips: "49035", zone_group: A, policies: 211, p25: 540, median: 723, p75: 957, median_building_coverage: 250000}
+    - {county_fips: "49035", zone_group: XBC, policies: 378, p25: 397, median: 486, p75: 687, median_building_coverage: 250000}
+    - {county_fips: "49049", zone_group: A, policies: 200, p25: 609, median: 783, p75: 983, median_building_coverage: 250000,
+       note: "One query on 2026-11-14. All of Utah County, not Lehi only. The quartile method can differ slightly."}
+    - {county_fips: "49049", zone_group: XBC, policies: 218, p25: 466, median: 746, p75: 1010, median_building_coverage: 250000,
+       note: "One query on 2026-11-14. All of Utah County, not Lehi only. The quartile method can differ slightly."}
+    - {county_fips: "16001", zone_group: A, policies: 695, p25: 762, median: 1082, p75: 1324, median_building_coverage: 250000}
+    - {county_fips: "16001", zone_group: XBC, policies: 498, p25: 774, median: 1083, p75: 1270, median_building_coverage: 250000,
+       note: "The zone X values for Ada County are high. The research found no reason."}

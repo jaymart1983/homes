@@ -71,7 +71,8 @@ def test_context_owner_example_has_note_why_matched_and_urls(database: dict) -> 
     assert oak["scout_url"] == f"{ORIGIN}/n/{ids['note_oakwood']}"
     assert result["subject"]["scout_url"] == f"{ORIGIN}/l/{ids['listing_school']}"
     assert "scout_url" in result["how_to_use"]
-    assert "preferences" not in result
+    # The profile table of phase 5 exists (JRN-01). An empty profile gives an empty list.
+    assert result["preferences"] == []
     assert len(dumps(result).encode()) < 8000
 
 
@@ -131,38 +132,19 @@ def test_context_unclear_name_gives_candidates_with_urls(database: dict) -> None
     assert all_notes(result) == []
 
 
-PREFERENCE_TABLE = """
-CREATE TABLE core.preference_item (
-  id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  person_user_id   int REFERENCES auth.app_user(id),
-  topic            text NOT NULL,
-  statement        text NOT NULL,
-  polarity         text NOT NULL,
-  strength         smallint NOT NULL,
-  evidence         jsonb NOT NULL DEFAULT '[]',
-  first_seen_at    timestamptz NOT NULL DEFAULT now(),
-  last_seen_at     timestamptz NOT NULL DEFAULT now(),
-  status           text NOT NULL DEFAULT 'active',
-  locked_by_person boolean NOT NULL DEFAULT false,
-  journal_entry_id bigint
-);
-"""
-
-
 def test_context_adds_preferences_when_phase5_table_exists(database: dict) -> None:
     ids = database["ids"]
 
     async def go(conn: psycopg.AsyncConnection) -> dict[str, Any]:
-        # The superuser makes a stand-in of the phase 5 table (PLAN.md 4.5) inside the test transaction.
-        await conn.execute(PREFERENCE_TABLE)  # type: ignore[arg-type]
-        await conn.execute("GRANT SELECT ON core.preference_item TO scout_app")
+        # The superuser adds rows to the phase 5 table (JRN-01) inside the test transaction.
         await conn.execute(
             """
-            INSERT INTO core.preference_item (person_user_id, topic, statement, polarity, strength, status)
+            INSERT INTO core.preference_item (person_user_id, topic, statement, polarity, strength, status,
+                                              created_by, updated_by)
             SELECT CASE WHEN g %% 3 = 0 THEN NULL ELSE %s END,
                    CASE WHEN g = 9 THEN 'schools' ELSE 'yard' END,
                    'Statement ' || g, 'likes', CASE WHEN g = 9 THEN 1 ELSE 3 END,
-                   CASE WHEN g = 10 THEN 'rejected' ELSE 'active' END
+                   CASE WHEN g = 10 THEN 'rejected' ELSE 'active' END, 'journal:1', 'journal:1'
               FROM generate_series(1, 12) g
             """,
             (ids["anna"],),
@@ -187,7 +169,20 @@ def test_context_skips_preferences_without_select_right(database: dict) -> None:
     ids = database["ids"]
 
     async def go(conn: psycopg.AsyncConnection) -> dict[str, Any]:
-        await conn.execute(PREFERENCE_TABLE)  # type: ignore[arg-type]
+        await conn.execute("REVOKE SELECT ON core.preference_item FROM scout_app")
+        await conn.execute("SET LOCAL ROLE scout_app")
+        return await plan_tools.scout_context(conn, ids["jason"], ORIGIN, area="Millcreek")
+
+    result = run(database["dsn"], go)
+    assert "preferences" not in result
+
+
+def test_context_has_no_preferences_without_the_phase5_table(database: dict) -> None:
+    ids = database["ids"]
+
+    async def go(conn: psycopg.AsyncConnection) -> dict[str, Any]:
+        # The drop is inside the test transaction. The rollback brings the table back.
+        await conn.execute("DROP TABLE core.preference_item")
         await conn.execute("SET LOCAL ROLE scout_app")
         return await plan_tools.scout_context(conn, ids["jason"], ORIGIN, area="Millcreek")
 

@@ -1,14 +1,16 @@
 <!--
-	Admin > Settings: sessions, connected devices (push, MOB-01), OAuth clients, client registration and AI service
-	(admin only), basemap, drive in the background.
+	Admin > Settings: sessions, connected devices (push, MOB-01), car app (AA-01), AI agents (AG-9), OAuth clients,
+	client registration and AI service (admin only), basemap, drive in the background.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import AiService from '../../../lib/admin/AiService.svelte';
 	import ClientRegistration from '../../../lib/admin/ClientRegistration.svelte';
 	import InfoTip from '../../../lib/admin/InfoTip.svelte';
 	import OAuthClients from '../../../lib/admin/OAuthClients.svelte';
 	import { api, errorText } from '../../../lib/api';
+	import CarSettings from '../../../lib/car/CarSettings.svelte';
 	import DriveBackgroundSettings from '../../../lib/drive-background/DriveBackgroundSettings.svelte';
 	import { date } from '../../../lib/format';
 	import PushSettings from '../../../lib/push/PushSettings.svelte';
@@ -76,6 +78,20 @@
 
 	<PushSettings />
 
+	<!-- AA-01: the car code of the Android Auto app. -->
+	<CarSettings />
+
+	<!-- AG-2, AG-9, OPT-RESEARCH and M10: the pages of the AI agents. -->
+	<section class="card" aria-labelledby="agents-h">
+		<h2 id="agents-h">AI agents</h2>
+		<ul class="links">
+			<li><a href={resolve('/settings/candidates')}>Photo criteria</a></li>
+			<li><a href={resolve('/settings/agents')}>Agent status</a></li>
+			<li><a href={resolve('/settings/agents/research')}>Area research</a></li>
+			<li><a href={resolve('/settings/ai/mail')}>Mail for AI</a></li>
+		</ul>
+	</section>
+
 	{#if session.user?.role === 'admin'}
 		<OAuthClients />
 		<ClientRegistration />
@@ -112,6 +128,16 @@
 	}
 	.small {
 		font-size: 0.85rem;
+	}
+	.links {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+	}
+	.links a {
+		display: flex;
+		align-items: center;
+		min-height: var(--touch);
 	}
 	.seg {
 		display: flex;

@@ -99,9 +99,11 @@ services:
       - /tmp:size=64m,mode=1777
     read_only: true
     networks:
-      - edge
-      - data
-      - mail-app
+      edge: {}
+      data: {}
+      mail-app:
+        # Fixed address. Stalwart accepts the JMAP keys of the app only from it (work package M1).
+        ipv4_address: 172.30.240.3
     depends_on:
       db:
         condition: service_healthy
@@ -150,13 +152,18 @@ services:
     secrets:
       - realtyapi_key
       - anthropic_key
+      - agent_trigger_favorite
+      - agent_trigger_candidates
+      - agent_trigger_area
     tmpfs:
       - /tmp:size=256m,mode=1777
     read_only: true
     networks:
-      - data
-      - egress
-      - mail-ingest
+      data: {}
+      egress: {}
+      mail-ingest:
+        # Fixed address. The Stalwart SMTP listener accepts only this address (work package M1).
+        ipv4_address: 172.30.240.19
     depends_on:
       db:
         condition: service_healthy
@@ -165,24 +172,50 @@ services:
     <<: [*hardening, *logging]
 
   mail:
-    # Off until the mail phase. A mail work package pins the Stalwart image by digest.
-    image: ${SCOUT_MAIL_IMAGE:-stalwartlabs/stalwart:unset}
+    # Stalwart mail server (work package M1, scout/ops/mail/stalwart/README.md). The profile "mail" starts it.
+    # Stalwart v1.0.1 (2026-10-28), pinned by digest. Keep STALWART_IMAGE in apply-config.sh equal to this pin.
+    image: ${SCOUT_MAIL_IMAGE:-stalwartlabs/stalwart:v1.0.1@sha256:b9da4df8b4efc06bc926dd6e990bdeb0ad7b9261a7c3893d74b0461a00bb389b}
     profiles: ["mail"]
+    init: true
     env_file:
       - ${SCOUT_ENV_DIR:-/mnt/user/appdata/scout/env}/mail.env
+    environment:
+      # The listeners bind only to the fixed addresses below. The image health check reads this URL.
+      STALWART_HEALTHCHECK_URL: http://172.30.240.2:8080/healthz/live
+      STALWART_PUBLIC_URL: http://mail:8080
     volumes:
-      - ${SCOUT_MAIL_DIR:-/mnt/user/appdata/scout/mail}:/opt/stalwart
+      # config.json holds the data store settings and no secret. apply-config.sh writes it.
+      - ${SCOUT_MAIL_DIR:-/mnt/user/appdata/scout/mail}/etc:/etc/stalwart:ro
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+      # All mail data is in the database stalwart. This folder holds only temporary files.
+      - /var/lib/stalwart:size=256m,uid=2000,gid=2000,mode=0700
+    read_only: true
+    # The Stalwart binary has the file capability CAP_NET_BIND_SERVICE for port 25.
+    cap_add:
+      - NET_BIND_SERVICE
+    # Stalwart sizes its caches from the memory limit (subsystem-mail.md section 8).
+    mem_limit: 2g
+    cpus: 1.0
+    # All DNS queries go to the public resolver. mail-egress.sh drops each other DNS server.
+    dns:
+      - 1.1.1.1
+      - 1.0.0.1
     networks:
-      - data
-      - mail-app
-      - mail-ingest
-      - mail-out
+      data: {}
+      mail-app:
+        ipv4_address: 172.30.240.2
+      mail-ingest:
+        ipv4_address: 172.30.240.18
+      mail-out:
+        ipv4_address: 172.30.240.34
     depends_on:
       db:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 30s
     extra_hosts: *portal-hosts
-    <<: *logging
+    <<: [*hardening, *logging]
 
 secrets:
   # File secrets of the worker (PLAN.md section 3.1). Only the worker mounts them.
@@ -190,6 +223,15 @@ secrets:
     file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/realtyapi_key
   anthropic_key:
     file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/anthropic_key
+  # Trigger tokens of the three cloud tasks (work packages AG-6 and OPT-RESEARCH). The worker reads a file at
+  # each fire. An empty file means "no token": the jobs of that task wait in the queue.
+  # deploy.sh and rollback.sh make an empty file for each absent token file (ensure_agent_trigger_files).
+  agent_trigger_favorite:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_favorite
+  agent_trigger_candidates:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_candidates
+  agent_trigger_area:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_area
 
 networks:
   # Fixed bridge names let scout/ops/capture.sh find the Scout bridges. A Linux bridge name has 15 characters or fewer.
@@ -203,14 +245,30 @@ networks:
   egress:
     driver_opts:
       com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-egress
+  # The three mail networks have fixed subnets (work package M1). Stalwart settings and the host firewall
+  # script use the fixed addresses. Dynamic addresses come only from ip_range, so they never take a fixed one.
+  # Keep these addresses equal to scout/ops/mail/stalwart/apply-config.sh and scout/ops/host/mail-egress.sh.
   mail-app:
     internal: true
     driver_opts:
       com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-mailapp
+    ipam:
+      config:
+        - subnet: 172.30.240.0/28
+          ip_range: 172.30.240.8/29
   mail-ingest:
     internal: true
     driver_opts:
       com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-mailin
+    ipam:
+      config:
+        - subnet: 172.30.240.16/28
+          ip_range: 172.30.240.24/29
   mail-out:
+    # Internet access with an allowlist only. scout/ops/host/mail-egress.sh adds the DOCKER-USER rules.
     driver_opts:
       com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-mailout
+    ipam:
+      config:
+        - subnet: 172.30.240.32/28
+          ip_range: 172.30.240.40/29

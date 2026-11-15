@@ -89,6 +89,7 @@ fi
 
 if worker_profile_on; then
   log "Step 5b: start the worker with the new release (COMPOSE_PROFILES has worker)."
+  ensure_agent_trigger_files
   SCOUT_APP_IMAGE="$ref" dc up -d --no-deps worker
   if ! wait_healthy worker "$SCOUT_HEALTH_TIMEOUT"; then
     dc logs --tail 50 worker >&2 || true

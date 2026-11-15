@@ -27,6 +27,24 @@ export const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 export const ALERT_RETRY_MS = 5 * 60 * 1000;
 export const ALERT_MAX_ATTEMPTS = 12;
 
+// Agent photo limit (PLAN.md row AG-5, subsystem-ai-agents.md section 4.3 step 7). Design value.
+// The Worker counts the agent requests of each UTC day. It refuses each agent request after the limit.
+// UI requests and keep requests have no such limit.
+export const AGENT_DAILY_LIMIT = 2500;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Return the agent limit of the day. The variable AGENT_DAILY_LIMIT can only lower the code limit.
+ * A value that is not a whole number from 0 to 2,500 gives the code limit. The value 0 stops agent photos.
+ */
+export function agentLimit(env) {
+  const raw = env?.AGENT_DAILY_LIMIT;
+  const text = typeof raw === "number" ? String(raw) : raw;
+  if (typeof text !== "string" || !/^[0-9]{1,4}$/.test(text)) return AGENT_DAILY_LIMIT;
+  const value = Number(text);
+  return value <= AGENT_DAILY_LIMIT ? value : AGENT_DAILY_LIMIT;
+}
+
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS known (h TEXT PRIMARY KEY, seen INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS known_seen ON known (seen)",
@@ -73,7 +91,29 @@ export class BreakerCore {
       consecutiveTrips: this.get("consecutive_trips", 0),
       lastTrip: this.get("last_trip", null),
       alertPending: this.get("alert", null) !== null,
+      agent: this.agentStatus(now),
     };
+  }
+
+  /** Return the agent request count of the UTC day of the time now. */
+  agentStatus(now, limit = AGENT_DAILY_LIMIT) {
+    const day = Math.floor(now / DAY_MS);
+    const stored = this.get("agent_day", null);
+    const count = stored && stored.day === day ? stored.count : 0;
+    return { count, limit, resetAt: (day + 1) * DAY_MS };
+  }
+
+  /**
+   * Count one agent request. Return { allowed, count, limit, resetAt }.
+   * A request after the limit is not allowed and does not increase the count.
+   * The Durable Object runs one call at a time. Thus the read and the write are one step.
+   */
+  agentRequest(now, limit = AGENT_DAILY_LIMIT) {
+    const current = this.agentStatus(now, limit);
+    if (current.count >= limit) return { allowed: false, ...current };
+    const count = current.count + 1;
+    this.set("agent_day", { day: Math.floor(now / DAY_MS), count });
+    return { allowed: true, ...current, count };
   }
 
   /**

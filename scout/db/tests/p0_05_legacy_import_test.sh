@@ -38,10 +38,10 @@ LEGACY_TABLES=(listings listing_snapshots campgrounds events news_items location
 
 cleanup() {
   if [[ -n "${KEEP_DB:-}" ]]; then
-    log "KEEP_DB is set. Remove the test container yourself: docker rm -fv $PG_NAME dbmate-$CI_TAG; docker network rm $NET_NAME"
+    log "KEEP_DB is set. Remove the test container yourself: docker rm -f -v $PG_NAME dbmate-$CI_TAG; docker network rm $NET_NAME"
     return 0
   fi
-  docker rm -fv "$PG_NAME" "dbmate-$CI_TAG" >/dev/null 2>&1 || true
+  docker rm -f -v "$PG_NAME" "dbmate-$CI_TAG" >/dev/null 2>&1 || true
   docker network rm "$NET_NAME" >/dev/null 2>&1 || true
   rm -rf "$WORK_DIR"
 }

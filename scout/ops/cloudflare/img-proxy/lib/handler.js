@@ -17,10 +17,18 @@
 //   A cache hit thus fills R2 with no request to the image host (fix 1).
 // - Each "keep" response has the header X-Scout-Kept: stored, exists, none, failed or no_bucket.
 //
+// Agent URLs (PLAN.md row AG-5, subsystem-ai-agents.md section 4.3 step 7):
+// - An agent URL has the flag a=1 and the purpose "agent" in its signature. The flag selects the purpose.
+//   A URL with the flag and a view or keep signature gives 403. An agent signature without the flag gives 403.
+// - The Worker counts each agent request with a correct signature in the breaker object.
+//   It refuses each agent request after 2,500 in one UTC day with 429. UI requests are not counted.
+// - An agent request reads R2, then the cache, then the origin. It never writes R2.
+//
 // Dependencies come in through deps, so that the tests can use a mock origin and a fake cache.
 // The R2 binding comes in through env.PHOTOS. The tests give a mock bucket.
 
 import { importKey, verifyUrl } from "./signing.js";
+import { createMailHandler, isMailPath } from "./mail.js";
 import { SIZES, groupKey, isPhotoPath, parseRoute, shortHash, sourceUrl } from "./route.js";
 
 export const IMAGE_MAX_AGE = 2_592_000; // 30 days
@@ -28,6 +36,8 @@ export const ERROR_MAX_AGE = 300; // 5 minutes
 // The app signs URLs for 7 days and rounds the expiry up to the next day. 9 days leaves a margin.
 export const MAX_EXPIRY_SECONDS = 9 * 24 * 60 * 60;
 export const ADMIN_MAX_EXPIRY_SECONDS = 15 * 60;
+// An agent URL expires with the lease (3 hours or less) or after 6 hours (get_listing_photos). 7 hours leaves a margin.
+export const AGENT_MAX_EXPIRY_SECONDS = 7 * 60 * 60;
 export const ORIGIN_TIMEOUT_MS = 15_000;
 export const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 // The Worker asks the breaker for its status at most once in this time for each isolate.
@@ -188,6 +198,27 @@ export function createHandler(deps) {
     return task;
   }
 
+  /**
+   * Count one agent request. Return null when the request is inside the daily limit.
+   * Else return the refusal. The Worker fails closed: no agent photo when the counter does not answer.
+   */
+  async function agentRefusal(env, nowMs) {
+    let result;
+    try {
+      result = await deps.breaker(env).agentRequest();
+    } catch (error) {
+      log("agent_count_error", { error: String(error?.name ?? "error") });
+      return textResponse(503, "The agent request counter did not answer.", { "Retry-After": "60" });
+    }
+    if (result?.allowed === true) return null;
+    const wait = Math.ceil((Number(result?.resetAt) - nowMs) / 1000);
+    log("agent_limit", { count: result?.count, limit: result?.limit });
+    return textResponse(429, "The agent photo limit of the day is reached.", {
+      "Retry-After": String(Number.isFinite(wait) ? Math.min(Math.max(wait, 1), 86_400) : 3600),
+      "X-Scout-Agent": "limit",
+    });
+  }
+
   async function handlePhoto(request, env, ctx, route) {
     const nowMs = deps.now();
     const { size, path } = route;
@@ -195,7 +226,13 @@ export function createHandler(deps) {
       log("refused", { reason: "path" });
       return textResponse(403, "The path is not a signed photo path.");
     }
-    const problem = expiryProblem(route.expiry, Math.floor(nowMs / 1000), MAX_EXPIRY_SECONDS);
+    const agent = route.agent === "1";
+    if (route.agent !== null && route.agent !== undefined && !agent) {
+      log("refused", { reason: "agent_flag" });
+      return textResponse(403, "The agent flag is not valid.");
+    }
+    const maxAhead = agent ? AGENT_MAX_EXPIRY_SECONDS : MAX_EXPIRY_SECONDS;
+    const problem = expiryProblem(route.expiry, Math.floor(nowMs / 1000), maxAhead);
     if (problem) {
       log("refused", { reason: problem });
       return textResponse(403, "The URL expired or its expiry is not valid.");
@@ -206,7 +243,15 @@ export function createHandler(deps) {
       return textResponse(500, "The Worker has no signing key.");
     }
     let keep = false;
-    if (!(await verifyUrl(key, "view", size, path, route.expiry, route.signature))) {
+    if (agent) {
+      // The flag selects the purpose. A view or keep signature with the flag is not correct.
+      if (!(await verifyUrl(key, "agent", size, path, route.expiry, route.signature))) {
+        log("refused", { reason: "signature" });
+        return textResponse(403, "The signature is not correct.");
+      }
+      const refusal = await agentRefusal(env, nowMs);
+      if (refusal !== null) return refusal;
+    } else if (!(await verifyUrl(key, "view", size, path, route.expiry, route.signature))) {
       keep = await verifyUrl(key, "keep", size, path, route.expiry, route.signature);
       if (!keep) {
         log("refused", { reason: "signature" });
@@ -327,8 +372,12 @@ export function createHandler(deps) {
     return jsonResponse(200, await breaker.status());
   }
 
+  const handleMail = createMailHandler(deps);
+
   return async function fetchHandler(request, env, ctx) {
     const url = new URL(request.url);
+    // Mail images (row M6): a separate route with the signature purpose "mail".
+    if (isMailPath(url.pathname)) return handleMail(request, env);
     const route = parseRoute(url);
     if (route.kind === "admin") return handleAdmin(request, env, route);
     if (route.kind === "none") return textResponse(404, "Not found.");

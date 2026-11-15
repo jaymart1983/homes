@@ -21,6 +21,17 @@
 	import { EMPTY, listingCounts, type FeatureCollection } from '../lib/map/layers';
 	import { prepareListings } from '../lib/map/layers/listings';
 	import MapView from '../lib/map/MapView.svelte';
+	import HeatLegendView from '../lib/map/HeatLegend.svelte';
+	import { HEAT_OFF, loadHeatConfig, type HeatConfig, type HeatLegend, type HeatMeasure } from '../lib/map/heat';
+	import OptionalInfoCard from '../lib/map/OptionalInfo.svelte';
+	import {
+		CHIP_LABELS,
+		getOptionalPrefs,
+		loadOptionalLayers,
+		setOptionalPrefs,
+		type OptionalInfo,
+		type OptionalLayer
+	} from '../lib/map/optional';
 	import type { CameraRequest, Selection } from '../lib/map/types';
 	import type { PinProps } from '../lib/plan/types';
 	import { PLAN_NOTES_URL } from '../lib/map/layers/planNotes';
@@ -31,6 +42,15 @@
 	import { syncPush } from '../lib/push/push';
 	import SearchBox from '../lib/search/SearchBox.svelte';
 	import { theme } from '../lib/theme.svelte';
+	// UI-02: place, event and campground layers, the layer chips by group, the place and event cards.
+	import { buildGroups, placeLayersOn, readPrefs, windowOf, writePrefs, type PlaceLayerPrefs } from '../lib/map/layers/groups';
+	import LayerSheet from '../lib/map/layers/LayerSheet.svelte';
+	import { categoryColor, mergePlaces, withStatus } from '../lib/map/layers/places';
+	import { eventPins, loadCategories, loadEvents, loadPlaces, type PlaceCategory } from '../lib/place/api';
+	import type { EventWindow } from '../lib/place/dates';
+	import EventCard from '../lib/place/EventCard.svelte';
+	import PlaceCard from '../lib/place/PlaceCard.svelte';
+	import type { PlaceStatus } from '../lib/place/status';
 
 	let listings = $state<FeatureCollection>(EMPTY);
 	let campgrounds = $state<FeatureCollection>(EMPTY);
@@ -72,6 +92,43 @@
 	// The height of the Drive overlay. An open panel stays above the overlay (CSS variable --drive-h).
 	let driveHeight = $state(0);
 
+	// OPT-HEAT: optional price heat layer. The chip shows only when the server switch is on.
+	let heatConfig = $state<HeatConfig>(HEAT_OFF);
+	let heatOn = $state(saved.heat === true);
+	let heatKind = $state<HeatMeasure>('price');
+	let heatLegend = $state<HeatLegend | null>(null);
+	let heatError = $state('');
+	let heatMeasure = $derived<HeatMeasure | null>(heatConfig.enabled && heatOn ? heatKind : null);
+
+	// OPT-LAYERS: optional crime, air quality and weather layers. A chip shows only for a layer that is on at the server.
+	let optLayers = $state<OptionalLayer[]>([]);
+	let optOn = $state<string[]>(getOptionalPrefs());
+	let optInfo = $state<OptionalInfo | null>(null);
+
+	// UI-02 state. The browser keeps the layer choice. Each place category loads on its first use.
+	let placePrefs = $state<PlaceLayerPrefs>(readPrefs());
+	let eventWindow = $state<EventWindow>(windowOf(readPrefs()));
+	let categories = $state<PlaceCategory[]>([]);
+	let loadedPlaces = $state<Record<string, FeatureCollection>>({});
+	let events = $state<FeatureCollection>(EMPTY);
+	let eventsNote = $state('');
+	let layersOpen = $state(false);
+	/** Categories with a request sent. A plain object: the view does not depend on it. */
+	const requested: Record<string, true> = {};
+
+	let places = $derived(mergePlaces(loadedPlaces, placePrefs.categories, placePrefs.hideClosed));
+	let groups = $derived(
+		buildGroups({
+			categories,
+			prefs: placePrefs,
+			listings: { on: visible.listings, count: counts.shown },
+			campgrounds: { on: visible.campgrounds, count: campgrounds.features.length },
+			events: { count: events.features.length },
+			colors: categoryColor
+		})
+	);
+	let layersOnCount = $derived(placeLayersOn(placePrefs));
+
 	onMount(() => {
 		syncPush().catch(() => {
 			// The next app start tries again. Admin > Settings > Connected devices shows the state.
@@ -91,7 +148,7 @@
 				if (!signal.aborted) loadError = errorText(err);
 			});
 		// CH-9: the "Plan notes" layer loads on its own, so a failure does not stop the other layers.
-		api<FeatureCollection>(PLAN_NOTES_URL, { signal: signal })
+		api<FeatureCollection>(PLAN_NOTES_URL, { signal })
 			.then((n) => {
 				planNotes = n;
 				if (focusNote !== null) selectNote(focusNote);
@@ -99,6 +156,8 @@
 			.catch((err) => {
 				if (!signal.aborted) loadError = errorText(err);
 			});
+		loadHeatConfig(signal).then((c) => (heatConfig = c));
+		loadOptionalLayers(signal).then((l) => (optLayers = l));
 		api<{ areas: Area[] }>('/api/areas', { signal })
 			.then((r) => {
 				areas = r.areas;
@@ -185,9 +244,108 @@
 		if (f?.properties) selection = { kind: 'plan_notes', notes: [f.properties as unknown as PinProps] };
 	}
 
+	// UI-02: the category list for the chips. A failure leaves the place groups empty, with no alert.
+	onMount(() => {
+		const ctrl = new AbortController();
+		loadCategories(ctrl.signal)
+			.then((r) => (categories = r.categories))
+			.catch(() => {
+				// The layer sheet then shows "No place data yet".
+			});
+		return () => ctrl.abort();
+	});
+
+	// UI-02: load each place category that is on, one time.
+	$effect(() => {
+		for (const key of placePrefs.categories) {
+			if (requested[key]) continue;
+			requested[key] = true;
+			loadPlaces(key)
+				.then((fc) => (loadedPlaces = { ...loadedPlaces, [key]: fc }))
+				.catch((err) => {
+					delete requested[key];
+					loadError = errorText(err);
+				});
+		}
+	});
+
+	// UI-02: load the event pins of the date window when the event layer is on.
+	$effect(() => {
+		const on = placePrefs.events;
+		const w = eventWindow;
+		if (!on) return;
+		const ctrl = new AbortController();
+		eventsNote = 'Loading the events…';
+		loadEvents(w, ctrl.signal)
+			.then((fc) => {
+				events = fc;
+				eventsNote = fc.features.length ? '' : 'No events in these dates.';
+			})
+			.catch((err) => {
+				if (!ctrl.signal.aborted) eventsNote = errorText(err);
+			});
+		return () => ctrl.abort();
+	});
+
+	function setPlacePrefs(p: PlaceLayerPrefs) {
+		placePrefs = p;
+		writePrefs(p);
+	}
+
+	function toggleLayer(key: string) {
+		if (key === 'listings' || key === 'campgrounds') return toggle(key);
+		if (key === 'events') return setPlacePrefs({ ...placePrefs, events: !placePrefs.events });
+		if (!key.startsWith('cat:')) return;
+		const cat = key.slice(4);
+		const on = placePrefs.categories.includes(cat);
+		setPlacePrefs({ ...placePrefs, categories: on ? placePrefs.categories.filter((c) => c !== cat) : [...placePrefs.categories, cat] });
+	}
+
+	function setWindow(w: EventWindow) {
+		eventWindow = w;
+		setPlacePrefs({ ...placePrefs, preset: w.preset, from: w.from, to: w.to });
+	}
+
+	function categoryLabel(key: unknown): string {
+		const c = categories.find((x) => x.key === key);
+		return c?.label ?? (key === 'campground' ? 'Campground' : 'Place');
+	}
+
+	/** Use the stored feature, because the map turns nested values (for example the attribution list) into text. */
+	function select(s: Selection | null) {
+		if (s?.kind !== 'place') {
+			selection = s;
+			return;
+		}
+		const id = s.id;
+		const cat = String(s.properties.category ?? '');
+		const pool = cat === 'campground' ? campgrounds : loadedPlaces[cat];
+		const f = pool?.features.find((x) => Number(x.id ?? x.properties?.id) === id);
+		selection = f?.properties ? { ...s, properties: { ...f.properties } } : s;
+	}
+
+	function onPlaceStatus(id: number, status: PlaceStatus) {
+		const next: Record<string, FeatureCollection> = {};
+		for (const [k, fc] of Object.entries(loadedPlaces)) next[k] = withStatus(fc, id, status);
+		loadedPlaces = next;
+		campgrounds = withStatus(campgrounds, id, status);
+	}
+
 	function toggle(key: 'listings' | 'campgrounds' | 'planNotes') {
 		visible = { ...visible, [key]: !visible[key] };
-		setLayerPrefs(visible);
+		setLayerPrefs({ ...visible, heat: heatOn });
+	}
+
+	function toggleOptional(key: string) {
+		optOn = optOn.includes(key) ? optOn.filter((k) => k !== key) : [...optOn, key];
+		if (optInfo?.layer.key === key) optInfo = null;
+		setOptionalPrefs(optOn);
+	}
+
+	function toggleHeat() {
+		heatOn = !heatOn;
+		heatError = '';
+		setLayerPrefs({ ...visible, heat: heatOn });
 	}
 
 	function goRegion(r: Region) {
@@ -213,12 +371,20 @@
 		listings={mapData}
 		{campgrounds}
 		{planNotes}
+		{places}
+		{events}
+		eventsOn={placePrefs.events}
 		{visible}
 		flavor={theme.effective}
 		{basemapPref}
 		{camera}
-		onselect={(s) => (selection = s)}
+		onselect={select}
 		onbasemap={(kind, text) => ((basemapKind = kind), (notice = text))}
+		heat={heatMeasure}
+		onheat={(legend, error) => ((heatLegend = legend), (heatError = error ?? ''))}
+		optional={optLayers}
+		optionalOn={optOn}
+		onoptional={(info) => (optInfo = info)}
 	/>
 
 	<div class="bar">
@@ -243,7 +409,20 @@
 			<button class="chip" class:on={visible.planNotes} aria-pressed={visible.planNotes} onclick={() => toggle('planNotes')} data-testid="chip-plan-notes">
 				Plan notes ({planNotes.features.length})
 			</button>
+			{#if heatConfig.enabled}
+				<button class="chip" class:on={heatOn} aria-pressed={heatOn} onclick={toggleHeat} data-testid="heat-chip">
+					Price heat
+				</button>
+			{/if}
+			{#each optLayers as l (l.key)}
+				<button class="chip" class:on={optOn.includes(l.key)} aria-pressed={optOn.includes(l.key)} title={l.name} onclick={() => toggleOptional(l.key)} data-testid={`optional-chip-${l.key}`}>
+					{CHIP_LABELS[l.kind]}
+				</button>
+			{/each}
 			<button class="chip" class:on={driving} aria-pressed={driving} onclick={() => (driving = !driving)} data-testid="drive-chip">Drive</button>
+			<button class="chip" class:on={layersOnCount > 0} aria-expanded={layersOpen} onclick={() => (layersOpen = !layersOpen)} data-testid="layers-chip">
+				Layers{layersOnCount ? ` (${layersOnCount})` : ''}
+			</button>
 		</div>
 	</div>
 
@@ -258,6 +437,13 @@
 		{/if}
 		{#if notice}<p class="note" data-testid="basemap-notice">{notice}</p>{/if}
 		{#if loadError}<p class="note error" role="alert">{loadError}</p>{/if}
+		{#if heatMeasure}
+			<HeatLegendView legend={heatLegend} measure={heatKind} onmeasure={(m) => (heatKind = m)} />
+		{/if}
+		{#if heatMeasure && heatError}<p class="note error" role="alert">{heatError}</p>{/if}
+		{#if optInfo && optOn.includes(optInfo.layer.key)}
+			<OptionalInfoCard info={optInfo} onclose={() => (optInfo = null)} />
+		{/if}
 	</div>
 
 	{#if driving}
@@ -275,12 +461,42 @@
 		<FilterSheet {filters} {areas} shown={counts.shown} onchange={setFilters} onclose={() => (sheetOpen = false)} />
 	{/if}
 
+	{#if layersOpen}
+		<LayerSheet
+			{groups}
+			window={eventWindow}
+			hideClosed={placePrefs.hideClosed}
+			{eventsNote}
+			ontoggle={toggleLayer}
+			onwindow={setWindow}
+			onhideclosed={(v) => setPlacePrefs({ ...placePrefs, hideClosed: v })}
+			onclose={() => (layersOpen = false)}
+		/>
+	{/if}
+
 	{#if selection?.kind === 'listing'}
 		{#key selection.id}
-			<ListingPanel listingId={selection.id} onclose={() => (selection = null)} />
+			<ListingPanel
+				listingId={selection.id}
+				startTab={page.url.searchParams.get('listing') === String(selection.id) && page.url.searchParams.get('tab') === 'research' ? 'research' : 'details'}
+				onclose={() => (selection = null)}
+			/>
 		{/key}
 	{:else if selection?.kind === 'stack'}
 		<StackList ids={selection.ids} listings={mapData} onpick={(id) => (selection = { kind: 'listing', id })} onclose={() => (selection = null)} />
+	{:else if selection?.kind === 'place'}
+		{#key selection.id}
+			<PlaceCard
+				placeId={selection.id}
+				properties={selection.properties}
+				point={selection.point}
+				categoryLabel={categoryLabel(selection.properties.category)}
+				onclose={() => (selection = null)}
+				onstatus={onPlaceStatus}
+			/>
+		{/key}
+	{:else if selection?.kind === 'events'}
+		<EventCard pins={eventPins(selection.pins)} onclose={() => (selection = null)} />
 	{:else if selection?.kind === 'campground' || selection?.kind === 'plan_notes'}
 		<!-- CH-9: DetailPanel shows a campground and the notes of a Plan notes pin. -->
 		<DetailPanel {selection} onclose={() => (selection = null)} />
@@ -325,6 +541,8 @@
 	.chips {
 		align-self: flex-start;
 		pointer-events: none;
+		/* Keep the chips clear of the zoom buttons at the right edge (UI-02 added the Layers chip). */
+		margin-right: 48px;
 	}
 	.chips > * {
 		pointer-events: auto;
