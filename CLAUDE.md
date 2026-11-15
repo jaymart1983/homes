@@ -87,6 +87,9 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 - Do not show a portal image. Show a portal URL as plain text only.
   Exception (owner, 2026-11-14): the listing panel buttons "Open in Redfin" and "Open in Zillow" are normal links
   with `target="_blank"` and `rel="noopener noreferrer"`. No prefetch and no preview.
+- Keep UI text short (owner, 2026-11-15). A page shows headers, labels, buttons and short values only.
+  Put each explanation or instruction in a tooltip or an info icon, or in a help doc page.
+  Do not add description paragraphs or step lists to a page.
 
 ## 9. Writing style
 
@@ -110,7 +113,10 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 | Shell lint and E-3 source check | `scout/ops/ci/shellcheck.sh` and `scout/ops/ci/no-browser.sh source` |
 | Image build and E-3 image check | `docker build --target app -t scout-app:local scout` and `scout/ops/ci/no-browser.sh image scout-app:local` |
 
-- Docker on a Mac runs `postgis/postgis` with `--platform linux/amd64` (Rosetta).
+- On this Mac, use the native test image `scout-pg-native:16-3.6` for a test database. Do not add `--platform`.
+  `scout/ops/ci/lib.sh` selects it by itself. GitHub CI uses the pinned `postgis/postgis` image.
+  If the image is missing, run `scout/ops/ci/pg-native/build.sh`.
+- Remove each test container with `docker rm -f -v`, so that no volume stays.
 - Give each test container a unique name with your work package ID, for example `pg-p0-03`.
 - If you publish a host port, use a free port above 55400.
 - Remove your containers at the end. Do not stop other containers. Do not change the Colima settings.
