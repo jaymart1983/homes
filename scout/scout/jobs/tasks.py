@@ -121,6 +121,10 @@ def build_blueprint() -> procrastinate.Blueprint:
     from scout.records.house_permits import install as install_house_permits
 
     install_house_permits()
+    # SUB-01: the parse job of the send_to_scout submissions. The import is late to avoid an import cycle.
+    from scout.jobs.submission_parse import add_tasks as add_submission_tasks
+
+    add_submission_tasks(bp)
     return bp
 
 

@@ -60,3 +60,8 @@ core.saved_search
 # AI-11a (0500). The recompute state of the cluster rules and the listing relation (a view).
 core.cluster_rule_state
 core.listing_cluster
+
+# CH-0 (0210)
+core.note_topic
+core.scouting_note
+core.scouting_note_link

@@ -38,6 +38,15 @@
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
 	import { CLUSTER_MAX_ZOOM, stackIds } from './layers/listings';
+	import {
+		addPlanNotesLayer,
+		notesAt,
+		PLAN_NOTE_CLICK_LAYERS,
+		PLAN_NOTE_LAYERS,
+		PLAN_NOTES,
+		readPlanNoteColors,
+		setPlanNotesData
+	} from './layers/planNotes';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
 
@@ -52,7 +61,9 @@
 		clusters: FeatureCollection;
 		clustersOn: boolean;
 		clusterColor: string;
-		visible: { listings: boolean; campgrounds: boolean };
+		visible: { listings: boolean; campgrounds: boolean; planNotes?: boolean };
+		/** CH-9: the "Plan notes" layer data (GeoJSON from /api/plan/notes.geojson). */
+		planNotes?: unknown;
 		flavor: 'light' | 'dark';
 		basemapPref: BasemapPref;
 		camera: CameraRequest | null;
@@ -60,11 +71,32 @@
 		onbasemap: (kind: BasemapKind, notice: string | null) => void;
 	}
 
-	let { listings, campgrounds, places, events, eventsOn, clusters, clustersOn, clusterColor, visible, flavor, basemapPref, camera, onselect, onbasemap }: Props =
-		$props();
+	let {
+		listings,
+		campgrounds,
+		places,
+		events,
+		eventsOn,
+		clusters,
+		clustersOn,
+		clusterColor,
+		visible,
+		planNotes = null,
+		flavor,
+		basemapPref,
+		camera,
+		onselect,
+		onbasemap
+	}: Props = $props();
 
-	/** Each layer that takes a tap, top layer first: listings, then events, then places, then cluster polygons. */
-	const TAP_LAYERS = [...CLICK_LAYERS, ...EVENT_CLICK_LAYERS, ...PLACE_CLICK_LAYERS, ...AMENITY_CLUSTER_CLICK_LAYERS];
+	/** Each layer that takes a tap, top layer first: plan notes, listings, events, places, then cluster polygons. */
+	const TAP_LAYERS = [
+		...PLAN_NOTE_CLICK_LAYERS,
+		...CLICK_LAYERS,
+		...EVENT_CLICK_LAYERS,
+		...PLACE_CLICK_LAYERS,
+		...AMENITY_CLUSTER_CLICK_LAYERS
+	];
 
 	let container: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
@@ -74,6 +106,8 @@
 	let primaryErrors: number[] = [];
 	let failingOver = false;
 	const stats = { rebuilds: 0, failovers: 0, contextLosses: 0 };
+
+	const EMPTY_FC = { type: 'FeatureCollection', features: [] };
 
 	maplibregl.setWorkerUrl(workerUrl);
 
@@ -119,10 +153,12 @@
 		m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 		m.on('style.load', () => {
 			// The cluster polygons come first, then the place and event layers. The listing layers draw above them.
+			// The Plan notes layer draws on top.
 			addClusterLayers(m, clusters, clustersOn, clusterColor);
 			addPlaceLayers(m, places, readPlaceColors());
 			addEventLayers(m, events, eventsOn, readEventColors());
 			addOverlays(m, overlayData(), visible, readColors());
+			addPlanNotesLayer(m, planNotes ?? EMPTY_FC, !!visible.planNotes, readPlanNoteColors());
 		});
 		m.on('error', onMapError);
 		m.on('webglcontextlost', onContextLost);
@@ -138,7 +174,9 @@
 
 	function currentView() {
 		if (!map) {
+			// A camera request before the first map (for example a deep link) sets the start view.
 			const r = REGIONS[0];
+			if (camera?.center) return { center: camera.center, zoom: camera.zoom ?? r.zoom, bearing: 0, pitch: 0 };
 			return { center: r.center, zoom: r.zoom, bearing: 0, pitch: 0 };
 		}
 		const c = map.getCenter();
@@ -188,7 +226,15 @@
 		const url = e.error?.url ?? '';
 		if (url.includes(OPENFREEMAP_HOST)) return true;
 		const id = e.sourceId;
-		return !!id && id !== LISTINGS && id !== CAMPGROUNDS && id !== PLACES && id !== EVENTS && id !== AMENITY_CLUSTERS;
+		return (
+			!!id &&
+			id !== LISTINGS &&
+			id !== CAMPGROUNDS &&
+			id !== PLACES &&
+			id !== EVENTS &&
+			id !== AMENITY_CLUSTERS &&
+			id !== PLAN_NOTES
+		);
 	}
 
 	async function onMapError(e: { error?: { url?: string; message?: string }; sourceId?: string }) {
@@ -228,6 +274,12 @@
 		const hit = layers.map((id) => hits.find((h) => h.layer.id === id)).find((h) => h);
 		if (!hit) {
 			onselect(null);
+			return;
+		}
+		if (PLAN_NOTE_CLICK_LAYERS.includes(hit.layer.id)) {
+			const r = await notesAt(m, hit);
+			if ('zoom' in r) m.easeTo({ center: r.center, zoom: r.zoom });
+			else onselect({ kind: 'plan_notes', notes: r.notes });
 			return;
 		}
 		if (hit.layer.id === 'listings-clusters') {
@@ -333,12 +385,19 @@
 		if (map) setGroupVisible(map, AMENITY_CLUSTER_LAYERS, on);
 	});
 
+	// Plan notes data (CH-9).
+	$effect(() => {
+		const data = planNotes;
+		if (map && data) setPlanNotesData(map, data);
+	});
+
 	// Layer chips.
 	$effect(() => {
 		const v = { ...visible };
 		if (!map) return;
 		setGroupVisible(map, LISTING_LAYERS, v.listings);
 		setGroupVisible(map, CAMPGROUND_LAYERS, v.campgrounds);
+		setGroupVisible(map, PLAN_NOTE_LAYERS, !!v.planNotes);
 	});
 
 	// Region switch, search result and a listing from a link.

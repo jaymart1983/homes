@@ -57,6 +57,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from scout.core import links
 from scout.core import saved_search as ss
 from scout.egress.allowlist import EgressDenied
 from scout.egress.deny import portal_hosts_in_text
@@ -67,7 +68,7 @@ from scout.ingest.provider_state import SendRefused, check_can_send, record_bloc
 log = logging.getLogger("scout.push")
 
 PROVIDER_KEY = "web-push"
-DEFAULT_SUBJECT = "https://app.scoutguide.net"
+DEFAULT_SUBJECT = links.DEFAULT_ORIGIN
 # A listing is new for a saved search when it is new since the search was made, and at most this old.
 LOOKBACK = timedelta(days=2)
 # Rows that one tick sends at most. The worker sends the rest at the next tick.
@@ -333,12 +334,15 @@ def match_payload(search_name: str, rows: list[Mapping[str, Any]], search_id: in
     if len(rows) == 1:
         row = rows[0]
         return make_payload(
-            f"New match: {search_name}", _listing_line(row), f"/?listing={int(row['id'])}", f"ss-{search_id}"
+            f"New match: {search_name}",
+            _listing_line(row),
+            links.app_path(links.listing_url(int(row["id"]))),
+            f"ss-{search_id}",
         )
     return make_payload(
         f"{len(rows)} new matches: {search_name}",
         f"First: {_listing_line(rows[0])}",
-        "/feed",
+        links.app_path(links.feed_url()),
         f"ss-{search_id}",
     )
 

@@ -14,6 +14,8 @@ Filter rules:
 - near_live_m (AI-11b) matches a listing within that distance of a stored cluster of a "Live near" rule.
   The value 0 means inside a cluster. not_near_avoid_m excludes a listing within that distance of a stored
   cluster of an "Avoid" rule. The stored clusters reach 800 m (core.listing_cluster).
+- A listing is new by its list date. The first sighting counts only when the list date is missing
+  (NEW_SINCE_SQL).
 
 The notify value says how a person hears about new matches: none, feed or push.
 The push job (MOB-01) and the feed read the saved searches with new_matches().
@@ -262,9 +264,13 @@ async def delete_search(conn: psycopg.AsyncConnection, user_id: int, search_id: 
             raise SavedSearchNotFound("The saved search does not exist or belongs to the other person.")
 
 
-# A listing is new when its list date or its first sighting is on or after the start time.
+# A listing is new when its list date is on or after the start date (Denver time).
+# The first sighting counts only for a listing with no list date. The first pull of a new source or a
+# new area sets first_seen_at = now on each old listing. Those listings are not new.
 NEW_SINCE_SQL = (
-    "(l.first_seen_at >= %(since)s OR l.list_date >= (%(since)s AT TIME ZONE 'America/Denver')::date)"
+    "(CASE WHEN l.list_date IS NOT NULL"
+    " THEN l.list_date >= (%(since)s AT TIME ZONE 'America/Denver')::date"
+    " ELSE l.first_seen_at >= %(since)s END)"
 )
 
 

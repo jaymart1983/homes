@@ -130,6 +130,9 @@ export async function mockApi(ctx: BrowserContext, opts: ApiOptions = {}) {
 		}
 		if (path === '/api/listings.geojson') return json(200, opts.listings ?? LISTINGS);
 		if (path === '/api/places.geojson') return json(200, CAMPGROUNDS);
+		if (path === '/api/plan/notes.geojson') return json(200, { type: 'FeatureCollection', features: [] });
+		if (path === '/api/plan/context')
+			return json(200, { subject: null, you_are: 'Owner', other_person: null, notes_from_other_person: [], notes_from_you: [], household_criteria: [], disagreements: [], notes_matched: 0 });
 		if (path === '/api/listings/1') return json(200, LISTING_DETAIL);
 		if (path === '/api/explorer/catalog') return json(200, CATALOG);
 		if (path === '/api/explorer/tables/core/listing') return json(200, TABLE);

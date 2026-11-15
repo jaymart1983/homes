@@ -8,6 +8,7 @@
 	import { api, errorText } from '../api';
 	import ListingClusters from '../cluster/ListingClusters.svelte';
 	import { count, date, price } from '../format';
+	import PlanSection from '../plan/PlanSection.svelte';
 	import Gallery from './Gallery.svelte';
 	import { outsideLinks } from './links';
 	import MarkBar from './MarkBar.svelte';
@@ -168,6 +169,8 @@
 		{/if}
 
 		<Provenance listingId={l.id} />
+		<!-- CH-9: the Plan section shows the notes of the context function for this listing. -->
+		<PlanSection type="listing" id={l.id} />
 		{#if l.detail?.mls_disclaimer}<p class="muted fine">{l.detail.mls_disclaimer}</p>{/if}
 	{/if}
 </aside>

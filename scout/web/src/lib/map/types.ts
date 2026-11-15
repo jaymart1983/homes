@@ -1,3 +1,5 @@
+import type { PinProps } from '../plan/types';
+
 export type Selection =
 	| { kind: 'listing'; id: number }
 	| { kind: 'stack'; key: string; ids: number[] }
@@ -6,7 +8,8 @@ export type Selection =
 	| { kind: 'place'; id: number; properties: Record<string, unknown>; point: [number, number] | null }
 	| { kind: 'events'; pins: Record<string, unknown>[] }
 	// AI-11b: one amenity cluster. The id is the feature id of the cluster query result.
-	| { kind: 'cluster'; id: string };
+	| { kind: 'cluster'; id: string }
+	| { kind: 'plan_notes'; notes: PinProps[] };
 
 export interface CameraRequest {
 	center?: [number, number];

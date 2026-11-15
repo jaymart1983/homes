@@ -5,6 +5,8 @@ description = "Scout Guide rebuild: one Python package for the app and worker im
 requires-python = ">=3.12,<3.13"
 # Pin each dependency to an exact version that is 14 days old or more.
 dependencies = [
+    # SUB-01: the Claude API SDK of the parser. Only scout/scout/egress/claude_api.py imports it.
+    "anthropic==2.3.0",
     "argon2-cffi==25.1.0",
     "cryptography==50.0.2",
     # PLC-01: read the Overture Parquet files after the download through scout.egress. Network access is off.
@@ -12,6 +14,8 @@ dependencies = [
     "fastapi==0.162.0",
     # L3: the HTTP client of scout.egress. Only scout/scout/egress/ imports it (CI check E-2).
     "httpx==0.28.1",
+    # MCP-00: the MCP server (Streamable HTTP, stateless). Scout serves its own OAuth routes.
+    "mcp==2.3.0",
     # W-01: the job queue. Keep the version equal to the schema copy in db/migrations/0011_p0_03_procrastinate.sql.
     "procrastinate==3.10.0",
     "psycopg-pool==3.3.3",
@@ -26,10 +30,11 @@ dependencies = [
 [dependency-groups]
 dev = [
     # L3: the SDK transport test (PLAN.md section 6.2). Move an SDK to the dependencies when a package uses it.
-    "anthropic==2.3.0",
     "boto3==1.43.123",
     "pytest==9.2.0",
     "pywebpush==2.5.0",
+    # MCP-T: the test of tests/mcp/prompt_set.yaml reads the YAML file.
+    "pyyaml==6.0.3",
     "ruff==0.17.3",
 ]
 
