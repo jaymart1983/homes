@@ -435,6 +435,39 @@ def test_register_window_and_client_kind(
     assert oauth_admin.close_register(superuser) == 1
 
 
+def test_public_client_with_google_uri_is_refused(client: TestClient, superuser, db_settings) -> None:
+    """A Google redirect URI gives no refresh rotation. Scout refuses such a client with no secret."""
+    superuser.execute("UPDATE auth.oauth_register_window SET closed_at = now() WHERE closed_at IS NULL")
+    oauth_admin.open_register(superuser, 5, 1)
+    count = "SELECT count(*) FROM auth.oauth_client WHERE %s = ANY(redirect_uris)"
+    before = superuser.execute(count, (GOOGLE_URI,)).fetchone()
+    r = _register(
+        client,
+        {
+            "redirect_uris": [GOOGLE_URI],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+        },
+    )
+    assert r.status_code == 400 and r.json()["error"] == "invalid_client_metadata"
+    assert superuser.execute(count, (GOOGLE_URI,)).fetchone() == before
+    # The refused request uses no slot. The window stays open.
+    assert "registration_endpoint" in client.get("/.well-known/oauth-authorization-server").json()
+    assert oauth_admin.close_register(superuser) == 1
+
+    box = SecretBox(db_settings.secret_store_key)
+    with pytest.raises(SystemExit):
+        oauth_admin.add_client(superuser, box, "g", GOOGLE_URI, public=True)
+    assert superuser.execute(count, (GOOGLE_URI,)).fetchone() == before
+    # With a secret, the same client is accepted and has no rotation.
+    client_id, secret = oauth_admin.add_client(superuser, box, "g", GOOGLE_URI, public=False)
+    assert secret is not None
+    row = superuser.execute(
+        "SELECT token_auth_method, rotate_refresh FROM auth.oauth_client WHERE client_id = %s", (client_id,)
+    ).fetchone()
+    assert row == ("client_secret_post", False)
+
+
 def test_register_window_expires(client: TestClient, superuser) -> None:
     superuser.execute("UPDATE auth.oauth_register_window SET closed_at = now() WHERE closed_at IS NULL")
     superuser.execute(

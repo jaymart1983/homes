@@ -558,6 +558,10 @@ async def create_note(
     validate_input(note)
     if actor.channel not in AUDIT_CHANNELS:
         raise PlanNoteError("invalid", f"The audit channel must be one of: {', '.join(AUDIT_CHANNELS)}.")
+    if note.kind == "session_summary" and not (actor.ai and actor.channel == "parser"):
+        # Only the submission parser writes a session summary. A summary skips the AI daily limit
+        # and the duplicate check, so other actors cannot use this kind.
+        raise PlanNoteError("invalid", "Only the submission parser can save a session_summary note.")
     origin = origin_for(actor, note.pinned_text)
     client = actor.client
     title = note.title.strip()

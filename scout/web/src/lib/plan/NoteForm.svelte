@@ -1,6 +1,7 @@
 <!--
 	Add note and Replace (subsystem-shared-chat.md 7.3). The server sets the person, the client (Scout app)
 	and the origin (typed). A replace keeps the links of the old note when the form sends no link.
+	The form has no point. The server keeps the point and the sources of the old note on a replace.
 -->
 <script lang="ts">
 	import { errorText } from '../api';

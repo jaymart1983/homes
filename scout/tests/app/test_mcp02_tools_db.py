@@ -584,6 +584,25 @@ def test_query_data_output_has_no_portal_url(client: TestClient, mia: str) -> No
     assert "[portal" in text
 
 
+def test_query_data_error_has_no_portal_url(client: TestClient, mia: str, db) -> None:
+    # Postgres puts the cast value in the error message. The value holds portal URLs.
+    for text in (
+        "SELECT description::int FROM core.listing_detail",
+        "SELECT ('x\"' || description)::int FROM core.listing_detail",
+        "SELECT description::date FROM core.listing_detail",
+    ):
+        res = call_raw(client, mia, "query_data", {"sql": text})
+        assert res["isError"] is True, text
+        body = json.dumps(res)
+        for host in ("redfin.com", "cdn-redfin", "http"):
+            assert host not in body, (text, body)
+        assert "The query failed" in res["content"][0]["text"]
+        assert last_audit(db)[:3] == ("query_data", "refused", "query_failed")
+    # An identifier in the error stays, so the AI can correct its SQL.
+    res = call_raw(client, mia, "query_data", {"sql": "SELECT list_prize FROM core.listing"})
+    assert res["isError"] is True and '"list_prize"' in res["content"][0]["text"]
+
+
 # Audit and jobs -----------------------------------------------------------------------------------------
 
 

@@ -398,7 +398,7 @@ test('the listing panel shows the notes of the context function', async ({ page,
 		return m.project([-111.88, 40.76]);
 	});
 	await page.mouse.click(box!.x + point.x, box!.y + point.y);
-	const section = page.getByTestId('detail-panel').getByTestId('plan-section');
+	const section = page.getByTestId('listing-panel').getByTestId('plan-section');
 	await expect(section.getByTestId('plan-section-note')).toHaveCount(1);
 	await expect(section).toContainText('Anna (Gemini, 2026-11-10) likes Millcreek: Oakwood Elementary is very good');
 	await expect(section).toContainText('Oakwood Elementary serves this listing.');

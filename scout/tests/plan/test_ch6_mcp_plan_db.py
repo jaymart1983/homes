@@ -329,7 +329,9 @@ def test_note_from_token_gets_person_client_and_origin(database: dict) -> None:
             (actor_for_caller(caller(ids["anna"], "gemini")), "From the Gemini token"),
             (actor_for_submission(ids["jason"], "claude"), "From a Claude submission"),
         ):
-            res = await pn.create_note(conn, actor, pn.NoteInput(title=title, kind="session_summary"))
+            # Only the parser can save a session summary (CH-0). The MCP actor saves an opinion.
+            kind = "session_summary" if actor.channel == "parser" else "opinion"
+            res = await pn.create_note(conn, actor, pn.NoteInput(title=title, kind=kind))
             cur = await conn.execute(
                 "SELECT author_user_id, client, origin FROM core.scouting_note WHERE id = %s", (res.note_id,)
             )

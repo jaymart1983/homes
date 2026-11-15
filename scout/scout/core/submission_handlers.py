@@ -42,9 +42,10 @@ from zoneinfo import ZoneInfo
 import psycopg
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
+from pydantic import ValidationError
 
 from scout.ai import parser as P
-from scout.core import changesets, plan_notes, review
+from scout.core import changesets, marks, plan_notes, review
 from scout.core.changesets import ChangeSet, ChangeSetError
 from scout.core.plan_notes import PlanNoteError
 
@@ -895,39 +896,31 @@ def _mark_values(item: P.ParsedItem) -> dict[str, Any]:
 
 
 async def _apply_mark(cs: ChangeSet, sub: Submission, item: P.ParsedItem) -> None:
-    """Change only the submitter's own mark row. Use core/marks.py when work package UI-01 has merged."""
+    """Change only the submitter's own mark row.
+
+    The mark rules come from core/marks.py (planned_values). The write goes through the change set of
+    the parse, so the audit rows, the change set count and undo stay in one place.
+    Do not call marks.set_mark() here. Its last SELECT reads auth.app_user, and scout_worker has no
+    privilege on the schema auth.
+    """
     etype, eid = str(item.target_type), int(item.target_id)  # type: ignore[arg-type]
     if item.mark == "rating" and etype != "listing":
         raise ItemRefused("rating_not_allowed")
-    values = _mark_values(item)
     try:
-        from scout.core import marks as marks_module  # type: ignore[attr-defined]
-    except ImportError:
-        marks_module = None
-    if marks_module is not None:
-        change = marks_module.MarkChange(**values)
-        try:
-            await marks_module.set_mark(
-                cs.conn,
-                user_id=sub.author_user_id,
-                entity_type=etype,
-                entity_id=eid,
-                change=change,
-                via="scout_parser",
-                route="submissions.mark",
-                change_set_id=await cs.ensure(),
-            )
-        except marks_module.MarkError as exc:
-            raise ItemRefused("mark_refused") from exc
-    else:
-        await _set_mark_local(cs, sub.author_user_id, etype, eid, values)
+        change = marks.MarkChange(**_mark_values(item))
+        values = marks.planned_values(etype, change)
+    except marks.MarkError as exc:
+        raise ItemRefused("mark_refused") from exc
+    except ValidationError:
+        raise ItemRefused("invalid_mark") from None
+    await _write_mark(cs, sub.author_user_id, etype, eid, values)
     if values.get("is_favorite") is True:
         for hook in FAVORITE_HOOKS:
             await hook(cs, sub, etype, eid)
 
 
-async def _set_mark_local(cs: ChangeSet, user_id: int, etype: str, eid: int, values: dict[str, Any]) -> None:
-    """Mark writer for the time before core/marks.py (UI-01) exists on this branch. Same rules."""
+async def _write_mark(cs: ChangeSet, user_id: int, etype: str, eid: int, values: dict[str, Any]) -> None:
+    """Write the mark row of one person through the change set. A hidden (deleted) row comes back."""
     cur = await cs.conn.execute(
         "SELECT id, deleted_at FROM core.note"
         " WHERE entity_type = %s AND entity_id = %s AND author_user_id = %s",

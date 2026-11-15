@@ -277,7 +277,8 @@
 		{/key}
 	{:else if selection?.kind === 'stack'}
 		<StackList ids={selection.ids} listings={mapData} onpick={(id) => (selection = { kind: 'listing', id })} onclose={() => (selection = null)} />
-	{:else if selection?.kind === 'campground'}
+	{:else if selection?.kind === 'campground' || selection?.kind === 'plan_notes'}
+		<!-- CH-9: DetailPanel shows a campground and the notes of a Plan notes pin. -->
 		<DetailPanel {selection} onclose={() => (selection = null)} />
 	{/if}
 </div>

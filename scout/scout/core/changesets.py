@@ -126,6 +126,54 @@ class UndoConflict(ChangeSetError):
         self.conflicts = list(conflicts)
 
 
+class NotOwner(ChangeSetError):
+    """The change set changes a row that belongs to the other person."""
+
+
+# Person rows ------------------------------------------------------------------------------------
+
+# Rows of these tables belong to one person. A person can change only his or her own rows.
+# owner_columns() also finds each other core column with a foreign key to auth.app_user(id).
+OWNER_COLUMNS: dict[str, str] = {
+    "core.note": "author_user_id",
+    "core.scouting_note": "author_user_id",
+    "core.saved_search": "user_id",
+}
+
+# The lookup joins by name. A cast to regclass needs USAGE on the schema auth, and scout_explorer has none.
+_OWNER_FK_SQL = """
+SELECT a.attname
+  FROM pg_constraint con
+  JOIN pg_class c ON c.oid = con.conrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_class rc ON rc.oid = con.confrelid
+  JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+  JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+ WHERE con.contype = 'f' AND cardinality(con.conkey) = 1
+   AND n.nspname = %s AND c.relname = %s
+   AND rn.nspname = 'auth' AND rc.relname = 'app_user'
+"""
+
+
+async def owner_columns(conn: AsyncConnection, qname: str) -> frozenset[str]:
+    """Return the person columns of a table: OWNER_COLUMNS and each foreign key column to auth.app_user."""
+    schema, name = split_table(qname)
+    cur = await conn.execute(_OWNER_FK_SQL, (schema, name))
+    found = {str(r[0]) for r in await cur.fetchall()}
+    static = OWNER_COLUMNS.get(qname)
+    if static:
+        found.add(static)
+    return frozenset(found)
+
+
+def other_owner(row: Mapping[str, Any], columns: frozenset[str], user_id: int) -> bool:
+    """Return True when a person column of the row names a person other than user_id.
+
+    A null person column means that the row is shared. Each person can change a shared row.
+    """
+    return any(row.get(c) is not None and row.get(c) != user_id for c in columns)
+
+
 # Table metadata ---------------------------------------------------------------------------------
 
 
@@ -677,11 +725,14 @@ async def undo(
     *,
     channel: str = "ui",
     route: str = "changeset.undo",
+    user_id: int | None = None,
 ) -> UndoResult:
     """Undo one change set in one transaction.
 
     The function restores each old value from the audit rows in reverse order, hides each inserted row
     and reverses each hide and unhide. Each restore writes an audit row with the action undo.
+    When user_id is set, a row that belongs to the other person stops the undo with NotOwner.
+    The check uses the person columns of owner_columns() and the locked current row.
     """
     check_actor(actor)
     async with conn.transaction():
@@ -703,6 +754,7 @@ async def undo(
             audit = await c.fetchall()
 
         metas: dict[str, TableMeta] = {}
+        owners: dict[str, frozenset[str]] = {}
         conflicts: list[dict[str, Any]] = []
         # Planned writes: (meta, key, row_id, {column: value}, undo audit rows).
         plans: list[
@@ -730,6 +782,11 @@ async def undo(
                         {"table": qname, "row_id": a["row_id"], "field": None, "reason": "row_gone"}
                     )
                     continue
+                if user_id is not None:
+                    if qname not in owners:
+                        owners[qname] = await owner_columns(conn, qname)
+                    if other_owner(found[0], owners[qname], user_id):
+                        raise NotOwner("This change set changes the other person's marks.")
                 state[skey] = found[0]
             cur_row = state[skey]
             writes: dict[str, Any] = {}

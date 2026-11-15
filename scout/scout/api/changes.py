@@ -132,11 +132,16 @@ async def undo_change_set(
     session: Annotated[SessionInfo, Depends(require_user)],
     change_set_id: Annotated[int, Path(ge=1)],
 ) -> dict:
-    """Undo one change set. A later change of the same value stops the undo with 409."""
+    """Undo one change set. A later change of the same value stops the undo with 409.
+
+    A change set that changes a row of the other person (a mark, a note, a saved search) gives 403.
+    """
     actor = changesets.user_actor(session.user_id)
     async with get_pools(request).explorer.connection() as conn:
         try:
-            result = await changesets.undo(conn, change_set_id, actor, channel="ui")
+            result = await changesets.undo(conn, change_set_id, actor, channel="ui", user_id=session.user_id)
+        except changesets.NotOwner as exc:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
         except changesets.ChangeSetNotFound as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
         except changesets.AlreadyUndone as exc:

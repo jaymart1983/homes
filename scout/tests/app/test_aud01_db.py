@@ -414,6 +414,111 @@ def test_edit_refusals(owner: Person, wife: Person, su: psycopg.Connection) -> N
     assert r.status_code == 403
 
 
+def test_other_persons_saved_search_and_scouting_note_are_refused(
+    owner: Person, wife: Person, su: psycopg.Connection
+) -> None:
+    """Each core row with a person column (a foreign key to auth.app_user) belongs to that person."""
+    row = su.execute(
+        "INSERT INTO core.saved_search (user_id, name, filters, notify, created_via)"
+        " VALUES (%s, 'Admin search', '{}', 'push', 'ui') RETURNING id",
+        (owner.id,),
+    ).fetchone()
+    assert row
+    search_id = row[0]
+    row = su.execute(
+        "INSERT INTO core.scouting_note (author_user_id, client, origin, title, body)"
+        " VALUES (%s, 'ui', 'typed', 'Admin note', 'Body of the admin') RETURNING id",
+        (owner.id,),
+    ).fetchone()
+    assert row
+    note_id = row[0]
+    count_before = su.execute("SELECT count(*) FROM ops.change_set").fetchone()
+
+    search_path = "/api/explorer/tables/core/saved_search"
+    note_path = "/api/explorer/tables/core/scouting_note"
+    for path, values in (
+        (search_path, {"user_id": wife.id}),
+        (search_path, {"name": "Taken"}),
+        (search_path, {"notify": "none"}),
+        (note_path, {"title": "Changed"}),
+        (note_path, {"body": "Changed"}),
+        (note_path, {"status": "archived"}),
+    ):
+        key = {"id": search_id if path == search_path else note_id}
+        r = wife.post(path + "/edit", {"key": key, "values": values})
+        assert r.status_code == 400, (path, values, r.text)
+        if "user_id" not in values:
+            assert "other person" in r.json()["detail"], (path, values, r.text)
+    for path, key_id in ((search_path, search_id), (note_path, note_id)):
+        r = wife.post(path + "/hide", {"key": {"id": key_id}})
+        assert r.status_code == 400 and "other person" in r.json()["detail"], (path, r.text)
+
+    # The person column never changes, also for the owner of the row.
+    r = owner.post(search_path + "/edit", {"key": {"id": search_id}, "values": {"user_id": wife.id}})
+    assert r.status_code == 400 and "person" in r.json()["detail"], r.text
+    r = owner.post(note_path + "/edit", {"key": {"id": note_id}, "values": {"author_user_id": wife.id}})
+    assert r.status_code == 400, r.text
+
+    assert su.execute("SELECT count(*) FROM ops.change_set").fetchone() == count_before
+    assert su.execute(
+        "SELECT user_id, name, notify FROM core.saved_search WHERE id = %s", (search_id,)
+    ).fetchone() == (owner.id, "Admin search", "push")
+    assert su.execute(
+        "SELECT author_user_id, title, body, status FROM core.scouting_note WHERE id = %s", (note_id,)
+    ).fetchone() == (owner.id, "Admin note", "Body of the admin", "active")
+
+    # edit-info names the person column and marks it as not editable.
+    info = wife.get(search_path + "/edit-info").json()
+    assert info["owner_column"] == "user_id"
+    assert not info["columns"]["user_id"]["editable"]
+    info = wife.get(note_path + "/edit-info").json()
+    assert info["owner_column"] == "author_user_id"
+    assert not info["columns"]["author_user_id"]["editable"]
+
+    # The owner of the row can edit it.
+    r = owner.post(search_path + "/edit", {"key": {"id": search_id}, "values": {"notify": "none"}})
+    assert r.status_code == 200, r.text
+    r = owner.post(note_path + "/edit", {"key": {"id": note_id}, "values": {"title": "Admin note 2"}})
+    assert r.status_code == 200, r.text
+
+
+def test_undo_of_the_other_persons_change_set_gives_403(
+    owner: Person, wife: Person, su: psycopg.Connection
+) -> None:
+    lst = _listing(su, 12)
+    row = su.execute(
+        "INSERT INTO core.note (entity_type, entity_id, author_user_id, via, is_favorite)"
+        " VALUES ('listing', %s, %s, 'ui', true) RETURNING id",
+        (lst["id"], owner.id),
+    ).fetchone()
+    assert row
+    note_id = row[0]
+    r = owner.post(
+        "/api/explorer/tables/core/note/edit", {"key": {"id": note_id}, "values": {"is_favorite": False}}
+    )
+    assert r.status_code == 200, r.text
+    cs_id = r.json()["change_set_id"]
+
+    r = wife.post(f"/api/changes/{cs_id}/undo")
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"] == "This change set changes the other person's marks."
+    assert su.execute("SELECT is_favorite FROM core.note WHERE id = %s", (note_id,)).fetchone() == (False,)
+    assert su.execute("SELECT undone_at FROM ops.change_set WHERE id = %s", (cs_id,)).fetchone() == (None,)
+
+    # A change set on shared rows (no person column) stays open to each person.
+    r = owner.post(
+        "/api/explorer/tables/core/listing/edit", {"key": {"id": lst["id"]}, "values": {"beds": 5}}
+    )
+    assert r.status_code == 200, r.text
+    shared_cs = r.json()["change_set_id"]
+    assert wife.post(f"/api/changes/{shared_cs}/undo").status_code == 200
+
+    # The owner of the row can undo the change set.
+    r = owner.post(f"/api/changes/{cs_id}/undo")
+    assert r.status_code == 200, r.text
+    assert su.execute("SELECT is_favorite FROM core.note WHERE id = %s", (note_id,)).fetchone() == (True,)
+
+
 def test_edit_info_lists_choices_and_editable_columns(owner: Person) -> None:
     r = owner.get("/api/explorer/tables/core/listing/edit-info")
     assert r.status_code == 200, r.text

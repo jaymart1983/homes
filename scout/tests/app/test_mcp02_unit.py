@@ -211,3 +211,37 @@ def test_filter_removes_portal_page_and_image_urls() -> None:
 def test_tool_input_error_code_is_a_constant() -> None:
     err = base.ToolInputError("Bad Code; drop", "x")
     assert err.code == "invalid_argument"
+
+
+# Error text (E-8): an error message must not carry a portal URL -------------------------------------
+
+
+def test_clean_error_text_removes_portal_urls() -> None:
+    text = f'The query failed: invalid input syntax for type integer: "see {PORTAL_PAGE} {PORTAL_PHOTO}"'
+    out = mcp_filter.clean_error_text(text)
+    for host in ("redfin.com", "cdn-redfin"):
+        assert host not in out
+    assert out.startswith("The query failed: invalid input syntax for type integer:")
+    mcp_filter.check_clean(out)
+    assert mcp_filter.clean_error_text("No area matches. Try Testville.") == "No area matches. Try Testville."
+
+
+def test_query_error_text_removes_data_values() -> None:
+    from scout.mcp.tools import data
+
+    msg = f'invalid input syntax for type integer: "see {PORTAL_PAGE} and {PORTAL_PHOTO}"'
+    out = data.query_error_text(msg)
+    assert "redfin" not in out and "http" not in out
+    assert out == f"invalid input syntax for type integer: {data.VALUE_REMOVED}"
+    # A value with a quote in it is removed completely.
+    out = data.query_error_text(f'invalid input syntax for type integer: "a "b" {PORTAL_PAGE} c"')
+    assert "redfin" not in out and "http" not in out
+    # An odd number of quotes: the text after the last quote goes.
+    out = data.query_error_text(f'invalid input value: "{PORTAL_PAGE}')
+    assert "redfin" not in out and "http" not in out
+    # Identifiers stay, so the AI can correct its SQL.
+    for kept in ('column "list_prize" does not exist', 'relation "core.nope" does not exist'):
+        assert data.query_error_text(kept) == kept
+    assert data.query_error_text("division by zero") == "division by zero"
+    assert data.query_error_text(None) == "The query failed."
+    assert len(data.query_error_text("x" * 1_000)) <= 300

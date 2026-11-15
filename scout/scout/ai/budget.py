@@ -14,6 +14,9 @@ Rules:
    cannot use the parser cap. Work package CH-5 adds the chat cap to CAPS.
 5. A feature checks its cap before each request. It never starts a request above the cap.
    A request that passes the cap during the request finishes.
+6. A request that can be billed but gives no usage (a timeout or a lost connection after the send) writes
+   one estimated row (estimate_attempt). The row has price_known = false and the model of the request.
+   Its cost is the prompt estimate plus the full max_tokens output. So the cap counts the request.
 
 Prices are USD for each million tokens (research/shared-ai-chat.md, verification claim 6).
 Cache writes: 1.25 times the input price for the 5-minute TTL, 2 times for the 1-hour TTL.
@@ -23,6 +26,7 @@ Haiku 5.5: a prompt over 100,000 tokens (cache reads and cache writes included) 
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -169,6 +173,23 @@ def cost_usd(a: Attempt) -> tuple[Decimal, bool]:
     return total.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP), known
 
 
+# A token is about 4 characters of English text. 3 characters for each token gives a high estimate.
+ESTIMATE_CHARS_PER_TOKEN = 3
+
+
+def estimate_attempt(model: str, request_chars: int, max_tokens: int) -> Attempt:
+    """Return a high estimate of one attempt that gave no usage.
+
+    request_chars is the length of the request body (system prompt, tools and messages).
+    The output is the full max_tokens value.
+    """
+    return Attempt(
+        model=model,
+        input_tokens=max(1, math.ceil(max(0, request_chars) / ESTIMATE_CHARS_PER_TOKEN)),
+        output_tokens=max(0, max_tokens),
+    )
+
+
 def cycle_start(today: date, cycle_day: int) -> date:
     """Return the first day of the billing cycle that holds today.
 
@@ -302,16 +323,25 @@ async def record_usage(
     *,
     effort: str | None = None,
     tool_rounds: int = 0,
+    estimated: bool = False,
 ) -> list[int]:
     """Write one ops.ai_usage row for each attempt. Return the row ids in attempt order.
 
     An unknown model also writes one admin notice (ops.notification with no user).
+    estimated=True marks an estimate from estimate_attempt(): the row gets price_known = false.
     """
     if feature not in FEATURES:
         raise ValueError(f"The AI feature {feature!r} is not known.")
     ids: list[int] = []
     for a in attempts:
         cost, known = cost_usd(a)
+        if estimated:
+            log.warning(
+                "The %s request gave no usage. Scout wrote an estimated cost of %s USD for the model %r.",
+                feature,
+                cost,
+                a.model,
+            )
         cur = await conn.execute(
             """
             INSERT INTO ops.ai_usage (feature, model, attempt, effort, input_tokens, cache_write_tokens,
@@ -330,7 +360,7 @@ async def record_usage(
                 a.output_tokens,
                 tool_rounds,
                 cost,
-                known,
+                known and not estimated,
             ),
         )
         row = await cur.fetchone()

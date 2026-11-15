@@ -415,3 +415,87 @@ def test_review_handlers_are_registered() -> None:
 
 def test_hooks_are_empty_until_ai8a_and_ag12() -> None:
     assert H.FAVORITE_HOOKS == [] and H.FEEDBACK_HOOKS == [] and H.RESEARCH_ACTIONS == {}
+
+
+# ---------------------------------------------------------------- usage of a request with no response
+
+
+def test_estimate_attempt_is_high_and_counts_the_full_output() -> None:
+    body = json.dumps(P.build_request("We liked the parks near Millcreek." * 50))
+    a = budget.estimate_attempt(P.MODEL, len(body), P.MAX_TOKENS)
+    assert a.model == "claude-sonnet-5-5" and a.output_tokens == P.MAX_TOKENS
+    # 3 characters for each token is more than the real count of about 4 characters for each token.
+    assert a.input_tokens >= len(body) // 3
+    cost, known = budget.cost_usd(a)
+    assert known and Decimal("0.04") < cost < Decimal("0.2")
+    assert budget.estimate_attempt(P.MODEL, 0, 0).input_tokens == 1
+
+
+def _req() -> Any:
+    import httpx
+
+    return httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+
+
+def test_maybe_billed_only_for_a_timeout_or_a_lost_connection() -> None:
+    import anthropic
+    import httpx
+
+    from scout.egress import claude_api
+    from scout.egress.allowlist import EgressDenied
+    from scout.egress.http import EgressNetworkError, EgressTimeout
+
+    timeout = anthropic.APITimeoutError(request=_req())
+    lost = anthropic.APIConnectionError(request=_req())
+    lost.__cause__ = EgressNetworkError("The request to api.anthropic.com failed: ReadError.")
+    assert claude_api.maybe_billed(timeout) and claude_api.classify_error(timeout) == "transient"
+    assert claude_api.maybe_billed(lost) and claude_api.classify_error(lost) == "transient"
+    assert claude_api.maybe_billed(EgressTimeout("The request timed out."))
+
+    denied = anthropic.APIConnectionError(request=_req())
+    denied.__cause__ = EgressDenied("The host is not on the allowlist.")
+    assert not claude_api.maybe_billed(denied)
+    overloaded = anthropic.APIStatusError(
+        "Overloaded", response=httpx.Response(529, request=_req()), body=None
+    )
+    assert claude_api.classify_error(overloaded) == "transient" and not claude_api.maybe_billed(overloaded)
+    bad = anthropic.BadRequestError("Bad", response=httpx.Response(400, request=_req()), body=None)
+    assert not claude_api.maybe_billed(bad)
+
+
+def test_sdk_client_sends_no_retry_of_its_own() -> None:
+    import inspect
+
+    from scout.egress import claude_api
+
+    assert inspect.signature(claude_api.make_client).parameters["max_retries"].default == 0
+
+
+async def _no_set_mark(*args: Any, **kwargs: Any) -> Any:
+    raise AssertionError("The submission path must not call marks.set_mark().")
+
+
+def test_mark_item_uses_the_rules_of_core_marks_and_not_set_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from scout.core import marks
+
+    monkeypatch.setattr(marks, "set_mark", _no_set_mark)
+    written: list[tuple[int, str, int, dict[str, Any]]] = []
+
+    async def fake_write(cs: Any, user_id: int, etype: str, eid: int, values: dict[str, Any]) -> None:
+        written.append((user_id, etype, eid, values))
+
+    monkeypatch.setattr(H, "_write_mark", fake_write)
+    sub = type("Sub", (), {"author_user_id": 7})()
+    fav = item(action="mark", target_type="listing", target_id=3, mark="favorite", mark_value=True)
+    asyncio.run(H._apply_mark(None, sub, fav))  # type: ignore[arg-type]
+    assert written == [(7, "listing", 3, {"is_favorite": True, "dismissed": False})]
+    no_value = item(action="mark", target_type="listing", target_id=3, mark="rating")
+    with pytest.raises(H.ItemRefused) as exc:
+        asyncio.run(H._apply_mark(None, sub, no_value))  # type: ignore[arg-type]
+    assert exc.value.code == "invalid_mark"
+    rating_on_event = item(action="mark", target_type="event", target_id=3, mark="rating", rating=4)
+    with pytest.raises(H.ItemRefused) as exc:
+        asyncio.run(H._apply_mark(None, sub, rating_on_event))  # type: ignore[arg-type]
+    assert exc.value.code == "rating_not_allowed"

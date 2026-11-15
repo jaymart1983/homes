@@ -40,6 +40,8 @@ from scout.core import plan_notes as pn
 PERSON_ROLES = ("admin", "member")
 # The panel shows more notes than an MCP result. The context function still ranks them (design value).
 PANEL_MAX_BYTES = 32000
+# state=archived reads 50 notes for each read. This limit stops the scan after 2,500 notes.
+ARCHIVED_MAX_READS = 50
 
 _STATUS = {
     "invalid": status.HTTP_400_BAD_REQUEST,
@@ -153,31 +155,56 @@ async def list_notes(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"The kind must be one of: {', '.join(pn.KINDS)}.")
     if (entity_type is None) != (entity_id is None):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Give entity_type and entity_id together.")
+    filters: dict[str, Any] = {
+        "text": text,
+        "topics": topic or (),
+        "author": author,
+        "client": client,
+        "stance": stance,
+        "kind": kind,
+        "entity_type": entity_type,
+        "entity_id": entity_id,
+        "area": area,
+        "include_archived": state in ("archived", "all"),
+    }
     async with get_pools(request).app.connection() as conn:
         try:
-            result = await pn.search_notes(
-                conn,
-                session.user_id,
-                text=text,
-                topics=topic or (),
-                author=author,
-                client=client,
-                stance=stance,
-                kind=kind,
-                entity_type=entity_type,
-                entity_id=entity_id,
-                area=area,
-                include_archived=state in ("archived", "all"),
-                cursor=cursor,
-                limit=limit,
-            )
+            if state == "archived":
+                notes, next_cursor = await _archived_page(conn, session.user_id, filters, cursor, limit)
+            else:
+                result = await pn.search_notes(conn, session.user_id, cursor=cursor, limit=limit, **filters)
+                notes, next_cursor = result["notes"], result["next_cursor"]
         except pn.PlanNoteError as exc:
             raise _http(exc) from None
-        notes = result["notes"]
-        if state == "archived":
-            notes = [n for n in notes if n["status"] == "archived"]
         notes = await _decorate(conn, notes, session.user_id)
-    return _out({"notes": notes, "next_cursor": result["next_cursor"]})
+    return _out({"notes": notes, "next_cursor": next_cursor})
+
+
+async def _archived_page(
+    conn: Any, viewer_id: int, filters: dict[str, Any], cursor: str | None, limit: int
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Return one page of archived notes only, and the cursor after the last note of the page.
+
+    The search returns active and archived notes. This function reads more pages until it has
+    `limit` archived notes or the search has no more rows. Then the page is full, also when many
+    active notes are newer than the archived notes.
+    """
+    found: list[dict[str, Any]] = []
+    for _ in range(ARCHIVED_MAX_READS):
+        result = await pn.search_notes(conn, viewer_id, cursor=cursor, limit=pn.PAGE_LIMIT, **filters)
+        for n in result["notes"]:
+            if n["status"] != "archived":
+                continue
+            found.append(n)
+            if len(found) == limit:
+                # The next page starts after this note. A later note of this read comes again.
+                last = datetime.fromisoformat(n["created_at"])
+                return found, pn._encode_cursor(last, int(n["note_id"]))
+        cursor = result["next_cursor"]
+        if cursor is None:
+            return found, None
+    # The read limit stops a very long scan. The cursor lets the web app load the next page.
+    return found, cursor
 
 
 @router.get("/notes.geojson")
@@ -297,8 +324,19 @@ async def add_note(request: Request, session: Person, body: NoteIn) -> dict:
 async def replace_note(
     request: Request, session: Person, body: NoteIn, note_id: Annotated[int, Path(ge=1)]
 ) -> dict:
-    """Replace an own active note with a new note. A note of the other person gives 403."""
-    return await _save(request, session, body.to_input(note_id), "POST /api/plan/notes/{id}/replace")
+    """Replace an own active note with a new note. A note of the other person gives 403.
+
+    The form has no point and no sources. The new note keeps the point and the sources of the old note
+    when the request has no point. create_note also keeps the old links when the request has no link.
+    """
+    note = body.to_input(note_id)
+    async with get_pools(request).app.connection() as conn:
+        old = await pn.get_note(conn, note_id)
+    if old is not None:
+        if note.point is None and old.get("point"):
+            note.point = (float(old["point"]["lat"]), float(old["point"]["lon"]))
+        note.sources = list(old.get("sources") or [])
+    return await _save(request, session, note, "POST /api/plan/notes/{id}/replace")
 
 
 async def _status_change(request: Request, session: SessionInfo, note_id: int, archive: bool) -> dict:

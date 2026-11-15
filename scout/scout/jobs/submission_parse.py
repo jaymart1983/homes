@@ -5,7 +5,9 @@ Steps for one submission:
 2. Check the parser cap (scout.ai.budget). A used-up cap sends no request.
 3. Find the candidate records and notes in code.
 4. Send one parser request through the egress client (scout.egress.claude_api).
-5. Write one ops.ai_usage row for each model attempt (purpose parser).
+5. Write one ops.ai_usage row for each model attempt (purpose parser). A timeout or a lost connection
+   after the send gives no usage, but Anthropic can bill it. Then the job writes one estimated row
+   (scout.ai.budget rule 6) before the retry. The SDK client sends no retry of its own (max_retries 0).
 6. Decide each item in code and apply the auto items as one change set. Put review items on the review
    list. Write the session_summary note of the submitter.
 
@@ -272,6 +274,15 @@ async def _write_item(
 # ---------------------------------------------------------------- the job
 
 
+async def record_estimate(pool: AsyncConnectionPool, user_text: str) -> int:
+    """Write one estimated ops.ai_usage row for a parser request that gave no usage. Return the row id."""
+    body = json.dumps(P.build_request(user_text), ensure_ascii=False, default=str)
+    estimate = budget.estimate_attempt(P.MODEL, len(body), P.MAX_TOKENS)
+    async with pool.connection() as conn, conn.transaction():
+        ids = await budget.record_usage(conn, FEATURE, [estimate], effort=P.EFFORT, estimated=True)
+    return ids[0]
+
+
 async def process_submission(
     pool: AsyncConnectionPool,
     submission_id: int,
@@ -307,6 +318,7 @@ async def process_submission(
     text = P.build_user_message(view, cands.records, H.parser_view_notes(cands), now=when)
     error_code: str | None = None
     result: P.ParseResult | None = None
+    estimate_id: int | None = None
     try:
         async with client_factory(pool) as client:
             result = await P.run(client, text)
@@ -318,6 +330,8 @@ async def process_submission(
         log.warning(
             "Submission %s: the parser request failed (%s, %s).", submission_id, kind, type(exc).__name__
         )
+        if claude_api.maybe_billed(exc):
+            estimate_id = await record_estimate(pool, text)
         if kind == "transient" and attempt < MAX_ATTEMPTS:
             async with pool.connection() as conn:
                 await conn.execute(
@@ -329,7 +343,7 @@ async def process_submission(
 
     async with pool.connection() as conn:
         if result is None:
-            return await _fail(conn, sub, error_code or "api_error", cands)
+            return await _fail(conn, sub, error_code or "api_error", cands, estimate_id)
         async with conn.transaction():
             ids = await budget.record_usage(conn, FEATURE, result.attempts, effort=P.EFFORT)
         usage_id = ids[0] if ids else None
@@ -388,8 +402,13 @@ async def live_check(conninfo: str) -> int:
             0, "Owner", "live check", LIVE_CHECK_TEXT, [], [], None, "periodic", utcnow()
         )
         text = P.build_user_message(view, [], [], now=utcnow())
-        async with default_client(pool) as client:
-            result = await P.run(client, text)
+        try:
+            async with default_client(pool) as client:
+                result = await P.run(client, text)
+        except Exception as exc:
+            if claude_api.maybe_billed(exc):
+                await record_estimate(pool, text)
+            raise
         async with pool.connection() as conn, conn.transaction():
             await budget.record_usage(conn, FEATURE, result.attempts, effort=P.EFFORT)
         cost = sum((budget.cost_usd(a)[0] for a in result.attempts), Decimal(0))

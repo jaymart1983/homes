@@ -550,3 +550,82 @@ def test_note_text_with_a_portal_image_url_is_filtered(jason: Person) -> None:
     assert r.status_code == 201
     assert PORTAL_PHOTO not in r.text
     assert "zillowstatic" not in jason.get("/api/plan/notes", text="kitchen").text
+
+
+# Review fixes -----------------------------------------------------------------------------------
+
+
+def test_replace_keeps_the_point_and_the_sources_of_the_old_note(
+    jason: Person, ids: dict[str, int], su: psycopg.Connection
+) -> None:
+    # An AI-saved note of Jason with a school point, one source and no link.
+    sources = '[{"url": "https://schools.example.org/oakwood", "title": "Oakwood", "accessed": "2026-11-10"}]'
+    row = su.execute(
+        "INSERT INTO core.scouting_note (author_user_id, client, origin, kind, title, sources, subject_kind,"
+        " subject_name, geom) VALUES (%s, 'claude', 'ai_saved', 'fact', 'Oakwood pickup is at 3 pm',"
+        " %s::jsonb, 'school', 'Oakwood Elementary',"
+        " ST_SetSRID(ST_MakePoint(-111.845, 40.695), 4326)::geography) RETURNING id",
+        (ids["jason"], sources),
+    ).fetchone()
+    assert row is not None
+    old = int(row[0])
+
+    # The owner fixes a typo with Replace. The form sends no point and no link.
+    r = jason.post(
+        f"/api/plan/notes/{old}/replace", {"title": "Oakwood pickup is at 3:15 pm", "kind": "fact"}
+    )
+    assert r.status_code == 201, r.text
+    new = r.json()["note"]
+    assert new["point"] == pytest.approx({"lat": 40.695, "lon": -111.845})
+    assert new["sources"] == [
+        {"url": "https://schools.example.org/oakwood", "title": "Oakwood", "accessed": "2026-11-10"}
+    ]
+    assert new["map_point"]["source"] == "point"
+    features = {f["id"]: f for f in jason.get("/api/plan/notes.geojson").json()["features"]}
+    assert old not in features
+    assert features[new["note_id"]]["geometry"]["coordinates"] == pytest.approx([-111.845, 40.695])
+    assert features[new["note_id"]]["properties"]["pin_source"] == "point"
+
+    # A replace that sends a point uses the new point.
+    r = jason.post(
+        f"/api/plan/notes/{new['note_id']}/replace",
+        {"title": "Oakwood pickup moved", "point": {"lat": 40.7, "lon": -111.85}},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["note"]["point"] == pytest.approx({"lat": 40.7, "lon": -111.85})
+
+
+def test_archived_page_is_full_when_many_active_notes_are_newer(
+    jason: Person, ids: dict[str, int], su: psycopg.Connection
+) -> None:
+    r = jason.post("/api/plan/notes", {"title": "An old idea to archive"})
+    archived = r.json()["note"]["note_id"]
+    assert jason.post(f"/api/plan/notes/{archived}/archive").status_code == 200
+    # More than one page (50) of active notes, all newer than the archived note.
+    su.execute(
+        "INSERT INTO core.scouting_note (author_user_id, client, origin, title, created_at, updated_at)"
+        " SELECT %s, 'ui', 'typed', 'Filler note ' || g, now() + g * interval '1 second',"
+        " now() + g * interval '1 second' FROM generate_series(1, 60) AS g",
+        (ids["jason"],),
+    )
+
+    r = jason.get("/api/plan/notes", state="archived")
+    assert r.status_code == 200, r.text
+    notes = r.json()["notes"]
+    assert archived in {n["note_id"] for n in notes}
+    assert all(n["status"] == "archived" for n in notes)
+
+    # Paging with a small limit gives full pages and reaches the same archived notes.
+    seen: list[int] = []
+    cursor = None
+    for _ in range(20):
+        params: dict[str, Any] = {"state": "archived", "limit": 1}
+        if cursor:
+            params["cursor"] = cursor
+        page = jason.get("/api/plan/notes", **params).json()
+        assert len(page["notes"]) == 1 or page["next_cursor"] is None
+        seen += [n["note_id"] for n in page["notes"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == [n["note_id"] for n in notes]

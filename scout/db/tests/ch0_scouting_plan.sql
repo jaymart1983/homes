@@ -185,6 +185,16 @@ SELECT pg_temp.ch0_expect_error(format(
   $s$INSERT INTO core.scouting_note (author_user_id, client, origin, title, body)
      VALUES (%s, 'ui', 'typed', 'Long body', repeat('b', 1001))$s$, (SELECT a FROM ch0_ids)),
   'a body over 1,000 characters is refused for an opinion note');
+-- A session_summary note must have origin ai_saved. A typed or pinned summary is refused.
+SELECT pg_temp.ch0_expect_error(format(
+  $s$INSERT INTO core.scouting_note (author_user_id, client, origin, kind, title)
+     VALUES (%s, 'ui', 'typed', 'session_summary', 'Typed summary')$s$, (SELECT a FROM ch0_ids)),
+  'a typed session_summary note is refused');
+SELECT pg_temp.ch0_expect_error(format(
+  $s$INSERT INTO core.scouting_note (author_user_id, client, origin, kind, title, pinned_text)
+     VALUES (%s, 'scout_chat', 'pinned_message', 'session_summary', 'Pinned summary', 'x')$s$,
+  (SELECT a FROM ch0_ids)),
+  'a pinned session_summary note is refused');
 
 -- 12. Link limit: 12 links for each note. Link 13 is refused.
 INSERT INTO core.listing (address_line, address_key, geom, status, source_id, created_by, updated_by)

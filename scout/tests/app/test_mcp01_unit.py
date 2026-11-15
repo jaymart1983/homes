@@ -78,12 +78,29 @@ def test_check_metadata_defaults() -> None:
         ({"redirect_uris": ["https://x.example/cb"], "response_types": ["token"]}, "invalid_client_metadata"),
         ({"redirect_uris": ["https://x.example/cb"], "scope": "scout:admin"}, "invalid_client_metadata"),
         ({"redirect_uris": ["https://x.example/cb"], "client_name": 5}, "invalid_client_metadata"),
+        # A Google redirect URI gives no refresh rotation. Thus a public client is refused.
+        ({"redirect_uris": [GOOGLE], "token_endpoint_auth_method": "none"}, "invalid_client_metadata"),
+        (
+            {"redirect_uris": ["https://x.example/cb", GOOGLE], "token_endpoint_auth_method": "none"},
+            "invalid_client_metadata",
+        ),
     ],
 )
 def test_check_metadata_refuses(body, error: str) -> None:
     with pytest.raises(OAuthError) as exc:
         oauth_register.check_metadata(body)
     assert exc.value.error == error
+
+
+def test_google_client_with_secret_method_is_accepted() -> None:
+    for method in ("client_secret_post", "client_secret_basic"):
+        body = {"redirect_uris": [GOOGLE], "token_endpoint_auth_method": method}
+        meta = oauth_register.check_metadata(body)
+        assert meta.token_auth_method == method and meta.rotate_refresh is False
+    meta = oauth_register.check_metadata(
+        {"redirect_uris": ["https://x.example/cb"], "token_endpoint_auth_method": "none"}
+    )
+    assert meta.token_auth_method == "none" and meta.rotate_refresh is True
 
 
 def test_client_name_is_cleaned() -> None:

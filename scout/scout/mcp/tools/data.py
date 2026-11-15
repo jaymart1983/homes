@@ -8,10 +8,13 @@ query_data rules (section 4.1, judge must_fix):
 4. The server fetches MAX_QUERY_ROWS + 1 rows or fewer from the cursor.
 5. The result goes through the MCP output filter. The SQL text is never stored (ops.mcp_call has no
    argument text).
+6. An error message holds no data value (query_error_text). run_tool() also cleans each error message
+   with the MCP output filter (E-8).
 """
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any
 
 import psycopg
@@ -27,6 +30,32 @@ from scout.mcp.tools.base import (
     ToolInputError,
     run_tool,
 )
+
+VALUE_REMOVED = "[value removed]"
+MAX_ERROR_TEXT = 300
+_QUOTED_RE = re.compile(r'"([^"]*)"')
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,62}(?:\.[A-Za-z_][A-Za-z0-9_$]{0,62}){0,2}")
+
+
+def query_error_text(primary: str | None) -> str:
+    """Return the Postgres error text for the AI client with each data value removed.
+
+    Postgres puts a data value in double quotes in some errors, for example the value of a failed cast.
+    The value can hold a portal URL. A quoted part that has the form of an identifier stays, so that
+    the AI can correct its SQL. The first other quoted part and all text to the last quote go.
+    The value can hold quotes, so the cut goes to the last quote. An unpaired quote and the text
+    after it go too.
+    """
+    text = primary or "The query failed."
+    for m in _QUOTED_RE.finditer(text):
+        if not _IDENT_RE.fullmatch(m.group(1)):
+            end = text.rfind('"') + 1
+            text = text[: m.start()] + VALUE_REMOVED + text[end:]
+            break
+    if text.count('"') % 2 == 1:
+        text = text[: text.rfind('"')] + VALUE_REMOVED
+    return text[:MAX_ERROR_TEXT]
+
 
 MAX_QUERY_ROWS = 200
 MAX_SQL_LENGTH = 5_000
@@ -165,7 +194,7 @@ async def query_data(
             except psycopg.errors.ReadOnlySqlTransaction:
                 raise ToolInputError("read_only", "query_data is read only. It cannot change data.") from None
             except psycopg.Error as exc:
-                diag = (exc.diag.message_primary or "The query failed.")[:300]
+                diag = query_error_text(exc.diag.message_primary)
                 raise ToolInputError("query_failed", f"The query failed: {diag}") from None
         rows = result["rows"][:MAX_QUERY_ROWS]
         payload: dict[str, Any] = {

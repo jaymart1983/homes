@@ -540,7 +540,8 @@ async def run_tool(tool: str, args: dict[str, Any], body: Body, *, include_photo
             payload, rows = fit_page(tool, page)
             result_text = dumps(payload)
         except ToolInputError as exc:
-            status, error_code, message = "refused", exc.code, exc.message
+            # The message can hold database text. It does not go through filter_result(), so clean it here.
+            status, error_code, message = "refused", exc.code, output_filter.clean_error_text(exc.message)
         except output_filter.OutputFilterError:
             log.error("The output filter refused the result of the tool %s.", tool)
             status, error_code, message = "error", "output_filter", UNEXPECTED_MESSAGE

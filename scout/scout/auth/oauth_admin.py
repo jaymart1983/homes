@@ -83,6 +83,11 @@ def add_client(
     problem = cfg.redirect_uri_problem(redirect_uri)
     if problem:
         raise SystemExit(problem + " Nothing changed.")
+    if public and not cfg.rotates_refresh([redirect_uri]):
+        # This client gets no refresh rotation. Thus it must have a secret (OAuth 2.1 section 4.3.1).
+        raise SystemExit(
+            "A client with a Google redirect URI must have a secret. Remove --public. Nothing changed."
+        )
     kind = cfg.client_kind_for("", [redirect_uri])
     client_id = new_client_id(kind)
     secret = None if public else new_client_secret()

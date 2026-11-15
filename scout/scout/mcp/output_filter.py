@@ -12,6 +12,7 @@ Each MCP tool sends its result through filter_result() before the server returns
    The AI client gets the scout_url of the record in its place.
 6. check_clean() is the last check. It refuses a result that still names a portal image host or holds a
    portal URL. The tool then returns an error, not the result.
+7. An error message to the AI client goes through clean_error_text(). The same rules apply to it.
 
 MCP results go to the servers of the AI vendor. A proxy URL works for anyone who has it, until its expiry.
 """
@@ -113,6 +114,23 @@ def check_clean(result: Any) -> None:
     text = json.dumps(result, ensure_ascii=False, default=str).lower()
     if any(domain in text for domain in PORTAL_IMAGE_DOMAINS):
         raise OutputFilterError("The MCP result names a portal image host. The tool does not return it.")
+
+
+ERROR_TEXT_REFUSED = "The Scout tool refused the call. Change the arguments and try again."
+
+
+def clean_error_text(text: str) -> str:
+    """Return an error message for the AI client with each portal URL and portal host name replaced.
+
+    An error message does not go through filter_result(). Database text can be in it, for example the
+    value of a failed cast. Return ERROR_TEXT_REFUSED when check_clean() still refuses the text.
+    """
+    out = scrub_portal_text(scrub(text))
+    try:
+        check_clean(out)
+    except OutputFilterError:
+        return ERROR_TEXT_REFUSED
+    return out
 
 
 def filter_result(

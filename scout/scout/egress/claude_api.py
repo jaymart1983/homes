@@ -51,10 +51,12 @@ def make_client(
     *,
     run_id: int | None = None,
     base_url: str = API_BASE_URL,
-    max_retries: int = 1,
+    max_retries: int = 0,
 ) -> Any:
     """Return an AsyncAnthropic client that sends each request through the egress client.
 
+    The default max_retries is 0. An SDK retry is not visible to the caller, so a billed attempt
+    before the retry would get no ops.ai_usage row. The job retries and writes a row for each attempt.
     The caller closes the client with "await client.close()".
     """
     import anthropic
@@ -95,6 +97,22 @@ def classify_error(exc: BaseException) -> str:
             return "transient"
         return "api_error"
     return "api_error"
+
+
+def maybe_billed(exc: BaseException) -> bool:
+    """Return True when a failed request can still be billed, but no usage arrived.
+
+    This is a timeout or a lost connection after the egress rules let the request go.
+    The request can reach the API before the error, so Anthropic can bill it.
+    An egress refusal and an error status (for example 429, 529 or 400) are not billed.
+    """
+    import anthropic
+
+    from scout.egress.http import EgressNetworkError
+
+    if classify_error(exc) == "egress_refused":
+        return False
+    return isinstance(exc, EgressNetworkError | anthropic.APIConnectionError | anthropic.APITimeoutError)
 
 
 def parser_egress(pool: Any) -> EgressHttpClient:

@@ -108,6 +108,25 @@ def test_cors_only_on_metadata_and_token(client: TestClient) -> None:
     assert "access-control-allow-origin" not in client.post("/mcp").headers
 
 
+def test_authorize_pages_allow_a_popup_opener(client: TestClient) -> None:
+    # A duplicate parameter and a foreign Origin both fail before the database read.
+    pages = [
+        client.get("/authorize?client_id=a&client_id=b"),
+        client.post("/authorize", data={"decision": "approve"}, headers={"Origin": "https://evil.example"}),
+    ]
+    assert [r.status_code for r in pages] == [400, 403]
+    for r in pages:
+        assert r.headers["cross-origin-opener-policy"] == "unsafe-none"
+        # Only COOP changes. The page still cannot be framed.
+        assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+        assert r.headers["x-frame-options"] == "DENY"
+        assert r.headers["cache-control"] == "no-store"
+    # Each other route keeps COOP same-origin.
+    metadata = client.get("/.well-known/oauth-authorization-server")
+    for r in (client.get("/healthz"), metadata, client.post("/mcp")):
+        assert r.headers["cross-origin-opener-policy"] == "same-origin"
+
+
 def test_metadata_functions_use_the_origin() -> None:
     prm = protected_resource_metadata("https://app.scoutguide.net")
     assert prm["resource"] == "https://app.scoutguide.net/mcp"

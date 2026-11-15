@@ -212,8 +212,11 @@ def test_claude_cimd_flow_and_get_overview(client: TestClient, superuser, db_set
     assert CLAUDE_REDIRECT in r.text
     assert 'name="password"' in r.text and 'name="totp"' in r.text
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    # A client popup keeps its link to the opener window (COOP unsafe-none on the OAuth pages).
+    assert r.headers["cross-origin-opener-policy"] == "unsafe-none"
     r = approve(client, params, username, PASSWORD, code_now(secret))
     assert r.status_code == 200
+    assert r.headers["cross-origin-opener-policy"] == "unsafe-none"
     q = query_of(return_url(r))
     assert q["state"] == params["state"]
     assert q["iss"] == ORIGIN

@@ -30,9 +30,15 @@ from scout.explorer.rows import _value_expr
 
 EDIT_SCHEMAS = frozenset({"core"})
 # Rows of these tables belong to one person. A person can change only his or her own rows.
-OWNER_COLUMNS = {"core.note": "author_user_id"}
+# changesets.owner_columns() adds each other core column with a foreign key to auth.app_user(id).
+OWNER_COLUMNS = changesets.OWNER_COLUMNS
 # Columns that the explorer never edits, in addition to the provenance columns of changesets.
-EXTRA_PROTECTED = {"core.note": frozenset({"author_user_id", "entity_type", "entity_id"})}
+# Each person column is also protected (column_refusal, argument owners).
+EXTRA_PROTECTED = {
+    "core.note": frozenset({"author_user_id", "entity_type", "entity_id"}),
+    "core.scouting_note": frozenset({"author_user_id"}),
+    "core.saved_search": frozenset({"user_id"}),
+}
 _NOT_EDITABLE_KINDS = frozenset({"geometry", "bytes"})
 MAX_VALUES = 50
 
@@ -68,8 +74,11 @@ def table_refusal(table: Table) -> str | None:
     return None
 
 
-def column_refusal(table: Table, name: str) -> str | None:
-    """Return the reason why a column cannot be edited, or None."""
+def column_refusal(table: Table, name: str, owners: frozenset[str] = frozenset()) -> str | None:
+    """Return the reason why a column cannot be edited, or None.
+
+    owners holds the person columns of the table (changesets.owner_columns()).
+    """
     col = table.column(name)
     if col is None:
         return "The column does not exist."
@@ -79,6 +88,8 @@ def column_refusal(table: Table, name: str) -> str | None:
         return "Generated column."
     if name in changesets.PROTECTED_COLUMNS:
         return "Provenance column. It changes only through the write path."
+    if name in owners or name == OWNER_COLUMNS.get(qname(table)):
+        return "This column names the person who owns the row. It cannot change."
     if name in EXTRA_PROTECTED.get(qname(table), frozenset()):
         return "This column identifies the record. It cannot change."
     if col.kind in _NOT_EDITABLE_KINDS:
@@ -128,6 +139,9 @@ async def edit_info(conn: AsyncConnection, table: Table) -> dict[str, Any]:
     if reason is not None:
         out["columns"] = {n: {"editable": False, "reason": reason, "choices": None} for n in names}
         return out
+    owners = await changesets.owner_columns(conn, qname(table))
+    if out["owner_column"] is None and owners:
+        out["owner_column"] = sorted(owners)[0]
     regclass = sql.Identifier(table.schema, table.name).as_string(conn)
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(_CHECK_SQL, (regclass,))
@@ -140,7 +154,7 @@ async def edit_info(conn: AsyncConnection, table: Table) -> dict[str, Any]:
         if parsed:
             choices[r["col"]] = parsed
     for n in names:
-        why = column_refusal(table, n)
+        why = column_refusal(table, n, owners)
         if why is None and not privs.get(n, False):
             why = "The explorer role has no write grant on this column."
         out["columns"][n] = {"editable": why is None, "reason": why, "choices": choices.get(n)}
@@ -156,22 +170,28 @@ def _check_key(table: Table, key: Mapping[str, Any]) -> dict[str, Any]:
     return dict(key)
 
 
-async def _check_owner(conn: AsyncConnection, table: Table, key: Mapping[str, Any], user_id: int) -> None:
-    owner_col = OWNER_COLUMNS.get(qname(table))
-    if owner_col is None:
+async def _check_owner(
+    conn: AsyncConnection, table: Table, key: Mapping[str, Any], user_id: int, owners: frozenset[str]
+) -> None:
+    """Refuse the change when a person column of the row names the other person. Lock the row."""
+    if not owners:
         return
     meta = await changesets.load_table_meta(conn, qname(table))
     where, params = changesets.key_where(meta, key)
-    cur = await conn.execute(
-        sql.SQL("SELECT {} FROM {} WHERE {}").format(
-            sql.Identifier(owner_col), sql.Identifier(table.schema, table.name), where
-        ),
-        params,
-    )
-    row = await cur.fetchone()
+    cols = sorted(owners)
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            sql.SQL("SELECT {} FROM {} WHERE {} FOR UPDATE").format(
+                sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                sql.Identifier(table.schema, table.name),
+                where,
+            ),
+            params,
+        )
+        row = await cur.fetchone()
     if row is None:
         raise changesets.RowNotFound("The row does not exist.")
-    if row[0] != user_id:
+    if changesets.other_owner(row, owners, user_id):
         raise EditRefused("This row belongs to the other person. You can change only your own marks.")
 
 
@@ -226,15 +246,16 @@ async def edit_row(
         raise EditRefused("The edit has no value.")
     if len(values) > MAX_VALUES:
         raise EditRefused("The edit has too many values.")
+    owners = await changesets.owner_columns(conn, qname(table))
     for n in values:
-        why = column_refusal(table, n)
+        why = column_refusal(table, n, owners)
         if why:
             raise EditRefused(f"The column {n!r} cannot be edited. {why}")
     key = _check_key(table, key)
     actor = changesets.user_actor(user_id)
     cs = changesets.create(conn, actor, "explorer", route="explorer.edit")
     async with conn.transaction():
-        await _check_owner(conn, table, key, user_id)
+        await _check_owner(conn, table, key, user_id, owners)
         if expected:
             await _check_expected(conn, table, key, expected)
         changed = await cs.update(qname(table), key, values, lock=True)
@@ -252,9 +273,10 @@ async def set_hidden(
     if reason:
         raise EditRefused(reason)
     key = _check_key(table, key)
+    owners = await changesets.owner_columns(conn, qname(table))
     actor = changesets.user_actor(user_id)
     cs = changesets.create(conn, actor, "explorer", route="explorer.hide" if hide else "explorer.unhide")
     async with conn.transaction():
-        await _check_owner(conn, table, key, user_id)
+        await _check_owner(conn, table, key, user_id, owners)
         done = await (cs.hide(qname(table), key) if hide else cs.unhide(qname(table), key))
     return {"change_set_id": cs.id, "changed": done}

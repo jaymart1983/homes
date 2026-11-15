@@ -691,6 +691,45 @@ def test_mark_changes_only_the_own_row_and_rating_on_place_is_refused(db: dict) 
     assert one(db, "SELECT count(*) FROM ops.review_item") == 0
 
 
+def test_mark_on_an_existing_own_row_is_in_the_change_set_and_undo_restores_it(db: dict) -> None:
+    ids = db["ids"]
+    lid = ids["listing"]
+    with psycopg.connect(db["dsn"]) as conn:
+        conn.execute(
+            "INSERT INTO core.note (entity_type, entity_id, author_user_id, via, dismissed, rating)"
+            " VALUES ('listing', %s, %s, 'ui', true, 3)",
+            (lid, ids["anna"]),
+        )
+    items = [it("mark", target_type="listing", target_id=lid, mark="favorite", mark_value=True)]
+    sid, out, _ = flow(db, ids["anna"], "Anna now loves 1234 E Example Ave.", items)
+    assert out["auto"] == 1 and out["refused"] == 0
+    assert one(
+        db,
+        "SELECT is_favorite, dismissed, rating, via FROM core.note WHERE entity_type = 'listing'"
+        " AND entity_id = %s AND author_user_id = %s",
+        lid,
+        ids["anna"],
+    ) == (True, False, 3, "scout_parser")
+    cs_id = out["change_set_id"]
+    audit = q(
+        db,
+        "SELECT field, actor FROM ops.audit_log WHERE table_name = 'core.note' AND change_set_id = %s"
+        " ORDER BY field",
+        cs_id,
+    )
+    assert [a[0] for a in audit] == ["dismissed", "is_favorite", "via"]
+    assert {a[1] for a in audit} == {f"ai:{ids['anna']}:scout_parser"}
+
+    _undo(db, cs_id, ids["jason"])
+    assert one(
+        db,
+        "SELECT is_favorite, dismissed, rating, via, deleted_at IS NULL FROM core.note"
+        " WHERE entity_type = 'listing' AND entity_id = %s AND author_user_id = %s",
+        lid,
+        ids["anna"],
+    ) == (False, True, 3, "ui", True)
+
+
 def test_feedback_note_stores_the_note_only(db: dict) -> None:
     ids = db["ids"]
     items = [
@@ -835,6 +874,103 @@ def test_refusal_records_usage_and_fails(db: dict) -> None:
     assert out["outcome"] == "refusal"
     assert one(db, "SELECT count(*) FROM ops.ai_usage WHERE feature = 'parser'") == 1
     assert one(db, "SELECT outcome_code FROM core.submission WHERE id = %s", res.submission_id) == "refusal"
+
+
+# ---------------------------------------------------------------- billed requests with no response
+
+
+def _raising_client(make_exc: Callable[[], BaseException]) -> FakeClient:
+    def respond(kw: dict[str, Any]) -> Any:
+        raise make_exc()
+
+    return FakeClient(respond)
+
+
+def _timeout() -> BaseException:
+    import anthropic
+
+    return anthropic.APITimeoutError(request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+
+
+async def _parse_attempt(db: dict, sid: int, client: Any, attempt: int) -> dict[str, Any]:
+    pool = await _pool(db["worker"])
+    try:
+        return await J.process_submission(pool, sid, client_factory=factory(client), attempt=attempt)
+    finally:
+        await pool.close()
+
+
+def test_timeout_writes_an_estimated_usage_row_and_the_cap_counts_it(db: dict) -> None:
+    from scout.ai import budget
+
+    ids = db["ids"]
+    res = run(submit(db, ids["anna"], "We like parks near Millcreek."))
+    client = _raising_client(_timeout)
+    with pytest.raises(J.TransientParseError):
+        run(_parse_attempt(db, res.submission_id, client, 1))
+    assert len(client.calls) == 1
+    rows = q(db, "SELECT feature, model, output_tokens, cost_usd, price_known FROM ops.ai_usage")
+    assert len(rows) == 1
+    feature, model, output_tokens, cost, known = rows[0]
+    assert (feature, model, output_tokens, known) == ("parser", "claude-sonnet-5-5", 4000, False)
+    assert float(cost) > 0.04
+    assert one(db, "SELECT state FROM core.submission WHERE id = %s", res.submission_id) == "queued"
+
+    # The cap counts the estimated row. With 10 USD minus a part of the estimate spent before,
+    # the estimate passes the cap, and the retry sends no request.
+    with psycopg.connect(db["dsn"]) as conn:
+        conn.execute(
+            "INSERT INTO ops.ai_usage (feature, model, input_tokens, cache_write_tokens, cache_read_tokens,"
+            " output_tokens, cost_usd) VALUES ('parser', 'claude-sonnet-5-5', 0, 0, 0, 0, %s)",
+            (10 - float(cost) / 2,),
+        )
+
+    async def spent() -> Any:
+        conn = await psycopg.AsyncConnection.connect(db["worker"], autocommit=True)
+        try:
+            return await budget.cap_state(conn, "parser")
+        finally:
+            await conn.close()
+
+    state = run(spent())
+    assert not state.allowed and float(state.spent_usd) == pytest.approx(10 + float(cost) / 2)
+    retry = FakeClient(tool_message([]))
+    out = run(_parse_attempt(db, res.submission_id, retry, 2))
+    assert retry.calls == [] and out["outcome"] == "parser_cap"
+
+
+def test_timeout_on_the_last_attempt_fails_with_the_estimated_row(db: dict) -> None:
+    ids = db["ids"]
+    res = run(submit(db, ids["anna"], "We like lakes."))
+    out = run(_parse_attempt(db, res.submission_id, _raising_client(_timeout), J.MAX_ATTEMPTS))
+    assert (out["state"], out["outcome"]) == ("failed", "transient")
+    usage_id = one(db, "SELECT id FROM ops.ai_usage WHERE price_known = false")
+    assert one(db, "SELECT parser_usage_id FROM core.submission WHERE id = %s", res.submission_id) == usage_id
+
+
+def test_error_status_and_egress_refusal_write_no_usage_row(db: dict) -> None:
+    import anthropic
+
+    from scout.egress.allowlist import EgressDenied
+
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+
+    def overloaded() -> BaseException:
+        return anthropic.APIStatusError("Overloaded", response=httpx.Response(529, request=req), body=None)
+
+    def denied() -> BaseException:
+        exc = anthropic.APIConnectionError(request=req)
+        exc.__cause__ = EgressDenied("The host is not on the allowlist.")
+        return exc
+
+    ids = db["ids"]
+    res = run(submit(db, ids["anna"], "We like rivers."))
+    with pytest.raises(J.TransientParseError):
+        run(_parse_attempt(db, res.submission_id, _raising_client(overloaded), 1))
+    res2 = run(submit(db, ids["anna"], "We like trails."))
+    out = run(_parse_attempt(db, res2.submission_id, _raising_client(denied), 1))
+    assert out["outcome"] == "egress_refused"
+    assert one(db, "SELECT count(*) FROM ops.ai_usage") == 0
 
 
 # ---------------------------------------------------------------- egress transport of the SDK
