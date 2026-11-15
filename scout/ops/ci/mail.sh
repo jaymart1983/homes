@@ -4,6 +4,10 @@
 # Usage:
 #   mail.sh            Static checks, the egress test and the runtime test.
 #   mail.sh --static   Static checks only.
+#   mail.sh --relay    Static checks and the relay test only (work package M4).
+#
+# Relay checks (work package M4): M4-S1 to M4-S4 (static) and M4-R1 to M4-R7 (runtime, with a mock relay).
+# They are in scout/ops/tests/mail-relay-test.sh. The full run does the relay test after M-R8.
 #
 # Static checks:
 #   M-S1. The Stalwart image in compose.yml and in apply-config.sh is the same pin, by digest.
@@ -37,6 +41,8 @@ source "$(dirname "$0")/lib.sh"
 
 OPS="$SCOUT_DIR/ops"
 MAILCFG="$OPS/mail/stalwart"
+# shellcheck source=../tests/mail-relay-test.sh
+source "$OPS/tests/mail-relay-test.sh"
 NETSHOOT_IMAGE="nicolaka/netshoot:v0.16@sha256:b09d9b21381f47a79b3cbcb30da25266dc17186ea00ae65e99fdc51396f48e70"
 # The app image runs only a short Python step in apply-config.sh. The test uses the base image of the app.
 PYTHON_IMAGE="python:3.12-slim-bookworm@sha256:e697c81897302a4c4333bade000d98038fbb21eb064f8ee1fd42d02ebcd9d337"
@@ -180,7 +186,7 @@ dc_t() { "$OPS/dc.sh" "$@"; }
 
 cleanup_project() {
   # Argument: project name. Remove its containers, volumes and networks.
-  docker rm -f "$1-mail-config" >/dev/null 2>&1 || true
+  docker rm -f "$1-mail-config" "$1-relay-mock" >/dev/null 2>&1 || true
   SCOUT_COMPOSE_PROJECT="$1" "$OPS/dc.sh" --profile mail --profile worker --profile tools down -v --remove-orphans >/dev/null 2>&1 || true
 }
 
@@ -386,6 +392,7 @@ print(n)' <<<"$snap2")"
   out="$(folders_of OWNER)"
   grep -q 'edge-pass=inbox' <<<"$out" || fail "M-R8: the restored mailbox has no old mail."
   pass "M-R8: backup and restore give the four accounts, the same settings and the old mail."
+  relay_test
 }
 
 wait_t() {
@@ -422,6 +429,12 @@ snapshot_t() {
 }
 
 static_checks
+relay_static_checks
+if [[ "${1:-}" == "--relay" ]]; then
+  relay_only
+  log "Mail relay checks passed."
+  exit 0
+fi
 if [[ "${1:-}" == "--static" ]]; then
   log "Mail static checks passed."
   exit 0

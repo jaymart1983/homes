@@ -62,6 +62,18 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - run: scout/ops/ci/img-proxy.sh
 
+  mail-edge:
+    # M2: Email Worker tests with mock bindings, Worker shape rules and the address check.
+    name: Email Worker tests (mock bindings) and address check (M2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: scout/ops/ci/mail-edge.sh
+
   web-e2e:
     # P0-07: map under the E-7 policy, basemap fallback, WebGL recovery, E-9, 390-pixel layout.
     # Playwright installs into scout/web/e2e/node_modules only (E-3 keeps it out of the lock files).
@@ -201,6 +213,18 @@ jobs:
       - run: scout/ops/ci/mail.sh
         env:
           CI_TAG: mail-${{ github.run_id }}
+
+  mail-api:
+    # M5a: the JMAP client and the mail service against a real Stalwart server on an internal network.
+    name: Mail API against a real Stalwart server (M5a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build --target app -t scout-app:m5a scout
+      - run: scout/ops/ci/mail-api-live.sh
+        env:
+          CI_TAG: mail-api-${{ github.run_id }}
 
   image:
     name: Image build, no-browser image check (E-3), publish to GHCR

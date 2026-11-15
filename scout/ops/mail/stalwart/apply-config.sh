@@ -101,9 +101,22 @@ for name in "$MAIL_OWNER_NAME" "$MAIL_WIFE_NAME"; do
   esac
 done
 [[ "$MAIL_OWNER_NAME" != "$MAIL_WIFE_NAME" ]] || die "MAIL_OWNER_NAME and MAIL_WIFE_NAME must be different."
+# Relay credentials (work package M4). Cloudflare Email Sending accepts only the user name "api_token".
+# The password is a Cloudflare API token with the permission "Email Sending: Edit".
+# The route has credentials only when STALWART_RELAY_SECRET has a value. The script never prints the token.
+RELAY_SECRET_SET="no"
+relay_secret_value="$(env_value STALWART_RELAY_SECRET)"
+if [[ -n "$relay_secret_value" ]]; then
+  [[ "$relay_secret_value" =~ ^[A-Za-z0-9._~+/=-]{20,}$ ]] ||
+    die "STALWART_RELAY_SECRET in mail.env must be a Cloudflare API token: 20 or more characters, no space and no quote."
+  RELAY_SECRET_SET="yes"
+  MAIL_RELAY_USER="${MAIL_RELAY_USER:-api_token}"
+fi
+unset relay_secret_value
 if [[ -n "$MAIL_RELAY_USER" ]]; then
-  [[ "$MAIL_RELAY_USER" =~ ^[A-Za-z0-9@._+-]+$ ]] || die "MAIL_RELAY_USER in mail.env has a character that is not permitted."
-  [[ -n "$(env_value STALWART_RELAY_SECRET)" ]] || die "MAIL_RELAY_USER is set, but STALWART_RELAY_SECRET in mail.env is empty."
+  [[ "$RELAY_SECRET_SET" == "yes" ]] || die "MAIL_RELAY_USER is set, but STALWART_RELAY_SECRET in mail.env is empty."
+  [[ "$MAIL_RELAY_USER" == "api_token" ]] ||
+    die "MAIL_RELAY_USER in mail.env must be api_token (Cloudflare Email Sending). Or leave it empty."
 fi
 
 # ---------------------------------------------------------------- plan

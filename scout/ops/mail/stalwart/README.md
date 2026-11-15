@@ -67,7 +67,7 @@ Setting names were verified against Stalwart v1.0.1 (`stalwart-cli describe` and
 | `SpamTag` | `SCOUT_EDGE_FAIL` 20, `SCOUT_ALERT_QUARANTINE` 20, `SCOUT_EDGE_MISSING` 20, `SCOUT_EDGE_PASS` -0.5, `SCOUT_EDGE_SEEN` 0 | | 20 is far above the spam threshold 5, so the message goes to Junk. -0.5 equals the rule-set score of `DMARC_POLICY_ALLOW`. |
 | `SpamTag` | `AUTH_NA` 0, `DMARC_NA` 0, `SPF_NA` 0, `RCVD_NO_TLS_LAST` 0 | | The bridge causes these tags on each message (checks off, plain SMTP on a private network). Their default scores (1.0, 1.0, 0, 0.1) would push normal mail toward Junk. A rule set update keeps existing tag scores. |
 | `SpamSettings` | `scoreSpam` 5, `scoreReject` 0, `scoreDiscard` 0 | | Defaults, set explicitly: no reject and no discard after Cloudflare accepted the message. |
-| `MtaRoute` `smarthost` | Relay `smtp.mx.cloudflare.net:465`, `implicitTls` true, `allowInvalidCerts` false. User `MAIL_RELAY_USER`, secret = environment variable `STALWART_RELAY_SECRET`. No credentials while `MAIL_RELAY_USER` is empty. | | Cloudflare Email Sending (plan section 11). Work package M4 fills the credentials and runs T4 and T5. |
+| `MtaRoute` `smarthost` | Relay `smtp.mx.cloudflare.net:465`, `implicitTls` true, `allowInvalidCerts` false. User `api_token`, secret = environment variable `STALWART_RELAY_SECRET`. No credentials while `STALWART_RELAY_SECRET` is empty. | | Cloudflare Email Sending (plan section 11). See "Outbound relay (M4)" below. |
 | `MtaOutboundStrategy.route` | `local` for local domains, else `smarthost` | | Vendor recipe (design 6.2). Never direct MX delivery. Port 25 is also dropped by `mail-egress.sh`. |
 | `DmarcReportSettings` | `aggregateSendFrequency` `disable`, `failureSendFrequency` `false` | | Each report uses relay quota (design 6.2). |
 | `TlsReportSettings` | `sendFrequency` `disable` | | Same reason. |
@@ -116,6 +116,26 @@ Each file has `MAIL_JMAP_KEY_<ROLE>=API_...` and `MAIL_JMAP_ACCOUNT_<ROLE>=<JMAP
 - The keys have permission mode `Inherit` of the `User` role (no administrator right). Work packages M3 and M5a can narrow them to `Replace` with only the JMAP permissions that they use.
 - To make new keys for one container: delete its key file and run `apply-config.sh`. The script removes the old keys of that container first.
 - Compose does not mount the files yet. M3 and M5a add the compose `secrets:` entries, so a deploy before the first `apply-config.sh` run does not fail.
+
+## Outbound relay (M4)
+
+The relay is Cloudflare Email Sending (owner decision, plan section 11). The owner steps are in `scout/ops/runbooks/mail-relay.md`.
+
+| Item | Value | Reason |
+|---|---|---|
+| Host and port | `smtp.mx.cloudflare.net:465`, implicit TLS | Cloudflare documents port 465 only. No STARTTLS port. |
+| Certificate check | `allowInvalidCerts` false | The token must never go to a host with a wrong certificate. CI check M4-R2 proves that Stalwart refuses an untrusted certificate. |
+| User name | `api_token` | Cloudflare accepts only this literal user name. `apply-config.sh` sets it when `STALWART_RELAY_SECRET` has a value. It refuses any other `MAIL_RELAY_USER`. |
+| Password | A Cloudflare API token with the permission "Email Sending: Edit", in `STALWART_RELAY_SECRET` | Stalwart reads it from the environment. The token is not in the plan, the config folder or a log (CI check M4-R1). |
+| Route expression | `local` for local domains, else `smarthost` | Mail between the two personal accounts and app mail stay inside Stalwart. They use no relay quota (CI check M4-R4). |
+| DKIM | Cloudflare signs with `d=scoutguide.net` (selector `cf-bounce`). Stalwart does not sign. | Design 6.3: one signature. |
+| Return path | Cloudflare uses the `cf-bounce.scoutguide.net` subdomain | SPF aligns on that subdomain (relaxed alignment). |
+| Limits | 25 MiB for each message, 50 recipients | `scout/contracts/mail-relay.json`. The compose limits (M7a, M7b) are below them. `tests/mailrelay/test_relay_contract.py` checks the margins. |
+
+Relay errors:
+
+- A rejection during the SMTP session (for example a recipient on the Cloudflare suppression list) is a permanent failure. Stalwart writes a delivery status notice into the Inbox of the sender (CI check M4-R5).
+- A bounce after Cloudflare accepted the message goes to the `cf-bounce` return path. Cloudflare says that a hard bounce "will generate a bounce notification to the sender address". This is not verified for SMTP submissions. The owner bounce check in the runbook decides. If no bounce arrives, M7a builds the relay-event path (`scout/scout/mail/relay_events.py`).
 
 ## Outbound traffic of the mail container
 

@@ -87,6 +87,9 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 - Do not show a portal image. Show a portal URL as plain text only.
   Exception (owner, 2026-11-14): the listing panel buttons "Open in Redfin" and "Open in Zillow" are normal links
   with `target="_blank"` and `rel="noopener noreferrer"`. No prefetch and no preview.
+- Keep UI text short (owner, 2026-11-15). A page shows headers, labels, buttons and short values only.
+  Put each explanation or instruction in a tooltip or an info icon, or in a help doc page.
+  Do not add description paragraphs or step lists to a page.
 
 ## 9. Writing style
 
