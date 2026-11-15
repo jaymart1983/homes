@@ -39,6 +39,8 @@ def test_each_phase_2_read_tool_of_mcp02_exists(tools: dict) -> None:
         "get_submission_status",
         "describe_data",
         "query_data",
+        # AI-11b (phase 3).
+        "get_clusters",
     }
     assert expected == set(read_tools.READ_TOOL_NAMES)
     assert expected <= set(tools)

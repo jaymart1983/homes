@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from scout.mcp.tools import data, marks, overview, records, search
+from scout.mcp.tools import clusters, data, marks, overview, records, search
 from scout.mcp.tools.base import add_read_tool
 
 TOOLS: tuple[tuple[str, str, str, Any], ...] = (
@@ -17,6 +17,8 @@ TOOLS: tuple[tuple[str, str, str, Any], ...] = (
     *records.TOOLS,
     *marks.TOOLS,
     *data.TOOLS,
+    # AI-11b: get_clusters (phase 3).
+    *clusters.TOOLS,
 )
 
 READ_TOOL_NAMES = frozenset(name for name, _, _, _ in TOOLS)
