@@ -51,11 +51,16 @@ With the build switch off, the Settings card is not shown and the web code never
 3. The plugin starts `CLLocationManager` with `allowsBackgroundLocationUpdates`, a `CLBackgroundActivitySession` (iOS 17) and the blue location indicator. It starts the Live Activity when the person selected it.
 4. The plugin sends each position to the web code as a `position` event.
 5. For each position, the web controller does these steps. It sends no server request.
-   1. Find the 4 nearest eligible listings in the loaded GeoJSON.
-   2. When the page is not visible, ask the alert gate for one listing and call `notify`.
-   3. Make the Live Activity state. Call `updateActivity` when the state changed and 15 seconds passed.
-   4. Call `ack`.
+   1. Ignore a position that is older than 30 seconds (estimate). Only the ack goes. iOS can queue the events of a suspended web view and send them later.
+   2. Find the 4 nearest eligible listings in the loaded GeoJSON.
+   3. When the page is visible, mark the listings on the cards as seen. Call `markSeen` for each new ID, so the native gate also knows them.
+   4. When the page is not visible, ask the alert gate for one listing and call `notify`.
+   5. Make the Live Activity state. Call `updateActivity` when the state changed and 15 seconds passed.
+   6. Call `ack`.
 6. The person taps Stop. The controller stops the session and ends the Live Activity.
+   When the native start is not complete, the controller waits for it. Then it stops the session.
+7. The plugin holds the one alert gate of the session. `start` gives it the shown IDs. `notify` of the web code goes through it, and the fallback uses it.
+   Thus the two paths share the seen set, the alert count and the interval. `notify` resolves with no notice when the gate stops it.
 
 ## 5. Alert rules
 
@@ -70,6 +75,9 @@ These rules are the same in `rules.ts` and `ScoutDriveRules.swift`. The values m
 | "New" mark | Server value `drive_mark`, else a `list_date` in the last 7 days (estimate) |
 | One alert for each listing | Yes, in one drive session |
 | Listings on the screen at the start | No alert |
+| Listings on the cards while the page is visible | No alert |
+| Position age | Ignore a position older than 30 seconds (estimate) |
+| Alert state of the web path and the fallback | One gate on the native side. The web alert interval has a 5 second tolerance for the bridge delay (estimate). |
 | Time between alerts | 60 seconds or more (from the Android Auto design, estimate) |
 | Alerts in one session | 30 or fewer (estimate) |
 | Position accuracy | Ignore a position worse than 200 m (estimate) |

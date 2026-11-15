@@ -14,6 +14,8 @@ export interface DriveStartOptions {
 	liveActivity: boolean;
 	/** The first Live Activity content. */
 	initialState: DriveActivityState | null;
+	/** The listing IDs on the screen at the start. The native fallback gate gives them no alert. */
+	shownIds: number[];
 }
 
 export interface DriveNativeStatus {
@@ -31,7 +33,11 @@ export interface ListenerHandle {
 	remove(): Promise<void>;
 }
 
-/** Methods of the native plugin. Each method rejects when the native switch is off. */
+/**
+ * Methods of the native plugin. Each method rejects when the native switch is off.
+ * The native side holds the one gate state of the session. notify() posts no notice when that gate stops it.
+ * Then notify() resolves with no error.
+ */
 export interface NativeDrive {
 	status(): Promise<DriveNativeStatus>;
 	start(opts: DriveStartOptions): Promise<void>;
@@ -44,6 +50,11 @@ export interface NativeDrive {
 	 * When no ack comes for some seconds in the background, the native fallback can do the work.
 	 */
 	ack(p: { timestamp: number }): Promise<void>;
+	/**
+	 * Tell the native gate about listings that the person saw on the screen.
+	 * The native fallback then gives them no alert.
+	 */
+	markSeen(p: { ids: number[] }): Promise<void>;
 	addListener(event: 'position', fn: (p: DrivePosition) => void): Promise<ListenerHandle>;
 }
 
@@ -57,7 +68,7 @@ interface CapacitorGlobal {
 function isNativeDrive(v: unknown): v is NativeDrive {
 	if (!v || (typeof v !== 'object' && typeof v !== 'function')) return false;
 	const o = v as Record<string, unknown>;
-	return ['status', 'start', 'stop', 'notify', 'updateActivity', 'endActivity', 'ack', 'addListener'].every(
+	return ['status', 'start', 'stop', 'notify', 'updateActivity', 'endActivity', 'ack', 'markSeen', 'addListener'].every(
 		(k) => typeof o[k] === 'function'
 	);
 }

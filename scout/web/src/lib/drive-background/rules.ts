@@ -21,6 +21,8 @@ export interface DriveRules {
 	alertOn: 'marked' | 'any';
 	/** Minimum time between two Live Activity updates (estimate). */
 	activityMinIntervalMs: number;
+	/** Ignore a position that is older than this time. Its distances are old (estimate). */
+	maxPositionAgeMs: number;
 }
 
 export const DEFAULT_RULES: Readonly<DriveRules> = Object.freeze({
@@ -32,7 +34,8 @@ export const DEFAULT_RULES: Readonly<DriveRules> = Object.freeze({
 	maxAccuracyM: 200,
 	newDays: 7,
 	alertOn: 'marked',
-	activityMinIntervalMs: 15_000
+	activityMinIntervalMs: 15_000,
+	maxPositionAgeMs: 30_000
 });
 
 /** Statuses that the drive mode shows. A sold or off-market listing is not of interest on a drive. */

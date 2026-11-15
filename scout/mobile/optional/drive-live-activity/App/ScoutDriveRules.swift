@@ -12,6 +12,11 @@ enum ScoutDriveRules {
     static let maxAlertsPerSession = 30
     static let maxAccuracyM = 200.0
     static let activityMinInterval: TimeInterval = 15
+    /// Ignore a position that is older than this time (estimate). The web value is maxPositionAgeMs.
+    static let maxPositionAge: TimeInterval = 30
+    /// Tolerance for the interval check of a web alert (estimate).
+    /// The web gate keeps 60 seconds by its own clock. The bridge delay can make the native gap a little shorter.
+    static let webAlertIntervalSlack: TimeInterval = 5
     static let activityItems = 3
     static let fieldMax = 24
     /// "marked": alert only for a listing with a mark. "any": alert for each eligible listing.
@@ -110,7 +115,9 @@ enum ScoutDriveRules {
     }
 }
 
-/// Alert gate of the native fallback. The rules are the same as AlertGate in rules.ts.
+/// Alert gate of the native side. The rules are the same as AlertGate in rules.ts.
+/// The plugin keeps one gate for each drive session. The gate records the alerts of the web code and of the fallback.
+/// Thus the two paths share the seen set, the alert count and the time of the last alert.
 final class ScoutDriveAlertGate {
     private var seen = Set<Int>()
     private var lastAlert: Date?
@@ -118,6 +125,23 @@ final class ScoutDriveAlertGate {
 
     func markSeen<S: Sequence>(_ ids: S) where S.Element == Int {
         seen.formUnion(ids)
+    }
+
+    /// Check an alert that the web code asks for, and record it.
+    /// Return false when the shared rules stop it. The rules:
+    /// 1. The session has fewer than maxAlertsPerSession alerts.
+    /// 2. The listing is not seen. A listing is seen after an alert or when the screen showed it.
+    /// 3. The last alert is alertMinInterval minus webAlertIntervalSlack or more before now.
+    func admit(_ id: Int, now: Date) -> Bool {
+        guard sent < ScoutDriveRules.maxAlertsPerSession, !seen.contains(id) else { return false }
+        if let lastAlert,
+           now.timeIntervalSince(lastAlert) < ScoutDriveRules.alertMinInterval - ScoutDriveRules.webAlertIntervalSlack {
+            return false
+        }
+        seen.insert(id)
+        lastAlert = now
+        sent += 1
+        return true
     }
 
     func consider(_ nearby: [ScoutNearListing], now: Date) -> ScoutNearListing? {

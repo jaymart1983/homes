@@ -36,6 +36,9 @@ Code:
 4. Do not paste the key in a chat, a ticket, a commit or a note.
 5. Do not add a listing portal host to `ALLOWED_HOSTS`. The Worker drops it, but the line is a wrong signal.
 6. Each host in `SCOUT_EGRESS_RELAY_DIRECT_HOSTS` skips the relay. Add a host there only with an owner yes.
+7. Do not turn on the invocation logs. Keep `invocation_logs = false` in `wrangler.toml`. An invocation log holds the request headers. The header `x-scout-relay-target` holds the full target URL with its query. Some providers (Ticketmaster, Census) put an API key in the query. Cloudflare does not redact this header.
+8. Use only `wrangler tail scout-egress --format pretty` to watch the Worker. Do not use `--format json`. The JSON events hold the request headers with the target URL and its query.
+9. If a Cloudflare log or tail event shows the value of `x-scout-relay-target`, treat it as a key leak. Rotate the API key of that provider. Then set `invocation_logs = false` again and do step 6.3.
 
 ## 3. What you need
 
@@ -155,7 +158,7 @@ Each test sends real requests through the relay. Test CF1 uses 1 RealtyAPI credi
 
 | # | Test | Pass condition | Result rule |
 |---|---|---|---|
-| CF1 | Run one RealtyAPI request through the worker with the relay on (1 credit). Watch the Worker log with `npx --yes wrangler@4.156.0 tail scout-egress`. | HTTP 200. Same rows as a direct call. No `EXCEEDED_CPU` in the log. The `jobs.request_log` row has the RealtyAPI host and outcome `ok`. | Pass: keep the relay for RealtyAPI. Fail on CPU: use Workers Paid limits, or add the host to the direct list with an owner yes. |
+| CF1 | Run one RealtyAPI request through the worker with the relay on (1 credit). Watch the Worker log with `npx --yes wrangler@4.156.0 tail scout-egress --format pretty`. Do not use `--format json` (safety rule 2.8). | HTTP 200. Same rows as a direct call. No `EXCEEDED_CPU` in the log. The `jobs.request_log` row has the RealtyAPI host and outcome `ok`. | Pass: keep the relay for RealtyAPI. Fail on CPU: use Workers Paid limits, or add the host to the direct list with an owner yes. |
 | CF2 | Run one job for each government, event, news and place provider. | HTTP 200 for each host | Each failed host: add it to `SCOUT_EGRESS_RELAY_DIRECT_HOSTS` with an owner yes, or find another host. |
 | CF3 | Ledger check after 24 hours | `SELECT host, outcome, count(*) FROM jobs.request_log WHERE at > now() - interval '24 hours' GROUP BY 1, 2` shows no `network_error` rows from relay refusals | Each `network_error`: read the Worker log. Section 11 gives the reasons. |
 | CF4 | Packet capture (E-13) after 24 hours with the relay on | The worker contacts the Tunnel, DNS, R2, `egress.scoutguide.net` and the direct hosts only | Each other host: find the sender. |

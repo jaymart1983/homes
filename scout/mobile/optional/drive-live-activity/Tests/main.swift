@@ -41,6 +41,28 @@ expect(gate.consider([listing(4, 100, "new")], now: t0.addingTimeInterval(59.999
 expect(gate.consider([listing(4, 100, "new")], now: t0.addingTimeInterval(60))?.id, 4, "gate: after interval")
 expect(gate.consider([listing(4, 100, "new")], now: t0.addingTimeInterval(200))?.id, nil, "gate: once for each listing")
 
+// One gate state for the web path and the fallback path.
+let shared = ScoutDriveAlertGate()
+shared.markSeen([10])
+expect(shared.consider([listing(10, 100, "new")], now: t0)?.id, nil, "shared: shown at the start")
+expect(shared.admit(10, now: t0), false, "shared: web alert for a shown listing")
+expect(shared.admit(11, now: t0), true, "shared: web alert")
+expect(shared.sent, 1, "shared: web alert counts")
+expect(shared.consider([listing(11, 100, "new")], now: t0.addingTimeInterval(120))?.id, nil, "shared: fallback after web alert")
+expect(shared.consider([listing(12, 100, "new")], now: t0.addingTimeInterval(30))?.id, nil, "shared: fallback interval after web alert")
+expect(shared.consider([listing(12, 100, "new")], now: t0.addingTimeInterval(60))?.id, 12, "shared: fallback alert")
+expect(shared.admit(12, now: t0.addingTimeInterval(300)), false, "shared: web alert after fallback alert")
+expect(shared.admit(13, now: t0.addingTimeInterval(90)), false, "shared: web alert inside the interval")
+expect(shared.admit(13, now: t0.addingTimeInterval(115)), true, "shared: web alert with the bridge slack")
+expect(shared.sent, 3, "shared: count of both paths")
+let full = ScoutDriveAlertGate()
+for i in 0..<ScoutDriveRules.maxAlertsPerSession {
+    _ = full.admit(100 + i, now: t0.addingTimeInterval(Double(i) * 60))
+}
+expect(full.sent, ScoutDriveRules.maxAlertsPerSession, "shared: session maximum reached")
+expect(full.admit(999, now: t0.addingTimeInterval(100_000)), false, "shared: session maximum")
+expect(ScoutDriveRules.maxPositionAge, 30, "max position age (web maxPositionAgeMs 30000)")
+
 let state = ScoutDriveRules.activityState(
     [listing(1, 100, "new"), listing(2, 500, "price_change"), listing(3, 900), listing(4, 1200)], now: t0)
 expect(state.items.count, 3, "state: 3 items")

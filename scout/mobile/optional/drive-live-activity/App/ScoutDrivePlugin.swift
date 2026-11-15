@@ -11,6 +11,8 @@
 // - iOS can suspend the JavaScript of the web view in the background. The sources do not agree (design 10.5).
 //   When no ack comes for ackTimeout seconds in the background, the native fallback asks GET /api/near
 //   and applies ScoutDriveRules. This needs the fallback switch and the near:read token of AA-01.
+// - The plugin holds the one alert gate of the session (fallbackGate). A notice of the web code goes through it too.
+//   Thus the web path and the fallback path never alert two times for one listing, and they share the count and the interval.
 //
 // Each method runs its work on the main queue. CLLocationManager and ActivityKit state stay on the main queue.
 
@@ -36,6 +38,7 @@ public class ScoutDrivePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDel
         CAPPluginMethod(name: "updateActivity", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "endActivity", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "ack", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "markSeen", returnType: CAPPluginReturnPromise),
     ]
 
     /// Seconds with no ack from the web code before the native fallback starts (estimate).
@@ -86,6 +89,7 @@ public class ScoutDrivePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDel
         let distanceFilter = call.getDouble("distanceFilterM") ?? 25
         let wantActivity = call.getBool("liveActivity") ?? false
         let initial = Self.decodeState(call.getObject("initialState").map { $0 as [String: Any] })
+        let shownIds = Self.intList(call.getArray("shownIds"))
         DispatchQueue.main.async {
             guard UIApplication.shared.applicationState == .active else {
                 call.reject("Start the drive mode while the app is visible.")
@@ -116,6 +120,7 @@ public class ScoutDrivePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDel
             self.running = true
             self.lastAck = Date()
             self.fallbackGate = ScoutDriveAlertGate()
+            self.fallbackGate.markSeen(shownIds)
             self.lastFallbackLocation = nil
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, error in
                 if let error { self.log.error("The notification permission request failed: \(error.localizedDescription, privacy: .public)") }
@@ -141,8 +146,25 @@ public class ScoutDrivePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDel
             call.reject("The notice has a missing or bad value.")
             return
         }
-        postNotice(id: id, title: title, body: body, path: path) { error in
-            if let error { call.reject("The notification was not added: \(error.localizedDescription)") } else { call.resolve() }
+        DispatchQueue.main.async {
+            // The shared gate stops a second alert for one listing, a short interval and too many alerts.
+            // A stopped notice is not an error. The web code continues.
+            guard self.running, self.fallbackGate.admit(id, now: Date()) else {
+                call.resolve(["posted": false])
+                return
+            }
+            self.postNotice(id: id, title: title, body: body, path: path) { error in
+                if let error { call.reject("The notification was not added: \(error.localizedDescription)") } else { call.resolve(["posted": true]) }
+            }
+        }
+    }
+
+    @objc func markSeen(_ call: CAPPluginCall) {
+        guard requireSwitch(call) else { return }
+        let ids = Self.intList(call.getArray("ids"))
+        DispatchQueue.main.async {
+            self.fallbackGate.markSeen(ids)
+            call.resolve()
         }
     }
 
@@ -203,6 +225,7 @@ public class ScoutDrivePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDel
               UIApplication.shared.applicationState == .background,
               Date().timeIntervalSince(lastAck) > Self.ackTimeout,
               loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= ScoutDriveRules.maxAccuracyM,
+              Date().timeIntervalSince(loc.timestamp) <= ScoutDriveRules.maxPositionAge,
               fallbackTask == nil
         else { return }
         if let last = lastFallbackLocation, loc.distance(from: last) < Self.fallbackMinMoveM { return }
@@ -300,6 +323,14 @@ public class ScoutDrivePlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDel
               state.items.count <= ScoutDriveRules.activityItems
         else { return nil }
         return state
+    }
+
+    /// Read a list of listing IDs from the web code. Each value that is not a whole number is ignored.
+    private static func intList(_ values: JSArray?) -> [Int] {
+        (values ?? []).compactMap { v in
+            if let n = v as? NSNumber { return n.intValue }
+            return v as? Int
+        }
     }
 
     private static func authorizationText(_ s: CLAuthorizationStatus) -> String {

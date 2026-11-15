@@ -19,8 +19,15 @@ function feature(id: number, dNorthM: number, listDate = '2026-11-12'): ListingF
 	};
 }
 
-function at(dNorthM: number, accuracy = 10): DrivePosition {
-	return { lat: SLC.lat + dNorthM / M_PER_DEG_LAT, lon: SLC.lon, accuracy, timestamp: T0 };
+function at(dNorthM: number, accuracy = 10, timestamp = T0): DrivePosition {
+	return { lat: SLC.lat + dNorthM / M_PER_DEG_LAT, lon: SLC.lon, accuracy, timestamp };
+}
+
+/** Return a promise and the function that resolves it. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+	let resolve: () => void = () => undefined;
+	const promise = new Promise<void>((r) => (resolve = r));
+	return { promise, resolve };
 }
 
 class FakeNative implements NativeDrive {
@@ -31,12 +38,18 @@ class FakeNative implements NativeDrive {
 	listener: ((p: DrivePosition) => void) | null = null;
 	failStart = false;
 	failNotify = false;
+	/** When set, the native start and addListener wait for this promise. */
+	holdStart: Promise<void> | null = null;
+	holdListen: Promise<void> | null = null;
+	seenIds: number[][] = [];
 
 	async status() {
 		return { enabled: true, location: 'whenInUse', activitiesEnabled: true, notificationsEnabled: true };
 	}
 	async start(opts: DriveStartOptions) {
 		this.calls.push('start');
+		if (this.holdStart) await this.holdStart;
+		this.calls.push('started');
 		if (this.failStart) throw new Error('The native switch is off.');
 		this.started = opts;
 	}
@@ -59,8 +72,13 @@ class FakeNative implements NativeDrive {
 	async ack(p: { timestamp: number }) {
 		this.acks.push(p.timestamp);
 	}
+	async markSeen(p: { ids: number[] }) {
+		this.calls.push('seen');
+		this.seenIds.push([...p.ids]);
+	}
 	async addListener(_event: 'position', fn: (p: DrivePosition) => void) {
 		this.calls.push('listen');
+		if (this.holdListen) await this.holdListen;
 		this.listener = fn;
 		return {
 			remove: async () => {
@@ -84,7 +102,9 @@ function setup(opts: { visible?: boolean; liveActivity?: boolean; features?: Lis
 		liveActivity: opts.liveActivity ?? true,
 		onError: (m) => errors.push(m)
 	});
-	return { c, native, visible, errors, tick: (ms: number) => (now += ms) };
+	/** A fresh position at the current fake time. */
+	const pos = (dNorthM: number, accuracy = 10) => at(dNorthM, accuracy, now);
+	return { c, native, visible, errors, pos, tick: (ms: number) => (now += ms) };
 }
 
 describe('BackgroundDriveController', () => {
@@ -92,23 +112,24 @@ describe('BackgroundDriveController', () => {
 		const { c, native } = setup();
 		await c.start([], at(0));
 		assert.equal(c.state, 'running');
-		assert.deepEqual(native.calls, ['listen', 'start']);
+		assert.deepEqual(native.calls, ['listen', 'start', 'started']);
+		assert.deepEqual(native.started?.shownIds, []);
 		assert.equal(native.started?.liveActivity, true);
 		assert.deepEqual(native.started?.initialState?.items.map((i) => i.id), [1, 3, 2]);
 	});
 
 	it('sends one notification for a new listing that comes inside the alert radius in the background', async () => {
-		const { c, native, tick } = setup();
+		const { c, native, tick, pos } = setup();
 		await c.start([], at(-5_000));
-		await c.handlePosition(at(-1_000));
+		await c.handlePosition(pos(-1_000));
 		assert.equal(native.notices.length, 0);
 		tick(1_000);
-		await c.handlePosition(at(0));
+		await c.handlePosition(pos(0));
 		assert.equal(native.notices.length, 1);
 		assert.equal(native.notices[0].listingId, 1);
 		assert.equal(native.notices[0].path, '/l/1');
 		tick(120_000);
-		await c.handlePosition(at(10));
+		await c.handlePosition(pos(10));
 		assert.equal(native.notices.length, 1, 'Listing 3 has no mark. Listing 1 had its alert.');
 	});
 
@@ -122,6 +143,7 @@ describe('BackgroundDriveController', () => {
 	it('gives no alert for a listing that was on the screen at the start', async () => {
 		const { c, native } = setup();
 		await c.start([1], at(0));
+		assert.deepEqual(native.started?.shownIds, [1], 'The native gate gets the shown IDs.');
 		await c.handlePosition(at(0));
 		assert.equal(native.notices.length, 0);
 	});
@@ -136,14 +158,14 @@ describe('BackgroundDriveController', () => {
 	});
 
 	it('throttles the Live Activity updates', async () => {
-		const { c, native, tick } = setup();
+		const { c, native, tick, pos } = setup();
 		await c.start([], null);
-		await c.handlePosition(at(0));
+		await c.handlePosition(pos(0));
 		tick(1_000);
-		await c.handlePosition(at(1_600));
+		await c.handlePosition(pos(1_600));
 		assert.equal(native.states.length, 1);
 		tick(15_000);
-		await c.handlePosition(at(1_600));
+		await c.handlePosition(pos(1_600));
 		assert.equal(native.states.length, 2);
 	});
 
@@ -168,6 +190,62 @@ describe('BackgroundDriveController', () => {
 		await c.stop();
 		assert.deepEqual(native.calls.slice(-3), ['stop', 'end', 'unlisten']);
 		assert.equal(c.state, 'stopped');
+	});
+
+	it('stops the session when stop() runs while the native start is not complete', async () => {
+		const { c, native } = setup();
+		const hold = deferred();
+		native.holdStart = hold.promise;
+		const starting = c.start([], null);
+		await new Promise((r) => setImmediate(r));
+		assert.equal(c.state, 'starting');
+		const stopping = c.stop();
+		hold.resolve();
+		await Promise.all([starting, stopping]);
+		assert.equal(c.state, 'stopped');
+		assert.deepEqual(native.calls, ['listen', 'start', 'started', 'stop', 'end', 'unlisten']);
+		assert.equal(native.listener, null);
+		native.holdStart = null;
+		await c.start([], null);
+		assert.equal(c.state, 'running', 'The next Drive tap starts the mode again.');
+	});
+
+	it('stops the session when stop() runs while the listener is not ready', async () => {
+		const { c, native } = setup();
+		const hold = deferred();
+		native.holdListen = hold.promise;
+		const starting = c.start([], null);
+		const stopping = c.stop();
+		hold.resolve();
+		await Promise.all([starting, stopping]);
+		assert.equal(c.state, 'stopped');
+		assert.deepEqual(native.calls, ['listen', 'stop', 'end', 'unlisten']);
+		assert.equal(native.listener, null);
+	});
+
+	it('gives no alert for a listing that the cards showed before the person locked the phone', async () => {
+		const { c, native, visible, tick, pos } = setup({ visible: true });
+		await c.start([], null);
+		await c.handlePosition(pos(0));
+		assert.deepEqual(native.seenIds, [[1, 3, 2]], 'The native gate gets the IDs on the screen.');
+		visible.value = false;
+		tick(5_000);
+		await c.handlePosition(pos(0));
+		assert.equal(native.notices.length, 0);
+		await c.handlePosition(pos(0));
+		assert.equal(native.seenIds.length, 1, 'The controller sends each seen ID to the native gate one time.');
+	});
+
+	it('ignores a stale position but still acks it', async () => {
+		const { c, native, tick } = setup();
+		await c.start([], null);
+		tick(31_000);
+		await c.handlePosition(at(0));
+		assert.equal(native.notices.length, 0);
+		assert.equal(native.states.length, 0, 'A stale position does not replace the Live Activity.');
+		assert.deepEqual(native.acks, [T0]);
+		await c.handlePosition(at(0, 10, T0 + 31_000));
+		assert.equal(native.notices.length, 1, 'A fresh position at the same place gives the alert.');
 	});
 
 	it('drops the queued positions when the person taps Stop', async () => {

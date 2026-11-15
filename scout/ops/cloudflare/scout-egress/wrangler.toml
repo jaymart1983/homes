@@ -24,6 +24,15 @@ routes = [
 # The deny list in code (lib/rules.js) wins over this list.
 ALLOWED_HOSTS = "redfin.realtyapi.io,api.anthropic.com"
 
+# Workers Logs keep the console.log lines of lib/handler.js only. These lines hold no path, no query and no key.
+# The invocation logs are off. An invocation log holds the request headers. The header x-scout-relay-target
+# holds the full target URL with its query, and some providers put an API key in the query.
+# Cloudflare redacts headers by name only, so it does not redact this header.
+# Do not set invocation_logs = true. Do not use "wrangler tail --format json" for this Worker.
 [observability]
 enabled = true
 head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = false
