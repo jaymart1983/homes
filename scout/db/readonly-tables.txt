@@ -31,3 +31,8 @@ core.photo_criterion
 core.photo_finding
 core.candidate
 core.research_report
+
+# CH-0 (0210)
+core.note_topic
+core.scouting_note
+core.scouting_note_link

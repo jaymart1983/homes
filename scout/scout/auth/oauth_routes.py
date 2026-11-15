@@ -1,0 +1,582 @@
+"""OAuth routes of the MCP server (PLAN.md section 7.1, research/mcp-claude.md section 8).
+
+Routes on the root app (not below /mcp):
+- GET /.well-known/oauth-protected-resource/mcp and /.well-known/oauth-protected-resource (RFC 9728)
+- GET /.well-known/oauth-authorization-server (RFC 8414)
+- GET /authorize: the consent page. POST /authorize: approve or deny.
+- POST /token: authorization_code and refresh_token grants. Form-encoded.
+- /register: closed. It always gives 403. The metadata lists no registration endpoint.
+
+Each approval needs the user name, the password and a TOTP code, also when a session exists.
+The approval redirect carries the iss parameter (RFC 9207).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import logging
+import re
+from dataclasses import dataclass
+from urllib.parse import parse_qsl, unquote, urlencode
+
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from psycopg.rows import dict_row
+
+from scout.auth import oauth_config as cfg
+from scout.auth import oauth_page, passwords, ratelimit, totp
+from scout.auth.crypto import DecryptError, SecretBox, keyed_hash
+from scout.auth.deps import client_ip, get_pools, get_settings
+from scout.auth.oauth_store import (
+    OAuthClient,
+    OAuthError,
+    bind_redirect,
+    create_code,
+    exchange_code,
+    get_client,
+    redirect_match,
+    refresh_grant,
+    verify_client_secret,
+)
+from scout.auth.routes import totp_context
+
+log = logging.getLogger("scout.oauth")
+
+router = APIRouter(tags=["oauth"], include_in_schema=False)
+
+NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+# CORS for the metadata documents and /token only. A browser-based MCP client (for example the MCP
+# Inspector) reads them with fetch(). These routes use no cookie, so "*" gives no ambient access.
+# /authorize and /mcp get no CORS header.
+CORS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version",
+    "Access-Control-Max-Age": "600",
+}
+METADATA_HEADERS = {"Cache-Control": "max-age=300", "Access-Control-Allow-Origin": "*"}
+_PKCE_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
+_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+_AUTH_PARAMS = (
+    "response_type",
+    "client_id",
+    "redirect_uri",
+    "code_challenge",
+    "code_challenge_method",
+    "state",
+    "scope",
+    "resource",
+)
+_BAD_LOGIN = "The user name, the password or the TOTP code is not correct."
+
+
+# Metadata documents ---------------------------------------------------------------------------------
+
+
+def protected_resource_metadata(public_origin: str) -> dict:
+    """Return the RFC 9728 document for /mcp. The resource is the exact MCP URL with its path."""
+    return {
+        "resource": cfg.resource_url(public_origin),
+        "authorization_servers": [cfg.issuer(public_origin)],
+        "scopes_supported": list(cfg.ALL_SCOPES),
+        "bearer_methods_supported": ["header"],
+        "resource_name": "Scout Guide",
+    }
+
+
+def authorization_server_metadata(public_origin: str) -> dict:
+    """Return the RFC 8414 document. It lists no registration endpoint, because /register is closed."""
+    base = cfg.issuer(public_origin)
+    return {
+        "issuer": base,
+        "authorization_endpoint": base + "/authorize",
+        "token_endpoint": base + "/token",
+        "response_types_supported": ["code"],
+        "response_modes_supported": ["query"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "code_challenge_methods_supported": ["S256"],
+        # "none" is necessary for CIMD (Claude). The secret methods are for the manual Gemini client.
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+        "scopes_supported": list(cfg.ALL_SCOPES),
+        "client_id_metadata_document_supported": True,
+        "authorization_response_iss_parameter_supported": True,
+    }
+
+
+@router.get("/.well-known/oauth-protected-resource")
+@router.get("/.well-known/oauth-protected-resource/mcp")
+async def well_known_protected_resource(request: Request) -> JSONResponse:
+    settings = get_settings(request)
+    return JSONResponse(protected_resource_metadata(settings.public_origin), headers=METADATA_HEADERS)
+
+
+@router.get("/.well-known/oauth-authorization-server")
+async def well_known_authorization_server(request: Request) -> JSONResponse:
+    settings = get_settings(request)
+    return JSONResponse(authorization_server_metadata(settings.public_origin), headers=METADATA_HEADERS)
+
+
+# Form parsing ---------------------------------------------------------------------------------------
+
+
+async def read_form(request: Request) -> dict[str, str]:
+    """Read a form-encoded body. Refuse a large body and a parameter that occurs more than one time."""
+    ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if ctype != "application/x-www-form-urlencoded":
+        raise OAuthError("invalid_request", "The body must be application/x-www-form-urlencoded.")
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > cfg.MAX_FORM_BYTES:
+            raise OAuthError("invalid_request", "The request body is too large.")
+    try:
+        pairs = parse_qsl(body.decode("utf-8"), keep_blank_values=True, strict_parsing=False)
+    except UnicodeDecodeError:
+        raise OAuthError("invalid_request", "The request body is not valid UTF-8.") from None
+    form: dict[str, str] = {}
+    for name, value in pairs:
+        if name in form:
+            raise OAuthError("invalid_request", f"The parameter {name} occurs more than one time.")
+        form[name] = value
+    return form
+
+
+# Authorization request ------------------------------------------------------------------------------
+
+
+class PageError(Exception):
+    """An authorize error that Scout shows on a page. Scout does not redirect to an unknown URI."""
+
+
+@dataclass(frozen=True)
+class AuthRequest:
+    client: OAuthClient
+    redirect_uri: str
+    bind: bool
+    state: str | None
+    code_challenge: str
+    requested: tuple[str, ...]
+    resource: str
+    params: dict[str, str]
+
+
+class RedirectError(Exception):
+    """An authorize error that Scout sends to the validated redirect URI."""
+
+    def __init__(self, redirect_uri: str, state: str | None, error: str, text: str) -> None:
+        super().__init__(text)
+        self.redirect_uri = redirect_uri
+        self.state = state
+        self.error = error
+        self.text = text
+
+
+def with_query(uri: str, values: dict[str, str]) -> str:
+    """Add query values to a redirect URI. Keep the query that the URI has."""
+    sep = "&" if "?" in uri else "?"
+    return uri + sep + urlencode(values)
+
+
+def parse_scope(raw: str | None) -> tuple[str, ...] | None:
+    """Return the scopes of a scope string. Return None for an unknown scope."""
+    if raw is None or not raw.strip():
+        return ()
+    out: list[str] = []
+    for item in raw.split():
+        if item in cfg.IGNORED_SCOPES:
+            continue
+        if item not in cfg.ALL_SCOPES:
+            return None
+        if item not in out:
+            out.append(item)
+    return tuple(out)
+
+
+async def validate_auth_request(conn, public_origin: str, params: dict[str, str]) -> AuthRequest:
+    """Check an authorization request. Raise PageError or RedirectError."""
+    client = await get_client(conn, params.get("client_id", ""))
+    if client is None or client.disabled:
+        raise PageError("Scout does not know this app (client ID), or the admin disabled it.")
+    redirect_uri = params.get("redirect_uri", "")
+    if not redirect_uri:
+        if len(client.redirect_uris) != 1:
+            raise PageError("The request has no redirect URI.")
+        redirect_uri = client.redirect_uris[0]
+    match = redirect_match(client, redirect_uri)
+    if match is None:
+        raise PageError(
+            "The redirect URI is not registered for this app. Scout accepts only an exact match. "
+            f"The request sent: {redirect_uri[: cfg.MAX_REDIRECT_URI_LENGTH]}"
+        )
+    state = params.get("state") or None
+    if state is not None and len(state) > cfg.MAX_STATE_LENGTH:
+        raise PageError("The state value is too long.")
+
+    def fail(error: str, text: str) -> RedirectError:
+        return RedirectError(redirect_uri, state, error, text)
+
+    if params.get("response_type") != "code":
+        raise fail("unsupported_response_type", "Scout supports only response_type=code.")
+    challenge = params.get("code_challenge", "")
+    if params.get("code_challenge_method") != "S256" or not _CHALLENGE_RE.fullmatch(challenge):
+        raise fail("invalid_request", "PKCE with code_challenge_method=S256 is necessary.")
+    requested = parse_scope(params.get("scope"))
+    if requested is None:
+        raise fail("invalid_scope", "The request has an unknown scope.")
+    if not requested:
+        requested = cfg.CHALLENGE_SCOPES
+    expected = cfg.resource_url(public_origin)
+    resource = cfg.normalize_resource(params.get("resource") or expected)
+    if resource != expected:
+        raise fail("invalid_target", "The resource is not the Scout MCP endpoint.")
+    kept = {name: params[name] for name in _AUTH_PARAMS if params.get(name)}
+    return AuthRequest(
+        client=client,
+        redirect_uri=redirect_uri,
+        bind=match == "bind",
+        state=state,
+        code_challenge=challenge,
+        requested=requested,
+        resource=resource,
+        params=kept,
+    )
+
+
+def _html(content: str, status: int = 200) -> HTMLResponse:
+    return HTMLResponse(content, status_code=status, headers=NO_STORE)
+
+
+def _client_label(client: OAuthClient) -> str:
+    return client.client_name or oauth_page.KIND_LABELS.get(client.client_kind, "MCP client")
+
+
+def _redirect_error_page(exc: RedirectError, iss: str) -> HTMLResponse:
+    values = {"error": exc.error, "error_description": exc.text}
+    if exc.state is not None:
+        values["state"] = exc.state
+    values["iss"] = iss
+    return _html(oauth_page.return_page("the app", with_query(exc.redirect_uri, values), approved=False))
+
+
+def _query_params(request: Request) -> dict[str, str]:
+    params: dict[str, str] = {}
+    for name in _AUTH_PARAMS:
+        values = request.query_params.getlist(name)
+        if len(values) > 1:
+            raise PageError(f"The parameter {name} occurs more than one time.")
+        if values:
+            params[name] = values[0]
+    return params
+
+
+@router.options("/.well-known/oauth-protected-resource")
+@router.options("/.well-known/oauth-protected-resource/mcp")
+@router.options("/.well-known/oauth-authorization-server")
+@router.options("/token")
+async def cors_preflight() -> Response:
+    """Answer a CORS preflight for the metadata documents and /token."""
+    return Response(status_code=204, headers=CORS)
+
+
+@router.get("/authorize")
+async def authorize_page(request: Request) -> Response:
+    """Show the consent page for a valid authorization request."""
+    settings = get_settings(request)
+    pools = get_pools(request)
+    try:
+        params = _query_params(request)
+        async with pools.app.connection() as conn:
+            req = await validate_auth_request(conn, settings.public_origin, params)
+    except PageError as exc:
+        return _html(oauth_page.error_page(str(exc)), 400)
+    except RedirectError as exc:
+        return _redirect_error_page(exc, cfg.issuer(settings.public_origin))
+    return _html(
+        oauth_page.consent_page(
+            client_name=_client_label(req.client),
+            client_kind=req.client.client_kind,
+            redirect_uri=req.redirect_uri,
+            bind=req.bind,
+            params=req.params,
+            requested=req.requested,
+        )
+    )
+
+
+@dataclass
+class _Login:
+    user_id: int | None = None
+    ok: bool = False
+    blocked: bool = False
+
+
+async def _check_login(conn, request: Request, settings, form: dict[str, str]) -> _Login:
+    """Check the user name, the password and the TOTP code. Write one attempt row."""
+    username = form.get("username", "").strip().lower()[:64]
+    password = form.get("password", "")[: passwords.MAX_PASSWORD_LENGTH]
+    code = form.get("totp", "")[:10]
+    name_hash = keyed_hash(settings.session_key, "login-name", username)
+    ip = client_ip(request, settings)
+    if await ratelimit.is_blocked(conn, "authorize", name_hash=name_hash, client_ip=ip):
+        return _Login(blocked=True)
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            """
+            SELECT id, pw_hash, role, totp_secret_enc, disabled_at IS NOT NULL AS disabled
+              FROM auth.app_user WHERE username = %s
+            """,
+            (username,),
+        )
+        user = await cur.fetchone()
+    ok = passwords.verify_password(user["pw_hash"] if user else None, password)
+    if ok and user is not None:
+        ok = (
+            not user["disabled"]
+            and user["role"] in ("admin", "member")
+            and user["totp_secret_enc"] is not None
+        )
+    if ok and user is not None:
+        try:
+            secret = SecretBox(settings.secret_store_key).decrypt(
+                bytes(user["totp_secret_enc"]), totp_context(user["id"])
+            )
+        except DecryptError:
+            secret = None
+        ok = secret is not None and totp.verify_code(secret, code)
+    user_id = user["id"] if user else None
+    await ratelimit.record_attempt(conn, "authorize", ok, user_id=user_id, name_hash=name_hash, client_ip=ip)
+    return _Login(user_id=user_id, ok=ok)
+
+
+@router.post("/authorize")
+async def authorize_decision(request: Request) -> Response:
+    """Approve or deny an authorization request. Approval needs the password and a TOTP code."""
+    settings = get_settings(request)
+    pools = get_pools(request)
+    iss = cfg.issuer(settings.public_origin)
+    origin = request.headers.get("origin")
+    # A browser can send "Origin: null" under the no-referrer policy. Refuse only a foreign origin.
+    if origin not in (None, "null") and origin.rstrip("/") != cfg.issuer(settings.public_origin):
+        return _html(oauth_page.error_page("The request came from a different site."), 403)
+    try:
+        form = await read_form(request)
+    except OAuthError as exc:
+        return _html(oauth_page.error_page(exc.description), 400)
+    params = {name: form[name] for name in _AUTH_PARAMS if name in form}
+    decision = form.get("decision")
+    result: Response | None = None
+    async with pools.app.connection() as conn:
+        try:
+            req = await validate_auth_request(conn, settings.public_origin, params)
+        except PageError as exc:
+            return _html(oauth_page.error_page(str(exc)), 400)
+        except RedirectError as exc:
+            return _redirect_error_page(exc, iss)
+        label = _client_label(req.client)
+        if decision != "approve":
+            values = {"error": "access_denied", "error_description": "The user denied the request."}
+            if req.state is not None:
+                values["state"] = req.state
+            values["iss"] = iss
+            return _html(oauth_page.return_page(label, with_query(req.redirect_uri, values), approved=False))
+        login = await _check_login(conn, request, settings, form)
+        if login.blocked or not login.ok or login.user_id is None:
+            message = (
+                "Too many failed attempts. Wait 15 minutes and try again." if login.blocked else _BAD_LOGIN
+            )
+            result = _html(
+                oauth_page.consent_page(
+                    client_name=label,
+                    client_kind=req.client.client_kind,
+                    redirect_uri=req.redirect_uri,
+                    bind=req.bind,
+                    params=req.params,
+                    requested=req.requested,
+                    username=form.get("username", "")[:64],
+                    error=message,
+                ),
+                429 if login.blocked else 401,
+            )
+        else:
+            if req.bind and not await bind_redirect(conn, req.client, req.redirect_uri):
+                result = _html(oauth_page.error_page("The bind window of this app is closed."), 400)
+            else:
+                scopes = [cfg.SCOPE_READ]
+                if form.get("grant_write") == "1":
+                    scopes.append(cfg.SCOPE_WRITE)
+                if form.get("grant_mail") == "1":
+                    scopes.append(cfg.SCOPE_MAIL)
+                code = await create_code(
+                    conn,
+                    settings.session_key,
+                    client=req.client,
+                    user_id=login.user_id,
+                    redirect_uri=req.redirect_uri,
+                    scopes=tuple(scopes),
+                    resource=req.resource,
+                    code_challenge=req.code_challenge,
+                )
+                values = {"code": code}
+                if req.state is not None:
+                    values["state"] = req.state
+                values["iss"] = iss
+                log.info(
+                    "OAuth approval: user %s approved client %s (%s) with scopes %s.",
+                    login.user_id,
+                    req.client.id,
+                    req.client.client_kind,
+                    " ".join(scopes),
+                )
+                result = _html(
+                    oauth_page.return_page(label, with_query(req.redirect_uri, values), approved=True)
+                )
+    # The block above commits the attempt row and the code before the response goes out.
+    return result
+
+
+# Token endpoint -------------------------------------------------------------------------------------
+
+
+def _token_error(exc: OAuthError, basic: bool = False) -> JSONResponse:
+    headers = dict(NO_STORE, **{"Access-Control-Allow-Origin": "*"})
+    if exc.status == 401 and basic:
+        headers["WWW-Authenticate"] = 'Basic realm="scout"'
+    return JSONResponse(
+        {"error": exc.error, "error_description": exc.description}, status_code=exc.status, headers=headers
+    )
+
+
+def _basic_credentials(request: Request) -> tuple[str, str] | None:
+    header = request.headers.get("authorization", "")
+    if not header.lower().startswith("basic "):
+        return None
+    try:
+        raw = base64.b64decode(header[6:].strip(), validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        raise OAuthError("invalid_client", "The Basic credentials are not valid.", 401) from None
+    if ":" not in raw:
+        raise OAuthError("invalid_client", "The Basic credentials are not valid.", 401)
+    client_id, secret = raw.split(":", 1)
+    # RFC 6749 section 2.3.1: the client ID and the secret are form-encoded before Basic encoding.
+    return unquote(client_id.replace("+", " ")), unquote(secret.replace("+", " "))
+
+
+async def _authenticate_client(conn, settings, request: Request, form: dict[str, str]) -> OAuthClient:
+    """Return the client of a token request. Raise OAuthError("invalid_client") on each problem."""
+    basic = _basic_credentials(request)
+    if basic is not None and ("client_secret" in form or form.get("client_id", basic[0]) != basic[0]):
+        raise OAuthError("invalid_request", "Use one client authentication method only.")
+    client_id = basic[0] if basic else form.get("client_id", "")
+    secret = basic[1] if basic else form.get("client_secret")
+    bad = OAuthError("invalid_client", "Client authentication failed.", 401)
+    client = await get_client(conn, client_id)
+    if client is None or client.disabled:
+        raise bad
+    if client.confidential:
+        box = SecretBox(settings.secret_store_key)
+        if not secret or not await verify_client_secret(conn, box, client, secret):
+            raise bad
+    elif secret:
+        # A public client has no secret. A sent secret shows a wrong client configuration.
+        raise bad
+    return client
+
+
+@router.post("/token")
+async def token(request: Request) -> JSONResponse:
+    """Token endpoint: the authorization_code grant and the refresh_token grant."""
+    settings = get_settings(request)
+    pools = get_pools(request)
+    used_basic = request.headers.get("authorization", "").lower().startswith("basic ")
+    try:
+        form = await read_form(request)
+    except OAuthError as exc:
+        return _token_error(exc)
+    ip = client_ip(request, settings)
+    error: OAuthError | None = None
+    payload: dict | None = None
+    async with pools.app.connection() as conn:
+        if await ratelimit.is_blocked(conn, "token", client_ip=ip):
+            error = OAuthError("invalid_request", "Too many failed token requests. Wait 15 minutes.", 429)
+        else:
+            try:
+                client = await _authenticate_client(conn, settings, request, form)
+                grant = form.get("grant_type")
+                if grant == "authorization_code":
+                    code = form.get("code", "")
+                    verifier = form.get("code_verifier", "")
+                    if not code or not _PKCE_RE.fullmatch(verifier):
+                        raise OAuthError(
+                            "invalid_request", "The code and a valid code_verifier are necessary."
+                        )
+                    tokens = await exchange_code(
+                        conn,
+                        settings.session_key,
+                        client=client,
+                        code=code,
+                        redirect_uri=form.get("redirect_uri") or None,
+                        code_verifier=verifier,
+                        resource=form.get("resource") or None,
+                    )
+                elif grant == "refresh_token":
+                    refresh = form.get("refresh_token", "")
+                    if not refresh.startswith(cfg.REFRESH_PREFIX) or len(refresh) > 200:
+                        raise OAuthError(
+                            "invalid_grant", "The refresh token is not valid, expired or revoked."
+                        )
+                    scope = None
+                    if form.get("scope"):
+                        scope = parse_scope(form["scope"])
+                        if scope is None:
+                            raise OAuthError("invalid_scope", "The request has an unknown scope.")
+                    tokens = await refresh_grant(
+                        conn,
+                        settings.session_key,
+                        client=client,
+                        refresh_token=refresh,
+                        scope=scope,
+                        resource=form.get("resource") or None,
+                    )
+                else:
+                    raise OAuthError(
+                        "unsupported_grant_type", "Scout supports authorization_code and refresh_token."
+                    )
+                payload = {
+                    "access_token": tokens.access_token,
+                    "token_type": "Bearer",
+                    "expires_in": int(cfg.ACCESS_TOKEN_LIFETIME.total_seconds()),
+                    "scope": " ".join(tokens.scopes),
+                }
+                if tokens.refresh_token is not None:
+                    payload["refresh_token"] = tokens.refresh_token
+            except OAuthError as exc:
+                error = exc
+            if error is not None and error.error in ("invalid_client", "invalid_grant"):
+                await ratelimit.record_attempt(conn, "token", False, client_ip=ip)
+    # The block above commits the used code, a revoke and the attempt row also for an error.
+    if error is not None:
+        log.info("OAuth token request refused: %s.", error.error)
+        return _token_error(error, basic=used_basic)
+    return JSONResponse(payload, headers=dict(NO_STORE, **{"Access-Control-Allow-Origin": "*"}))
+
+
+# Registration ---------------------------------------------------------------------------------------
+
+
+@router.api_route("/register", methods=["GET", "POST", "PUT", "DELETE"])
+async def register_closed(request: Request) -> JSONResponse:
+    """Dynamic Client Registration is closed (PLAN.md section 7.1). Claude uses CIMD. Gemini uses a
+    manual client that the admin makes with scout.auth.oauth_admin."""
+    settings = get_settings(request)
+    pools = get_pools(request)
+    async with pools.app.connection() as conn:
+        await ratelimit.record_attempt(conn, "register", False, client_ip=client_ip(request, settings))
+    return JSONResponse(
+        {
+            "error": "access_denied",
+            "error_description": "Client registration is closed. Ask the Scout admin for a client.",
+        },
+        status_code=403,
+        headers=NO_STORE,
+    )
