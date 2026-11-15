@@ -12,6 +12,8 @@ dependencies = [
     "procrastinate==3.10.0",
     "psycopg-pool==3.3.3",
     "psycopg[binary]==3.3.6",
+    # PC-1: read the seed files in scout/data/*.yaml.
+    "pyyaml==6.0.3",
     "uvicorn==0.54.0",
 ]
 

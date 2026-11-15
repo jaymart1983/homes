@@ -25,3 +25,14 @@ core.area_metric
 
 # L1 (0012). core.listing_photo and core.listing_external_id are not listed: they hold portal URLs (E-8).
 core.listing_detail
+
+# PC-1 (0300). core.insurance_quote is not listed: the couple enters it.
+ref.tax_rate
+ref.tax_rule
+ref.insurance_param
+ref.insurance_band
+ref.flood_policy_cost
+core.parcel
+core.tax_history
+core.listing_context
+core.insurance_estimate
