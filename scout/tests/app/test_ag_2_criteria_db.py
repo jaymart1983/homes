@@ -43,6 +43,14 @@ SELECT g || ' Criteria St', 'Lehi', 'UT', '84043', 'Utah', g || ' criteria st 84
        'active', 600000 + g * 1000, 4, 3.0, 3000, 'single_family',
        (SELECT id FROM core.source WHERE slug = 'user'), 'migration:ag-2-test', 'migration:ag-2-test'
   FROM generate_series(1, 3) g;
+
+-- The criteria refer to core.saved_search (AG-1 foreign keys, 0811). The tests use the ids 101 to 106
+-- and 201 to 299.
+INSERT INTO auth.app_user (username, display_name, role) VALUES ('ag2-searcher', 'AG2 searcher', 'member');
+INSERT INTO core.saved_search (id, user_id, name, filters, created_via) OVERRIDING SYSTEM VALUE
+SELECT n, (SELECT id FROM auth.app_user WHERE username = 'ag2-searcher'), 'AG2 search ' || n, '{}', 'ui'
+  FROM (SELECT generate_series(101, 106) UNION ALL SELECT generate_series(201, 299)) AS ids (n);
+SELECT setval(pg_get_serial_sequence('core.saved_search', 'id'), 1000);
 """
 
 

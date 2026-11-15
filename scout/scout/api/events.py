@@ -21,6 +21,9 @@ Rules:
 - The stream holds no pool connection. Each read takes a pool connection for a short time.
 - A slow client with a full queue loses its stream. The client connects again and gets the replay.
 - Each event goes through the output filter (E-8). Message text is data. The web app shows it as text.
+- The client joins the chat.delta pieces. A portal image URL can start in one piece and end in the next.
+  scrub_piece() checks the word across the two pieces. Such a URL changes the start of the later piece
+  to the replacement text. chat.done then sends the full filtered text.
 """
 
 from __future__ import annotations
@@ -41,7 +44,7 @@ from starlette.responses import StreamingResponse
 
 from scout.api.config import Settings
 from scout.api.db import Pools, conninfo
-from scout.api.output_filter import scrub
+from scout.api.output_filter import REPLACEMENT, scrub, scrub_text
 from scout.api.plan import require_person
 from scout.auth.deps import get_pools, get_settings
 from scout.auth.sessions import SessionInfo
@@ -268,9 +271,31 @@ async def shutdown(app: FastAPI) -> None:
         await hub.stop()
 
 
+def scrub_piece(before: str, text: str) -> str:
+    """Return the text of one chat.delta piece with no portal image URL (E-8).
+
+    before is the last word of the earlier pieces of the message (ev.last_word). The client puts this piece
+    after that word. The function checks the word across the border: before plus the first word of the piece.
+    A portal image URL that only the joined word holds changes the first word of the piece to REPLACEMENT.
+    """
+    before = ev.last_word(before)
+    end = 0
+    while end < len(text) and not text[end].isspace():
+        end += 1
+    head = text[:end]
+    if before and head:
+        word = before + head
+        joined = scrub_text(word)
+        if joined != word and joined != scrub_text(before) + scrub_text(head):
+            return REPLACEMENT + scrub_text(text[len(head) :])
+    return scrub_text(text)
+
+
 def render(event: ev.Event, viewer_id: int) -> bytes:
     """Return the SSE frame of the event for one viewer. A message event gets the can_edit flag."""
     data = scrub(jsonable_encoder(event.data))
+    if event.name == "chat.delta" and isinstance(event.data.get("text"), str):
+        data["text"] = scrub_piece(event.before, event.data["text"])
     if event.name in _MESSAGE_EVENTS:
         msg = data["message"]
         msg["can_edit"] = (

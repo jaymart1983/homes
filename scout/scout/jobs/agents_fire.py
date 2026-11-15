@@ -18,6 +18,13 @@ Rules:
 - Candidate runs: 1 scheduled run and 1 run from a person (chat, mcp or button) each local day.
 - The setting agents.plan ("ultra" or "max") selects the caps. On "max" the reduced caps apply.
 - A trigger token never goes to a log line, an error text, a notice or a NOTIFY payload.
+- Daily fire limit: the worker counts today's ledger rows of the provider anthropic-agents before each fire.
+  At jobs.provider.daily_request_budget (60 after install) the fires stop until the next local day.
+  The worker checks this limit itself, because a fire has no run id and thus no BudgetedClient step.
+- A fire with no clear answer (HTTP 5xx, a timeout or a network error) can have started a cloud session.
+  It adds 1 to attempts and sets fired_at. Attempt 3 gives "failed" and a notice.
+- A 2xx answer always sets fired_at, also when the session claimed the job first. The weekly and daily
+  limits count fired_at.
 
 The database trigger of migration 0820_ag_6_agents_fire.sql sends a NOTIFY on the channel "agent_job"
 for each state change of jobs.agent_job. The worker code thus sends no NOTIFY itself.
@@ -76,6 +83,10 @@ FAILED_CANDIDATE_JOBS_TO_PAUSE = 3
 DEFAULT_RETRY_AFTER = timedelta(minutes=5)
 MAX_RETRY_AFTER = timedelta(hours=24)
 NETWORK_RETRY = timedelta(minutes=5)
+# The daily fire limit when jobs.provider.daily_request_budget is null (fail closed).
+DEFAULT_DAILY_FIRE_LIMIT = 60
+# Ledger outcomes of a request that did not leave. These rows do not count as fires.
+NOT_SENT_OUTCOMES = ("denied", "budget", "paused")
 # A tick sends 5 fires or fewer. The limits of Anthropic are 30 each hour for each task.
 MAX_FIRES_PER_TICK = 5
 # A tick reads 50 due jobs or fewer.
@@ -272,7 +283,15 @@ class FileTriggerTokens:
         path = self.directory / f"agent_trigger_{task}"
         try:
             text = path.read_text(encoding="utf-8").strip()
-        except OSError:
+        except OSError as exc:
+            # Log the path and the error type only. Never log the content of the file.
+            _warn_once(
+                f"token_file:{path}",
+                "The worker cannot read the token file %s (%s). Check that the file exists, that uid 10001 "
+                "owns it and that its mode is 0400.",
+                path,
+                type(exc).__name__,
+            )
             return None
         return text or None
 
@@ -552,22 +571,27 @@ async def repair_jobs(conn: AsyncConnection, now: datetime, report: TickReport) 
             continue
         report.failed.append(int(row["id"]))
         log.warning("The agent job %s failed after %s attempts.", row["id"], row["attempts"])
-        session = row["session_url"] or "none"
-        await _notice(
-            conn,
-            "agents.job_failed",
-            "warning",
-            f"Agent job {row['id']} failed",
-            f"The {row['kind']} job {row['id']} failed after {row['attempts']} attempts. "
-            f"Last cloud session: {session}. "
-            "Read the session in claude.ai. Then queue the job again if necessary.",
-            {
-                "job_id": row["id"],
-                "kind": row["kind"],
-                "listing_id": row["listing_id"],
-                "session_url": session,
-            },
-        )
+        await _job_failed_notice(conn, row)
+
+
+async def _job_failed_notice(conn: AsyncConnection, row: Mapping[str, Any]) -> None:
+    """Write the notice agents.job_failed. row has id, kind, attempts, session_url and listing_id."""
+    session = row["session_url"] or "none"
+    await _notice(
+        conn,
+        "agents.job_failed",
+        "warning",
+        f"Agent job {row['id']} failed",
+        f"The {row['kind']} job {row['id']} failed after {row['attempts']} attempts. "
+        f"Last cloud session: {session}. "
+        "Read the session in claude.ai. Then queue the job again if necessary.",
+        {
+            "job_id": row["id"],
+            "kind": row["kind"],
+            "listing_id": row["listing_id"],
+            "session_url": session,
+        },
+    )
 
 
 async def _check_candidate_failures(conn: AsyncConnection, report: TickReport) -> bool:
@@ -734,6 +758,118 @@ async def _send_fire(egress: EgressClient, trigger_id: str, token: str, job_id: 
     )
 
 
+_FAIL_TEXT_UNCLEAR = (
+    "The fire request got no clear answer {n} times. The last cause: {cause}. "
+    "A cloud session can have started each time."
+)
+
+
+async def _record_unclear_fire(
+    conn: AsyncConnection, job: _Due, now: datetime, wait: timedelta, cause: str, report: TickReport
+) -> None:
+    """Record a fire with no clear answer: HTTP 5xx, a timeout or a network error.
+
+    The caller owns the transaction.
+
+    The request can have started a cloud session. Thus the fire adds 1 to attempts and sets fired_at.
+    Attempt MAX_ATTEMPTS gives "failed" and a notice. Else the job waits and fires again.
+    """
+    # The session claimed the job while the request ran. The fire started that session.
+    await conn.execute(
+        "UPDATE jobs.agent_job SET fired_at = %s WHERE id = %s AND state = 'claimed'", (now, job.id)
+    )
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        """
+        UPDATE jobs.agent_job
+           SET attempts    = attempts + 1,
+               fired_at    = %(now)s,
+               state       = CASE WHEN attempts + 1 >= %(max)s THEN 'failed' ELSE 'queued' END,
+               not_before  = CASE WHEN attempts + 1 >= %(max)s THEN not_before ELSE %(next)s END,
+               finished_at = CASE WHEN attempts + 1 >= %(max)s THEN %(now)s END,
+               error       = CASE WHEN attempts + 1 >= %(max)s THEN %(text)s ELSE error END
+         WHERE id = %(id)s AND state = 'queued'
+        RETURNING id, kind, state, attempts, session_url, listing_id
+        """,
+        {
+            "now": now,
+            "max": MAX_ATTEMPTS,
+            "next": now + wait,
+            "text": _FAIL_TEXT_UNCLEAR.format(n=MAX_ATTEMPTS, cause=cause),
+            "id": job.id,
+        },
+    )
+    row = await cur.fetchone()
+    if row is None:
+        log.info(
+            "The fire of the agent job %s got %s. The job is not queued now. The state stays.", job.id, cause
+        )
+        return
+    if row["state"] == "failed":
+        report.failed.append(job.id)
+        report.deferred.pop(job.id, None)
+        log.warning(
+            "The fire of the agent job %s got %s. The job failed after %s attempts.",
+            job.id,
+            cause,
+            row["attempts"],
+        )
+        await _job_failed_notice(conn, row)
+        return
+    log.warning(
+        "The fire of the agent job %s got %s. Attempt %s. The job waits %s seconds.",
+        job.id,
+        cause,
+        row["attempts"],
+        int(wait.total_seconds()),
+    )
+
+
+async def _daily_fire_limit(conn: AsyncConnection) -> int:
+    """Return the daily fire limit: jobs.provider.daily_request_budget of anthropic-agents, or the default."""
+    cur = await conn.execute("SELECT daily_request_budget FROM jobs.provider WHERE key = %s", (PROVIDER_KEY,))
+    row = await cur.fetchone()
+    if row is None or row[0] is None:
+        return DEFAULT_DAILY_FIRE_LIMIT
+    return int(row[0])
+
+
+async def _fires_today(conn: AsyncConnection, now: datetime) -> int:
+    """Return the ledger rows of anthropic-agents since 00:00 local time. A refused request does not count."""
+    cur = await conn.execute(
+        """
+        SELECT count(*) FROM jobs.request_log
+         WHERE provider_key = %s AND at >= %s AND at < %s AND outcome <> ALL(%s)
+        """,
+        (PROVIDER_KEY, day_start(now), day_start(now) + timedelta(days=1), list(NOT_SENT_OUTCOMES)),
+    )
+    row = await cur.fetchone()
+    return int(row[0]) if row else 0
+
+
+async def _daily_limit_notice(conn: AsyncConnection, now: datetime, limit: int) -> None:
+    """Write the notice agents.daily_fire_limit one time for each local day."""
+    day = day_start(now).date().isoformat()
+    cur = await conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM ops.notification WHERE kind = %s AND refs->>'day' = %s)",
+        ("agents.daily_fire_limit", day),
+    )
+    row = await cur.fetchone()
+    if row and row[0]:
+        return
+    await _notice(
+        conn,
+        "agents.daily_fire_limit",
+        "alert",
+        "Agent fire limit reached",
+        f"The worker sent {limit} agent fires today. That is the daily limit of the provider {PROVIDER_KEY}. "
+        "The jobs wait until 00:00 local time. A fire loop can cause this. "
+        "Read the agent jobs and the worker log.",
+        {"day": day, "limit": limit},
+    )
+    log.error("The worker sent %s agent fires today. The fires stop until the next local day.", limit)
+
+
 async def _apply_response(
     conn: AsyncConnection, job: _Due, task: str, response: EgressResponse, now: datetime, report: TickReport
 ) -> bool:
@@ -741,23 +877,35 @@ async def _apply_response(
     status = int(response.status_code)
     if 200 <= status < 300:
         session = _session_url(_response_json(response))
+        # The fire started a session. Record fired_at in each state, because the weekly and daily limits
+        # count fired_at. The cloud session can claim the job before this answer arrives.
         cur = await conn.execute(
             """
-            UPDATE jobs.agent_job SET state = 'fired', fired_at = %s, session_url = coalesce(%s, session_url)
-             WHERE id = %s AND state = 'queued'
+            UPDATE jobs.agent_job
+               SET fired_at = %s, session_url = coalesce(%s, session_url),
+                   state = CASE WHEN state = 'queued' THEN 'fired' ELSE state END
+             WHERE id = %s
+            RETURNING state
             """,
             (now, session, job.id),
         )
-        if cur.rowcount == 1:
-            report.fired.append(job.id)
+        row = await cur.fetchone()
+        report.fired.append(job.id)
+        if row is not None and row[0] == "fired":
             log.info("The worker fired the agent job %s (%s). HTTP %s.", job.id, job.kind, status)
         else:
-            log.warning(
-                "The worker fired the agent job %s, but the job is not queued now. The state stays.", job.id
+            log.info(
+                "The worker fired the agent job %s (%s). HTTP %s. The job was not queued at the answer. "
+                "The state stays %s. The worker recorded the fire time.",
+                job.id,
+                job.kind,
+                status,
+                row[0] if row is not None else "unknown",
             )
         return True
-    if status in (429, 503) or status >= 500:
-        wait = retry_after_delay(response.headers) if status in (429, 503) else NETWORK_RETRY
+    if status == 429:
+        # Anthropic refused the fire because of its rate limit. No session started. No attempt counts.
+        wait = retry_after_delay(response.headers)
         await conn.execute(
             "UPDATE jobs.agent_job SET not_before = %s WHERE id = %s AND state = 'queued'",
             (now + wait, job.id),
@@ -769,7 +917,13 @@ async def _apply_response(
             status,
             int(wait.total_seconds()),
         )
-        # Anthropic limits the fires or is overloaded. The other jobs wait for the next tick.
+        # The other jobs wait for the next tick.
+        return False
+    if status >= 500:
+        wait = retry_after_delay(response.headers) if status == 503 else NETWORK_RETRY
+        report.deferred[job.id] = f"http_{status}"
+        await _record_unclear_fire(conn, job, now, wait, f"HTTP {status}", report)
+        # Anthropic has a fault or is overloaded. The other jobs wait for the next tick.
         return False
     if status in (401, 403, 404):
         await conn.execute(
@@ -863,6 +1017,8 @@ async def fire_due_jobs(
             return
         caps = await read_caps(conn)
         triggers = await read_triggers(conn)
+        fire_limit = await _daily_fire_limit(conn)
+        fired_before = await _fires_today(conn, now)
         async with conn.transaction():
             candidates_paused = await _check_candidate_failures(conn, report)
 
@@ -891,7 +1047,7 @@ async def fire_due_jobs(
                 if not await _gate_job(conn, job, now, caps, report):
                     continue
             # The row lock ends here. The cloud session can claim the job while the request runs.
-            # The state update below then changes nothing, because the job is not queued.
+            # The 2xx update then keeps the state "claimed" and records fired_at only.
             task = KIND_TASK[job.kind]
             trigger_id = triggers.get(task)
             token = _valid_token(tokens.token_for(task))
@@ -909,6 +1065,15 @@ async def fire_due_jobs(
             if await read_agents_paused(conn):
                 report.skipped = "paused"
                 return
+            # The daily fire limit. The ledger of scout.egress has a row for each request that left.
+            # The count of this tick also applies, in case the ledger has no row.
+            used = max(await _fires_today(conn, now), fired_before + fires)
+            if used >= fire_limit:
+                report.skipped = "daily_budget"
+                report.deferred[job.id] = "daily_budget"
+                async with conn.transaction():
+                    await _daily_limit_notice(conn, now, fire_limit)
+                return
             fires += 1
             try:
                 response = await _send_fire(egress, trigger_id, token, job.id)
@@ -917,19 +1082,10 @@ async def fire_due_jobs(
                 log.warning("The egress module refused the fire of the agent job %s: %s", job.id, exc.reason)
                 return
             except Exception as exc:  # noqa: BLE001 - a network error must not stop the worker.
-                async with conn.transaction():
-                    await conn.execute(
-                        "UPDATE jobs.agent_job SET not_before = %s WHERE id = %s AND state = 'queued'",
-                        (now + NETWORK_RETRY, job.id),
-                    )
                 report.deferred[job.id] = "network_error"
                 # Log only the error type. An error text can hold request details.
-                log.warning(
-                    "The fire of the agent job %s failed with %s. The job waits %s seconds.",
-                    job.id,
-                    type(exc).__name__,
-                    int(NETWORK_RETRY.total_seconds()),
-                )
+                async with conn.transaction():
+                    await _record_unclear_fire(conn, job, now, NETWORK_RETRY, type(exc).__name__, report)
                 continue
             async with conn.transaction():
                 go_on = await _apply_response(conn, job, task, response, now, report)

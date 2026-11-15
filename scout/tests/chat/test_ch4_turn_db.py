@@ -12,6 +12,9 @@ Checks of subsystem-shared-chat.md section 11 (row CH-4):
   next turn.
 - A read tool runs in the worker. A chip for an id that no tool returned is dropped.
 - Round 5 is never sent. A refusal stores failed. A second trigger during a turn waits for the lock.
+- A summary keeps the history well under the limit. The next turn sends no summary request (hysteresis).
+- The model reads a real message id from the request text and pins the right message.
+- A billed response that the SDK cannot parse (streamed tool input) writes one estimated usage row.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import Any
 
+import anthropic
+import httpx2
 import psycopg
 import pytest
 from psycopg.rows import dict_row
@@ -257,7 +262,6 @@ def test_turn_digest_history_and_summary_reset(
 
     # Turn 4: the history is too long. Haiku writes a summary. The full digest is sent again.
     monkeypatch.setattr(chat_turn, "HISTORY_TOKEN_LIMIT", 10)
-    monkeypatch.setattr(chat_turn, "KEEP_RECENT_TURNS", 1)
     say(su, thread, ids["anna"], "@scout what do we know about Millcreek?")
     p4 = ScriptProvider(end("Anna, here is what we know."), summary="The couple talked about Millcreek.")
     run_turn(chat_db, thread, p4)
@@ -773,3 +777,158 @@ def test_start_cloud_job_goes_to_the_card_service_of_ch7(chat_db: dict, su: Any)
     with pytest.raises(ChatError) as err:
         as_app(chat_db, lambda conn: proposals.tap(conn, ids["jason"], thread, card["id"], "accept"))
     assert err.value.code == "other_card"
+
+
+# Summary hysteresis -------------------------------------------------------------------------------
+
+
+def test_summary_runs_one_time_and_the_next_turn_sends_no_summary(chat_db: dict, su: Any) -> None:
+    """Replies of about 2,300 tokens. Turn 7 is above the limit and summarizes. Turn 8 does not."""
+    ids = chat_db["ids"]
+    thread = new_thread(su, ids["jason"])
+    filler = "The area has parks, schools and a short drive to work. " * 167  # about 9,200 characters
+    counts: list[int] = []
+    providers: list[ScriptProvider] = []
+    for n in range(1, 9):
+        say(su, thread, ids["jason"], f"@scout question {n}")
+        p = ScriptProvider(end(f"Jason, answer {n}. {filler}"), summary="Jason asked about the area.")
+        out = run_turn(chat_db, thread, p)
+        assert out["state"] == "done"
+        counts.append(len(p.summaries))
+        providers.append(p)
+    assert counts == [0, 0, 0, 0, 0, 0, 1, 0]
+
+    t7, t8 = providers[6].turns[0], providers[7].turns[0]
+    assert t7.summary == "Jason asked about the area." and t8.summary == t7.summary
+    # The kept turns use half of the limit or less. Turn 8 adds turn 7 and stays under the limit.
+    assert chat_turn.estimate_tokens(t7.history) <= chat_turn.HISTORY_TOKEN_LIMIT // 2
+    assert chat_turn.estimate_tokens(t8.history, t8.summary) <= chat_turn.HISTORY_TOKEN_LIMIT
+    # The earlier turns of turn 8 are the turns of turn 7 with no change (prompt cache).
+    assert [h.user_text for h in t8.history[:-1]] == [h.user_text for h in t7.history]
+    assert t8.history[-1].user_text == t7.user_text
+    assert (
+        su.execute(
+            "SELECT count(*) AS n FROM core.chat_thread WHERE id = %s AND summary IS NOT NULL", (thread,)
+        ).fetchone()["n"]
+        == 1
+    )
+
+
+# Message ids for pin_message ----------------------------------------------------------------------
+
+
+def test_model_takes_the_pin_id_from_the_request_text(chat_db: dict, su: Any) -> None:
+    ids = chat_db["ids"]
+    thread = new_thread(su, ids["jason"])
+    asked = say(su, thread, ids["jason"], "@scout which park is best?")
+    first = run_turn(chat_db, thread, ScriptProvider(end("Jason, Sugar House Park is best.")))
+    reply_id = first["message_id"]
+    # This person message is a finished message too. A guessed id could pin it.
+    say(su, thread, ids["anna"], "Nice.")
+    pin_ask = say(su, thread, ids["anna"], "@scout pin that reply")
+
+    p = ScriptProvider()
+
+    async def pick(on_text: Any) -> cp.RoundResult:
+        text = p.turns[-1].user_text
+        assert f'id="{pin_ask}">@scout pin that reply</message>' in text
+        block = text[text.index("<recent_replies>") : text.index("</recent_replies>")]
+        entries = [json.loads(line) for line in block.split("\n") if line.startswith("{")]
+        newest = entries[-1]
+        assert newest["start"].startswith("Jason, Sugar House Park")
+        args = {"message_id": newest["message_id"], "title": "", "note": "", "topics": []}
+        return calls(("pin_message", args))
+
+    p.script = [pick, end("Anna, tap Pin on the card.")]
+    run_turn(chat_db, thread, p)
+    # The earlier person message also has its id in the history.
+    assert f'id="{asked}">@scout which park is best?</message>' in p.turns[0].history[0].user_text
+    result = json.loads(p.sends[1]["results"][0].content)
+    assert result["status"] == "proposed"
+    card = message(su, result["proposal_message_id"])
+    assert card["proposal"]["args"]["message_id"] == reply_id
+    view = as_app(
+        chat_db,
+        lambda conn: proposals.tap(
+            conn, ids["anna"], thread, result["proposal_message_id"], "accept", route="test"
+        ),
+    )
+    assert view["proposal_state"] == "done"
+    pin = su.execute(
+        "SELECT source_message_id FROM core.scouting_note WHERE source_message_id = %s", (reply_id,)
+    ).fetchone()
+    assert pin is not None
+
+
+# A billed response that the SDK cannot parse ------------------------------------------------------
+
+
+def _sse(*events: dict[str, Any]) -> bytes:
+    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+
+def _bad_tool_json_body() -> bytes:
+    start = {
+        "id": "msg_bad",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-5-5",
+        "content": [],
+        "stop_reason": None,
+        "stop_sequence": None,
+        "usage": {"input_tokens": 9000, "output_tokens": 1},
+    }
+    tool = {"type": "tool_use", "id": "toolu_bad", "name": "list_areas", "input": {}}
+    return _sse(
+        {"type": "message_start", "message": start},
+        {"type": "content_block_start", "index": 0, "content_block": tool},
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": '{"kind": }}x'},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+            "usage": {"output_tokens": 40},
+        },
+        {"type": "message_stop"},
+    )
+
+
+def test_sdk_parse_error_after_a_200_writes_one_estimated_usage_row(chat_db: dict, su: Any) -> None:
+    ids = chat_db["ids"]
+    thread = new_thread(su, ids["jason"])
+    say(su, thread, ids["jason"], "@scout list the cities")
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_bad_tool_json_body()
+        )
+
+    @asynccontextmanager
+    async def mock_sdk(pool: Any, prepare: Any) -> AsyncIterator[Any]:
+        client = anthropic.AsyncAnthropic(
+            api_key="test-key-not-real",
+            max_retries=0,
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+        )
+        try:
+            yield claude_chat.ClaudeChatProvider(client, prepare)
+        finally:
+            await client.close()
+
+    out = run_turn(chat_db, thread, ScriptProvider(), provider_factory=mock_sdk)
+    assert len(seen) == 1
+    reply = message(su, out["message_id"])
+    assert out["state"] == "failed" and reply["body"] == chat_turn.TEXT_API_ERROR
+    use = su.execute(
+        "SELECT feature, model, price_known, cost_usd FROM ops.ai_usage WHERE message_id = %s",
+        (out["message_id"],),
+    ).fetchall()
+    assert len(use) == 1
+    assert use[0]["feature"] == "chat" and use[0]["model"] == "claude-sonnet-5-5"
+    assert use[0]["price_known"] is False and use[0]["cost_usd"] > Decimal(0)

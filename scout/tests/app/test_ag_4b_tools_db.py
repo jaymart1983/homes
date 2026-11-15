@@ -112,6 +112,13 @@ SELECT id, 2025, 4120.50, (SELECT id FROM core.source WHERE slug = 'user'), 'mig
        'migration:ag-4b-test'
   FROM core.listing WHERE address_line LIKE '%% Agent Way';
 
+-- The criteria refer to core.saved_search (AG-1 foreign keys, 0811).
+INSERT INTO auth.app_user (username, display_name, role) VALUES ('ag4b-searcher', 'AG4b searcher', 'member');
+INSERT INTO core.saved_search (id, user_id, name, filters, created_via) OVERRIDING SYSTEM VALUE
+SELECT n, (SELECT id FROM auth.app_user WHERE username = 'ag4b-searcher'), 'AG4b search ' || n, '{}', 'ui'
+  FROM generate_series(1, 2) n;
+SELECT setval(pg_get_serial_sequence('core.saved_search', 'id'), 100);
+
 -- Search 1 has a must criterion. Search 2 has nice criteria only.
 INSERT INTO core.photo_criterion (saved_search_id, key, label, definition, importance, weight, where_visible,
                                   keywords, photo_tags, source_id, created_by, updated_by)

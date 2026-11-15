@@ -46,6 +46,7 @@ ZERO = timedelta(0)
 CLEAN_SQL = """
 DELETE FROM ops.outbox;
 DELETE FROM ops.chat_push_window;
+DELETE FROM ops.chat_push_held;
 DELETE FROM ops.chat_presence;
 DELETE FROM ops.push_subscription;
 DELETE FROM core.chat_read;
@@ -270,6 +271,97 @@ def test_an_open_connection_to_the_thread_stops_the_push(db: dict, su: psycopg.C
     post(su, thread, ids["jason"])
     assert tick(db).thread_pushes == 0
     assert pushes(su) == []
+
+
+def held(su: psycopg.Connection) -> list[tuple[int, int]]:
+    return [
+        (int(u), int(m))
+        for u, m in su.execute(
+            "SELECT user_id, message_id FROM ops.chat_push_held ORDER BY user_id, message_id"
+        ).fetchall()
+    ]
+
+
+def age_held(su: psycopg.Connection, seconds: int) -> None:
+    su.execute("UPDATE ops.chat_push_held SET event_at = event_at - make_interval(secs => %s)", (seconds,))
+
+
+def test_a_present_person_who_does_not_read_gets_the_push_after_two_minutes(
+    db: dict, su: psycopg.Connection, ids: dict
+) -> None:
+    # Review fix: a hidden browser tab can keep the stream open. The open stream holds the push only.
+    thread = new_thread(su, ids)
+    present(su, ids["anna"], thread)
+    message = post(su, thread, ids["jason"])
+    assert tick(db).thread_pushes == 0
+    assert held(su) == [(ids["anna"], message)]
+    # A later step in the 2 minutes still holds the event.
+    assert tick(db).thread_pushes == 0
+    age_held(su, 121)
+    result = tick(db)
+    assert result.events == 0 and result.thread_pushes == 2
+    assert devices(su) == ["a1", "a2"]
+    assert pushes(su)[0]["payload"]["body"] == "Jason sent a message."
+    assert held(su) == []
+    assert tick(db).thread_pushes == 0
+    no_private_text(su)
+
+
+def test_a_held_message_goes_out_when_the_connection_ends(
+    db: dict, su: psycopg.Connection, ids: dict
+) -> None:
+    thread = new_thread(su, ids)
+    present(su, ids["anna"], thread)
+    post(su, thread, ids["jason"])
+    tick(db)
+    su.execute("DELETE FROM ops.chat_presence")
+    assert tick(db).thread_pushes == 2
+    assert devices(su) == ["a1", "a2"]
+    assert held(su) == []
+
+
+def test_held_messages_give_one_push_with_the_count(db: dict, su: psycopg.Connection, ids: dict) -> None:
+    thread = new_thread(su, ids)
+    present(su, ids["anna"], thread)
+    post(su, thread, ids["jason"])
+    tick(db)
+    post(su, thread, ids["jason"])
+    tick(db)
+    assert len(held(su)) == 2
+    age_held(su, 121)
+    tick(db)
+    assert devices(su) == ["a1", "a2"]
+    assert {r["payload"]["body"] for r in pushes(su)} == {"2 new messages."}
+
+
+def test_a_held_message_that_the_person_reads_gives_no_push(
+    db: dict, su: psycopg.Connection, ids: dict
+) -> None:
+    thread = new_thread(su, ids)
+    present(su, ids["anna"], thread)
+    message = post(su, thread, ids["jason"])
+    tick(db)
+    su.execute(
+        "INSERT INTO core.chat_read (thread_id, user_id, last_read_id) VALUES (%s, %s, %s)",
+        (thread, ids["anna"], message),
+    )
+    age_held(su, 121)
+    su.execute("DELETE FROM ops.chat_presence")
+    tick(db)
+    assert pushes(su) == []
+    assert held(su) == []
+
+
+def test_a_held_message_that_is_deleted_gives_no_push(db: dict, su: psycopg.Connection, ids: dict) -> None:
+    thread = new_thread(su, ids)
+    present(su, ids["anna"], thread)
+    message = post(su, thread, ids["jason"])
+    tick(db)
+    su.execute("UPDATE core.chat_message SET deleted_at = now() WHERE id = %s", (message,))
+    su.execute("DELETE FROM ops.chat_presence")
+    tick(db)
+    assert pushes(su) == []
+    assert held(su) == []
 
 
 def test_a_connection_to_an_other_thread_does_not_stop_the_push(
@@ -682,4 +774,7 @@ def test_grants_of_the_rule_tables(db: dict) -> None:
     refused("scout_explorer", "UPDATE ops.chat_push_cursor SET last_event_id = 0")
     refused("scout_readonly", "SELECT 1 FROM ops.chat_push_cursor")
     refused("scout_readonly", "SELECT 1 FROM ops.chat_push_window")
+    refused("scout_app", "DELETE FROM ops.chat_push_held")
+    refused("scout_explorer", "DELETE FROM ops.chat_push_held")
+    refused("scout_readonly", "SELECT 1 FROM ops.chat_push_held")
     refused("scout_worker", "DELETE FROM ops.chat_push_cursor")

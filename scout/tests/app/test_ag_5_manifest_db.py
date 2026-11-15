@@ -198,8 +198,34 @@ def test_candidate_manifest_40_listings(client: TestClient, agent: Agent, su) ->
                 f"https://ssl.cdn-redfin.com/photo/48/bigphoto/123/{stem}",
                 c["lease_until"],
             )
+        # photo_count shows the full count. The agent sees each cut.
+        assert x["photo_count"] == 60
     # The size rule cuts each photo list to the same length. The contact sheets need 20 or more.
-    assert len(counts) == 1 and 20 <= counts.pop() <= 60
+    cap = counts.pop()
+    assert not counts and 20 <= cap < 60
+    # The listing manifest gives the full photo list of one cut listing.
+    lid = c["lids"][0]
+    whole = get_manifest(client, f"{c['url']}/{lid}")
+    assert whole["kind"] == "candidate_screen" and whole["run_id"] == c["run_id"]
+    assert [x["listing_id"] for x in whole["listings"]] == [lid]
+    one = whole["listings"][0]
+    assert one["photo_count"] == len(one["photos"]) == 60
+    assert [p["seq"] for p in one["photos"]] == list(range(60))
+    cut = next(x for x in m["listings"] if x["listing_id"] == lid)
+    assert one["photo_set"] == cut["photo_set"] and one["screen_items"] == cut["screen_items"]
+    assert one["photos"][:cap] == cut["photos"]
+    assert [s["saved_search_id"] for s in whole["searches"]] == [1]
+    check_agent_url(
+        one["photos"][59]["large_url"],
+        "l",
+        f"https://ssl.cdn-redfin.com/photo/48/bigphoto/123/{100000 + lid}_59_1.jpg",
+        c["lease_until"],
+    )
+    counts_row = su.execute(
+        "SELECT manifest_downloads, photo_page_downloads FROM jobs.agent_run WHERE id = %s", (c["run_id"],)
+    ).fetchone()
+    # The listing manifest has its own count. It does not use a manifest download.
+    assert counts_row == (2, 1)
     assert m["household_preferences"] == [
         {
             "id": m["household_preferences"][0]["id"],
@@ -216,6 +242,7 @@ def test_small_manifest_has_each_photo(client: TestClient, agent: Agent, su) -> 
     c = candidate_claim(agent, su, main=3)
     m = get_manifest(client, c["url"])
     assert [len(x["photos"]) for x in m["listings"]] == [60, 60, 60]
+    assert [x["photo_count"] for x in m["listings"]] == [60, 60, 60]
     assert "household_preferences" not in m or m["household_preferences"] == []
     assert m["listings"][0]["photos"][5]["room_tag"] == "Living"
     # The photo set is the value that the findings store.
@@ -256,6 +283,42 @@ def test_token_works_10_times_then_403(client: TestClient, agent: Agent, su) -> 
         "SELECT manifest_downloads FROM jobs.agent_run WHERE id = %s", (c["run_id"],)
     ).fetchone()
     assert count[0] == 10
+
+
+def test_listing_manifest_rules(client: TestClient, agent: Agent, su) -> None:  # noqa: F811
+    c = candidate_claim(agent, su, main=2)
+    path = path_of(c["url"])
+    lid = c["lids"][0]
+    m = get_manifest(client, f"{c['url']}/{lid}")
+    assert [x["listing_id"] for x in m["listings"]] == [lid] and m["listings"][0]["photo_count"] == 60
+    # Only a listing of the claim. A bad listing part gets a refusal and no database read.
+    refused(client, f"{path}/{c['lids'][5]}", 403, "not_in_claim")
+    refused(client, f"{path}/0", 403, "not_in_claim")
+    refused(client, f"{path}/abc", 403, "not_in_claim")
+    refused(client, "/agent/m/" + "A" * 43 + f"/{lid}", 403, "lease_expired")
+    # The listing manifest has its own limit.
+    su.execute(
+        "UPDATE jobs.agent_run SET photo_page_downloads = %s WHERE id = %s", (am.MAX_PHOTO_PAGES, c["run_id"])
+    )
+    refused(client, f"{path}/{lid}", 403, "limit_reached")
+    assert client.get(path).status_code == 200
+    # A used token stops the listing manifest too.
+    su.execute(
+        "UPDATE jobs.agent_run SET photo_page_downloads = 0, manifest_downloads = %s WHERE id = %s",
+        (am.MAX_DOWNLOADS, c["run_id"]),
+    )
+    refused(client, f"{path}/{lid}", 403, "limit_reached")
+    # The lease ends.
+    su.execute("UPDATE jobs.agent_run SET manifest_downloads = 0 WHERE id = %s", (c["run_id"],))
+    su.execute(
+        "UPDATE jobs.agent_job SET lease_until = now() - interval '1 second' WHERE id = %s", (c["job"],)
+    )
+    refused(client, f"{path}/{lid}", 403, "lease_expired")
+    count = su.execute(
+        "SELECT manifest_downloads, photo_page_downloads FROM jobs.agent_run WHERE id = %s", (c["run_id"],)
+    ).fetchone()
+    # A refused request does not count.
+    assert count == (0, 0)
 
 
 def test_expired_and_wrong_tokens_get_403(client: TestClient, agent: Agent, su) -> None:  # noqa: F811
@@ -382,6 +445,8 @@ def test_no_photo_url_outside_the_detail_filter(client: TestClient, agent: Agent
         by_id = {x["listing_id"]: x for x in m["listings"]}
         # The listing below the square-feet minimum stays in the manifest, with its facts and no photo URL.
         assert by_id[low]["photos"] == [] and by_id[low]["facts"]["sqft"] == 1200
+        # The filter is not a cut. The listing has no signed photo to get later.
+        assert by_id[low]["photo_count"] == 0
         assert len(by_id[c["lids"][0]]["photos"]) == 60 and len(by_id[c["lids"][2]]["photos"]) == 60
         res = agent.ok(agent_review.get_listing_photos, claim_token=c["token"], listing_id=low)
         assert res["photos"] == [] and res["filter"]["reason"] == "below_min_sqft"

@@ -293,7 +293,10 @@ CARD_SPECS: tuple[ToolSpec, ...] = (
             {
                 "message_id": {
                     "type": "integer",
-                    "description": "Id of a finished text message of this thread.",
+                    "description": (
+                        "Id of a finished message of this thread. Take it from the id of a <message> or "
+                        "<scout_event> block, or from <recent_replies>. Never guess it."
+                    ),
                 },
                 "title": _text('Title of the pin, 120 characters or fewer. Send "" for the first line.'),
                 "note": _text('A short note for the pin. Send "" for none.'),

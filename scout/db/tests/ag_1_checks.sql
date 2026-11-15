@@ -1,7 +1,7 @@
 -- Database checks of work package AG-1 (PLAN.md section 13.7, subsystem-ai-agents.md section 12).
 -- scout/ops/ci/migrations.sh runs each file in scout/db/tests/ after the migrations and the seeds,
 -- as the superuser. Each check raises an error on a failure. The file rolls back each test row.
--- core.saved_search does not exist yet (work package UI-01). The test rows use the search id 1.
+-- The test rows use one saved search (core.saved_search, UI-01). 0811 adds the foreign keys to it.
 \set ON_ERROR_STOP on
 BEGIN;
 
@@ -13,6 +13,16 @@ BEGIN
     RETURN;
   END;
   RAISE EXCEPTION 'Check failed: % (the statement did not fail)', p_label;
+END $$;
+
+CREATE FUNCTION pg_temp.ag1_expect_fk(p_sql text, p_label text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  BEGIN
+    EXECUTE p_sql;
+  EXCEPTION WHEN foreign_key_violation THEN
+    RETURN;
+  END;
+  RAISE EXCEPTION 'Check failed: % (the statement did not fail with a foreign key error)', p_label;
 END $$;
 
 CREATE FUNCTION pg_temp.ag1_expect_ok(p_sql text, p_label text) RETURNS void LANGUAGE plpgsql AS $$
@@ -93,6 +103,8 @@ END $$;
 -- Test rows -------------------------------------------------------------------------------------------
 
 INSERT INTO auth.app_user (username, display_name, role) VALUES ('ag1-person', 'AG1 person', 'member');
+INSERT INTO core.saved_search (user_id, name, filters, created_via)
+SELECT id, 'ag1 search', '{}', 'ui' FROM auth.app_user WHERE username = 'ag1-person';
 INSERT INTO core.listing (address_line, address_key, geom, status, list_price, source_id, created_by, updated_by)
 SELECT 'ag1 row ' || n, 'ag1 row ' || n || '|84101', 'SRID=4326;POINT(-111.9 40.7)', 'active', 500000,
        (SELECT id FROM core.source WHERE slug = 'legacy-redfin'), 'migration:legacy', 'migration:legacy'
@@ -101,7 +113,9 @@ CREATE TEMP TABLE ag1_ids AS
 SELECT (SELECT id FROM core.listing WHERE address_line = 'ag1 row 1') AS l1,
        (SELECT id FROM core.listing WHERE address_line = 'ag1 row 2') AS l2,
        (SELECT id FROM core.listing WHERE address_line = 'ag1 row 3') AS l3,
-       (SELECT id FROM auth.app_user WHERE username = 'ag1-person') AS u1;
+       (SELECT id FROM auth.app_user WHERE username = 'ag1-person') AS u1,
+       (SELECT s.id FROM core.saved_search s JOIN auth.app_user u ON u.id = s.user_id
+         WHERE u.username = 'ag1-person' AND s.name = 'ag1 search') AS s1;
 
 -- 5. The open-job unique index refuses a second open job for one listing.
 INSERT INTO jobs.agent_job (kind, listing_id, requested_by)
@@ -195,49 +209,49 @@ SELECT pg_temp.ag1_expect_error(
   'A run with more items done than claimed is refused');
 
 INSERT INTO core.screen_item (listing_id, saved_search_id, criteria_version, photo_set, had_text, reason)
-SELECT l1, 1, 1, 'set-a', true, 'new' FROM ag1_ids;
+SELECT l1, s1, 1, 'set-a', true, 'new' FROM ag1_ids;
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.screen_item (listing_id, saved_search_id, criteria_version, photo_set, had_text, reason)
-     SELECT l1, 1, 1, 'set-a', true, 'manual' FROM ag1_ids$q$,
+     SELECT l1, s1, 1, 'set-a', true, 'manual' FROM ag1_ids$q$,
   'A second screen item for the same listing, search, version, photo set and text state is refused');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.screen_item (listing_id, saved_search_id, criteria_version, photo_set, had_text, reason, state)
-     SELECT l2, 1, 1, 'set-a', true, 'new', 'claimed' FROM ag1_ids$q$,
+     SELECT l2, s1, 1, 'set-a', true, 'new', 'claimed' FROM ag1_ids$q$,
   'A claimed screen item without a run is refused');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.screen_item (listing_id, saved_search_id, criteria_version, photo_set, had_text, reason, result)
-     SELECT l2, 1, 1, 'set-a', true, 'new', 'match' FROM ag1_ids$q$,
+     SELECT l2, s1, 1, 'set-a', true, 'new', 'match' FROM ag1_ids$q$,
   'A pool item with a result is refused');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.screen_item (listing_id, saved_search_id, criteria_version, photo_set, had_text, reason, state)
-     SELECT l2, 1, 1, 'set-a', true, 'new', 'expired' FROM ag1_ids$q$,
+     SELECT l2, s1, 1, 'set-a', true, 'new', 'expired' FROM ag1_ids$q$,
   'An expired item without expired_at is refused');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.screen_item (listing_id, saved_search_id, criteria_version, photo_set, had_text, reason)
-     SELECT l2, 1, 1, 'set-a', true, 'old' FROM ag1_ids$q$,
+     SELECT l2, s1, 1, 'set-a', true, 'old' FROM ag1_ids$q$,
   'An unknown reason is refused');
 
 -- 8. core.photo_criterion and core.photo_finding.
 INSERT INTO core.photo_criterion (saved_search_id, key, label, definition, importance, where_visible,
                                   source_id, created_by, updated_by)
-VALUES (1, 'living_room_large_windows', 'Big living-room windows',
+VALUES ((SELECT s1 FROM ag1_ids), 'living_room_large_windows', 'Big living-room windows',
         'The main living room has windows that cover about half of one wall or more.', 'must', 'interior',
         (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.photo_criterion (saved_search_id, key, label, definition, importance, where_visible, source_id, created_by, updated_by)
-     VALUES (1, 'living_room_large_windows', 'Again', 'Again.', 'nice', 'any', (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1')$q$,
+     VALUES ((SELECT s1 FROM ag1_ids), 'living_room_large_windows', 'Again', 'Again.', 'nice', 'any', (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1')$q$,
   'A second criterion with the same key in one search is refused');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.photo_criterion (saved_search_id, key, label, definition, importance, where_visible, source_id, created_by, updated_by)
-     VALUES (1, 'long_label', repeat('x', 61), 'Text.', 'nice', 'any', (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1')$q$,
+     VALUES ((SELECT s1 FROM ag1_ids), 'long_label', repeat('x', 61), 'Text.', 'nice', 'any', (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1')$q$,
   'A label over 60 characters is refused');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.photo_criterion (saved_search_id, key, label, definition, importance, where_visible, source_id, created_by, updated_by)
-     VALUES (1, 'long_definition', 'Label', repeat('x', 401), 'nice', 'any', (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1')$q$,
+     VALUES ((SELECT s1 FROM ag1_ids), 'long_definition', 'Label', repeat('x', 401), 'nice', 'any', (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1')$q$,
   'A definition over 400 characters is refused');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.photo_criterion (saved_search_id, key, label, definition, importance, where_visible, weight, source_id, created_by, updated_by)
-     VALUES (1, 'heavy', 'Label', 'Text.', 'nice', 'any', 6, (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1')$q$,
+     VALUES ((SELECT s1 FROM ag1_ids), 'heavy', 'Label', 'Text.', 'nice', 'any', 6, (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1')$q$,
   'A weight over 5 is refused');
 
 CREATE TEMP TABLE ag1_run AS
@@ -278,23 +292,56 @@ SELECT pg_temp.ag1_expect_error(
 
 -- 9. core.candidate.
 INSERT INTO core.candidate (listing_id, saved_search_id, score, first_reviewed_at, last_reviewed_at)
-SELECT l1, 1, 5, now(), now() FROM ag1_ids;
+SELECT l1, s1, 5, now(), now() FROM ag1_ids;
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.candidate (listing_id, saved_search_id, score, first_reviewed_at, last_reviewed_at)
-     SELECT l1, 1, 3, now(), now() FROM ag1_ids$q$,
+     SELECT l1, s1, 3, now(), now() FROM ag1_ids$q$,
   'A second candidate row for one listing and search is refused');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.candidate (listing_id, saved_search_id, score, first_reviewed_at, last_reviewed_at, decided_by)
-     SELECT l2, 1, 3, now(), now(), 'user:1' FROM ag1_ids$q$,
+     SELECT l2, s1, 3, now(), now(), 'user:1' FROM ag1_ids$q$,
   'decided_by without decided_at is refused');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.candidate (listing_id, saved_search_id, score, first_reviewed_at, last_reviewed_at)
-     SELECT l2, 1, 3, now(), now() - interval '1 day' FROM ag1_ids$q$,
+     SELECT l2, s1, 3, now(), now() - interval '1 day' FROM ag1_ids$q$,
   'last_reviewed_at before first_reviewed_at is refused');
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO core.candidate (listing_id, saved_search_id, score, first_reviewed_at, last_reviewed_at, state)
-     SELECT l2, 1, 3, now(), now(), 'later' FROM ag1_ids$q$,
+     SELECT l2, s1, 3, now(), now(), 'later' FROM ag1_ids$q$,
   'An unknown candidate state is refused');
+
+-- 9b. The foreign keys to core.saved_search (0811). An unknown search is refused.
+--     The delete of a search with criteria, pool items or candidates is refused. The rows stay.
+SELECT pg_temp.ag1_expect_fk(
+  $q$INSERT INTO core.photo_criterion (saved_search_id, key, label, definition, importance, where_visible, source_id, created_by, updated_by)
+     VALUES ((SELECT max(id) + 1000 FROM core.saved_search), 'orphan', 'Label', 'Text.', 'nice', 'any',
+             (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1')$q$,
+  'A criterion with an unknown saved_search_id is refused');
+SELECT pg_temp.ag1_expect_fk(
+  $q$INSERT INTO core.screen_item (listing_id, saved_search_id, criteria_version, photo_set, had_text, reason)
+     SELECT l3, (SELECT max(id) + 1000 FROM core.saved_search), 1, 'set-a', true, 'new' FROM ag1_ids$q$,
+  'A screen item with an unknown saved_search_id is refused');
+SELECT pg_temp.ag1_expect_fk(
+  $q$INSERT INTO core.candidate (listing_id, saved_search_id, score, first_reviewed_at, last_reviewed_at)
+     SELECT l3, (SELECT max(id) + 1000 FROM core.saved_search), 3, now(), now() FROM ag1_ids$q$,
+  'A candidate with an unknown saved_search_id is refused');
+SELECT pg_temp.ag1_expect_fk(
+  $q$DELETE FROM core.saved_search WHERE id = (SELECT s1 FROM ag1_ids)$q$,
+  'The delete of a saved search with agent rows is refused');
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM core.saved_search WHERE id = (SELECT s1 FROM ag1_ids))
+     OR NOT EXISTS (SELECT 1 FROM core.photo_criterion WHERE saved_search_id = (SELECT s1 FROM ag1_ids))
+     OR NOT EXISTS (SELECT 1 FROM core.candidate WHERE saved_search_id = (SELECT s1 FROM ag1_ids)) THEN
+    RAISE EXCEPTION 'Check failed: the saved search and its agent rows must stay after a refused delete';
+  END IF;
+  IF (SELECT count(*) FROM pg_constraint
+       WHERE contype = 'f' AND confrelid = 'core.saved_search'::regclass AND confdeltype = 'a'
+         AND conrelid IN ('core.photo_criterion'::regclass, 'core.screen_item'::regclass,
+                          'core.candidate'::regclass)) <> 3 THEN
+    RAISE EXCEPTION 'Check failed: each AG-1 table needs one foreign key to core.saved_search with no ON DELETE action';
+  END IF;
+END $$;
 
 -- 10. core.research_report.
 INSERT INTO core.research_report (listing_id, job_id, model, photo_set, items, word_count, source_count)

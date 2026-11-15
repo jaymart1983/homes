@@ -14,6 +14,7 @@ Acceptance checks (PLAN.md section 13.7 row CH-5, subsystem-shared-chat.md row C
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 from datetime import date
@@ -334,6 +335,197 @@ def test_cut_refuses_when_the_fixed_part_is_too_large() -> None:
     req = dict(request_of("claude-haiku-5-5", 100), system="s" * 400_000)
     with pytest.raises(budget.HaikuPromptTooLarge):
         budget.cut_haiku_request(req)
+
+
+# ---------------------------------------------------------------- the floor of the tool loop
+
+
+def tool_loop_request(model: str = "claude-haiku-5-5", *, history_turns: int = 0) -> dict[str, Any]:
+    """Return a round-2 request: a short user turn, a tool call and a short tool result."""
+    messages: list[dict[str, Any]] = []
+    for _ in range(history_turns):
+        messages.append({"role": "user", "content": "b" * 30_000})
+        messages.append({"role": "assistant", "content": "c" * 30_000})
+    messages += [
+        {"role": "user", "content": "Find it."},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "x", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "[1,2]"}]},
+    ]
+    return {"model": model, "system": "SYSTEM", "messages": messages}
+
+
+def test_cut_uses_the_floor_when_the_estimate_is_low() -> None:
+    req = tool_loop_request()
+    assert budget.estimate_prompt_tokens(req) < 1_000
+    assert budget.cut_haiku_request(req, floor_tokens=100_000) == req
+    with pytest.raises(budget.HaikuPromptTooLarge) as err:
+        budget.cut_haiku_request(req, floor_tokens=100_001)
+    assert err.value.prompt_tokens == 100_001
+
+
+def test_cut_scales_the_estimate_by_the_floor() -> None:
+    # The estimate is low. The floor is the real count. The cut removes old turns until the scaled size fits.
+    req = tool_loop_request(history_turns=4)
+    estimate = budget.estimate_prompt_tokens(req)
+    floor = estimate * 3
+    assert estimate < budget.HAIKU_LONG_PROMPT < floor
+    out = budget.cut_haiku_request(req, floor_tokens=floor)
+    assert 3 <= len(out["messages"]) < len(req["messages"])
+    assert budget.estimate_prompt_tokens(out) * 3 <= budget.HAIKU_LONG_PROMPT
+    assert out["messages"][-3:] == req["messages"][-3:]
+    assert out["messages"][0]["role"] == "user" and isinstance(out["messages"][0]["content"], str)
+
+
+def test_prepare_request_passes_the_floor_to_the_guard() -> None:
+    g = gate("40")
+    assert g.model == "claude-haiku-5-5"
+    req = tool_loop_request()
+    assert chat_budget.prepare_request(g, req, floor_tokens=99_000) == req
+    with pytest.raises(budget.HaikuPromptTooLarge):
+        chat_budget.prepare_request(g, req, floor_tokens=100_500)
+    # The floor does not limit Sonnet.
+    sonnet = tool_loop_request("claude-sonnet-5-5")
+    assert chat_budget.prepare_request(gate("0"), sonnet, floor_tokens=500_000) == sonnet
+
+
+def test_prepare_request_checks_the_gate_before_the_size() -> None:
+    huge = tool_loop_request()
+    with pytest.raises(chat_budget.ChatPaused):
+        chat_budget.prepare_request(gate("50"), huge, floor_tokens=900_000)
+    with pytest.raises(chat_budget.ModelRefused):
+        chat_budget.prepare_request(gate("0", purchased=True), tool_loop_request("claude-sonnet-5-5"))
+
+
+class _Stream:
+    def __init__(self, message: dict[str, Any]) -> None:
+        self._message = message
+
+    async def __aenter__(self) -> _Stream:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        return None
+
+    def __aiter__(self) -> _Stream:
+        return self
+
+    async def __anext__(self) -> Any:
+        raise StopAsyncIteration
+
+    async def get_final_message(self) -> dict[str, Any]:
+        return self._message
+
+
+class ScriptClient:
+    """A stand-in for AsyncAnthropic. Each client.beta.messages.stream() call returns the next message."""
+
+    def __init__(self, *script: dict[str, Any]) -> None:
+        self.script = list(script)
+        self.requests: list[dict[str, Any]] = []
+        self.beta = self
+        self.messages = self
+
+    def stream(self, **request: Any) -> _Stream:
+        self.requests.append(request)
+        return _Stream(self.script.pop(0))
+
+
+def _client(*script: dict[str, Any]) -> ScriptClient:
+    return ScriptClient(*script)
+
+
+def _tool_message(model: str, prompt: int, output: int) -> dict[str, Any]:
+    return {
+        "model": model,
+        "stop_reason": "tool_use",
+        "content": [{"type": "tool_use", "id": "toolu_1", "name": "list_areas", "input": {}}],
+        "usage": {
+            "input_tokens": 1_000,
+            "cache_read_input_tokens": prompt - 1_000,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": output,
+        },
+    }
+
+
+def _end_message(model: str) -> dict[str, Any]:
+    return {
+        "model": model,
+        "stop_reason": "end_turn",
+        "content": [{"type": "text", "text": "Done."}],
+        "usage": {"input_tokens": 10, "output_tokens": 2},
+    }
+
+
+def _session(client: Any, g: Any) -> Any:
+    from scout.ai import chat_provider as cp
+    from scout.ai import claude_chat
+
+    turn = cp.TurnInput(
+        model=str(g.model),
+        system="SYSTEM",
+        tools=[],
+        user_text=claude_chat.render_user_turn([], "<now>2026-11-15 12:00 MT</now>"),
+        max_tokens=4000,
+    )
+    prepare = functools.partial(chat_budget.prepare_request, g)
+    return claude_chat.ClaudeChatProvider(client, prepare).open(turn)
+
+
+async def _quiet(_: str) -> None:
+    return None
+
+
+def test_round_2_haiku_request_uses_the_usage_of_round_1_as_the_floor() -> None:
+    from scout.ai import chat_provider as cp
+
+    g = gate("40")
+    client = _client(_tool_message(g.model, 99_000, 1_500), _end_message(g.model))
+    session = _session(client, g)
+
+    async def go() -> None:
+        first = await session.send([], _quiet)
+        assert first.stop == cp.STOP_TOOLS
+        assert first.attempts[0].prompt_tokens == 99_000
+        # The byte estimate of round 2 is small. The real prompt is above 100,000 tokens.
+        with pytest.raises(budget.HaikuPromptTooLarge) as err:
+            await session.send([cp.ToolResult("toolu_1", "[1,2]", False)], _quiet)
+        assert err.value.prompt_tokens > 100_000
+
+    asyncio.run(go())
+    assert len(client.requests) == 1, "Scout must not send the round-2 request."
+    assert budget.estimate_prompt_tokens(client.requests[0]) < 1_000
+
+
+def test_round_2_haiku_request_below_the_floor_limit_is_sent() -> None:
+    from scout.ai import chat_provider as cp
+
+    g = gate("40")
+    client = _client(_tool_message(g.model, 90_000, 1_500), _end_message(g.model))
+    session = _session(client, g)
+
+    async def go() -> None:
+        await session.send([], _quiet)
+        last = await session.send([cp.ToolResult("toolu_1", "[1,2]", False)], _quiet)
+        assert last.stop == cp.STOP_END
+
+    asyncio.run(go())
+    assert len(client.requests) == 2
+
+
+def test_round_2_sonnet_request_has_no_floor_limit() -> None:
+    from scout.ai import chat_provider as cp
+
+    g = gate("0")
+    client = _client(_tool_message(g.model, 150_000, 1_500), _end_message(g.model))
+    session = _session(client, g)
+
+    async def go() -> None:
+        await session.send([], _quiet)
+        await session.send([cp.ToolResult("toolu_1", "[1,2]", False)], _quiet)
+
+    asyncio.run(go())
+    assert len(client.requests) == 2
 
 
 # ---------------------------------------------------------------- the call function sends nothing

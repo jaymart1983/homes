@@ -4,8 +4,11 @@
 Usage:
   python3 tools/fetch_manifest.py --work work "<manifest_url>"
 
-The script sends one HTTPS request to app.scoutguide.net. It writes these files:
-  work/run.json                     Kind, job ID, run ID, lease end, photo path, listing IDs.
+The script sends one HTTPS request to app.scoutguide.net for the manifest. Over 1 MB, the server cuts the
+photo lists. Then a listing has photo_count larger than its photo list. For each such listing, the script
+downloads the listing manifest <manifest_url>/<listing_id> with the full photo list. It writes these files:
+  work/run.json                     Kind, job ID, run ID, lease end, photo path, listing IDs,
+                                    the IDs of the listings with a cut photo list.
   work/searches.json                The AI-screened searches with their photo criteria.
   work/household_preferences.json   Candidate runs only, when the manifest has preferences.
   work/<listing_id>/listing.json    Facts, untrusted listing text, history, context, photos, criteria.
@@ -66,6 +69,12 @@ def _check_manifest(data: object) -> dict:
         _require(text is None or (isinstance(text, str) and len(text) <= 6000), "A listing text is too long.")
         photos = listing.get("photos")
         _require(isinstance(photos, list) and len(photos) <= 200, "A listing must have 200 or fewer photos.")
+        assert isinstance(photos, list)
+        count = listing.get("photo_count")
+        _require(
+            count is None or (isinstance(count, int) and not isinstance(count, bool) and len(photos) <= count <= 200),
+            "A listing has a photo_count that is not valid.",
+        )
         if data["photo_path"] == "P-C":
             _require(len(photos) == 0, "A P-C manifest must have no photos.")
         seqs: set[int] = set()
@@ -121,6 +130,7 @@ def write_work(data: dict, work: Path) -> dict:
                 "note": UNTRUSTED_NOTE,
                 "listing_id": lid,
                 "photo_set": listing.get("photo_set"),
+                "photo_count": len(photos),
                 "facts": listing["facts"],
                 "untrusted_listing_text": listing.get("untrusted_listing_text"),
                 "history": listing.get("history", []),
@@ -170,6 +180,7 @@ def write_work(data: dict, work: Path) -> dict:
         "generated_at": data.get("generated_at"),
         "photo_path": data["photo_path"],
         "listing_ids": listing_ids,
+        "cut_photo_listing_ids": data.get("cut_photo_listing_ids", []),
         "household_preferences_file": prefs_file.name if prefs_file else None,
     }
     sc.write_json(work / "run.json", run)
@@ -180,6 +191,7 @@ def write_work(data: dict, work: Path) -> dict:
         "photo_path": data["photo_path"],
         "listings": len(listing_ids),
         "photos": photo_count,
+        "listing_manifests": len(data.get("cut_photo_listing_ids", [])),
         "work": str(work),
         "listing_files": [str(sc.listing_dir(work, lid) / "listing.json") for lid in listing_ids],
     }
@@ -197,10 +209,8 @@ def _prepare_work(work: Path, replace: bool) -> None:
     shutil.rmtree(work)
 
 
-def fetch_manifest(url: str, work: Path, fetcher: sc.Fetcher = sc.http_get, replace: bool = False) -> dict:
-    """Download, check and write the manifest. Raise RefusedError, DownloadError or ManifestError."""
-    sc.check_manifest_url(url)
-    _prepare_work(work, replace)
+def _download(url: str, fetcher: sc.Fetcher) -> dict:
+    """Download and check one manifest. The caller checked the URL."""
     resp = fetcher(url, 30.0, sc.MAX_MANIFEST_BYTES, None)
     if resp.status != 200:
         raise sc.DownloadError(f"The manifest request gave HTTP {resp.status}.")
@@ -210,7 +220,49 @@ def fetch_manifest(url: str, work: Path, fetcher: sc.Fetcher = sc.http_get, repl
         data = json.loads(resp.body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestError("The manifest is not valid JSON.") from exc
-    return write_work(_check_manifest(data), work)
+    return _check_manifest(data)
+
+
+def _is_cut(listing: dict) -> bool:
+    count = listing.get("photo_count")
+    return isinstance(count, int) and count > len(listing["photos"])
+
+
+def _complete_photos(url: str, data: dict, fetcher: sc.Fetcher) -> dict:
+    """Replace each listing with a cut photo list by its listing manifest. Give the changed manifest.
+
+    A listing manifest must be of the same run, hold only that listing and hold each photo.
+    Else the function raises ManifestError. A run with a part of the photos must not screen.
+    """
+    listings = []
+    cut_ids = []
+    for listing in data["listings"]:
+        if not _is_cut(listing):
+            listings.append(listing)
+            continue
+        lid = listing["listing_id"]
+        page = _download(f"{url}/{lid}", fetcher)
+        _require(
+            all(page.get(k) == data.get(k) for k in ("kind", "job_id", "run_id", "photo_path")),
+            "A listing manifest is not of the same run.",
+        )
+        _require(
+            len(page["listings"]) == 1 and page["listings"][0]["listing_id"] == lid,
+            "A listing manifest does not hold its listing.",
+        )
+        full = page["listings"][0]
+        _require(not _is_cut(full), "A listing manifest does not hold each photo.")
+        listings.append(full)
+        cut_ids.append(lid)
+    return {**data, "listings": listings, "cut_photo_listing_ids": cut_ids}
+
+
+def fetch_manifest(url: str, work: Path, fetcher: sc.Fetcher = sc.http_get, replace: bool = False) -> dict:
+    """Download, check and write the manifest. Raise RefusedError, DownloadError or ManifestError."""
+    sc.check_manifest_url(url)
+    _prepare_work(work, replace)
+    data = _complete_photos(url, _download(url, fetcher), fetcher)
+    return write_work(data, work)
 
 
 def main(argv: list[str] | None = None, fetcher: sc.Fetcher = sc.http_get) -> int:

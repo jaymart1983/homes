@@ -10,6 +10,9 @@ Rules:
 - The token works only while the run is open, the job is claimed and the lease is live. It works for
   10 downloads. Each refusal has the status 403 and an error object of the agent contract.
   A refused request does not count as a download.
+- GET /agent/m/<token>/<listing_id> gives the listing manifest: the same manifest with only one listing
+  of the claim and its full photo list. It has its own limit of 80 downloads for each run
+  (jobs.agent_run.photo_page_downloads). A used manifest token stops it too.
 - The manifest holds only the listings of the claim: the listing of a favorite job, or the listings of
   the claimed screen items of a candidate run. A hidden listing is not in the manifest.
 - Each photo URL is an agent URL on the photo Worker (scout.api.photos.agent_proxy_url). It expires at
@@ -19,7 +22,8 @@ Rules:
   stays in the manifest with its facts and with an empty photo list.
 - The photo path P-C and a missing proxy key give empty photo lists.
 - The body is smaller than 1 MB. For a larger manifest, the route cuts the long photo lists to one
-  common length. The agent gets the other photos with get_listing_photos.
+  common length. Each listing has photo_count: the count of signed photos before the cut. Thus the agent
+  sees each cut. tools/fetch_manifest.py then downloads the listing manifest of each cut listing.
 - The route sends no request. It only reads the database and signs URLs.
 """
 
@@ -53,6 +57,8 @@ CONTRACT_VERSION = 1
 MANIFEST_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 # Design values of section 4.3 step 2 and of the AG-5 checks.
 MAX_DOWNLOADS = 10
+# Limit of the listing manifest downloads of one run: 2 for each listing of a full manifest.
+MAX_PHOTO_PAGES = 80
 MAX_MANIFEST_BYTES = 1_000_000
 # Limits of the manifest schema.
 MAX_LISTINGS = 40
@@ -61,11 +67,14 @@ MAX_SCREEN_ITEMS = 3
 MAX_PREFERENCES = 20
 MAX_PHOTOS = 200
 MAX_SEQ = 999
+# A listing ID in the path of the listing manifest: digits with no leading zero.
+LISTING_PART_RE = re.compile(r"[1-9][0-9]{0,11}")
 
 _KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,59}")
 _CONTEXT_KEY_RE = re.compile(rules.CONTEXT_KEY_PATTERN)
 _REASONS = ("new", "price_band", "new_photos", "new_text", "criteria_change", "manual", "backlog")
 _EXPIRED = "The manifest token is not valid, or the lease ended."
+_NOT_IN_CLAIM = "The listing is not a listing of the claim."
 
 
 def utcnow() -> datetime:
@@ -86,6 +95,11 @@ class ManifestRefusal(Exception):
         return rules.error_object(self.code, self.message)
 
 
+def parse_listing_part(value: str) -> int | None:
+    """Return the listing ID of a listing manifest path part. Return None for a part with a bad form."""
+    return int(value) if LISTING_PART_RE.fullmatch(value) else None
+
+
 def encode(value: Any) -> bytes:
     """Return the compact JSON bytes of a manifest."""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -97,6 +111,7 @@ def fit_manifest(manifest: Mapping[str, Any]) -> tuple[bytes, int | None]:
     A manifest under the limit stays as it is, and the cap is None. For a larger manifest, the function
     cuts each photo list to one common length (the cap) and keeps the first photos in seq order.
     It lowers the cap in steps until the body is small enough. Listing text and facts stay complete.
+    The function does not change photo_count. Thus photo_count larger than the photo list shows the cut.
     """
     body = encode(manifest)
     if len(body) < MAX_MANIFEST_BYTES:
@@ -272,9 +287,17 @@ async def _screen_items(conn: AsyncConnection, run_id: int) -> dict[int, list[di
 
 
 async def build_manifest(
-    conn: AsyncConnection, run: Mapping[str, Any], config: photos.ProxyConfig, now: datetime
+    conn: AsyncConnection,
+    run: Mapping[str, Any],
+    config: photos.ProxyConfig,
+    now: datetime,
+    only_listing: int | None = None,
 ) -> dict[str, Any]:
-    """Return the manifest of one open run. Raise ManifestRefusal when the run has no listing."""
+    """Return the manifest of one open run. Raise ManifestRefusal when the run has no listing.
+
+    With only_listing, the result is the listing manifest: only that listing of the claim, with the
+    searches of its screen items. Another listing gets the refusal not_in_claim.
+    """
     kind = str(run["kind"])
     lease_until: datetime = run["lease_until"]
     photo_path = await read_photo_path(conn)
@@ -305,6 +328,13 @@ async def build_manifest(
         listing_ids = sorted(items)[:MAX_LISTINGS]
     else:
         listing_ids = [int(run["listing_id"])] if run["listing_id"] is not None else []
+    if only_listing is not None:
+        if only_listing not in listing_ids:
+            raise ManifestRefusal(403, "not_in_claim", _NOT_IN_CLAIM)
+        listing_ids = [only_listing]
+        if kind == "candidate_screen":
+            own = {s["saved_search_id"] for s in items[only_listing]}
+            searches = [s for s in searches if s["saved_search_id"] in own]
 
     flt = await photos.load_detail_filter(conn)
     with_photos = photo_path != "P-C" and config.key is not None
@@ -325,12 +355,16 @@ async def build_manifest(
             "history": data["history"],
             "context": {k: v for k, v in data["context"].items() if _CONTEXT_KEY_RE.fullmatch(k)},
             "photo_set": data["photo_set"],
+            # The count before the size rule of fit_manifest. It shows a cut photo list.
+            "photo_count": len(signed),
             "photos": signed,
         }
         if kind == "candidate_screen":
             entry["screen_items"] = items[lid]
         listings.append(entry)
     if not listings:
+        if only_listing is not None:
+            raise ManifestRefusal(403, "not_in_claim", _NOT_IN_CLAIM)
         raise ManifestRefusal(409, "not_claimable", "The run has no claimed listing. Claim items first.")
 
     manifest: dict[str, Any] = {
@@ -351,14 +385,19 @@ async def build_manifest(
     return manifest
 
 
-async def load_run(conn: AsyncConnection, token: str, now: datetime) -> dict[str, Any]:
-    """Find and lock the open run of a manifest token. Raise ManifestRefusal for each refusal."""
+async def load_run(
+    conn: AsyncConnection, token: str, now: datetime, listing_page: bool = False
+) -> dict[str, Any]:
+    """Find and lock the open run of a manifest token. Raise ManifestRefusal for each refusal.
+
+    With listing_page, the function also applies the limit of the listing manifest downloads.
+    """
     if not MANIFEST_TOKEN_RE.fullmatch(token):
         raise ManifestRefusal(403, "lease_expired", _EXPIRED)
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             """
-            SELECT r.id AS run_id, r.criteria, r.finished_at, r.manifest_downloads,
+            SELECT r.id AS run_id, r.criteria, r.finished_at, r.manifest_downloads, r.photo_page_downloads,
                    j.id AS job_id, j.kind, j.state, j.listing_id, j.lease_until
               FROM jobs.agent_run r
               JOIN jobs.agent_job j ON j.id = r.job_id
@@ -382,12 +421,23 @@ async def load_run(conn: AsyncConnection, token: str, now: datetime) -> dict[str
         raise ManifestRefusal(
             403, "limit_reached", f"The manifest token gave {MAX_DOWNLOADS} downloads. It gives no more."
         )
+    if listing_page and run["photo_page_downloads"] >= MAX_PHOTO_PAGES:
+        raise ManifestRefusal(
+            403,
+            "limit_reached",
+            f"The manifest token gave {MAX_PHOTO_PAGES} listing manifests. It gives no more.",
+        )
     return run
 
 
 # ---------------------------------------------------------------- route
 
 router = APIRouter(tags=["agent"])
+
+_COUNT_SQL = {
+    False: "UPDATE jobs.agent_run SET manifest_downloads = manifest_downloads + 1 WHERE id = %s",
+    True: "UPDATE jobs.agent_run SET photo_page_downloads = photo_page_downloads + 1 WHERE id = %s",
+}
 
 _HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer"}
 
@@ -399,25 +449,38 @@ def _json(status: int, body: bytes) -> Response:
 @router.get("/agent/m/{token}", include_in_schema=False)
 async def get_manifest(token: str, request: Request) -> Response:
     """Return the run manifest of a manifest token, or 403 with an error object."""
+    return await _serve(token, None, request)
+
+
+@router.get("/agent/m/{token}/{listing}", include_in_schema=False)
+async def get_listing_manifest(token: str, listing: str, request: Request) -> Response:
+    """Return the listing manifest of one claimed listing with its full photo list, or an error object."""
+    return await _serve(token, listing, request)
+
+
+async def _serve(token: str, listing: str | None, request: Request) -> Response:
+    """Build, count and send a manifest. listing is None for the run manifest."""
     now = utcnow()
+    page = listing is not None
+    column = "photo_page_downloads" if page else "manifest_downloads"
     try:
-        # A token with a wrong form gets its refusal before each database read.
+        # A token or a listing part with a wrong form gets its refusal before each database read.
         if not MANIFEST_TOKEN_RE.fullmatch(token):
             raise ManifestRefusal(403, "lease_expired", _EXPIRED)
+        only = parse_listing_part(listing) if listing is not None else None
+        if page and only is None:
+            raise ManifestRefusal(403, "not_in_claim", _NOT_IN_CLAIM)
         config = photos.proxy_config(request)
         async with get_pools(request).app.connection() as conn, conn.transaction():
-            run = await load_run(conn, token, now)
-            manifest = clean_output(await build_manifest(conn, run, config, now))
+            run = await load_run(conn, token, now, listing_page=page)
+            manifest = clean_output(await build_manifest(conn, run, config, now, only_listing=only))
             body, cap = fit_manifest(manifest)
             if len(body) >= MAX_MANIFEST_BYTES:
                 raise ManifestRefusal(
                     409, "limit_reached", "The manifest is larger than 1 MB. Use get_listing_for_review."
                 )
             # The count is in the same transaction. A failed build does not use a download.
-            await conn.execute(
-                "UPDATE jobs.agent_run SET manifest_downloads = manifest_downloads + 1 WHERE id = %s",
-                (run["run_id"],),
-            )
+            await conn.execute(_COUNT_SQL[page], (run["run_id"],))
     except ManifestRefusal as refusal:
         log.info("The manifest route refused a request with the code %s.", refusal.code)
         return _json(refusal.status, encode(refusal.body()))
@@ -433,8 +496,9 @@ async def get_manifest(token: str, request: Request) -> Response:
             cap,
         )
     log.info(
-        "Manifest download %d of run %d: %d listings, %d bytes.",
-        run["manifest_downloads"] + 1,
+        "%s download %d of run %d: %d listings, %d bytes.",
+        "Listing manifest" if page else "Manifest",
+        run[column] + 1,
         run["run_id"],
         len(manifest["listings"]),
         len(body),

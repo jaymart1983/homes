@@ -18,18 +18,23 @@ CH-6b adds no migration and no new dependency.
 
 Gemini needs "Keep Activity" on for a custom app. With that setting, Google can use the text that Gemini
 reads to improve its services, and human reviewers can read a part of it.
-Thus Scout hides the two tools from each Gemini connection by default.
+Thus Scout hides the two tools from each connection that is not Claude by default.
 
 - The setting is `mcp.threads_visible_to_gemini` in the table `ops.setting`.
 - The setting is on only when its value is the JSON value `true`. A missing row means off.
 - While the setting is off:
-  - A Gemini connection does not show `list_threads` and `get_thread` in its tool list.
-  - A Gemini call of one of the two tools gets HTTP 403. Scout writes one `ops.mcp_call` row with the
-    status `forbidden` and the error code `tool_hidden`.
-  - Each other tool works for Gemini as before.
+  - Only a connection with the kind `claude` shows `list_threads` and `get_thread` in its tool list.
+  - A connection with the kind `gemini` or `mcp_other` does not show them.
+  - A call of one of the two tools from such a connection gets HTTP 403. Scout writes one `ops.mcp_call`
+    row with the status `forbidden` and the error code `tool_hidden`.
+  - Each other tool works for such a connection as before.
+- While the setting is on, each connection on `/mcp` shows the two tools.
 - A Claude connection always shows the two tools.
 - The rule uses the client kind of the connection (`auth.oauth_client.client_kind`). It does not use the
   name that the AI app sends.
+- The rule is fail safe. A client that registers a Google redirect URI and a second redirect URI gets
+  the kind `mcp_other`. Such a client can send the text to Google. Thus the rule hides the tools from
+  each kind except `claude`.
 
 ## 1. Before you start
 
@@ -108,11 +113,15 @@ Do this step only if both persons accept that Google can use the chat text.
 ## 6. If a check fails
 
 - Claude does not show the tools: remove the Scout connector in Claude and add it again. Then do step 2 again.
-- Gemini shows the tools while the setting is off: check the client kind of the connection.
+- Gemini or another AI app shows the tools while the setting is off: check the client kind of the
+  connection.
 
   ```sh
-  q "select id, client_kind, client_name from auth.oauth_client where disabled_at is null order by id"
+  q "select id, client_kind, client_name, redirect_uris from auth.oauth_client where disabled_at is null order by id"
   ```
 
-  A Gemini connection must have the kind `gemini`. A connection with the kind `mcp_other` is not hidden
-  by this rule. Disable such a client on the Settings page "AI connections" and tell the build agent.
+  A Gemini connection must have the kind `gemini`. While the setting is off, only a connection with the
+  kind `claude` must show the tools. If a connection with another kind shows them, disable that client
+  on the Settings page "AI connections" and tell the build agent.
+- A connection with the kind `mcp_other` does not show the tools while the setting is off. This is
+  correct. Its redirect URIs can include a Google URI.

@@ -6,6 +6,8 @@ No test sends a network request. The fake egress client records each request and
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 
@@ -111,6 +113,41 @@ def test_file_tokens(tmp_path: Path) -> None:
     assert tokens.token_for("candidates") is None
     assert tokens.token_for("../agent_trigger_favorite") is None
     assert TOKEN not in repr(tokens)
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="root can read a 0000 file")
+def test_an_unreadable_token_file_gives_one_warning_with_the_path_only(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "agent_trigger_favorite"
+    path.write_text(TOKEN + "\n")
+    path.chmod(0)
+    af.reset_warnings()
+    caplog.set_level(logging.DEBUG)
+    try:
+        tokens = af.FileTriggerTokens(tmp_path)
+        assert tokens.token_for("favorite") is None
+        assert tokens.token_for("favorite") is None
+    finally:
+        path.chmod(0o600)
+        af.reset_warnings()
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert str(path) in warnings[0]
+    assert "PermissionError" in warnings[0]
+    assert all(TOKEN not in r.getMessage() for r in caplog.records)
+
+
+def test_a_missing_token_file_gives_one_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    af.reset_warnings()
+    caplog.set_level(logging.DEBUG)
+    tokens = af.FileTriggerTokens(tmp_path)
+    assert tokens.token_for("candidates") is None
+    assert tokens.token_for("candidates") is None
+    af.reset_warnings()
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "agent_trigger_candidates" in warnings[0]
 
 
 @pytest.mark.parametrize("bad", [None, "", "short", TOKEN + "\r\nX-Evil: 1", TOKEN + " x", "é" * 30])

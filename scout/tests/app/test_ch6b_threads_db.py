@@ -11,6 +11,8 @@ Covered checks (subsystem-shared-chat.md section 11 row CH-6b, sections 7.3, 9 a
 - With mcp.threads_visible_to_gemini off (default), a Gemini token does not see the two tools in the tool
   list and gets 403 on a call. Each refused call writes one ops.mcp_call row with the status forbidden.
 - With the setting on, the Gemini token sees and calls the tools.
+- Fail safe: an mcp_other client whose redirect URIs mix a Google URI and another URI does not see the
+  tools and gets 403 while the setting is off.
 """
 
 from __future__ import annotations
@@ -28,12 +30,14 @@ from psycopg.types.json import Jsonb
 from scout.api.app import create_app
 from scout.api.config import Settings
 from scout.auth import oauth_config as cfg
+from scout.auth import oauth_register
 from scout.auth.oauth_store import access_hash
 from scout.mcp.tools import threads as tt
 from tests.app.conftest import ORIGIN, make_user
 from tests.app.test_mcp00_oauth_db import (
     CLAUDE_ID,
     CLAUDE_REDIRECT,
+    GOOGLE_URI,
     MCP_HEADERS,
     RESOURCE,
     auth_params,
@@ -75,6 +79,36 @@ def _token(su: psycopg.Connection, settings: Settings, username: str, client_id:
     return token
 
 
+def _mixed_client(su: psycopg.Connection) -> str:
+    """Insert a DCR client with a Google redirect URI and a second URI. Return its client ID.
+
+    The kind comes from the /register metadata check, so the test uses the real kind rule.
+    """
+    meta = oauth_register.check_metadata(
+        {"redirect_uris": [GOOGLE_URI, "https://mixed.example/cb"], "client_name": "Mixed"}
+    )
+    assert meta.client_kind == "mcp_other"
+    client_id = oauth_register.new_dcr_client_id(meta.client_kind)
+    su.execute(
+        """
+        INSERT INTO auth.oauth_client
+               (client_id, client_kind, client_name, redirect_uris, token_auth_method, client_secret_enc,
+                rotate_refresh)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            client_id,
+            meta.client_kind,
+            meta.client_name,
+            list(meta.redirect_uris),
+            meta.token_auth_method,
+            b"test-only-not-a-secret",
+            meta.rotate_refresh,
+        ),
+    )
+    return client_id
+
+
 def _uid(su: psycopg.Connection, username: str) -> int:
     row = su.execute("SELECT id FROM auth.app_user WHERE username = %s", (username,)).fetchone()
     assert row
@@ -108,6 +142,7 @@ def world(client: TestClient, database: dict, db_settings: Settings) -> Iterator
         mia, otto = make_user(su), make_user(su, role="admin")
         mia_id, otto_id = _uid(su, mia), _uid(su, otto)
         gemini_id, _ = make_gemini(su, db_settings)
+        mixed_id = _mixed_client(su)
         su.execute("DELETE FROM ops.setting WHERE key = %s", (SETTING,))
         # Old threads first. The thread "main" gets the newest message, so it is the first row of the list.
         old = []
@@ -161,6 +196,7 @@ def world(client: TestClient, database: dict, db_settings: Settings) -> Iterator
             "otto_id": otto_id,
             "claude": _token(su, db_settings, mia, CLAUDE_ID),
             "gemini": _token(su, db_settings, mia, gemini_id),
+            "mixed": _token(su, db_settings, mia, mixed_id),
             "main": main,
             "subject": subject,
             "archived": archived,
@@ -367,6 +403,25 @@ def test_gemini_does_not_see_the_tools_and_gets_403(client: TestClient, world: d
         assert _ok(client, world["gemini"], "get_overview", {})["listings"]["total"] >= 0
         # The Claude token still reads the thread.
         assert _ok(client, world["claude"], "get_thread", {"thread_id": world["main"]})["count"] == 50
+    finally:
+        _set(su, None)
+
+
+@pytest.mark.parametrize("value", [None, False])
+def test_mixed_redirect_client_does_not_see_the_tools(client: TestClient, world: dict, value: Any) -> None:
+    """Fail safe: an mcp_other client with a Google redirect URI must not read the thread text."""
+    su = world["su"]
+    _set(su, value)
+    try:
+        claude = _names(client, world["claude"])
+        mixed = _names(client, world["mixed"])
+        assert claude - mixed == set(tt.TOOL_NAMES)
+        for name, args in (("list_threads", {}), ("get_thread", {"thread_id": world["main"]})):
+            r = _tool(client, world["mixed"], name, args)
+            assert r.status_code == 403, r.text
+            assert "the last message" not in r.text and "ch6b" not in r.text
+            assert _last_call(su) == (name, "forbidden", "tool_hidden", "mcp_other", "mcp")
+        assert _ok(client, world["mixed"], "get_overview", {})["listings"]["total"] >= 0
     finally:
         _set(su, None)
 

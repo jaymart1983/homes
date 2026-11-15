@@ -16,7 +16,8 @@ export interface LinkTarget {
 export const LINK_ALLOWLIST: { host: string; path?: string }[] = [
 	{ host: 'app.scoutguide.net' },
 	{ host: 'www.google.com', path: '/maps' },
-	{ host: 'maps.google.com' },
+	// Only the /maps path. Another path, for example the redirector /url?q=, can go to any site.
+	{ host: 'maps.google.com', path: '/maps' },
 	{ host: 'maps.app.goo.gl' }
 ];
 
@@ -38,7 +39,18 @@ export function linkTarget(raw: string, origin: string): LinkTarget | null {
 	if (url.origin === origin && (url.protocol === 'https:' || url.protocol === 'http:')) {
 		// An API path or a file path is not a page of the app.
 		if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/mcp')) return null;
-		return { href: url.pathname + url.search + url.hash, internal: true };
+		// A path that starts with "//" is a link to another host. The parser makes "/\" into "//" too.
+		if (url.pathname.startsWith('//')) return null;
+		const href = url.pathname + url.search + url.hash;
+		// Check the relative link again. It must open a page of the same origin.
+		let back: URL;
+		try {
+			back = new URL(href, origin);
+		} catch {
+			return null;
+		}
+		if (back.origin !== origin) return null;
+		return { href, internal: true };
 	}
 	if (url.protocol !== 'https:' || (url.port && url.port !== '443')) return null;
 	for (const entry of LINK_ALLOWLIST) {

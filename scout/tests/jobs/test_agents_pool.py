@@ -69,6 +69,11 @@ DELETE FROM ops.setting WHERE key = 'listings.detail_filter';
 INSERT INTO auth.app_user (username, display_name, role) VALUES
   ('ag3-a', 'AG3 person A', 'member'), ('ag3-b', 'AG3 person B', 'member')
 ON CONFLICT (username) DO NOTHING;
+-- The criteria refer to core.saved_search (AG-1 foreign keys, 0811). The tests give the filters in code.
+INSERT INTO core.saved_search (id, user_id, name, filters, created_via) OVERRIDING SYSTEM VALUE
+SELECT v.id, (SELECT id FROM auth.app_user WHERE username = 'ag3-a'), v.name, '{}', 'ui'
+  FROM (VALUES (9301, 'AG3 main'), (9302, 'AG3 other')) AS v (id, name)
+ON CONFLICT (id) DO NOTHING;
 """
 
 CRITERIA_SQL = """

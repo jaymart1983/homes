@@ -42,22 +42,30 @@ The worker reads each token from a file secret at each fire. A new token thus wo
 | Favorite research | `/mnt/user/appdata/scout/secrets/agent_trigger_favorite` | `/run/secrets/agent_trigger_favorite` |
 | Candidate search | `/mnt/user/appdata/scout/secrets/agent_trigger_candidates` | `/run/secrets/agent_trigger_candidates` |
 
-1. Make each file. The command reads the token without an echo and keeps it out of the shell history:
+Compose file secrets outside swarm are bind mounts. They keep the owner and the mode of the host file
+(`worker.md`, step 2). The worker runs as uid 10001 and gid 10001. Thus uid 10001 must own each file.
+A file that the worker cannot read gives no fire. The worker log then shows one warning with the file name.
+
+1. Make each file. Run the commands as root. The command reads the token without an echo and keeps it out
+   of the shell history:
 
    ```sh
    SECD=/mnt/user/appdata/scout/secrets
    for t in favorite candidates; do
      printf 'Token of the %s task: ' "$t"; IFS= read -rs TOKEN; echo
-     install -m 400 /dev/null "$SECD/agent_trigger_$t"
+     install -m 600 /dev/null "$SECD/agent_trigger_$t"
      printf '%s\n' "$TOKEN" > "$SECD/agent_trigger_$t"
      unset TOKEN
+     chown 10001:10001 "$SECD/agent_trigger_$t"
+     chmod 400 "$SECD/agent_trigger_$t"
    done
-   ls -l "$SECD"
+   ls -ln "$SECD"/agent_trigger_*
    ```
 
-2. Check that each file has one line: `wc -l "$SECD"/agent_trigger_*`. Do not print the files.
-
-3. The compose file must mount the two files in the worker. If `scout/ops/compose.yml` does not list
+2. Check the `ls -ln` output. Each file must show `-r--------` and `10001 10001`.
+   When you write a new token later, run the `chown` and `chmod` lines again.
+3. Check that each file has one line: `wc -l "$SECD"/agent_trigger_*`. Do not print the files.
+4. The compose file must mount the two files in the worker. If `scout/ops/compose.yml` does not list
    `agent_trigger_favorite` and `agent_trigger_candidates` under `services.worker.secrets` and under
    `secrets`, stop here. Tell the build team (follow-up of AG-6). Then deploy the release that has them.
    The entries are:
@@ -71,6 +79,14 @@ The worker reads each token from a file secret at each fire. A new token thus wo
      file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_favorite
    agent_trigger_candidates:
      file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_candidates
+   ```
+
+5. After step 4 of this runbook, check that the worker can read the files. Do not print them:
+
+   ```sh
+   for t in favorite candidates; do
+     ./dc.sh exec -T worker test -r "/run/secrets/agent_trigger_$t" && echo "agent_trigger_$t: readable"
+   done
    ```
 
 ## 2. Set the trigger ids
@@ -140,11 +156,24 @@ q "select kind, title, created_at from ops.notification where kind like 'agents.
 |---|---|---|
 | `Trigger token invalid` | HTTP 401, 403 or 404. The token is not valid, or the task was deleted. The worker set `agents.paused`. | Make a new token for the task in claude.ai. Write it with step 1. Then do step 4.3. |
 | `Agent task ... refused a fire` | HTTP 400. The task is probably paused in claude.ai. The job failed. | Turn the task on in claude.ai. Queue the job again ("Research again"). |
-| `Agent job ... failed` | 3 attempts. The session did not claim the job, or the lease ended each time. The notice has the last session URL. | Open the session URL in claude.ai and read the cause. The plan limit is a frequent cause. |
+| `Agent job ... failed` | 3 attempts. The session did not claim the job, the lease ended, or the fire request got no clear answer (HTTP 5xx, a timeout or a network error). The notice has the last session URL. | Open the session URL in claude.ai and read the cause. The plan limit is a frequent cause. Look for sessions in claude.ai that started without a claim. |
+| `Agent fire limit reached` | The worker sent `daily_request_budget` fires today (60 after install). A fire loop can cause this. | Read the jobs and the worker log (step 5). The fires start again at 00:00 local time. To stop them now, do step 7. |
 | `Candidate search paused` | 3 candidate jobs failed in sequence. The worker set `agents.candidates_paused`. | Find the cause. Then turn it off: `q "update ops.setting set value = 'false', updated_by = 'owner', updated_at = now() where key = 'agents.candidates_paused'"`. |
 
-HTTP 429 and 503 are not errors. The job waits for the `Retry-After` time (5 minutes if the header is
-missing) and fires again. A network error also gives a wait of 5 minutes.
+HTTP 429 is not an error. The job waits for the `Retry-After` time (5 minutes if the header is missing) and
+fires again. HTTP 429 does not count as an attempt.
+
+HTTP 5xx, a timeout and a network error can start a cloud session with no clear answer. Each one counts as
+an attempt and sets `fired_at`. The job waits 5 minutes (the `Retry-After` time for HTTP 503) and fires
+again. Attempt 3 gives `failed` and the notice `Agent job ... failed`.
+
+The worker also stops all fires for the rest of the local day when the ledger has `daily_request_budget`
+requests of the provider `anthropic-agents` today. Change the limit with this command. A null value gives
+the code limit of 60:
+
+```sh
+q "update jobs.provider set daily_request_budget = 60, updated_at = now() where key = 'anthropic-agents'"
+```
 
 ## 7. Stop the fires
 

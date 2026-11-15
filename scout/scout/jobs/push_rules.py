@@ -6,7 +6,7 @@ The push sender sends these rows through scout.egress.
 
 Rules (section 6):
 1. A person posts a message: the other person gets a push, if that person has no open connection to the
-   thread (ops.chat_presence with a fresh heartbeat) and did not read the message.
+   thread (ops.chat_presence with a fresh heartbeat) and did not read the message. See "An open connection".
 2. The AI posts a reply: each person with no open connection to the thread gets a push. A reply counts
    when it is complete (state done or stopped). A proposal card counts as a reply.
 3. A cloud job from the chat or from /mcp is done or failed: both persons get a push.
@@ -27,6 +27,12 @@ How the step reads the events:
   commit an event with a lower id.
 - Agent jobs have no event row when no thread watches them. The step reads the jobs by their finish time.
   The outbox dedupe key "push:job:<job id>:<state>:s:<target id>" stops a second copy.
+
+An open connection (review fix, 2026-11-15):
+- An open event stream does not prove that the person sees the thread. A hidden browser tab can keep it open.
+- Thus the step does not drop an event for a present person. It writes the event to ops.chat_push_held.
+- Each later step checks the held events again. A read mark at or after the message deletes the row.
+- The step sends the push when the connection ends, or when the oldest held event is PRESENT_HOLD old.
 
 Design decisions (the design does not state them):
 - A read mark at the pushed message ends the 2-minute window. The person saw the thread, so the old
@@ -56,6 +62,8 @@ log = logging.getLogger("scout.push_rules")
 
 # More than one event in this time for one thread gives one push (section 6).
 THREAD_WINDOW = timedelta(minutes=2)
+# The step holds the push of a present person for this time. Then it sends the push if the message is unread.
+PRESENT_HOLD = timedelta(minutes=2)
 # A person gets at most one note push in this time (section 6, design value).
 NOTE_WINDOW = timedelta(hours=1)
 # An event waits this long before the step reads it.
@@ -150,6 +158,22 @@ def decide_thread(
         current = replace(current, count=len(fresh), last_ref_id=max(e.ref_id for e in fresh))
         return Decision(push_count=len(fresh), first_ref_id=fresh[0].ref_id, added=added, window=current)
     return Decision(added=added, window=current)
+
+
+def send_now(
+    events: Sequence[Event], *, present: bool, now: datetime, hold: timedelta = PRESENT_HOLD
+) -> bool:
+    """Return True if the unread events of one person in one thread go to the push decision now.
+
+    A person with no open connection to the thread gets the decision at once.
+    An open connection does not prove that the person sees the thread. A hidden browser tab can keep it open.
+    Thus the step holds the events of a present person until the oldest event is PRESENT_HOLD old.
+    """
+    if not events:
+        return False
+    if not present:
+        return True
+    return any(now - event.at >= hold for event in events)
 
 
 def decide_notes(
@@ -268,6 +292,7 @@ class RulesResult:
     note_pushes: int = 0
     job_pushes: int = 0
     expanded: int = 0
+    held: int = 0
     suppressed: int = 0
     skipped: bool = False
 
@@ -333,37 +358,98 @@ async def _retext_pending(conn: AsyncConnection, prefix: str, body: str) -> None
     )
 
 
+async def _load_held(
+    conn: AsyncConnection, persons: Mapping[int, str]
+) -> dict[int, dict[int, dict[int, Event]]]:
+    """Return the held events as {thread id: {person id: {message id: event}}}.
+
+    The step first deletes the rows of a person that is not active and the rows that are too old.
+    A held event of a deleted message is not returned. The caller then deletes its row.
+    """
+    await conn.execute(
+        "DELETE FROM ops.chat_push_held WHERE event_at < now() - %s OR NOT (user_id = ANY(%s))",
+        (EVENT_MAX_AGE, sorted(persons)),
+    )
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        """
+        SELECT h.user_id, h.thread_id, h.message_id, h.event_at, m.author_user_id,
+               m.deleted_at IS NOT NULL AS deleted
+          FROM ops.chat_push_held h JOIN core.chat_message m ON m.id = h.message_id
+        """
+    )
+    out: dict[int, dict[int, dict[int, Event]]] = {}
+    for row in await cur.fetchall():
+        users = out.setdefault(int(row["thread_id"]), {})
+        mine = users.setdefault(int(row["user_id"]), {})
+        if not row["deleted"]:
+            mine[int(row["message_id"])] = Event(
+                int(row["message_id"]), row["event_at"], row["author_user_id"]
+            )
+    return out
+
+
+async def _keep_held(
+    conn: AsyncConnection, user_id: int, thread_id: int, events: Sequence[Event], *, had_rows: bool
+) -> None:
+    """Make the held rows of one person in one thread equal to the events. An empty list deletes all rows."""
+    keep = [event.ref_id for event in events]
+    if had_rows:
+        await conn.execute(
+            "DELETE FROM ops.chat_push_held"
+            " WHERE user_id = %s AND thread_id = %s AND NOT (message_id = ANY(%s))",
+            (user_id, thread_id, keep),
+        )
+    for event in events:
+        await conn.execute(
+            "INSERT INTO ops.chat_push_held (user_id, message_id, thread_id, event_at)"
+            " VALUES (%s, %s, %s, %s) ON CONFLICT (user_id, message_id) DO NOTHING",
+            (user_id, event.ref_id, thread_id, event.at),
+        )
+
+
 async def _apply_threads(
     conn: AsyncConnection,
     rows: Sequence[Mapping[str, Any]],
     persons: Mapping[int, str],
+    now: datetime,
     result: RulesResult,
 ) -> None:
-    """Apply rules 1, 2 and 5 to the message events of one step."""
+    """Apply rules 1, 2 and 5 to the message events of one step and to the held events of earlier steps."""
     by_thread: dict[int, dict[int, Mapping[str, Any]]] = {}
     for row in rows:
         if counts_as_message(row):
             # One message counts one time in one step.
             by_thread.setdefault(int(row["thread_id"]), {}).setdefault(int(row["message_id"]), row)
-    for thread_id, messages in sorted(by_thread.items()):
+    held = await _load_held(conn, persons)
+    for thread_id in sorted(set(by_thread) | set(held)):
+        messages = by_thread.get(thread_id, {})
+        held_here = held.get(thread_id, {})
         present = await present_users(conn, thread_id)
         cur = await conn.execute(
             "SELECT user_id, last_read_id FROM core.chat_read WHERE thread_id = %s", (thread_id,)
         )
         read = {int(u): int(m) for u, m in await cur.fetchall()}
         for user_id in sorted(persons):
-            if user_id in present:
-                continue
             last_read = read.get(user_id, 0)
-            mine = [
-                m
-                for m in messages.values()
-                if m["author_user_id"] != user_id and int(m["message_id"]) > last_read
-            ]
-            if not mine:
+            had_rows = user_id in held_here
+            candidates = dict(held_here.get(user_id, {}))
+            for m in messages.values():
+                if m["author_user_id"] != user_id:
+                    candidates.setdefault(
+                        int(m["message_id"]), Event(int(m["message_id"]), m["at"], m["author_user_id"])
+                    )
+            # A read message gives no push. Its held row goes away.
+            events = sorted(
+                (e for e in candidates.values() if e.ref_id > last_read), key=lambda e: (e.at, e.ref_id)
+            )
+            if not send_now(events, present=user_id in present, now=now):
+                # The person has an open connection to the thread. Check the events again in a later step.
+                await _keep_held(conn, user_id, thread_id, events, had_rows=had_rows)
+                result.held += len(events)
                 continue
-            mine.sort(key=lambda m: (m["at"], int(m["message_id"])))
-            events = [Event(int(m["message_id"]), m["at"], m["author_user_id"]) for m in mine]
+            if had_rows:
+                await _keep_held(conn, user_id, thread_id, [], had_rows=True)
             scope = _thread_scope(thread_id)
             decision = decide_thread(await _load_window(conn, user_id, scope), events, last_read_id=last_read)
             if decision.window is None:
@@ -373,8 +459,8 @@ async def _apply_threads(
                 prefix = f"push:th:{thread_id}:u:{user_id}:m:{decision.first_ref_id}"
                 window = replace(window, dedupe_prefix=prefix)
                 # The name shows only for one message of a person.
-                first = next(m for m in mine if int(m["message_id"]) == decision.first_ref_id)
-                author = first["author_user_id"] if decision.push_count == 1 else None
+                first = next(e for e in events if e.ref_id == decision.first_ref_id)
+                author = first.author_user_id if decision.push_count == 1 else None
                 payload = thread_payload(
                     thread_id, decision.push_count, persons.get(author) if author else None
                 )
@@ -561,7 +647,7 @@ async def rules_tick(pool: AsyncConnectionPool, *, hold: timedelta = EVENT_HOLD)
                 message = by_id.get(int(e["message_id"]))
                 if message is not None:
                     message_rows.append({**message, "event": e["event"], "op": e["op"], "at": e["at"]})
-        await _apply_threads(conn, message_rows, persons, result)
+        await _apply_threads(conn, message_rows, persons, now, result)
 
         note_ids = sorted(
             {int(e["note_id"]) for e in live if e["event"] == "plan.note" and e["op"] == "insert"}

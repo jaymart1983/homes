@@ -492,6 +492,32 @@ def test_each_event_type_arrives(ch3_settings: Settings, ch3_db: dict) -> None:
     run(ch3_settings, ch3_db, scenario)
 
 
+def test_a_portal_image_url_split_across_two_deltas_is_removed(ch3_settings: Settings, ch3_db: dict) -> None:
+    """A portal image URL that starts in one delta row and ends in the next never reaches the client (E-8)."""
+    from scout.api.output_filter import REPLACEMENT, portal_image_urls
+
+    async def scenario(h: Harness) -> None:
+        thread = await h.jason.thread("CH-3 split URL")
+        async with h.stream(h.jason, f"thread={thread}") as s:
+            await s.next("ready")
+            ai = await h.ai_message(thread)
+            await s.next("chat.message")
+            async with await psycopg.AsyncConnection.connect(h.dsn, autocommit=True) as worker:
+                await worker.execute("SET ROLE scout_worker")
+                seq = await ev.write_delta(worker, thread, ai, 0, "The photo is at https://ssl.cdn-re")
+                seq = await ev.write_delta(worker, thread, ai, seq, "dfin.com/photo/92/bigphoto/1/2_0.jpg ")
+                seq = await ev.write_delta(worker, thread, ai, seq, "and the page is plain text.")
+            deltas = [await s.next("chat.delta") for _ in range(3)]
+            assert [d["data"]["seq"] for d in deltas] == [0, 1, 2]
+            shown = "".join(d["data"]["text"] for d in deltas)
+            assert portal_image_urls(shown) == [], shown
+            assert "dfin.com" not in shown
+            want = "The photo is at https://ssl.cdn-re" + REPLACEMENT + " and the page is plain text."
+            assert shown == want
+
+    run(ch3_settings, ch3_db, scenario)
+
+
 def test_last_event_id_replay(ch3_settings: Settings, ch3_db: dict) -> None:
     async def scenario(h: Harness) -> None:
         thread = await h.jason.thread("CH-3 replay")

@@ -35,6 +35,7 @@ from psycopg.types.json import Jsonb
 from scout.core import agent_rules as rules
 from scout.core import criteria, favorites
 from scout.core import marks as marks_core
+from scout.ingest.photo_keys import photo_set_hash, photo_set_member
 from scout.jobs import agents_fire
 
 log = logging.getLogger(__name__)
@@ -396,6 +397,57 @@ async def _research_jobs(
 
 # Marks with the favorite hook ---------------------------------------------------------------------
 
+# A new automatic research job needs a changed photo set or a report older than this (design 3.2).
+REPORT_FRESH_DAYS = 30
+# Same photo query as the research manifest (scout.mcp.tools.agent_review.listing_photos).
+MAX_REPORT_PHOTOS = 200
+
+
+async def current_photo_set(conn: AsyncConnection, listing_id: int) -> str:
+    """Return the photo set hash of the current photos of a listing, as the research manifest does."""
+    cur = await conn.execute(
+        """
+        SELECT photo_key, url_medium FROM core.listing_photo
+         WHERE listing_id = %s AND gone_at IS NULL AND hidden_at IS NULL
+         ORDER BY seq LIMIT %s
+        """,
+        (listing_id, MAX_REPORT_PHOTOS),
+    )
+    members = [m for m in (photo_set_member(k, u) for k, u in await cur.fetchall()) if m]
+    return photo_set_hash(members)
+
+
+async def favorite_needs_no_job(conn: AsyncConnection, listing_id: int, user_id: int) -> str | None:
+    """Return the reason why a new UI favorite must queue no research job, or None when it needs a job.
+
+    Design 3.2:
+    - A favorite from the second person adds no job.
+    - A new automatic job needs a changed photo set or a report older than 30 days.
+    "Research again" does not use this function.
+    """
+    cur = await conn.execute(
+        """
+        SELECT EXISTS (SELECT 1 FROM core.note
+                        WHERE entity_type = 'listing' AND entity_id = %s AND author_user_id <> %s
+                          AND is_favorite AND deleted_at IS NULL)
+        """,
+        (listing_id, user_id),
+    )
+    row = await cur.fetchone()
+    if row and row[0]:
+        return "other_favorite"
+    cur = await conn.execute(
+        """
+        SELECT photo_set FROM core.research_report
+         WHERE listing_id = %s AND created_at > now() - make_interval(days => %s)
+        """,
+        (listing_id, REPORT_FRESH_DAYS),
+    )
+    fresh = {str(r[0]) for r in await cur.fetchall()}
+    if fresh and await current_photo_set(conn, listing_id) in fresh:
+        return "fresh_report"
+    return None
+
 
 async def set_mark_with_hook(
     conn: AsyncConnection,
@@ -430,15 +482,24 @@ async def set_mark_with_hook(
             via="ui",
             route=route,
         )
-        hook = await favorites.after_mark_change(
-            conn,
-            user_id=user_id,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            via=favorites.VIA_UI,
-            was_favorite=was_favorite,
-            is_favorite=bool(row["is_favorite"]),
-        )
+        is_favorite = bool(row["is_favorite"])
+        skip = None
+        if entity_type == "listing" and is_favorite and not was_favorite:
+            skip = await favorite_needs_no_job(conn, entity_id, user_id)
+        if skip is not None:
+            # No job and no favorite listener: the listeners run only for a listing that gets a job.
+            log.info("The favorite of person %s on listing %s queues no job (%s).", user_id, entity_id, skip)
+            hook = favorites.NO_ACTION
+        else:
+            hook = await favorites.after_mark_change(
+                conn,
+                user_id=user_id,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                via=favorites.VIA_UI,
+                was_favorite=was_favorite,
+                is_favorite=is_favorite,
+            )
     return row, hook
 
 
@@ -1068,14 +1129,27 @@ async def research_view(
 async def request_research(
     conn: AsyncConnection, *, user_id: int, listing_id: int, now: datetime | None = None
 ) -> dict[str, Any]:
-    """Queue one research job for "Research again". The weekly limit applies at fire time."""
+    """Queue one research job for "Research again". The weekly limit applies at fire time.
+
+    The listing must have a report or a live favorite. Each job starts a cloud session and uses a weekly slot.
+    """
     now = now or agents_fire.utcnow()
     async with conn.transaction():
         cur = await conn.execute(
-            "SELECT 1 FROM core.listing WHERE id = %s AND hidden_at IS NULL", (listing_id,)
+            """
+            SELECT EXISTS (SELECT 1 FROM core.research_report r WHERE r.listing_id = l.id)
+                OR EXISTS (SELECT 1 FROM core.note n
+                            WHERE n.entity_type = 'listing' AND n.entity_id = l.id
+                              AND n.is_favorite AND n.deleted_at IS NULL)
+              FROM core.listing l WHERE l.id = %s AND l.hidden_at IS NULL
+            """,
+            (listing_id,),
         )
-        if await cur.fetchone() is None:
+        found = await cur.fetchone()
+        if found is None:
             raise CandidateNotFound(f"The listing {listing_id} does not exist.")
+        if not found[0]:
+            raise CandidateRefused("Research needs a favorite. Mark the listing as a favorite first.")
         queued = await agents_fire.queue_agent_job(
             conn,
             agents_fire.KIND_FAVORITE,

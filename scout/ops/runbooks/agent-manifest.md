@@ -12,6 +12,11 @@ The owner or the lead does each step in this runbook. A build agent does not dep
 - An old token, a wrong token and a token of a closed run get HTTP 403 with the code `lease_expired`.
 - While the setting `agents.paused` is on, each request gets HTTP 403 with the code `paused`.
 - The manifest holds only the claimed listings. It is smaller than 1 MB.
+- For a larger manifest, the route cuts the photo lists to one common length. Each listing has `photo_count`: the count before the cut.
+- The listing manifest `https://app.scoutguide.net/agent/m/<token>/<listing_id>` gives one claimed listing with its full photo list.
+  `tools/fetch_manifest.py` downloads it for each listing with `photo_count` larger than its photo list.
+  It works for 80 downloads in each run (`jobs.agent_run.photo_page_downloads`, migration `0930_ag_5_photo_pages.sql`). Download 81 gets HTTP 403 with the code `limit_reached`.
+  A listing outside the claim gets HTTP 403 with the code `not_in_claim`.
 - Each photo URL in the manifest is an agent URL on `img.scoutguide.net`. It ends at the lease end.
 - An agent URL never writes the R2 bucket. A screened listing with no candidate row adds 0 R2 objects.
 - A listing that fails the setting `listings.detail_filter` gets no photo URL.
@@ -45,6 +50,7 @@ Do not open a source photo URL (`ssl.cdn-redfin.com`) on the home network. Open 
 | Step | Command | Expected result |
 |---|---|---|
 | 3.1 | `curl -s -o /dev/null -w '%{http_code}\n' https://app.scoutguide.net/agent/m/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA` | `403` |
+| 3.1b | `curl -s -o /dev/null -w '%{http_code}\n' https://app.scoutguide.net/agent/m/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/1` | `403` |
 | 3.2 | `/mnt/user/appdata/scout/ops/dc.sh exec app python -m scout.api.photos admin-url status`, then `curl -s "<status URL>"` | JSON with `"agent":{"count":0,"limit":2500,...}` |
 | 3.3 | `/mnt/user/appdata/scout/ops/dc.sh exec app python -m scout.api.photos sign-url --purpose agent --size m --source-url <source URL of a photo that the UI already showed>`, then `curl -s -o /dev/null -w '%{http_code} %header{x-scout-cache}\n' "<agent URL>"` | `200 hit` or `200 r2` |
 | 3.4 | Open the status URL of step 3.2 again (make a new one after 10 minutes). | `"count":1` |

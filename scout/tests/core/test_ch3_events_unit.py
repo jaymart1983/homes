@@ -125,3 +125,65 @@ def test_design_values() -> None:
     assert ev.NOTIFY_MAX_BYTES < 8000
     assert ev.DELTA_MAX_BYTES <= 6000
     assert ev.CHANNEL == "scout_chat"
+
+
+# Portal image URL across two chat.delta pieces (review finding of CH-3) ----------------------------------
+
+_SPLIT_TEXTS = [
+    "See https://ssl.cdn-redfin.com/photo/92/bigphoto/123/456_0.jpg now.",
+    "Photo: //photos.zillowstatic.com/fp/abc-cc_ft_768.webp, and more",
+    "Here www.zillow.com/photos/77/a.png!",
+    "Look at ap.rdcpix.com/1a2b/c3d4e-m0xd-w480_h360.jpg and stop",
+]
+
+
+def _client_text(pieces: list[str]) -> str:
+    """Return the text that a client shows: the scrubbed pieces, joined in order."""
+    from scout.api.events import scrub_piece
+
+    shown = []
+    for index, piece in enumerate(pieces):
+        shown.append(scrub_piece(ev.last_word("".join(pieces[:index])), piece))
+    return "".join(shown)
+
+
+@pytest.mark.parametrize("text", _SPLIT_TEXTS)
+def test_a_portal_image_url_split_in_two_pieces_never_reaches_the_client(text: str) -> None:
+    from scout.api.output_filter import portal_image_urls
+
+    for cut in range(1, len(text)):
+        shown = _client_text([text[:cut], text[cut:]])
+        assert portal_image_urls(shown) == [], (cut, shown)
+
+
+@pytest.mark.parametrize("text", _SPLIT_TEXTS)
+def test_a_portal_image_url_split_in_three_pieces_never_reaches_the_client(text: str) -> None:
+    from scout.api.output_filter import portal_image_urls
+
+    for first in range(1, len(text) - 1):
+        for second in range(first + 1, len(text)):
+            shown = _client_text([text[:first], text[first:second], text[second:]])
+            assert portal_image_urls(shown) == [], (first, second, shown)
+
+
+def test_the_split_url_gives_the_replacement_and_keeps_the_rest() -> None:
+    from scout.api.events import scrub_piece
+    from scout.api.output_filter import REPLACEMENT
+
+    before = "See https://ssl.cdn-re"
+    out = scrub_piece(ev.last_word(before), "dfin.com/photo/1/2.jpg now.")
+    assert out == REPLACEMENT + " now."
+
+
+def test_text_with_no_portal_image_url_does_not_change() -> None:
+    text = "Millcreek has a park. Page: https://www.redfin.com/UT/Salt-Lake-City/home/123 (plain text)."
+    for cut in range(1, len(text)):
+        assert _client_text([text[:cut], text[cut:]]) == text
+
+
+def test_last_word() -> None:
+    assert ev.last_word("") == ""
+    assert ev.last_word("one two") == "two"
+    assert ev.last_word("one two ") == ""
+    assert ev.last_word("one\nhttps://ssl.cdn-re") == "https://ssl.cdn-re"
+    assert ev.last_word("x" * 50) == "x" * 50

@@ -18,7 +18,9 @@ Request rules (each one keeps the prompt cache warm or keeps hostile text out):
    so a Haiku request has no fallbacks field. The stop reason is read before the content.
 
 Text rules:
-- A person message goes into a <message> wrapper. The server sets the author and the time.
+- A person message goes into a <message> wrapper. The server sets the author, the time and the id.
+- The context lists the last AI replies with their ids (<recent_replies>). The model takes a message_id
+  for pin_message only from a wrapper or from this block.
 - escape_text() writes "&", "<" and ">" of each body as entities. A body cannot forge a wrapper.
 - json_line() writes one JSON object on one line with "<", ">" and "&" as \\u escapes. A note cannot close
   its data block.
@@ -29,15 +31,15 @@ The SDK client comes from scout.egress (CI check E-2). This module imports no HT
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from functools import cache
 from importlib import resources
-from typing import Any
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from scout.ai import chat_provider as cp
-from scout.ai.budget import HAIKU_5_5, SONNET_5_5, attempts_from_usage
+from scout.ai.budget import HAIKU_5_5, SONNET_5_5, attempts_from_usage, estimate_prompt_tokens
 
 MODEL = SONNET_5_5
 BUDGET_MODEL = HAIKU_5_5
@@ -53,8 +55,16 @@ LAST_ROUND_TEXT = (
     "This is the last round of this reply. Do not call a tool. Answer with the data that you have."
 )
 LOCAL_TZ = ZoneInfo("America/Denver")
+REPLY_START_CHARS = 80
 
-RequestHook = Callable[[Mapping[str, Any]], dict[str, Any]]
+
+class RequestHook(Protocol):
+    """The money guard of CH-5 (chat_budget.prepare_request with the gate of the turn).
+
+    floor_tokens is a known lower limit of the prompt tokens. The tool loop gives the usage of its last round.
+    """
+
+    def __call__(self, request: Mapping[str, Any], *, floor_tokens: int = 0) -> dict[str, Any]: ...
 
 
 # ---------------------------------------------------------------- text
@@ -81,16 +91,29 @@ def local_time(at: datetime) -> str:
     return at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M") + " MT"
 
 
-def render_message(author: str, sent: datetime, body: str) -> str:
-    """Return the wrapper of one person message."""
-    return f'<message author="{escape_attr(author)}" sent="{local_time(sent)}">{escape_text(body)}</message>'
+def _id_attr(message_id: int | None) -> str:
+    return f' id="{int(message_id)}"' if message_id is not None else ""
 
 
-def render_event(kind: str, sent: datetime, body: str) -> str:
+def render_message(author: str, sent: datetime, body: str, *, message_id: int | None = None) -> str:
+    """Return the wrapper of one person message. The server sets the id. A body cannot change it."""
+    return (
+        f'<message author="{escape_attr(author)}" sent="{local_time(sent)}"{_id_attr(message_id)}>'
+        f"{escape_text(body)}</message>"
+    )
+
+
+def render_event(kind: str, sent: datetime, body: str, *, message_id: int | None = None) -> str:
     """Return the wrapper of a message that the app posted, for example a job result. The text is data."""
     return (
-        f'<scout_event kind="{escape_attr(kind)}" sent="{local_time(sent)}">{escape_text(body)}</scout_event>'
+        f'<scout_event kind="{escape_attr(kind)}" sent="{local_time(sent)}"{_id_attr(message_id)}>'
+        f"{escape_text(body)}</scout_event>"
     )
+
+
+def reply_start(text: str, limit: int = REPLY_START_CHARS) -> str:
+    """Return the start of an AI reply on one line: limit characters or fewer."""
+    return " ".join((text or "").split())[:limit]
 
 
 def render_context(
@@ -98,13 +121,17 @@ def render_context(
     open_cards: Sequence[Mapping[str, Any]],
     digest: Sequence[Mapping[str, Any]],
     *,
+    recent_replies: Sequence[Mapping[str, Any]] = (),
     think_harder: bool = False,
 ) -> str:
     """Return the context part of a new user turn. The worker stores this text (core.chat_turn.context).
 
-    Each card and each digest entry is one line of escaped JSON.
+    Each card, each recent reply and each digest entry is one line of escaped JSON.
     """
     parts = [f"<now>{local_time(now)}</now>"]
+    if recent_replies:
+        lines = "\n".join(json_line(reply) for reply in recent_replies)
+        parts.append(f"<recent_replies>\n{lines}\n</recent_replies>")
     if open_cards:
         lines = "\n".join(json_line(card) for card in open_cards)
         parts.append(f"<open_cards>\n{lines}\n</open_cards>")
@@ -289,6 +316,8 @@ class ClaudeChatSession:
         self._prepare = prepare
         self._messages: list[dict[str, Any]] = wire_messages(turn)
         self._last_content: Any = None
+        # The real size of the last round: the largest prompt plus its output (CH-5 Haiku guard).
+        self._last_tokens = 0
         self.requests_sent = 0
 
     def _next_messages(self, results: Sequence[cp.ToolResult], last_round: bool) -> list[dict[str, Any]]:
@@ -323,12 +352,25 @@ class ClaudeChatSession:
         messages = self._next_messages(results, last_round)
         request = build_request(self._turn, messages)
         if self._prepare is not None:
-            request = self._prepare(request)
+            request = self._prepare(request, floor_tokens=self.floor_tokens(messages))
         self._messages = messages
         self.requests_sent += 1
         message = await _stream(self._client, request, on_text)
         self._last_content = _get(message, "content")
-        return read_round(message, self._turn.model)
+        result = read_round(message, self._turn.model)
+        self._last_tokens = max((a.prompt_tokens + a.output_tokens for a in result.attempts), default=0)
+        return result
+
+    def floor_tokens(self, messages: Sequence[Mapping[str, Any]]) -> int:
+        """Return a lower limit of the prompt tokens of the next request of this turn.
+
+        The next prompt holds the last prompt and the last response. Add the estimate of the new messages
+        (the tool results). Round 1 has no earlier round and returns 0.
+        """
+        if not self._last_tokens:
+            return 0
+        added = messages[len(self._messages) + 1 :]
+        return self._last_tokens + (estimate_prompt_tokens({"messages": added}) if added else 0)
 
 
 class ClaudeChatProvider:

@@ -10,11 +10,13 @@ The AI turn of the worker (CH-4) calls this module. The rules:
    Scout refuses each other model. Route B of the agents is paused.
 7. The chat requests only Sonnet 5.5 and Haiku 5.5. Scout never requests Opus.
 8. A Haiku request with a prompt above 100,000 tokens is cut or refused before the send.
+   In rounds 2 to 4 of a turn, the real usage of the last round is a lower limit (floor_tokens).
+   The byte estimate alone can be too low for dense JSON or text that is not English.
 9. A bad setting value fails closed: it counts as true.
 
 How CH-4 uses it:
     gate = await chat_budget.require_turn(conn)           # before each AI turn. Raises ChatPaused.
-    request = chat_budget.prepare_request(gate, request)  # before each request. Raises ModelRefused.
+    request = chat_budget.prepare_request(gate, request, floor_tokens=floor)  # before each request.
     ...send the request, then write the rows with budget.record_usage(conn, "chat", attempts)...
 A turn that passes the cap during the turn finishes. So the tool loop of one turn keeps its gate.
 """
@@ -141,6 +143,12 @@ def check_request(gate: ChatGate, request: Mapping[str, Any], *, floor_tokens: i
     Raise ChatPaused for a paused gate. Raise ModelRefused for a model that the gate does not allow.
     Raise budget.HaikuPromptTooLarge for a Haiku prompt above 100,000 tokens.
     """
+    _check_model(gate, request)
+    budget.guard_haiku_request(request, floor_tokens=floor_tokens)
+
+
+def _check_model(gate: ChatGate, request: Mapping[str, Any]) -> None:
+    """Raise ChatPaused for a paused gate. Raise ModelRefused for a model that the gate does not allow."""
     require_allowed(gate)
     model = request.get("model")
     if model not in CHAT_MODELS:
@@ -153,13 +161,22 @@ def check_request(gate: ChatGate, request: Mapping[str, Any], *, floor_tokens: i
         raise ModelRefused(
             f"{cause}. The chat can request {BUDGET_MODEL} only. Scout did not send the request."
         )
-    budget.guard_haiku_request(request, floor_tokens=floor_tokens)
 
 
-def prepare_request(gate: ChatGate, request: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the request that Scout can send. Cut a Haiku request that is too large, or refuse it."""
-    out = budget.cut_haiku_request(request)
-    check_request(gate, out)
+def prepare_request(gate: ChatGate, request: Mapping[str, Any], *, floor_tokens: int = 0) -> dict[str, Any]:
+    """Return the request that Scout can send. Cut a Haiku request that is too large, or refuse it.
+
+    floor_tokens is a known lower limit of the prompt size. In the tool loop, the session gives the
+    prompt tokens plus the output tokens of the last round of the turn (claude_chat.ClaudeChatSession).
+    The gate check comes first. A paused gate or a refused model thus never starts a cut.
+    """
+    _check_model(gate, request)
+    out = budget.cut_haiku_request(request, floor_tokens=floor_tokens)
+    if out.get("messages") is request.get("messages"):
+        budget.guard_haiku_request(out, floor_tokens=floor_tokens)
+    else:
+        # The cut used the scaled estimate. The floor counts the removed messages, so it does not apply.
+        budget.guard_haiku_request(out)
     return out
 
 

@@ -13,9 +13,12 @@ Rules:
 3. A result has 50 rows or fewer and about 50 kB or less (run_tool).
 4. list_threads gives no message text. The title of a thread is text of a person.
 5. Gemini rule (section 9a): Gemini needs Keep Activity on, so Google can use the text that Gemini reads.
-   While the setting mcp.threads_visible_to_gemini is not the JSON value true, a Gemini token does not
-   see the two tools in the tool list. A call gets HTTP 403 (scout.mcp.server) and a tool error
-   (ScoutMcpServer.call_tool). A missing setting row means off. A database error means off.
+   While the setting mcp.threads_visible_to_gemini is not the JSON value true, only a Claude token sees
+   the two tools in the tool list. Each other client kind (gemini, mcp_other or an unknown kind) does not
+   see them. A call gets HTTP 403 (scout.mcp.server) and a tool error (ScoutMcpServer.call_tool).
+   A missing setting row means off. A database error means off.
+   The gate is fail safe: an mcp_other client can have a Google redirect URI next to another URI
+   (client_kind_for gives mcp_other for mixed kinds). Section 9.3 names only Claude as always allowed.
 6. The agent endpoint /mcp/agent does not have these tools.
 """
 
@@ -47,8 +50,8 @@ log = logging.getLogger("scout.mcp.tools.threads")
 
 TOOL_NAMES = ("list_threads", "get_thread")
 SETTING_KEY = "mcp.threads_visible_to_gemini"
-# Client kinds that the setting controls. The design names Gemini only (section 9a).
-GATED_KINDS = frozenset({"gemini"})
+# Client kinds that always see the thread tools (section 9.3). The setting controls each other kind.
+ALWAYS_VISIBLE_KINDS = frozenset({"claude"})
 
 LIST_HOW_TO_USE = (
     "These are the shared chat threads of the couple in Scout. Label them as Scout data. "
@@ -72,11 +75,14 @@ def setting_is_on(value: Any) -> bool:
     return value is True
 
 
-def hidden_for(client_kind: str, visible_to_gemini: bool) -> frozenset[str]:
-    """Return the tool names that a token of this client kind must not see."""
-    if client_kind in GATED_KINDS and not visible_to_gemini:
-        return frozenset(TOOL_NAMES)
-    return frozenset()
+def hidden_for(client_kind: str, setting_on: bool) -> frozenset[str]:
+    """Return the tool names that a token of this client kind must not see.
+
+    A Claude token sees the tools. Each other kind sees them only while the setting is on.
+    """
+    if client_kind in ALWAYS_VISIBLE_KINDS or setting_on:
+        return frozenset()
+    return frozenset(TOOL_NAMES)
 
 
 async def read_setting(conn: AsyncConnection) -> bool:
@@ -89,10 +95,10 @@ async def read_setting(conn: AsyncConnection) -> bool:
 async def tool_gate(ctx: RequestContext) -> frozenset[str]:
     """Return the thread tools that the caller of this request must not see or call.
 
-    Only a gated client kind needs a database read. An error hides the tools.
+    A Claude token needs no database read. For each other kind, an error hides the tools.
     """
     kind = ctx.caller.client_kind
-    if kind not in GATED_KINDS:
+    if kind in ALWAYS_VISIBLE_KINDS:
         return frozenset()
     try:
         async with ctx.pools.app.connection() as conn:

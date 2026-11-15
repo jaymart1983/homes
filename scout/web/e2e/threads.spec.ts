@@ -344,6 +344,20 @@ test.describe('rules', () => {
 		expect(linkTarget('https://app.scoutguide.net/l/12?tab=research', ORIGIN)).toEqual({ href: '/l/12?tab=research', internal: true });
 		expect(linkTarget('https://www.google.com/maps/search/?api=1&query=x', ORIGIN)?.internal).toBe(false);
 		expect(linkTarget('https://maps.app.goo.gl/abc', ORIGIN)).not.toBeNull();
+		expect(linkTarget('https://maps.google.com/maps?q=Millcreek', ORIGIN)).toEqual({ href: 'https://maps.google.com/maps?q=Millcreek', internal: false });
+		// An internal link of a same-origin URL resolves to the same origin.
+		for (const ok of ['https://app.scoutguide.net/', 'https://app.scoutguide.net/plan?note=3#a', 'https://app.scoutguide.net/./l/1']) {
+			const target = linkTarget(ok, ORIGIN);
+			expect(target?.internal, ok).toBe(true);
+			expect(new URL(target!.href, ORIGIN).origin, ok).toBe(ORIGIN);
+		}
+		// The Markdown link form and the bare URL form of a "//" path stay text.
+		for (const text of [
+			'[Open the plan](https://app.scoutguide.net//evil.example/login)',
+			'Open https://app.scoutguide.net//evil.example/login now',
+			'Open https://app.scoutguide.net/\\evil.example now'
+		])
+			expect(parseInline(text, ORIGIN), text).toEqual([{ t: 'text', text }]);
 		for (const bad of [
 			'https://www.google.com/search?q=x',
 			'https://www.google.com/mapsx',
@@ -356,6 +370,15 @@ test.describe('rules', () => {
 			'https://photos.zillowstatic.com/fp/a.jpg',
 			'https://app.scoutguide.net.evil.example/l/1',
 			'https://app.scoutguide.net/api/auth/logout',
+			// A path that starts with "//" or "/\" opens another host.
+			'https://app.scoutguide.net//evil.example/x',
+			'https://app.scoutguide.net//evil.example',
+			'https://app.scoutguide.net/\\evil.example',
+			'https://app.scoutguide.net/\\/evil.example/login',
+			// The Google redirector goes to any site.
+			'https://maps.google.com/url?q=https://evil.example',
+			'https://maps.google.com/',
+			'https://www.google.com/url?q=https://evil.example',
 			'javascript:alert(1)',
 			'data:text/html,x',
 			'not a url'
@@ -561,6 +584,22 @@ test('a model image and a non-allowlisted URL render as text', async ({ page, co
 	await expect(body.locator('a')).toHaveCount(3);
 	await expect(body.locator('strong')).toHaveText('Price');
 	// No request left the app for message text.
+	expect(net.external).toEqual([]);
+});
+
+test('a same-origin URL with a "//" path renders as text', async ({ page, context, baseURL }) => {
+	const { chat, net } = await openThread(page, context, baseURL!);
+	const origin = new URL(baseURL!).origin;
+	const text = `[Open the plan](${origin}//evil.example/login) and ${origin}//evil.example/x and ${origin}/\\evil.example and ${origin}/plan`;
+	const reply = msg(6, { author_kind: 'ai', body: text });
+	chat.messages.push(reply);
+	await emit(page, 'chat.message', { thread_id: TID, message: reply }, 10);
+	const body = item(page, 6).getByTestId('body');
+	await expect(body).toContainText(`[Open the plan](${origin}//evil.example/login)`);
+	await expect(body).toContainText(`${origin}/\\evil.example`);
+	// Only the plain app page is a link. It opens in the same tab.
+	await expect(body.locator('a')).toHaveCount(1);
+	await expect(body.locator('a')).toHaveAttribute('href', '/plan');
 	expect(net.external).toEqual([]);
 });
 

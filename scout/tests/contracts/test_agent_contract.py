@@ -14,6 +14,7 @@ import importlib.util
 import json
 import shutil
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -182,6 +183,14 @@ MANIFEST_BROKEN: dict[str, Mutation] = {
     "candidate run without searches": lambda d: d.update(searches=[]),
     "candidate listing without screen items": lambda d: _first_listing(d).update(screen_items=[]),
     "bad lease_until": lambda d: d.update(lease_until="tomorrow"),
+    # The pattern must refuse an out-of-range time. jsonschema checks "date-time" only with an extra package.
+    "lease_until out of range": lambda d: d.update(lease_until="2026-13-45T25:61:61Z"),
+    "lease_until hour 24": lambda d: d.update(lease_until="2026-11-15T24:00:00Z"),
+    "lease_until offset hour 24": lambda d: d.update(lease_until="2026-11-15T10:00:00+24:00"),
+    "lease_until February 30": lambda d: d.update(lease_until="2026-02-30T10:00:00Z"),
+    "lease_until April 31": lambda d: d.update(lease_until="2026-04-31T10:00:00Z"),
+    "lease_until second 60": lambda d: d.update(lease_until="2026-11-15T10:00:60Z"),
+    "generated_at out of range": lambda d: d.update(generated_at="2026-13-45T25:61:61Z"),
     "unknown photo path": lambda d: d.update(photo_path="P-X"),
     "listing text over 6000 characters": lambda d: _first_listing(d).update(
         untrusted_listing_text="a" * 6001
@@ -235,6 +244,23 @@ FAVORITE_BROKEN: dict[str, Mutation] = {
 @pytest.mark.parametrize("case", sorted(FAVORITE_BROKEN))
 def test_favorite_manifest_refuses_broken_fixture(case: str) -> None:
     assert _refused("manifest", "manifest.favorite.example.json", FAVORITE_BROKEN[case]), case
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2026-01-31T00:00:00Z",
+        "2028-02-29T23:59:59.123456Z",
+        "2026-12-31T23:59:59-07:00",
+        "2026-04-30T12:00:00+05:30",
+    ],
+)
+def test_manifest_accepts_a_valid_date_time(value: str) -> None:
+    doc = copy.deepcopy(_example("manifest.candidates.example.json"))
+    doc.update(lease_until=value, generated_at=value)
+    assert _errors("manifest", doc) == []
+    # fetch_manifest.py parses the lease time. Each value that the schema accepts must parse.
+    datetime.fromisoformat(value)
 
 
 def test_household_preferences_is_optional() -> None:
@@ -459,6 +485,7 @@ STORED_BROKEN: dict[str, Mutation] = {
         "unverified_source"
     ),
     "unknown item field": lambda d: d["items"][0].update(extra=1),
+    "created_at out of range": lambda d: d.update(created_at="2026-13-45T25:61:61Z"),
 }
 
 

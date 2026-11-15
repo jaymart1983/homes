@@ -5,10 +5,13 @@ Sources: subsystem-ai-agents.md section 4.3, PLAN.md section 13.7 row AG-5.
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
 
 from scout.api import agent_manifest as am
 from scout.api import photos
@@ -20,6 +23,8 @@ CONTRACT = json.loads(
     (Path(__file__).resolve().parents[2] / "contracts" / "img-proxy-signing.json").read_text()
 )
 KEY = bytes.fromhex(CONTRACT["test_hmac_hex"])
+AGENT_CONTRACT = Path(__file__).resolve().parents[2] / "contracts" / "agent"
+MANIFEST_V = Draft202012Validator(json.loads((AGENT_CONTRACT / "manifest.schema.json").read_text()))
 MEDIUM = "https://ssl.cdn-redfin.com/photo/48/islphoto/123/genIslnoResize.12345678_0_1.jpg"
 
 
@@ -115,6 +120,35 @@ def test_fit_cuts_only_the_long_photo_lists() -> None:
     assert all(len(x["photos"]) == 12 for x in out["listings"][20:])
 
 
+def test_fit_keeps_the_full_photo_count() -> None:
+    # A cut list must show the cut. photo_count keeps the count before the cut.
+    listings = [{**_listing(i, 200), "photo_count": 200} for i in range(1, 41)]
+    body, cap = am.fit_manifest({"listings": listings})
+    assert cap is not None and cap < 200
+    for listing in json.loads(body)["listings"]:
+        assert listing["photo_count"] == 200
+        assert len(listing["photos"]) == cap < listing["photo_count"]
+
+
+@pytest.mark.parametrize(
+    "count,ok", [(None, True), (0, True), (200, True), (-1, False), (201, False), ("3", False)]
+)
+def test_contract_photo_count(count: object, ok: bool) -> None:
+    doc = copy.deepcopy(
+        json.loads((AGENT_CONTRACT / "examples" / "manifest.candidates.example.json").read_text())
+    )
+    if count is not None:
+        doc["listings"][0]["photo_count"] = count
+    assert MANIFEST_V.is_valid(doc) is ok
+
+
+def test_listing_part_form() -> None:
+    assert am.parse_listing_part("1") == 1
+    assert am.parse_listing_part("123456789012") == 123456789012
+    for bad in ("", "0", "01", "-1", "1.0", "1e3", "x", "1234567890123", " 1"):
+        assert am.parse_listing_part(bad) is None, bad
+
+
 def test_refusal_body_is_a_contract_error_object() -> None:
     refusal = am.ManifestRefusal(403, "lease_expired", "The manifest token is not valid.")
     assert refusal.body() == {
@@ -131,3 +165,13 @@ def test_wrong_token_form_gets_403_with_no_database() -> None:
         assert r.json()["error"]["code"] == "lease_expired"
         assert r.headers["cache-control"] == "no-store"
     assert client.post("/agent/m/" + "A" * 43).status_code == 405
+    # The listing manifest route refuses a bad token and a bad listing ID before each database read.
+    for path, code in (
+        ("/agent/m/short/5", "lease_expired"),
+        ("/agent/m/" + "A" * 43 + "/0", "not_in_claim"),
+        ("/agent/m/" + "A" * 43 + "/x", "not_in_claim"),
+    ):
+        r = client.get(path)
+        assert r.status_code == 403, path
+        assert r.json()["error"]["code"] == code, path
+        assert r.headers["cache-control"] == "no-store"

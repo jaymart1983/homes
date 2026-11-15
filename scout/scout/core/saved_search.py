@@ -234,14 +234,23 @@ async def update_search(
 
 
 async def delete_search(conn: psycopg.AsyncConnection, user_id: int, search_id: int) -> None:
-    """Delete one of the person's own saved searches."""
-    async with conn.transaction(), conn.cursor() as cur:
-        await cur.execute(
-            "DELETE FROM core.saved_search WHERE id = %s AND user_id = %s AND entity_type = 'listing'",
-            (search_id, user_id),
-        )
-        if cur.rowcount != 1:
-            raise SavedSearchNotFound("The saved search does not exist or belongs to the other person.")
+    """Delete one of the person's own saved searches.
+
+    The database refuses the delete while AI criteria, pool items or candidates refer to the search
+    (0811_ag_1_saved_search_fk.sql). Scout keeps those rows. The person gets an error.
+    """
+    try:
+        async with conn.transaction(), conn.cursor() as cur:
+            await cur.execute(
+                "DELETE FROM core.saved_search WHERE id = %s AND user_id = %s AND entity_type = 'listing'",
+                (search_id, user_id),
+            )
+            if cur.rowcount != 1:
+                raise SavedSearchNotFound("The saved search does not exist or belongs to the other person.")
+    except psycopg.errors.ForeignKeyViolation:
+        raise SavedSearchError(
+            "This search has AI criteria or candidates. Scout keeps them, so you cannot delete the search."
+        ) from None
 
 
 # A listing is new when its list date is on or after the start date (Denver time).

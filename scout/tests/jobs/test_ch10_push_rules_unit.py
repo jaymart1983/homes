@@ -85,6 +85,26 @@ def test_no_event_gives_no_change() -> None:
     assert d.push_count == 0 and d.added == 0 and d.window is None
 
 
+# Presence (review fix: an open stream does not prove that the person sees the thread) -----------------
+
+
+def test_a_person_with_no_open_connection_gets_the_decision_at_once() -> None:
+    assert pr.send_now([ev(10, 0)], present=False, now=T0) is True
+
+
+def test_a_present_person_holds_a_new_event() -> None:
+    assert pr.send_now([ev(10, 0)], present=True, now=T0 + timedelta(seconds=119)) is False
+
+
+def test_a_present_person_gets_the_push_when_the_oldest_event_is_two_minutes_old() -> None:
+    events = [ev(10, 0), ev(11, 100)]
+    assert pr.send_now(events, present=True, now=T0 + timedelta(seconds=120)) is True
+
+
+def test_no_event_is_never_sent() -> None:
+    assert pr.send_now([], present=False, now=T0) is False
+
+
 # Note windows -----------------------------------------------------------------------------------------
 
 
