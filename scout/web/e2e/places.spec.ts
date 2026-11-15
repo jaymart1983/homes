@@ -1,0 +1,345 @@
+// UI-02 checks: layer chips by group, the place card (status with its reason, "Mark closed" and "Mark open",
+// Google Maps link), the campground card, and the event layer with a date filter and one pin for a series.
+// The tests answer each API request. No test sends a request to a host outside the test server.
+import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp, rendered, waitForMap } from './helpers';
+
+const PLACE_POINT: [number, number] = [-111.8905, 40.7605];
+const EVENT_POINT: [number, number] = [-111.901, 40.768];
+
+const CATEGORIES = {
+	categories: [
+		{ key: 'restaurant', label: 'Restaurant', layer_group: 'daily_life', icon: 'restaurant', sort: 10, count: 2, open_count: 1, closed_count: 1 },
+		{ key: 'coffee', label: 'Coffee shop', layer_group: 'daily_life', icon: 'coffee', sort: 20, count: 0, open_count: 0, closed_count: 0 },
+		{ key: 'park', label: 'Park', layer_group: 'outdoors', icon: 'park', sort: 90, count: 1, open_count: 0, closed_count: 0 },
+		{ key: 'campground', label: 'Campground', layer_group: 'outdoors', icon: 'campground', sort: 100, count: 1, open_count: 1, closed_count: 0 },
+		{ key: 'venue', label: 'Event venue', layer_group: 'events', icon: 'venue', sort: 110, count: 1, open_count: 0, closed_count: 0 }
+	]
+};
+
+const RESTAURANTS = {
+	type: 'FeatureCollection',
+	features: [
+		{
+			type: 'Feature',
+			id: 501,
+			geometry: { type: 'Point', coordinates: PLACE_POINT },
+			properties: {
+				name: 'Current Fish & Oyster',
+				category: 'restaurant',
+				status: 'closed',
+				address_line: '279 E 300 S',
+				city: 'Salt Lake City',
+				state: 'UT',
+				phone: '801-555-0100',
+				website: 'https://example.org/current',
+				source: 'overture',
+				legacy: false,
+				attribution: ['© OpenStreetMap contributors']
+			}
+		},
+		{
+			type: 'Feature',
+			id: 502,
+			geometry: { type: 'Point', coordinates: [-111.8705, 40.7405] },
+			properties: { name: 'Open Diner', category: 'restaurant', status: 'open', city: 'Salt Lake City', state: 'UT', source: 'overture', attribution: [] }
+		}
+	]
+};
+
+function statusPayload(person: null | { status: 'open' | 'closed' }) {
+	return {
+		place_id: 501,
+		status: person ? person.status : 'closed',
+		reason: person ? 'person' : 'osm_closed',
+		reason_text: '',
+		votes: {
+			person: person ? { status: person.status, by: 'user:1', by_name: 'Owner', by_me: true, at: '2026-11-15T15:00:00+00:00' } : null,
+			osm: { status: 'closed', at: '2025-11-21' },
+			foursquare: null,
+			overture: { status: 'open', source: 'Overture-signals', at: '2026-10-13' }
+		}
+	};
+}
+
+function eventFeature(id: number, title: string, startsAt: string, count: number, coords: [number, number]) {
+	return {
+		type: 'Feature',
+		id,
+		geometry: { type: 'Point', coordinates: coords },
+		properties: { id, title, category: 'music', starts_at: startsAt, ends_at: null, all_day: false, tz: 'America/Denver', venue: 'Test Hall', status: 'scheduled', review_state: 'accepted', source: 'ticketmaster', series: `s${id}`, count, first_at: startsAt, last_at: startsAt }
+	};
+}
+
+const EVENT_DETAIL = {
+	id: 701,
+	title: 'Hamilton',
+	category: 'theatre',
+	starts_at: '2026-11-21T02:30:00Z',
+	ends_at: null,
+	all_day: false,
+	tz: 'America/Denver',
+	status: 'scheduled',
+	review_state: 'accepted',
+	url: 'https://example.org/hamilton',
+	ticket_urls: ['https://tickets.example.org/hamilton'],
+	description: 'A musical.',
+	venue: 'Test Hall',
+	venue_place_id: 9,
+	venue_address: '1 Main St',
+	venue_city: 'Salt Lake City',
+	venue_state: 'UT',
+	lat: EVENT_POINT[1],
+	lon: EVENT_POINT[0],
+	source: 'ticketmaster',
+	attribution: 'Event data from Ticketmaster',
+	occurrences: [
+		{ id: 701, starts_at: '2026-11-21T02:30:00Z', ends_at: null, status: 'scheduled' },
+		{ id: 702, starts_at: '2026-11-22T02:30:00Z', ends_at: null, status: 'scheduled' },
+		{ id: 703, starts_at: '2026-11-23T02:30:00Z', ends_at: null, status: 'cancelled' }
+	]
+};
+
+interface Rec {
+	eventQueries: { from: string | null; to: string | null }[];
+	votes: { body: unknown; csrf: string | null }[];
+	placeQueries: string[];
+}
+
+/** Answer the UI-02 routes. Each other /api/ path goes to mockApi (helpers.ts). */
+async function mockLayers(ctx: BrowserContext): Promise<Rec> {
+	const rec: Rec = { eventQueries: [], votes: [], placeQueries: [] };
+	let person: null | { status: 'open' | 'closed' } = null;
+	await ctx.route(/\/api\/(place-categories|places|events)/, async (route: Route) => {
+		const url = new URL(route.request().url());
+		const path = url.pathname;
+		const json = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+		if (path === '/api/place-categories') return json(200, CATEGORIES);
+		if (path === '/api/places.geojson') {
+			const cat = url.searchParams.get('category') ?? '';
+			rec.placeQueries.push(cat);
+			if (cat === 'restaurant') return json(200, RESTAURANTS);
+			return route.fallback();
+		}
+		if (path === '/api/places/501/status') {
+			if (route.request().method() === 'POST') {
+				const body = route.request().postDataJSON();
+				rec.votes.push({ body, csrf: route.request().headers()['x-csrf-token'] ?? null });
+				person = body.status ? { status: body.status } : null;
+				return json(200, { ...statusPayload(person), changed: true, change_set_id: 1 });
+			}
+			return json(200, statusPayload(person));
+		}
+		if (path === '/api/places/10/status') {
+			return json(200, { place_id: 10, status: 'open', reason: 'osm_open', reason_text: '', votes: { person: null, osm: { status: 'open', at: '2026-01-02' }, foursquare: null, overture: null } });
+		}
+		if (path === '/api/events.geojson') {
+			const from = url.searchParams.get('from');
+			const to = url.searchParams.get('to');
+			rec.eventQueries.push({ from, to });
+			const features =
+				from === to
+					? [eventFeature(701, 'Hamilton', '2026-11-21T02:30:00Z', 1, EVENT_POINT)]
+					: [eventFeature(701, 'Hamilton', '2026-11-21T02:30:00Z', 3, EVENT_POINT), eventFeature(705, 'Jazz Night', '2026-11-22T03:00:00Z', 1, EVENT_POINT)];
+			return json(200, { type: 'FeatureCollection', features });
+		}
+		if (path === '/api/events/701') return json(200, EVENT_DETAIL);
+		return route.fallback();
+	});
+	return rec;
+}
+
+type MapHandle = { __scoutMap: { map: { jumpTo(o: unknown): void; project(c: [number, number]): { x: number; y: number } } } };
+
+async function tapAt(page: Page, at: [number, number], zoom: number) {
+	await page.evaluate(
+		([c, z]) => (window as unknown as MapHandle).__scoutMap.map.jumpTo({ center: c, zoom: z }),
+		[at, zoom] as const
+	);
+	await waitForMap(page, 'openfreemap');
+	const box = await page.getByTestId('map').boundingBox();
+	const p = await page.evaluate((c) => (window as unknown as MapHandle).__scoutMap.map.project(c), at);
+	await page.mouse.click(box!.x + p.x, box!.y + p.y);
+}
+
+async function openLayers(page: Page) {
+	await page.getByTestId('layers-chip').click();
+	await expect(page.getByTestId('layer-sheet')).toBeVisible();
+}
+
+test.beforeEach(async ({ page }) => {
+	await recordCsp(page);
+	await page.addInitScript(() => {
+		try {
+			localStorage.removeItem('scout.placeLayers');
+		} catch {
+			// The test then starts with the stored choice.
+		}
+	});
+});
+
+test('layer chips by group: Homes, Daily life, Events, Outdoors, Notes, Reference', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	const net = await guardNetwork(context, baseURL!, 'mock');
+	const rec = await mockLayers(context);
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await openLayers(page);
+	const sheet = page.getByTestId('layer-sheet');
+	await expect(sheet.locator('h3')).toHaveText(['Homes', 'Daily life', 'Events', 'Outdoors', 'Notes', 'Reference']);
+	await expect(sheet.locator('[data-group="daily_life"] [data-layer="cat:restaurant"]')).toHaveText(/Restaurants \(2\)/);
+	// A category with no place has a disabled chip. The campground and venue categories have no place chip.
+	await expect(sheet.locator('[data-layer="cat:coffee"]')).toBeDisabled();
+	await expect(sheet.locator('[data-layer="cat:campground"]')).toHaveCount(0);
+	await expect(sheet.locator('[data-layer="cat:venue"]')).toHaveCount(0);
+	await expect(sheet.locator('[data-group="outdoors"] [data-layer="campgrounds"]')).toHaveAttribute('aria-pressed', 'true');
+	await expect(sheet.locator('[data-group="outdoors"] [data-layer="cat:park"]')).toBeVisible();
+	// No place category loads before its chip is on.
+	expect(rec.placeQueries).toEqual(['campground']);
+	await sheet.locator('[data-layer="cat:restaurant"]').click();
+	await expect(sheet.locator('[data-layer="cat:restaurant"]')).toHaveAttribute('aria-pressed', 'true');
+	await expect.poll(() => rendered(page, ['places-points', 'places-clusters'])).toBeGreaterThan(0);
+	await expect(page.getByTestId('layers-chip')).toHaveText('Layers (1)');
+	// The campground chip of the Outdoors group hides the campground layer.
+	await sheet.locator('[data-layer="campgrounds"]').click();
+	await expect.poll(() => rendered(page, ['campgrounds-points'])).toBe(0);
+	// "Hide closed places" removes the closed restaurant from the layer.
+	await sheet.getByLabel('Hide closed places').check();
+	await expect
+		.poll(() =>
+			page.evaluate(() => {
+				const m = (window as unknown as { __scoutMap: { map: { querySourceFeatures(s: string): { id?: number }[] } } }).__scoutMap.map;
+				return m.querySourceFeatures('places').map((f) => f.id);
+			})
+		)
+		.not.toContain(501);
+	await noHorizontalScroll(page);
+	expectOnlyAllowedHosts(net, baseURL!);
+});
+
+test('place card: status with its reason, Mark open and Mark closed, Google Maps link', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	const net = await guardNetwork(context, baseURL!, 'mock');
+	const rec = await mockLayers(context);
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await openLayers(page);
+	await page.locator('[data-layer="cat:restaurant"]').click();
+	await page.getByTestId('layer-sheet').getByRole('button', { name: 'Close the layer list' }).click();
+	// Hide the listing layer, so that no listing takes the tap.
+	await page.getByRole('button', { name: /^Listings/ }).click();
+	await tapAt(page, PLACE_POINT, 16);
+	const card = page.getByTestId('place-card');
+	await expect(card).toContainText('Current Fish & Oyster');
+	await expect(card).toContainText('Restaurant');
+	await expect(card.getByTestId('place-status')).toHaveText('Closed');
+	await expect(card.getByTestId('place-reason')).toHaveText('Closed: OSM mark 2025-11-21');
+	await card.getByText('Each vote').click();
+	await expect(card.getByTestId('place-votes')).toContainText('Overture signals: open 2026-10-13');
+	// Google Maps: a normal link for a tap, to the public Maps URL, with no referrer.
+	const maps = card.getByTestId('google-maps-link');
+	await expect(maps).toHaveAttribute('target', '_blank');
+	await expect(maps).toHaveAttribute('rel', 'noopener noreferrer');
+	const href = await maps.getAttribute('href');
+	const u = new URL(href!);
+	expect(u.origin + u.pathname).toBe('https://www.google.com/maps/search/');
+	expect(u.searchParams.get('api')).toBe('1');
+	expect(u.searchParams.get('query')).toBe('Current Fish & Oyster, 279 E 300 S, Salt Lake City, UT');
+	// The person's own vote.
+	await card.getByRole('button', { name: 'Mark open' }).click();
+	await expect(card.getByTestId('place-status')).toHaveText('Open');
+	await expect(card.getByTestId('place-reason')).toHaveText('Open: marked by you 2026-11-15');
+	await expect(card.getByRole('button', { name: 'Mark open' })).toHaveAttribute('aria-pressed', 'true');
+	// The map shows the new status at once.
+	await expect
+		.poll(() =>
+			page.evaluate(() => {
+				const m = (window as unknown as { __scoutMap: { map: { querySourceFeatures(s: string): { id?: number; properties: { status?: string } }[] } } }).__scoutMap.map;
+				return m.querySourceFeatures('places').find((f) => f.id === 501)?.properties.status;
+			})
+		)
+		.toBe('open');
+	await card.getByRole('button', { name: 'Mark closed' }).click();
+	await expect(card.getByTestId('place-reason')).toHaveText('Closed: marked by you 2026-11-15');
+	await card.getByRole('button', { name: 'Clear my mark' }).click();
+	await expect(card.getByTestId('place-reason')).toHaveText('Closed: OSM mark 2025-11-21');
+	expect(rec.votes.map((v) => v.body)).toEqual([{ status: 'open' }, { status: 'closed' }, { status: null }]);
+	// Each vote is a change request with the CSRF header.
+	expect(rec.votes.every((v) => v.csrf !== null)).toBe(true);
+	expect(await page.locator('img').count()).toBe(0);
+	await noHorizontalScroll(page);
+	expectOnlyAllowedHosts(net, baseURL!);
+});
+
+test('a campground opens the place card', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await mockLayers(context);
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await page.getByRole('button', { name: /^Listings/ }).click();
+	await tapAt(page, [-111.84, 40.66], 14);
+	const card = page.getByTestId('place-card');
+	await expect(card).toContainText('Test Campground');
+	await expect(card).toContainText('Campground');
+	await expect(card.getByTestId('place-reason')).toHaveText('Open: OSM tag 2026-01-02');
+	await expect(card.getByTestId('google-maps-link')).toHaveAttribute('href', /query=Test\+Campground%2C\+Brighton%2C\+UT/);
+	await expect(card).toContainText('data from before 2026-11-03');
+});
+
+test('event layer: date filter and one pin for a series', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	const net = await guardNetwork(context, baseURL!, 'mock');
+	const rec = await mockLayers(context);
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await openLayers(page);
+	const sheet = page.getByTestId('layer-sheet');
+	// The event layer is off at the start. It sends no request.
+	expect(rec.eventQueries).toEqual([]);
+	await sheet.locator('[data-layer="events"]').click();
+	await expect.poll(() => rec.eventQueries.length).toBe(1);
+	// The default window: today and the next 29 days (30 days).
+	const first = rec.eventQueries[0];
+	const days = (Date.parse(`${first.to}T00:00:00Z`) - Date.parse(`${first.from}T00:00:00Z`)) / 86_400_000;
+	expect(days).toBe(29);
+	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(2\)/);
+	await expect(sheet.getByRole('button', { name: 'Next 30 days' })).toHaveAttribute('aria-pressed', 'true');
+	await expect.poll(() => rendered(page, ['events-points'])).toBeGreaterThan(0);
+	// A series with 3 dates in the window is one pin with its date count.
+	expect(await rendered(page, ['events-count'])).toBeGreaterThan(0);
+	// The "Today" filter asks for one day.
+	await sheet.getByRole('button', { name: 'Today' }).click();
+	await expect.poll(() => rec.eventQueries.length).toBe(2);
+	expect(rec.eventQueries[1].from).toBe(rec.eventQueries[1].to);
+	await expect(sheet.getByTestId('event-window')).not.toContainText(' to ');
+	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(1\)/);
+	// Custom dates: the end date never comes before the start date.
+	await sheet.getByRole('button', { name: 'Dates' }).click();
+	await sheet.getByLabel('From').fill('2026-12-01');
+	await sheet.getByLabel('From').dispatchEvent('change');
+	await expect.poll(() => rec.eventQueries.at(-1)?.from).toBe('2026-12-01');
+	expect(Date.parse(rec.eventQueries.at(-1)!.to!) >= Date.parse('2026-12-01')).toBe(true);
+	// Back to 30 days: two series at one venue point. A tap lists both. Then one opens.
+	await sheet.getByRole('button', { name: 'Next 30 days' }).click();
+	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(2\)/);
+	await sheet.getByRole('button', { name: 'Close the layer list' }).click();
+	await page.getByRole('button', { name: /^Listings/ }).click();
+	await tapAt(page, EVENT_POINT, 15);
+	const card = page.getByTestId('event-card');
+	await expect(card.getByTestId('event-pick')).toHaveCount(2);
+	await expect(card.getByTestId('event-pick').first()).toContainText('3 dates');
+	await card.getByTestId('event-pick').first().click();
+	await expect(card).toContainText('Hamilton');
+	await expect(card.getByTestId('event-dates').locator('li')).toHaveCount(3);
+	await expect(card.getByRole('heading', { name: '3 dates in this series' })).toBeVisible();
+	await expect(card.getByTestId('event-time')).toContainText('Nov 20');
+	for (const name of ['Event page', 'Tickets', 'Open in Google Maps']) {
+		const a = card.getByRole('link', { name });
+		await expect(a).toHaveAttribute('target', '_blank');
+		await expect(a).toHaveAttribute('rel', 'noopener noreferrer');
+	}
+	expect(await page.locator('img').count()).toBe(0);
+	await noHorizontalScroll(page);
+	expectOnlyAllowedHosts(net, baseURL!);
+});

@@ -3,8 +3,8 @@
 # scout/db/seeds/property_context.sql. Regenerate the seed after each change:
 #   cd scout && uv run python -m scout.records.property_context_seed
 #
-# PC-11 verifies the Idaho values for the current year on the Idaho State Tax Commission page.
-# PC-11 then sets verified: true and verified_on. Do not set verified: true with no check.
+# PC-11 verified the Idaho values for 2026 on the Idaho State Tax Commission page (2026-11-15).
+# For a new year, check the values again. Do not set verified: true with no check.
 # Tax rates for each tax area are not in this file. PC-11 loads them into ref.tax_rate.
 
 year: 2026
@@ -26,7 +26,11 @@ rules:
     exemption_cap: 125000
     exemption_land_acres: 1.0
     source_url: https://tax.idaho.gov/taxes/property/homeowners/exemption/
-    verified: false
+    verified: true
+    verified_on: 2026-11-15
     note: >-
-      The page states 50 % of the value of the home and up to one acre of land, maximum 125,000 USD,
-      and lists the maximum for 2021 to 2025 (research/boise-compare.md 7.1). Not verified for 2026. PC-11 checks it.
+      PC-11 check on 2026-11-15. The page states that the exemption is 50 % of the value of the home and up
+      to one acre of land, maximum 125,000 USD. Its history table ends with the row 2021-2025. Idaho Code
+      63-602G(1) (https://legislature.idaho.gov/statutesrules/idstat/title63/t63ch6/sect63-602g/) states
+      "for each tax year" the lesser of 125,000 USD and 50 % of the homestead value, with no yearly index.
+      So the values apply to 2026.
