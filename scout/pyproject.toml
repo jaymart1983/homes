@@ -29,6 +29,8 @@ dev = [
     "boto3==1.43.123",
     "pytest==9.2.0",
     "pywebpush==2.5.0",
+    # MCP-T: the test of tests/mcp/prompt_set.yaml reads the YAML file.
+    "pyyaml==6.0.3",
     "ruff==0.17.3",
 ]
 

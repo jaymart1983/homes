@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from scout.auth import oauth_config as cfg
 from scout.core import (
+    links,
     submission_handlers,  # noqa: F401 - registers the review handlers in the app.
     submissions,
 )
@@ -147,7 +148,7 @@ async def send_to_scout(
     payload: dict[str, Any] = {
         "submission_id": result.submission_id,
         "state": "queued" if result.status == "queued" else result.extra.get("state", "queued"),
-        "scout_url": f"{ctx.origin}/s/{result.submission_id}",
+        "scout_url": links.submission_url(result.submission_id, ctx.origin),
         "message": result.message if result.status == "duplicate" else submissions.RESULT_TEXT,
     }
     if result.status == "duplicate":

@@ -43,6 +43,9 @@ PUBLIC_ROUTES |= {
     ("OPTIONS", "/token"),
     # MCP-01: /register opens only inside a short admin window. Its CORS preflight has no data.
     ("OPTIONS", "/register"),
+    # DL-01: the two app-link documents of the phone shells. They hold no personal data.
+    ("GET", "/.well-known/apple-app-site-association"),
+    ("GET", "/.well-known/assetlinks.json"),
 }
 
 

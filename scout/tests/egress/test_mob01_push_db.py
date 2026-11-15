@@ -224,7 +224,7 @@ async def test_a_synthetic_match_sends_one_push_to_both_phones(
         assert r["payload"] == {
             "title": "New match: East bench",
             "body": "9 New St, Sandy: $700,000, 4 bd, 2.5 ba, 2,900 sq ft",
-            "url": f"/?listing={listing_id}",
+            "url": f"/l/{listing_id}",  # DL-01: the deep link form of section 7.5.
             "tag": f"ss-{_search_id(mob['dsn'])}",
         }
     log = ledger(mob["dsn"])

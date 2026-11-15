@@ -165,7 +165,7 @@ def test_match_payload_text() -> None:
     assert p == {
         "title": "New match: East bench",
         "body": "7 Test St, Sandy: $650,000, 4 bd, 2.5 ba, 2,800 sq ft",
-        "url": "/?listing=7",
+        "url": "/l/7",  # DL-01: the deep link form of section 7.5.
         "tag": "ss-3",
     }
     two = push.match_payload("East bench", [one, {**one, "id": 8}], 3)

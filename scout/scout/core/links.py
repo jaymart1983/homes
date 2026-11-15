@@ -114,6 +114,25 @@ def home_url(origin: str | None = None) -> str:
     return clean_origin(origin) + "/"
 
 
+def feed_url(origin: str | None = None) -> str:
+    """Return the URL of the Feed page (the new listings of the saved searches)."""
+    return clean_origin(origin) + "/feed"
+
+
+def app_path(url: str) -> str:
+    """Return the path and the query of a Scout URL from this module, for a push payload.
+
+    A push payload holds an app path, not a full URL. The service worker opens the path on the app origin.
+    """
+    parts = urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.netloc:
+        raise LinkError("The value is not a full Scout URL.")
+    path = parts.path or "/"
+    if not path.startswith("/") or path.startswith("//"):
+        raise LinkError("The URL path is not an app path.")
+    return path + (f"?{parts.query}" if parts.query else "")
+
+
 def map_url(
     *,
     center: tuple[float, float] | None = None,
@@ -172,9 +191,11 @@ def zoom_for_radius(radius_m: float) -> float:
 __all__ = [
     "DEFAULT_ORIGIN",
     "LinkError",
+    "app_path",
     "area_url",
     "clean_origin",
     "event_url",
+    "feed_url",
     "home_url",
     "listing_gallery_url",
     "listing_url",

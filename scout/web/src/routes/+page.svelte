@@ -2,6 +2,8 @@
 	Map (start view): region switch, map search, layer chips, filter sheet, map, listing panel (PLAN.md section 9.2).
 	The listing filters apply in the browser (lib/listing/filters.ts). The search uses local data only.
 	A link /?listing=<id> opens one listing (the Feed uses it).
+	DL-01: the deep links of section 7.5 open this page with ?c=, ?layers= and ?sel=<type>:<id>
+	(lib/links/deeplink.ts). sel=place:<id> selects a campground. sel=area:<slug> fits the map to the area.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
@@ -23,6 +25,7 @@
 	import type { PinProps } from '../lib/plan/types';
 	import { PLAN_NOTES_URL } from '../lib/map/layers/planNotes';
 	import { parseMapFocus } from '../lib/plan/api';
+	import { parseLayers, parseSel } from '../lib/links/deeplink';
 	import { getBasemapPref, getLayerPrefs, setLayerPrefs } from '../lib/prefs';
 	import { buildIndex, type Area, type SearchHit } from '../lib/search/search';
 	import { syncPush } from '../lib/push/push';
@@ -34,10 +37,13 @@
 	let areas = $state<Area[]>([]);
 	const saved = getLayerPrefs();
 	let planNotes = $state<FeatureCollection>(EMPTY);
+	// DL-01: a link turns on its layers for this view only. The saved layer choice does not change.
+	const linkSel = parseSel(page.url.searchParams.get('sel'));
+	const linkLayers = parseLayers(page.url.searchParams.get('layers'));
 	let visible = $state({
-		listings: saved.listings !== false,
-		campgrounds: saved.campgrounds !== false,
-		planNotes: saved.planNotes !== false
+		listings: saved.listings !== false || linkLayers.includes('listings'),
+		campgrounds: saved.campgrounds !== false || linkLayers.includes('campgrounds'),
+		planNotes: saved.planNotes !== false || linkLayers.includes('planNotes')
 	});
 	let selection = $state<Selection | null>(null);
 	let camera = $state<CameraRequest | null>(null);
@@ -77,6 +83,7 @@
 			.then(([l, c]) => {
 				listings = l;
 				campgrounds = c;
+				if (linkSel?.kind === 'place') selectPlace(Number(linkSel.key));
 			})
 			.catch((err) => {
 				if (!signal.aborted) loadError = errorText(err);
@@ -91,7 +98,10 @@
 				if (!signal.aborted) loadError = errorText(err);
 			});
 		api<{ areas: Area[] }>('/api/areas', { signal })
-			.then((r) => (areas = r.areas))
+			.then((r) => {
+				areas = r.areas;
+				if (linkSel?.kind === 'area') showArea(linkSel.key);
+			})
 			.catch(() => {
 				// The search then finds listing addresses only. The filter sheet shows no area.
 			});
@@ -139,6 +149,29 @@
 	if (focus) {
 		camera = { center: focus.center, zoom: focus.zoom, nonce: Date.now() };
 		if (focusNote !== null) showPlanNotes();
+	}
+
+	function selectPlace(id: number) {
+		const f = campgrounds.features.find((x) => Number(x.id ?? x.properties?.id) === id);
+		if (!f) {
+			notice = 'The map does not show the place of this link.';
+			return;
+		}
+		visible = { ...visible, campgrounds: true };
+		selection = { kind: 'campground', properties: { ...f.properties, id } };
+	}
+
+	function showArea(slug: string) {
+		const a = areas.find((x) => x.slug === slug);
+		if (!a) {
+			notice = 'The area of this link does not exist.';
+			return;
+		}
+		if (a.west !== null && a.south !== null && a.east !== null && a.north !== null) {
+			camera = { bounds: [[a.west, a.south], [a.east, a.north]], nonce: Date.now() };
+		} else if (a.label_lat !== null && a.label_lon !== null) {
+			camera = { center: [a.label_lon, a.label_lat], zoom: 12, nonce: Date.now() };
+		}
 	}
 
 	function showPlanNotes() {

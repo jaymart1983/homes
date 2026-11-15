@@ -29,6 +29,7 @@ from scout.api.config import Settings
 from scout.api.db import Pools
 from scout.auth import oauth_config as cfg
 from scout.auth.oauth_store import MCP_ROLES, Caller, verify_access_token
+from scout.core import links
 from scout.mcp import instructions as mcp_instructions
 from scout.mcp import prompts as mcp_prompts
 from scout.mcp.tools import read_tools
@@ -51,7 +52,7 @@ def build_server() -> MCPServer:
         title="Scout Guide",
         instructions=INSTRUCTIONS,
         version=__version__,
-        website_url="https://app.scoutguide.net",
+        website_url=links.DEFAULT_ORIGIN,
     )
     # MCP-02: the read tools of phase 2 (PLAN.md section 7.2).
     read_tools.register(server)
