@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -183,8 +184,8 @@ def test_tax_rules() -> None:
     assert rules["UT"].residential_taxable_share == Decimal("0.55")
     assert rules["ID"].exemption_percent == Decimal("0.50")
     assert rules["ID"].exemption_cap == 125_000
-    # PC-11 verifies the Idaho values for 2026. The seed must not claim a check that did not happen.
-    assert rules["ID"].verified is False and rules["ID"].verified_on is None
+    # PC-11 verified the Idaho values for 2026 on the state page and in Idaho Code 63-602G (2026-11-15).
+    assert rules["ID"].verified is True and rules["ID"].verified_on == date(2026, 11, 15)
 
 
 def test_permit_portals_cover_the_cities_of_section_4_1() -> None:

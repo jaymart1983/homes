@@ -66,10 +66,12 @@ CONNECTOR_MODULES: tuple[str, ...] = (
     "scout.connectors.osm_places",  # PLC-02
     "scout.connectors.overture_places",  # PLC-01
     "scout.connectors.ref_layers_utah",  # REF-01
+    "scout.connectors.ref_layers_idaho",  # PC-5
     "scout.connectors.news_rss",  # NEWS-01
     "scout.connectors.ticketmaster",  # EVT-01
     "scout.connectors.nowplayingutah",  # EVT-01
     "scout.connectors.events_maintain",  # EVT-01
+    "scout.connectors.parcel_points",  # AI-9
 )
 
 

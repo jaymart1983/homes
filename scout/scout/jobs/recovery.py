@@ -4,6 +4,7 @@
 2. Each queue job in state "doing" whose worker sent no heartbeat for STALLED_AFTER_S gets state "failed".
    The queue does not start it again. The next schedule tick or a person starts a new job.
    A new job starts a new run from the plan. It never continues the old run.
+3. Each area report in state "running" whose run ended gets state "error" (scout.jobs.area_report).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ STALLED_AFTER_S = 300.0
 class RecoveryResult:
     runs: list[int] = field(default_factory=list)
     jobs: list[int] = field(default_factory=list)
+    reports: list[int] = field(default_factory=list)
 
 
 async def recover(
@@ -34,6 +36,10 @@ async def recover(
 ) -> RecoveryResult:
     """End interrupted runs and stalled queue jobs. Return their ids."""
     result = RecoveryResult(runs=await recover_interrupted_runs(pool))
+    # Work package AI-4: a report whose run ended in a worker stop gets the state "error".
+    from scout.jobs.area_report import recover_reports
+
+    result.reports = await recover_reports(pool)
     for job in await app.job_manager.get_stalled_jobs(seconds_since_heartbeat=stalled_after_s):
         if job.id is None:
             continue

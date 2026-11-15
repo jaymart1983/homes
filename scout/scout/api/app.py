@@ -31,8 +31,10 @@ from scout.api import (
     jobs,
     listing_ui,
     listings,
+    map_layers,
     news,
     photos,
+    places,
     plan,
     profile,
     pwa,
@@ -160,6 +162,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(read.router)
     app.include_router(listings.router)
     app.include_router(news.router)
+    app.include_router(places.router)
+    app.include_router(map_layers.router)
     app.include_router(listing_ui.router)
     app.include_router(pwa.router)
     app.include_router(jobs.router)
