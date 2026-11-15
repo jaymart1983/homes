@@ -22,7 +22,7 @@ from urllib.parse import quote
 from mcp.types import ToolAnnotations
 
 from scout.auth import oauth_config as cfg
-from scout.core import compare
+from scout.core import compare, links
 from scout.mcp.output_filter import filter_result
 from scout.mcp.tools.base import write_call_audit
 
@@ -75,7 +75,11 @@ def _keys(areas: list[str] | None, location: dict[str, Any] | None) -> list[str]
 def _links(payload: dict[str, Any], origin: str) -> dict[str, Any]:
     """Add scout_url to each area and to the payload. The links open the Scout app."""
     for area in payload.get("areas", []):
-        area["scout_url"] = f"{origin}/a/{area['slug']}"
+        try:
+            area["scout_url"] = links.area_url(str(area["slug"]), origin)
+        except links.LinkError:
+            # The slug is not a valid link slug. The area gets no link.
+            area["scout_url"] = None
     slugs = ",".join(a["slug"] for a in payload.get("areas", []))
     payload["scout_url"] = f"{origin}/compare?areas={quote(slugs, safe=',')}"
     payload["how_to_use"] = (
