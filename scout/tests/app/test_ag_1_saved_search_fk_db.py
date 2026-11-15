@@ -11,6 +11,7 @@ These tests need a database (see conftest.py).
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 
 import psycopg
 import pytest
@@ -25,6 +26,25 @@ INSERT INTO core.photo_criterion (saved_search_id, key, label, definition, impor
 VALUES (%s, %s, 'Big windows', 'The living room has large windows.', 'nice', 'interior', false,
         (SELECT id FROM core.source WHERE slug = 'user'), 'user:1', 'user:1')
 """
+
+
+@pytest.fixture(autouse=True)
+def _remove_module_rows(database: dict) -> Iterator[None]:
+    """Remove the listings and searches of this module after each test.
+
+    The app tests share one database. Other modules count the listings, so these rows must not stay.
+    """
+    yield
+    with psycopg.connect(database["dsn"], autocommit=True) as conn:
+        searches = "SELECT id FROM core.saved_search WHERE name LIKE 'ag1 fk %'"
+        listings = "SELECT id FROM core.listing WHERE address_line LIKE 'ag1 fk %'"
+        for table in ("core.candidate", "core.screen_item"):
+            conn.execute(
+                f"DELETE FROM {table} WHERE saved_search_id IN ({searches}) OR listing_id IN ({listings})"
+            )
+        conn.execute(f"DELETE FROM core.photo_criterion WHERE saved_search_id IN ({searches})")
+        conn.execute(f"DELETE FROM core.saved_search WHERE id IN ({searches})")
+        conn.execute(f"DELETE FROM core.listing WHERE id IN ({listings})")
 
 
 def _search(conn: psycopg.Connection, user_id: int) -> int:
