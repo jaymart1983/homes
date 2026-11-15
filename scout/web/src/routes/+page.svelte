@@ -7,6 +7,8 @@
 	import { LEGACY_NOTE, REGIONS, type Region } from '../lib/map/config';
 	import { EMPTY, listingCounts, type FeatureCollection } from '../lib/map/layers';
 	import MapView from '../lib/map/MapView.svelte';
+	import HeatLegendView from '../lib/map/HeatLegend.svelte';
+	import { HEAT_OFF, loadHeatConfig, type HeatConfig, type HeatLegend, type HeatMeasure } from '../lib/map/heat';
 	import type { CameraRequest, Selection } from '../lib/map/types';
 	import { getBasemapPref, getLayerPrefs, setLayerPrefs } from '../lib/prefs';
 	import { theme } from '../lib/theme.svelte';
@@ -25,6 +27,14 @@
 
 	let counts = $derived(listingCounts(listings));
 
+	// OPT-HEAT: optional price heat layer. The chip shows only when the server switch is on.
+	let heatConfig = $state<HeatConfig>(HEAT_OFF);
+	let heatOn = $state(saved.heat === true);
+	let heatKind = $state<HeatMeasure>('price');
+	let heatLegend = $state<HeatLegend | null>(null);
+	let heatError = $state('');
+	let heatMeasure = $derived<HeatMeasure | null>(heatConfig.enabled && heatOn ? heatKind : null);
+
 	onMount(() => {
 		const ctrl = new AbortController();
 		Promise.all([
@@ -38,12 +48,19 @@
 			.catch((err) => {
 				if (!ctrl.signal.aborted) loadError = errorText(err);
 			});
+		loadHeatConfig(ctrl.signal).then((c) => (heatConfig = c));
 		return () => ctrl.abort();
 	});
 
 	function toggle(key: 'listings' | 'campgrounds') {
 		visible = { ...visible, [key]: !visible[key] };
-		setLayerPrefs(visible);
+		setLayerPrefs({ ...visible, heat: heatOn });
+	}
+
+	function toggleHeat() {
+		heatOn = !heatOn;
+		heatError = '';
+		setLayerPrefs({ ...visible, heat: heatOn });
 	}
 
 	function goRegion(r: Region) {
@@ -64,6 +81,8 @@
 		{camera}
 		onselect={(s) => (selection = s)}
 		onbasemap={(kind, text) => ((basemapKind = kind), (notice = text))}
+		heat={heatMeasure}
+		onheat={(legend, error) => ((heatLegend = legend), (heatError = error ?? ''))}
 	/>
 
 	<div class="bar">
@@ -79,6 +98,11 @@
 			<button class="chip" class:on={visible.campgrounds} aria-pressed={visible.campgrounds} onclick={() => toggle('campgrounds')}>
 				Campgrounds ({campgrounds.features.length})
 			</button>
+			{#if heatConfig.enabled}
+				<button class="chip" class:on={heatOn} aria-pressed={heatOn} onclick={toggleHeat} data-testid="heat-chip">
+					Price heat
+				</button>
+			{/if}
 		</div>
 	</div>
 
@@ -88,6 +112,10 @@
 		{/if}
 		{#if notice}<p class="note" data-testid="basemap-notice">{notice}</p>{/if}
 		{#if loadError}<p class="note error" role="alert">{loadError}</p>{/if}
+		{#if heatMeasure}
+			<HeatLegendView legend={heatLegend} measure={heatKind} onmeasure={(m) => (heatKind = m)} />
+		{/if}
+		{#if heatMeasure && heatError}<p class="note error" role="alert">{heatError}</p>{/if}
 	</div>
 
 	{#if selection}

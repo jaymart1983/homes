@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Entitlements of the Scout Guide iPhone shell (MOB-02).
+     aps-environment: APNs push. Xcode sets "production" in a TestFlight export.
+     associated-domains: universal links for https://app.scoutguide.net (the AASA file is in ../apple-app-site-association.json). -->
+<plist version="1.0">
+<dict>
+	<key>aps-environment</key>
+	<string>development</string>
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:app.scoutguide.net</string>
+	</array>
+</dict>
+</plist>

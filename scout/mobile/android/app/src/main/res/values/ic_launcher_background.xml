@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1F4D3A</color>
+    <!-- The accent color of the notification icon. -->
+    <color name="scout_accent">#2E7D5B</color>
+</resources>

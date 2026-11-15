@@ -1,4 +1,4 @@
-<!-- More: Data (explorer) and Settings. Compare comes in phase 7. -->
+<!-- More: Compare (CMP-01), Data (explorer) and Settings. -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
 </script>
@@ -8,6 +8,10 @@
 <main class="page">
 	<h1>More</h1>
 	<nav class="list" aria-label="More">
+		<a href={resolve('/compare')}>
+			<strong>Compare</strong>
+			<span class="muted">Southeast Boise next to a Utah area: market, cost, climate and air</span>
+		</a>
 		<a href={resolve('/data')}>
 			<strong>Data</strong>
 			<span class="muted">Read-only explorer of the database tables</span>

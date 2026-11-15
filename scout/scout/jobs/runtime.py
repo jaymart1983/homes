@@ -50,7 +50,14 @@ OLD_JOBS_HOURS = 30 * 24
 OLD_JOBS_EVERY_S = 24 * 3600.0
 
 # Modules that register connectors and schedule kinds. Each connector package adds its module here.
-CONNECTOR_MODULES: tuple[str, ...] = ()
+CONNECTOR_MODULES: tuple[str, ...] = (
+    # OPT-HEAT: Census ACS demographics for areas. The provider row stays disabled after install.
+    "scout.connectors.census_acs",
+    # CMP-01: market files (Realtor.com, Redfin disabled) and the Scout listing statistics.
+    "scout.connectors.market_files",
+    # Z-01: Zillow daily sweep and the first-pull import. The provider row stays disabled after install.
+    "scout.connectors.zillow",
+)
 
 
 @dataclass

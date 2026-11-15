@@ -35,6 +35,7 @@ from scout.api.config import Settings
 from scout.api.db import Pools
 from scout.auth import oauth_config as cfg
 from scout.auth.oauth_store import MCP_ROLES, Caller, verify_access_token
+from scout.mcp import compare_tools
 
 log = logging.getLogger("scout.mcp")
 
@@ -177,6 +178,8 @@ def build_server() -> MCPServer:
         annotations=READ_ANNOTATIONS,
         structured_output=False,
     )(get_overview)
+    # CMP-01: compare_areas and get_market_trend (phase 7 read tools).
+    compare_tools.register(server)
     return server
 
 

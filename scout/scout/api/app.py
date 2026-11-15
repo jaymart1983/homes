@@ -19,7 +19,8 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from scout import __version__
-from scout.api import changes, listings, photos, read
+from scout.api import area_demographics, changes, heat, listings, photos, read
+from scout.api import compare as compare_api
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
@@ -129,6 +130,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(explorer_write_routes.router)
     app.include_router(changes.router)
     app.include_router(tiles.router)
+    # CMP-01: compare view and market numbers. The routes read the database only.
+    app.include_router(compare_api.router)
+    # OPT-HEAT: optional price heat layer and Census demographics. Both are off after install.
+    app.include_router(heat.router)
+    app.include_router(area_demographics.router)
 
     web_dir = Path(settings.web_dir if settings else os.environ.get("SCOUT_WEB_DIR", "/opt/scout/web"))
     if web_dir.is_dir() and (web_dir / "index.html").is_file():

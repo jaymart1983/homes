@@ -1,0 +1,87 @@
+<!doctype html>
+<!-- Local error page of the phone shell (server.errorPath). Capacitor shows it when the app cannot load
+     https://app.scoutguide.net. offline.js checks the server again and opens the app when it answers. -->
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="color-scheme" content="light dark" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https://app.scoutguide.net; img-src 'self' data:; base-uri 'none'; form-action 'none'"
+		/>
+		<title>Scout Guide: no connection</title>
+		<style>
+			:root {
+				--bg: #f6f5f2;
+				--fg: #1d1d1b;
+				--muted: #5d5b55;
+				--card: #ffffff;
+				--accent: #2f6b4f;
+			}
+			@media (prefers-color-scheme: dark) {
+				:root {
+					--bg: #141513;
+					--fg: #ecebe6;
+					--muted: #a6a39b;
+					--card: #1f201d;
+					--accent: #6fbf95;
+				}
+			}
+			html,
+			body {
+				height: 100%;
+				margin: 0;
+				background: var(--bg);
+				color: var(--fg);
+				font: 16px/1.45 -apple-system, system-ui, sans-serif;
+			}
+			main {
+				min-height: 100%;
+				box-sizing: border-box;
+				display: grid;
+				place-items: center;
+				padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 16px);
+			}
+			.card {
+				max-width: 420px;
+				background: var(--card);
+				border-radius: 14px;
+				padding: 20px;
+				box-shadow: 0 1px 6px rgba(0, 0, 0, 0.12);
+			}
+			h1 {
+				font-size: 20px;
+				margin: 0 0 8px;
+			}
+			p {
+				margin: 0 0 12px;
+			}
+			#status {
+				color: var(--muted);
+				font-size: 14px;
+				min-height: 2.9em;
+			}
+			button {
+				font: inherit;
+				font-weight: 600;
+				color: #fff;
+				background: var(--accent);
+				border: 0;
+				border-radius: 10px;
+				padding: 10px 18px;
+			}
+		</style>
+	</head>
+	<body>
+		<main>
+			<div class="card">
+				<h1>Scout Guide cannot reach the server</h1>
+				<p>The app opens again when the connection comes back. Your saved data stays on the server.</p>
+				<p id="status" role="status" aria-live="polite">The app checks the connection…</p>
+				<button id="retry" type="button">Try again</button>
+			</div>
+		</main>
+		<script src="offline.js"></script>
+	</body>
+</html>

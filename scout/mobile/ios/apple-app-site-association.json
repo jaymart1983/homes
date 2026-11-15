@@ -1,0 +1,22 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["APPLE_TEAM_ID.net.scoutguide.app"],
+        "components": [
+          { "/": "/api/*", "exclude": true, "comment": "API routes are not views." },
+          { "/": "/mcp*", "exclude": true, "comment": "MCP routes are not views." },
+          { "/": "/oauth/*", "exclude": true, "comment": "OAuth routes must open in the browser." },
+          { "/": "/.well-known/*", "exclude": true },
+          { "/": "/l/*", "comment": "Listing" },
+          { "/": "/p/*", "comment": "Place" },
+          { "/": "/e/*", "comment": "Event" },
+          { "/": "/a/*", "comment": "Area" },
+          { "/": "/n/*", "comment": "Note" },
+          { "/": "/s/*", "comment": "Submission" },
+          { "/": "/map", "comment": "Map view with c, layers and sel" }
+        ]
+      }
+    ]
+  }
+}

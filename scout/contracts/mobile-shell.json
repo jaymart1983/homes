@@ -1,0 +1,64 @@
+{
+  "title": "Phone shell contract (MOB-02 iPhone, MOB-03 Android)",
+  "description": "Interfaces between the Capacitor phone shells (scout/mobile) and the web app, the API and the deep link files. The shell script is scout/mobile/src/shell.ts.",
+  "version": 1,
+  "app_origin": "https://app.scoutguide.net",
+  "app_ids": {
+    "ios_bundle_id": "net.scoutguide.app",
+    "ios_app_id_for_aasa": "<APPLE_TEAM_ID>.net.scoutguide.app",
+    "android_package": "net.scoutguide.app"
+  },
+  "user_agent_mark": {
+    "text": "ScoutShell/1",
+    "use": "The web app finds the phone shell in navigator.userAgent. In the shell, the web app must not offer Web Push or the PWA install steps."
+  },
+  "window_api": {
+    "window.scoutShell": {
+      "platform": "'ios' or 'android'",
+      "build": "Native build number. iPhone form: YYYYMMDDNN.",
+      "version": "Native version text, for example 1.0.",
+      "enablePush()": "Promise of 'granted', 'denied', 'prompt' or 'unavailable'. Call it only from a tap of the person. It asks for the permission and registers with APNs or FCM.",
+      "pushState()": "Promise of the same values. It never shows a prompt."
+    },
+    "window.__scoutNavigate": {
+      "set_by": "web app (optional)",
+      "value": "(path: string) => void. Call the SvelteKit goto(path).",
+      "use": "The shell opens a universal link, a push tap or a mail frame link with this hook. Without the hook the shell clicks a hidden link in the SvelteKit root element."
+    }
+  },
+  "window_events": {
+    "scout:resume": {
+      "detail": { "backgroundMs": "number. Time in the background in milliseconds." },
+      "use": "The map can check its tiles and its WebGL context after a long time in the background (MapLibre issue 8461)."
+    }
+  },
+  "api": {
+    "POST /api/push/subscriptions": {
+      "owner": "push hub package (MOB-01 Web Push route, M8b native senders)",
+      "headers": { "Content-Type": "application/json", "X-CSRF-Token": "value of the __Host-scout_csrf cookie" },
+      "body": {
+        "platform": "'ios' or 'android'",
+        "endpoint": "native device token (APNs hex token or FCM token)",
+        "device_label": "text, 120 characters or fewer, for example 'iPhone app 1.0 (2026111401)'"
+      },
+      "answers": { "200 or 201": "stored (insert or update on endpoint)", "401 or 403": "no session. The shell tries again at the next resume." },
+      "table": "ops.push_subscription (platform 'ios' or 'android', endpoint = token, p256dh and auth_secret null)"
+    }
+  },
+  "push_payload": {
+    "apns": { "aps": { "alert": { "title": "text", "body": "text" }, "badge": "optional number", "sound": "default" }, "link": "app path, for example /l/123 (ops.notification.link)" },
+    "fcm": { "notification": { "title": "text", "body": "text" }, "data": { "link": "app path" } },
+    "rule": "The shell opens data.link only if it is a safe app path (scout/mobile/src/links.ts safeAppPath). A full URL or a path under /api, /mcp, /oauth or /.well-known is refused."
+  },
+  "deep_links": {
+    "forms": ["/l/<listing id>", "/p/<place id>", "/e/<event id>", "/a/<area slug>", "/n/<note id>", "/s/<submission id>", "/map?c=<lat>,<lon>,<zoom>&layers=<list>&sel=<type>:<id>"],
+    "aasa_template": "scout/mobile/ios/apple-app-site-association.json",
+    "aasa_route": "GET /.well-known/apple-app-site-association (DL-01, scout/scout/api/wellknown.py). Content-Type application/json. No redirect. Replace APPLE_TEAM_ID with the 10-character Team ID from the setting SCOUT_APPLE_TEAM_ID.",
+    "assetlinks_route": "GET /.well-known/assetlinks.json (DL-01, MOB-03 gives the certificate SHA-256)."
+  },
+  "offline_page": {
+    "path": "scout/mobile/www/offline.html (server.errorPath)",
+    "probe": "GET https://app.scoutguide.net/healthz with mode no-cors",
+    "return_url": "https://app.scoutguide.net/#shell-restore. The shell script removes the hash and opens the last view."
+  }
+}

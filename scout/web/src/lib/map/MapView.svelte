@@ -34,6 +34,7 @@
 		type FeatureCollection,
 		type SourceData
 	} from './layers';
+	import { HEAT, PriceHeat, type HeatListener, type HeatMeasure } from './heat';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
 
@@ -46,9 +47,14 @@
 		camera: CameraRequest | null;
 		onselect: (s: Selection | null) => void;
 		onbasemap: (kind: BasemapKind, notice: string | null) => void;
+		/** OPT-HEAT: the measure of the optional price heat layer. Null hides the layer. */
+		heat?: HeatMeasure | null;
+		onheat?: HeatListener;
 	}
 
-	let { listings, campgrounds, visible, flavor, basemapPref, camera, onselect, onbasemap }: Props = $props();
+	let { listings, campgrounds, visible, flavor, basemapPref, camera, onselect, onbasemap, heat = null, onheat }: Props =
+		$props();
+	let heatCtl: PriceHeat | null = null;
 
 	let container: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
@@ -111,6 +117,9 @@
 			m.on('mouseleave', id, () => (m.getCanvas().style.cursor = ''));
 		}
 		map = m;
+		heatCtl?.destroy();
+		heatCtl = new PriceHeat(m, (legend, error) => onheat?.(legend, error));
+		heatCtl.setMeasure(heat);
 		exposeDebug();
 	}
 
@@ -166,7 +175,7 @@
 		const url = e.error?.url ?? '';
 		if (url.includes(OPENFREEMAP_HOST)) return true;
 		const id = e.sourceId;
-		return !!id && id !== LISTINGS && id !== CAMPGROUNDS;
+		return !!id && id !== LISTINGS && id !== CAMPGROUNDS && id !== HEAT;
 	}
 
 	async function onMapError(e: { error?: { url?: string; message?: string }; sourceId?: string }) {
@@ -226,6 +235,8 @@
 	});
 
 	onDestroy(() => {
+		heatCtl?.destroy();
+		heatCtl = null;
 		destroyed = true;
 		if (restoreTimer) clearTimeout(restoreTimer);
 		document.removeEventListener('visibilitychange', onVisibility);
@@ -240,6 +251,12 @@
 		if (!m) return;
 		(m.getSource(LISTINGS) as GeoJSONSource | undefined)?.setData(data.listings as SourceData);
 		(m.getSource(CAMPGROUNDS) as GeoJSONSource | undefined)?.setData(data.campgrounds as SourceData);
+	});
+
+	// OPT-HEAT: price heat layer on or off.
+	$effect(() => {
+		const h = heat;
+		heatCtl?.setMeasure(h);
 	});
 
 	// Layer chips.

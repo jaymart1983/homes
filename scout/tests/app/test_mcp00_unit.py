@@ -173,7 +173,9 @@ def test_resource_normalize() -> None:
 def test_tool_list_and_annotations() -> None:
     server = mcp_server.build_server()
     tools = asyncio.run(server.list_tools())
-    assert [t.name for t in tools] == ["get_overview"]
+    # CMP-01 adds compare_areas and get_market_trend. Each tool is a read tool.
+    assert [t.name for t in tools][0] == "get_overview"
+    assert {t.name for t in tools} >= {"get_overview", "compare_areas", "get_market_trend"}
     tool = tools[0]
     assert tool.annotations is not None
     wire = tool.annotations.model_dump(by_alias=True, exclude_none=True)
