@@ -46,6 +46,7 @@ from scout.ingest.provider_state import GLOBAL_PAUSE_KEY
 from scout.ingest.runner import execute_run
 from scout.mcp import compare_tools
 from scout.mcp import server as mcp_server
+from scout.mcp.output_filter import filter_result
 from tests.app.conftest import ROLE_PASSWORD, apply_migrations, make_env
 from tests.connectors.test_market_files_unit import COUNTY_CSV
 
@@ -467,7 +468,7 @@ def _mcp(cmp_db: dict[str, Any], fn: Any, monkeypatch: pytest.MonkeyPatch, **kwa
     async def no_audit(*args: Any, **kw: Any) -> None:
         return None
 
-    monkeypatch.setattr(mcp_server, "_audit", no_audit)
+    monkeypatch.setattr(compare_tools, "write_call_audit", no_audit)
 
     async def go(pool: AsyncConnectionPool) -> str:
         caller = Caller(
@@ -536,7 +537,9 @@ def test_mcp_compare_areas_matches_view(
         r"^https://testserver/compare\?areas=id-boise-southeast,ut-salt-lake-county$", tool["scout_url"]
     )
     assert tool["areas"][0]["scout_url"] == "https://testserver/a/id-boise-southeast"
-    assert _strip_links(tool) == view
+    # The MCP output filter replaces each portal host name, for example in the source name "Realtor.com".
+    # The numbers stay the same. So the test compares the tool result with the filtered view.
+    assert _strip_links(tool) == filter_result(view)
     tool_trend = _mcp(
         cmp_db,
         compare_tools.get_market_trend,
@@ -544,7 +547,7 @@ def test_mcp_compare_areas_matches_view(
         areas=["id-ada-county"],
         measure="median_list_price",
     )
-    assert _strip_links(tool_trend) == trend_view
+    assert _strip_links(tool_trend) == filter_result(trend_view)
     history = _mcp(
         cmp_db,
         compare_tools.get_market_trend,

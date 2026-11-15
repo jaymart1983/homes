@@ -158,6 +158,9 @@ def seeded(database: dict[str, str]) -> dict[str, str]:  # noqa: F811
     with psycopg.connect(database["dsn"], autocommit=True) as conn:
         conn.execute(AREAS_SEED.read_text(encoding="utf-8"))  # type: ignore[arg-type]
         conn.execute(LAYERS_SEED.read_text(encoding="utf-8"))  # type: ignore[arg-type]
+        # The AI-7 statewide_cache layers are not in the AI-2 catalog. The report would add an "off" row for
+        # each one. tests/egress/test_ai_7_traffic_db.py tests these layers, so this test removes them.
+        conn.execute("DELETE FROM core.gis_layer WHERE query_mode = 'statewide_cache'")
         conn.execute(
             "INSERT INTO core.source (slug, name, kind) VALUES ('ai4-test', 'AI-4 test listings', 'import') "
             "ON CONFLICT (slug) DO NOTHING"
