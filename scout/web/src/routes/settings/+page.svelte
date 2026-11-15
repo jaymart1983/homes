@@ -3,6 +3,7 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { api, errorText } from '../../lib/api';
+	import CarSettings from '../../lib/car/CarSettings.svelte';
 	import TotpEnroll from '../../lib/components/TotpEnroll.svelte';
 	import { date } from '../../lib/format';
 	import PushSettings from '../../lib/push/PushSettings.svelte';
@@ -138,6 +139,9 @@
 	</section>
 
 	<PushSettings />
+
+	<!-- AA-01: the car code of the Android Auto app. -->
+	<CarSettings />
 
 	<section class="card" aria-labelledby="candidates-h">
 		<h2 id="candidates-h">Candidate search</h2>

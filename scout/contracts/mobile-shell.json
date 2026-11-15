@@ -18,7 +18,8 @@
       "build": "Native build number. iPhone form: YYYYMMDDNN.",
       "version": "Native version text, for example 1.0.",
       "enablePush()": "Promise of 'granted', 'denied', 'prompt' or 'unavailable'. Call it only from a tap of the person. It asks for the permission and registers with APNs or FCM.",
-      "pushState()": "Promise of the same values. It never shows a prompt."
+      "pushState()": "Promise of the same values. It never shows a prompt.",
+      "setBadge(count)": "M8b. Promise of true or false. Set the number on the app icon to the count of unread Inbox threads (a whole number from 0 to 9999). The count 0 also removes the delivered mail notifications. The shell also sets the badge at each start and resume from GET /api/mail/mailboxes."
     },
     "window.__scoutNavigate": {
       "set_by": "web app (optional)",
@@ -38,16 +39,21 @@
       "headers": { "Content-Type": "application/json", "X-CSRF-Token": "value of the __Host-scout_csrf cookie" },
       "body": {
         "platform": "'ios' or 'android'",
-        "endpoint": "native device token (APNs hex token or FCM token)",
+        "endpoint": "native device token. APNs: 64 to 200 hexadecimal characters. FCM: 32 to 1024 characters of A-Z, a-z, 0-9, '_', ':', '.', '-'. The server refuses each other form with 422.",
         "device_label": "text, 120 characters or fewer, for example 'iPhone app 1.0 (2026111401)'"
       },
       "answers": { "200 or 201": "stored (insert or update on endpoint)", "401 or 403": "no session. The shell tries again at the next resume." },
       "table": "ops.push_subscription (platform 'ios' or 'android', endpoint = token, p256dh and auth_secret null)"
+    },
+    "GET /api/mail/mailboxes": {
+      "owner": "mail API (M5a)",
+      "use": "M8b. The shell reads own.mailboxes[role = 'inbox'].unread_threads for the badge. A 401 or 403 keeps the badge."
     }
   },
   "push_payload": {
-    "apns": { "aps": { "alert": { "title": "text", "body": "text" }, "badge": "optional number", "sound": "default" }, "link": "app path, for example /l/123 (ops.notification.link)" },
-    "fcm": { "notification": { "title": "text", "body": "text" }, "data": { "link": "app path" } },
+    "sender": "M8b: scout/scout/jobs/push_native.py (apns_body, fcm_body). Provider rows apns and fcm.",
+    "apns": { "aps": { "alert": { "title": "text", "body": "optional text" }, "badge": "optional number. A mail push sets the count of unread Inbox threads.", "sound": "default", "thread-id": "the tag, for example mail-<thread id> or ss-<saved search id>" }, "link": "app path, for example /l/123 or /mail/<thread id> (ops.notification.link)" },
+    "fcm": { "notification": { "title": "text", "body": "optional text" }, "data": { "link": "app path" }, "android": { "priority": "high", "ttl": "43200s", "notification": { "channel_id": "scout_mail for a tag that starts with mail, else scout_alerts", "tag": "the tag", "notification_count": "optional number from 1. The count of unread Inbox threads." } } },
     "rule": "The shell opens data.link only if it is a safe app path (scout/mobile/src/links.ts safeAppPath). A full URL or a path under /api, /mcp, /oauth or /.well-known is refused."
   },
   "deep_links": {

@@ -19,6 +19,7 @@ Facts about the design:
   "Hide sender and subject" in Settings > Devices and push gives only "New mail".
 - The worker sends each push through `scout.egress` (provider `web-push`). With the global pause on, or with
   the provider off, the worker sends no push.
+- The iPhone app and the Android app get the same notification through APNs and FCM (M8b, `native-push.md`).
 - The app address is `https://app.scoutguide.net`.
 
 ## 0. Before you start

@@ -70,6 +70,9 @@ export function setMailBadge(count: number | null | undefined): void {
 	const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
 	if (typeof count !== 'number' || !Number.isFinite(count)) return;
 	try {
+		// M8b: in the iPhone app and the Android app, the phone shell sets the badge.
+		const shell = (window as Window & { scoutShell?: { setBadge?: (n: number) => Promise<boolean> } }).scoutShell;
+		if (typeof shell?.setBadge === 'function') void shell.setBadge(Math.max(0, Math.trunc(count))).catch(() => {});
 		if (count > 0) void nav.setAppBadge?.(count)?.catch(() => {});
 		else void nav.clearAppBadge?.()?.catch(() => {});
 	} catch {

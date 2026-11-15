@@ -44,7 +44,7 @@ from scout.jobs.key_state import KeyStateTick
 from scout.jobs.mail import INTERVAL_S as MAIL_INTERVAL_S
 from scout.jobs.mail import MAIL_DEPS_KEY, MAIL_QUEUE, MailIngestDeps, load_deps, mail_timer
 from scout.jobs.photo_keep import keep_tick
-from scout.jobs.push import PushTick, send_pending
+from scout.jobs.push import PushTick
 from scout.jobs.queue import BlueprintFactory, make_app
 from scout.jobs.recovery import STALLED_AFTER_S, recover
 from scout.jobs.run_budget import budgeted_worker_egress
@@ -199,7 +199,8 @@ class WorkerRuntime:
             return
         if self._push is None:
             self._push = PushTick.from_env()
-        await send_pending(self.pool, self.egress, self._push.vapid)
+        # M8b: Web Push, APNs and FCM. Each sender has its own key and provider row.
+        await self._push.send(self.pool, self.egress)
 
     async def _maintenance_loop(self) -> None:
         # A fixed time grid keeps one heartbeat in each interval. A slow step does not move the grid.

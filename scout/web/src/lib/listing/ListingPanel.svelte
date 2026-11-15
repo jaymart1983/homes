@@ -2,6 +2,8 @@
 	Listing panel (PLAN.md section 9.4, work package UI-01): facts, marks, proxy gallery, outside links,
 	open houses, price and status history, detail text and the provenance drawer.
 	- Outside links open only on a tap, in a new tab, with no referrer. The page never loads a portal URL.
+	- Z-02: the buttons "Open in Redfin" and "Open in Zillow" use the two link forms of ./links.ts.
+	  A badge shows the Zillow subtype FSBO, auction or new construction.
 	- Each text comes from the API as plain text. No value reaches the page as HTML.
 	- AG-9: the tabs Details and Research. The Research tab shows the report of the research agent.
 	  A status line under the marks shows the state of the research.
@@ -14,7 +16,7 @@
 	import MailLinks from '../mail/MailLinks.svelte';
 	import PlanSection from '../plan/PlanSection.svelte';
 	import Gallery from './Gallery.svelte';
-	import { outsideLinks } from './links';
+	import { outsideLinks, subtypeBadge } from './links';
 	import MarkBar from './MarkBar.svelte';
 	import Provenance from './Provenance.svelte';
 	import ResearchTab from './ResearchTab.svelte';
@@ -131,10 +133,12 @@
 		{@const l = listing}
 		{@const dom = daysOnMarket(l)}
 		{@const opens = openHouses(l)}
+		{@const badge = subtypeBadge(l)}
 		<p class="kind">{STATUS_TEXT[text(l.status)] ?? text(l.status)}{l.status_detail ? ` (${text(l.status_detail)})` : ''} · {text(l.source)}</p>
 		<h2>{price(l.list_price)}</h2>
 		<p class="addr">{[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city), [text(l.state), text(l.postal_code)].filter(Boolean).join(' ')].filter(Boolean).join(', ')}</p>
 		<p>{facts(l).join(' · ')}</p>
+		{#if badge}<p class="badges"><span class="badge" data-testid="subtype-badge" data-subtype={badge.key} title={badge.title}>{badge.label}</span></p>{/if}
 		{#if l.is_builder_plan}<p class="note">Builder plan: not a built home.</p>{/if}
 		{#if l.in_band === false}<p class="note">Outside the price band (225,000 to 1,200,000 USD).</p>{/if}
 		{#if l.data_note}<p class="note" data-testid="legacy-note">{text(l.data_note)}</p>{/if}
@@ -277,6 +281,18 @@
 	}
 	.addr {
 		margin: 0 0 4px;
+	}
+	.badges {
+		margin: 6px 0;
+	}
+	.badge {
+		display: inline-block;
+		padding: 2px 8px;
+		border: 1px solid var(--accent);
+		border-radius: 999px;
+		color: var(--accent);
+		font-size: 0.8rem;
+		font-weight: 600;
 	}
 	.links {
 		display: flex;

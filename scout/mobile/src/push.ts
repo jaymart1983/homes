@@ -7,12 +7,18 @@
 //    The server stores it in ops.push_subscription (platform 'ios' or 'android', endpoint = token).
 // 3. At each start with the permission, the shell registers again. A changed token goes to the server.
 // 4. A tap on a notification opens the app path in data.link (ops.notification.link). The shell checks the path.
+// 5. Badge (M8b): the number on the app icon is the count of unread Inbox threads. Each mail push sets it
+//    (aps.badge on the iPhone, notification_count on Android). The shell also sets it at each start and
+//    resume from GET /api/mail/mailboxes, and when the web app calls window.scoutShell.setBadge(count).
+//    The count 0 also removes the delivered mail notifications.
 //
 // API contract (the push hub package implements the route):
 //   POST /api/push/subscriptions
 //   Headers: Content-Type: application/json, X-CSRF-Token: <value of the __Host-scout_csrf cookie>
 //   Body: { "platform": "ios" | "android", "endpoint": "<device token>", "device_label": "<text, 120 characters or fewer>" }
 //   Answer: 200 or 201. A 401 means no session. The shell tries again at the next start or resume.
+//   The server accepts an APNs token of 64 to 200 hexadecimal characters and an FCM token of 32 to 1024
+//   characters (scout/scout/jobs/push_native.py, valid_device_token).
 import type { ActionPerformed, PermissionStatus, PushNotificationSchema, Token } from '@capacitor/push-notifications';
 import { safeAppPath } from './links.ts';
 
@@ -141,7 +147,7 @@ function storedToken(storage: KeyValueStore): StoredToken | null {
 
 /** True if the token is valid in form. APNs tokens are hex. FCM tokens use base64url characters and a colon. */
 export function validToken(token: unknown): token is string {
-	return typeof token === 'string' && token.length >= 32 && token.length <= 4096 && /^[A-Za-z0-9_:.-]+$/.test(token);
+	return typeof token === 'string' && token.length >= 32 && token.length <= 1024 && /^[A-Za-z0-9_:.-]+$/.test(token);
 }
 
 export type UploadResult = 'sent' | 'skipped' | 'no-session' | 'failed' | 'invalid';
@@ -215,4 +221,69 @@ export async function attachPushListeners(deps: PushDeps): Promise<PushListeners
 		// A token from a time without a session goes to the server at the next resume.
 		retry: () => (lastToken ? uploadToken(deps, lastToken) : Promise.resolve('skipped'))
 	};
+}
+
+// Badge (M8b) -----------------------------------------------------------------------------------------
+
+export const MAILBOXES_PATH = '/api/mail/mailboxes';
+export const MAX_BADGE = 9999;
+
+/** The badge method of the local plugin ScoutShell (ScoutShellPlugin.swift, ScoutShellPlugin.java). */
+export interface BadgePlugin {
+	setBadge(options: { count: number }): Promise<unknown>;
+}
+
+export interface BadgeDeps {
+	badge: BadgePlugin | undefined;
+	/** Send a GET to the app origin. Return the HTTP status and the JSON body. */
+	get(path: string): Promise<{ status: number; body: unknown }>;
+	log(message: string): void;
+}
+
+/** Return the count as a whole number from 0 to MAX_BADGE, or null when the value is not a valid count. */
+export function badgeCount(value: unknown): number | null {
+	if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) return null;
+	return Math.min(value, MAX_BADGE);
+}
+
+/** Return the count of unread threads of the own Inbox from the answer of GET /api/mail/mailboxes. */
+export function inboxUnread(body: unknown): number | null {
+	const own = (body as { own?: { mailboxes?: unknown } } | null)?.own;
+	const boxes: unknown = own?.mailboxes;
+	if (!Array.isArray(boxes)) return null;
+	for (const box of boxes as { role?: unknown; unread_threads?: unknown }[]) {
+		if (box && box.role === 'inbox') return badgeCount(box.unread_threads);
+	}
+	return null;
+}
+
+/** Set the number on the app icon. Return true when the native plugin accepted the count. */
+export async function setBadge(deps: BadgeDeps, value: unknown): Promise<boolean> {
+	const count = badgeCount(value);
+	if (count === null || !deps.badge) return false;
+	try {
+		await deps.badge.setBadge({ count });
+		return true;
+	} catch {
+		deps.log('Scout shell: the app could not set the badge.');
+		return false;
+	}
+}
+
+export type BadgeRefresh = 'set' | 'no-session' | 'failed' | 'unavailable';
+
+/** Read the count of unread Inbox threads from the server and set the badge. Without a session, keep the badge. */
+export async function refreshBadge(deps: BadgeDeps): Promise<BadgeRefresh> {
+	if (!deps.badge) return 'unavailable';
+	let res: { status: number; body: unknown };
+	try {
+		res = await deps.get(MAILBOXES_PATH);
+	} catch {
+		return 'failed';
+	}
+	if (res.status === 401 || res.status === 403) return 'no-session';
+	if (res.status !== 200) return 'failed';
+	const count = inboxUnread(res.body);
+	if (count === null) return 'failed';
+	return (await setBadge(deps, count)) ? 'set' : 'failed';
 }

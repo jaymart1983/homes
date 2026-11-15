@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scout_car_app_name">Scout</string>
+
+    <!-- Car screens. Keep each text short. The driver reads it at a glance. -->
+    <string name="scout_car_title_nearby">Scout nearby</string>
+    <string name="scout_car_title_layers">Layers</string>
+    <string name="scout_car_action_layers">Layers</string>
+    <string name="scout_car_action_navigate">Navigate</string>
+    <string name="scout_car_action_later">Later</string>
+    <string name="scout_car_action_setup">Set up on phone</string>
+    <string name="scout_car_action_retry">Try again</string>
+    <string name="scout_car_action_allow">Allow on phone</string>
+    <string name="scout_car_layer_listings">Listings</string>
+    <string name="scout_car_layer_events">Events</string>
+    <string name="scout_car_layer_campgrounds">Campgrounds</string>
+    <string name="scout_car_layer_places">Places</string>
+    <string name="scout_car_msg_no_token">Connect the car app in Scout on the phone: Settings, Car app.</string>
+    <string name="scout_car_msg_token_refused">The car code does not work. Make a new code in Scout: Settings, Car app.</string>
+    <string name="scout_car_msg_no_location">Scout needs the location permission of the phone.</string>
+    <string name="scout_car_msg_no_network">Scout has no connection.</string>
+    <string name="scout_car_msg_error">Scout cannot load the list.</string>
+    <string name="scout_car_msg_empty">Nothing nearby</string>
+    <string name="scout_car_toast_phone">Open the Scout message on the phone.</string>
+    <string name="scout_car_toast_later">Saved on the phone for later.</string>
+    <string name="scout_car_toast_no_maps">No navigation app is available.</string>
+    <string name="scout_car_auto_update_on">List update: automatic</string>
+    <string name="scout_car_auto_update_off">List update: refresh button</string>
+    <string name="scout_car_row_price">Price</string>
+    <string name="scout_car_row_address">Address</string>
+    <string name="scout_car_row_size">Size</string>
+    <string name="scout_car_row_status">Status</string>
+    <string name="scout_car_row_place">Place</string>
+    <string name="scout_car_row_when">When</string>
+    <string name="scout_car_row_where">Where</string>
+    <string name="scout_car_row_type">Type</string>
+
+    <!-- Notifications. -->
+    <string name="scout_car_channel_id" translatable="false">scout_car</string>
+    <string name="scout_car_channel_name">Scout car alerts</string>
+    <string name="scout_car_channel_description">New listings near the car, and items that you keep for later.</string>
+    <string name="scout_car_alert_title">New listing nearby</string>
+    <string name="scout_car_later_title">Look at this later</string>
+    <string name="scout_car_setup_title">Set up the Scout car app</string>
+    <string name="scout_car_setup_text">Tap to connect the car app.</string>
+
+    <!-- Setup screen on the phone. -->
+    <string name="scout_car_pair_title">Scout car app</string>
+    <string name="scout_car_pair_connected">Connected</string>
+    <string name="scout_car_pair_not_connected">Not connected</string>
+    <string name="scout_car_pair_hint">Car code</string>
+    <string name="scout_car_pair_connect">Connect</string>
+    <string name="scout_car_pair_disconnect">Disconnect</string>
+    <string name="scout_car_pair_permissions">Allow location and alerts</string>
+    <string name="scout_car_pair_bad_code">This is not a Scout car code.</string>
+    <string name="scout_car_pair_confirm">Connect the car app with this code?</string>
+    <string name="scout_car_pair_store_failed">The phone could not store the code.</string>
+    <string name="scout_car_pair_host_none">Car test: no result</string>
+    <string name="scout_car_pair_host">Car test: %1$s</string>
+    <string name="scout_car_pair_close">Close</string>
+</resources>

@@ -8,6 +8,9 @@ import { cspViolations, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizon
 const PROXY = 'https://img.scoutguide.net';
 const PORTAL_HOSTS = /redfin\.com|zillow\.com|realtor\.com|homes\.com|trulia\.com|cdn-redfin\.com|rdcpix\.com|zillowstatic\.com/;
 const REDFIN_PAGE = 'https://www.redfin.com/UT/Salt-Lake-City/1-Test-St-84101/home/91000001';
+const ZILLOW_PAGE = 'https://www.zillow.com/homedetails/55500001_zpid/';
+// Z-02: the Zillow subtype of each test listing. Listing 7 has no Zillow row.
+const ZILLOW_SUBTYPE: Record<number, string> = { 1: 'fsbo', 4: 'auction', 5: 'new_construction', 6: 'bank_owned' };
 const STACK: [number, number] = [-111.85, 40.65];
 // A 1x1 PNG for the proxy answers.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
@@ -73,7 +76,11 @@ function detail(id: number, passes: boolean) {
 		...f.properties,
 		open_house_at: new Date(Date.now() + 3 * 86_400_000).toISOString(),
 		detail: { description: 'Bright home with a large yard.', insurance_estimate: 1200, property_tax_rate: 0.55, mls_disclaimer: 'Test MLS.' },
-		portal_links: [{ scheme: 'redfin', label: 'Redfin', url: REDFIN_PAGE }],
+		portal_links: [
+			{ scheme: 'redfin', label: 'Redfin', url: REDFIN_PAGE },
+			...(id in ZILLOW_SUBTYPE ? [{ scheme: 'zillow', label: 'Zillow', url: ZILLOW_PAGE }] : [])
+		],
+		zillow_subtype: ZILLOW_SUBTYPE[id] ?? null,
 		photos: passes
 			? { count: 3, passes_filter: true, reason: null, message: null, proxy_ready: true, cover: { seq: 0, medium: `${PROXY}/r/m/photo/48/a_0.jpg?e=1&s=x`, large: `${PROXY}/r/l/photo/48/a_0.jpg?e=1&s=x` } }
 			: { count: 3, passes_filter: false, reason: 'below_min_sqft', message: 'Photos outside your filter', proxy_ready: true, cover: null },
@@ -331,11 +338,17 @@ test('listing panel: marks, proxy gallery, tap-only portal links, provenance, no
 	const links = panel.getByTestId('outside-links').locator('a');
 	await expect(links).toHaveText(['Open in Redfin', 'Open in Zillow', 'Open in Google Maps']);
 	await expect(links.nth(0)).toHaveAttribute('href', REDFIN_PAGE);
-	await expect(links.nth(1)).toHaveAttribute('href', /^https:\/\/www\.zillow\.com\/homes\/1-Test-St-Salt-Lake-City-UT-84101_rb\/$/);
+	// Z-02: the Zillow link has the zpid form. The panel builds no search link from the address.
+	await expect(links.nth(1)).toHaveAttribute('href', ZILLOW_PAGE);
+	await expect(panel.getByTestId('subtype-badge')).toHaveText('FSBO');
 	for (const a of await links.all()) {
 		await expect(a).toHaveAttribute('target', '_blank');
 		await expect(a).toHaveAttribute('rel', 'noopener noreferrer');
 		await expect(a).toHaveAttribute('referrerpolicy', 'no-referrer');
+		// No prefetch and no preview: SvelteKit must not preload the link, and the link has no ping.
+		await expect(a).toHaveAttribute('data-sveltekit-preload-data', 'off');
+		await expect(a).toHaveAttribute('data-sveltekit-preload-code', 'off');
+		expect(await a.getAttribute('ping')).toBeNull();
 	}
 	// Hover on a portal link: no prefetch and no preload.
 	await links.nth(0).hover();
@@ -371,6 +384,30 @@ test('a listing outside the photo filter shows no photo and loads no photo URL',
 	await expect(panel.getByTestId('photo-filter-note')).toContainText('Photos outside your filter');
 	expect(await panel.locator('img').count()).toBe(0);
 	expect(calls.paths.some((p) => p.startsWith('/api/listings/7/photos'))).toBe(false);
+	// Z-02: a listing with no stored zpid has no Zillow button and no badge.
+	await expect(panel.getByTestId('outside-links').locator('a')).toHaveText(['Open in Redfin', 'Open in Google Maps']);
+	await expect(panel.getByTestId('subtype-badge')).toHaveCount(0);
+});
+
+test('Z-02: the panel shows an FSBO, auction or new construction badge from the Zillow subtype', async ({ page, context, baseURL }) => {
+	await recordCsp(page);
+	await mockApi(context);
+	const net = await guardNetwork(context, baseURL!, 'mock');
+	await mockListingApi(context);
+	const panel = page.getByTestId('listing-panel');
+	for (const [id, badge] of [[4, 'Auction'], [5, 'New construction'], [1, 'FSBO']] as const) {
+		await page.goto(`/?listing=${id}`);
+		await expect(panel.getByTestId('outside-links').locator('a').nth(1)).toHaveAttribute('href', ZILLOW_PAGE);
+		await expect(panel.getByTestId('subtype-badge')).toHaveText(badge);
+	}
+	// A bank owned home has a Zillow button but no badge.
+	await page.goto('/?listing=6');
+	await expect(panel.getByTestId('outside-links').locator('a')).toHaveText(['Open in Redfin', 'Open in Zillow', 'Open in Google Maps']);
+	await expect(panel.getByTestId('subtype-badge')).toHaveCount(0);
+	expect([...net.hosts].filter((h) => PORTAL_HOSTS.test(h))).toEqual([]);
+	expect(net.external.filter((u) => PORTAL_HOSTS.test(u))).toEqual([]);
+	expect(await cspViolations(page)).toEqual([]);
+	await noHorizontalScroll(page);
 });
 
 test('a link /?listing=<id> opens the listing', async ({ page, context, baseURL }) => {

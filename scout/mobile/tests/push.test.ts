@@ -6,13 +6,19 @@ import {
 	TOKEN_KEY,
 	TOKEN_PATH,
 	TOKEN_REFRESH_MS,
+	MAILBOXES_PATH,
 	attachPushListeners,
+	badgeCount,
+	inboxUnread,
+	refreshBadge,
+	setBadge,
 	csrfFromCookies,
 	enablePush,
 	linkOfNotification,
 	pushState,
 	refreshPush,
 	uploadToken,
+	type BadgeDeps,
 	type KeyValueStore,
 	type PushDeps,
 	type PushPlugin
@@ -194,4 +200,105 @@ test('listeners: a registration uploads the token, a tap opens the link, retry s
 	assert.deepEqual(x.nav, ['/l/5']);
 	await l.detach();
 	assert.equal(f.listeners.size, 0);
+});
+
+// Badge (M8b) -----------------------------------------------------------------------------------------
+
+function badgeDeps(answer: { status: number; body: unknown } | Error, plugin = true) {
+	const counts: number[] = [];
+	const paths: string[] = [];
+	const logs: string[] = [];
+	let fail = false;
+	const d: BadgeDeps = {
+		badge: plugin
+			? {
+					setBadge: async ({ count }) => {
+						if (fail) throw new Error('native error');
+						counts.push(count);
+					}
+				}
+			: undefined,
+		get: async (path) => {
+			paths.push(path);
+			if (answer instanceof Error) throw answer;
+			return answer;
+		},
+		log: (m) => void logs.push(m)
+	};
+	return { d, counts, paths, logs, failNative: () => (fail = true) };
+}
+
+const boxes = (unread: unknown) => ({
+	own: {
+		address: 'anna@example.org',
+		mailboxes: [
+			{ id: 'j', role: 'junk', unread_threads: 40 },
+			{ id: 'i', role: 'inbox', unread_threads: unread }
+		]
+	},
+	alerts: { mailboxes: [{ id: 'a', role: 'inbox', unread_threads: 77 }] }
+});
+
+test('badgeCount accepts only a whole number from 0 and limits it to 9999', () => {
+	assert.equal(badgeCount(0), 0);
+	assert.equal(badgeCount(12), 12);
+	assert.equal(badgeCount(123456), 9999);
+	for (const bad of [-1, 1.5, NaN, Infinity, '3', null, undefined, true, {}]) assert.equal(badgeCount(bad), null);
+});
+
+test('inboxUnread reads the own Inbox, not Junk and not the alerts account', () => {
+	assert.equal(inboxUnread(boxes(3)), 3);
+	assert.equal(inboxUnread(boxes(0)), 0);
+	assert.equal(inboxUnread(boxes('3')), null);
+	assert.equal(inboxUnread({ own: { mailboxes: [{ role: 'junk', unread_threads: 4 }] } }), null);
+	for (const bad of [null, undefined, 'text', [], {}, { own: null }, { own: { mailboxes: 'x' } }, { own: { mailboxes: [null] } }]) {
+		assert.equal(inboxUnread(bad), null);
+	}
+});
+
+test('setBadge sends a valid count to the native plugin and refuses a bad value', async () => {
+	const x = badgeDeps({ status: 200, body: null });
+	assert.equal(await setBadge(x.d, 5), true);
+	assert.equal(await setBadge(x.d, 0), true);
+	assert.equal(await setBadge(x.d, -2), false);
+	assert.equal(await setBadge(x.d, '7'), false);
+	assert.deepEqual(x.counts, [5, 0]);
+	x.failNative();
+	assert.equal(await setBadge(x.d, 1), false);
+	assert.equal(x.logs.length, 1);
+	assert.equal(await setBadge(badgeDeps({ status: 200, body: null }, false).d, 1), false);
+});
+
+test('refreshBadge sets the badge to the unread Inbox threads of the server', async () => {
+	const x = badgeDeps({ status: 200, body: boxes(4) });
+	assert.equal(await refreshBadge(x.d), 'set');
+	assert.deepEqual(x.paths, [MAILBOXES_PATH]);
+	assert.deepEqual(x.counts, [4]);
+	const zero = badgeDeps({ status: 200, body: boxes(0) });
+	assert.equal(await refreshBadge(zero.d), 'set');
+	assert.deepEqual(zero.counts, [0]);
+});
+
+test('refreshBadge keeps the badge without a session, after an error and without the plugin', async () => {
+	for (const [answer, result] of [
+		[{ status: 401, body: null }, 'no-session'],
+		[{ status: 403, body: null }, 'no-session'],
+		[{ status: 503, body: boxes(9) }, 'failed'],
+		[{ status: 200, body: { own: null } }, 'failed'],
+		[new Error('offline'), 'failed']
+	] as const) {
+		const x = badgeDeps(answer);
+		assert.equal(await refreshBadge(x.d), result);
+		assert.deepEqual(x.counts, []);
+	}
+	const none = badgeDeps({ status: 200, body: boxes(4) }, false);
+	assert.equal(await refreshBadge(none.d), 'unavailable');
+	assert.deepEqual(none.paths, []);
+});
+
+test('a mail notification opens its thread or the Held folder (M8b)', () => {
+	assert.equal(linkOfNotification({ id: '1', data: { link: '/mail/T12' } }), '/mail/T12');
+	assert.equal(linkOfNotification({ id: '1', data: { link: '/mail?box=m7' } }), '/mail?box=m7');
+	// The APNs payload has "aps" beside "link". The shell reads only "link".
+	assert.equal(linkOfNotification({ id: '1', data: { aps: { badge: 3 }, link: '/mail/T12' } }), '/mail/T12');
 });

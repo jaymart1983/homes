@@ -13,6 +13,7 @@
 //   window.scoutShell.enablePush()     ask for the push permission and register (call it from a tap)
 //   window.scoutShell.pushState()      'granted', 'denied', 'prompt' or 'unavailable' (no prompt)
 //   window.scoutShell.build            the native build number
+//   window.scoutShell.setBadge(count)  set the number on the app icon (M8b: unread Inbox threads)
 import type { AppPlugin, URLOpenListenerEvent } from '@capacitor/app';
 import { APP_ORIGIN, appPathFromUrl } from './links.ts';
 import { browserNavigateHost, navigateInApp } from './navigate.ts';
@@ -21,7 +22,11 @@ import {
 	attachPushListeners,
 	enablePush,
 	pushState,
+	refreshBadge,
 	refreshPush,
+	setBadge,
+	type BadgeDeps,
+	type BadgePlugin,
 	type KeyValueStore,
 	type NativePlatform,
 	type PushDeps,
@@ -38,7 +43,7 @@ interface CapacitorGlobal {
 	Plugins?: Record<string, unknown>;
 }
 
-interface ShellPlugin {
+interface ShellPlugin extends Partial<BadgePlugin> {
 	addListener(event: 'appLink', fn: (e: { path?: string; url?: string }) => void): Promise<{ remove(): Promise<void> }>;
 }
 
@@ -48,6 +53,8 @@ export interface ScoutShellApi {
 	version: string;
 	enablePush(): Promise<PushState>;
 	pushState(): Promise<PushState>;
+	/** Set the number on the app icon. The count 0 also removes the delivered mail notifications. */
+	setBadge(count: number): Promise<boolean>;
 }
 
 type ShellWindow = Window & { Capacitor?: CapacitorGlobal; scoutShell?: ScoutShellApi; __scoutShellStarted?: boolean };
@@ -156,12 +163,31 @@ export async function startShell(win: ShellWindow): Promise<void> {
 		log
 	};
 
+	// Badge (M8b): the count of unread Inbox threads on the app icon.
+	const badgeDeps: BadgeDeps = {
+		badge: typeof shellPlugin?.setBadge === 'function' ? { setBadge: (o) => shellPlugin.setBadge!(o) } : undefined,
+		get: async (path) => {
+			const res = await win.fetch(path, { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } });
+			let body: unknown = null;
+			if (res.status === 200) {
+				try {
+					body = await res.json();
+				} catch {
+					body = null;
+				}
+			}
+			return { status: res.status, body };
+		},
+		log
+	};
+
 	win.scoutShell = Object.freeze({
 		platform,
 		build,
 		version,
 		enablePush: () => enablePush(deps),
-		pushState: () => pushState(deps)
+		pushState: () => pushState(deps),
+		setBadge: (count: number) => setBadge(badgeDeps, count)
 	});
 
 	// Links: a universal link (appUrlOpen) and a link from the mail frame (ScoutShell appLink).
@@ -201,6 +227,7 @@ export async function startShell(win: ShellWindow): Promise<void> {
 	// Push.
 	const listeners = await attachPushListeners(deps).catch(() => null);
 	void refreshPush(deps);
+	void refreshBadge(badgeDeps);
 
 	// Resume and pause.
 	const clock = new BackgroundClock();
@@ -219,6 +246,8 @@ export async function startShell(win: ShellWindow): Promise<void> {
 			const backgroundMs = clock.resume(Date.now());
 			win.dispatchEvent(new CustomEvent(RESUME_EVENT, { detail: { backgroundMs } }));
 			void listeners?.retry();
+			// The person can have read mail on an other device. Read the count again.
+			void refreshBadge(badgeDeps);
 			remind();
 		});
 	} catch {

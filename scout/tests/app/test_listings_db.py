@@ -435,3 +435,60 @@ def test_mcp_photo_links_obey_the_limit_and_the_filter(l11_db: str) -> None:
     for photo in result["photos"]:
         _assert_signed(photo["medium"])
     assert "photos" not in mcp_filter.filter_result({"listing": 1, "photos": many["photos"]})
+
+
+# Z-02: the Zillow link and the Zillow subtype of the listing view ------------------------------------
+
+
+def _zillow_row(
+    conn: psycopg.Connection, zpid: str, listing: int, subtype: str, marketing: str, age_days: int
+) -> None:
+    conn.execute(
+        "INSERT INTO core.listing_zillow (zpid, listing_id, match_method, subtype, listing_status,"
+        " marketing_status, last_seen_at)"
+        " VALUES (%s, %s, 'address', %s, 'forSale', %s, now() - make_interval(days => %s))",
+        (zpid, listing, subtype, marketing, age_days),
+    )
+
+
+def test_z02_zillow_link_and_subtype_of_the_listing_view(l11_db: str, client: TestClient) -> None:
+    with psycopg.connect(l11_db, autocommit=True) as conn:
+        # Listing 3: an old offMarket Zillow row and an active FSBO row. The active row wins.
+        # The stored path of the active row is not the zpid form. The link comes from the zpid.
+        conn.execute(
+            "INSERT INTO core.listing_external_id (scheme, external_id, listing_id, portal_path)"
+            " VALUES ('zillow', '7001', 3, '/homedetails/7001_zpid/'),"
+            "        ('zillow', '7002', 3, '/homes/for_sale/'),"
+            "        ('zillow', '7003', 2, NULL)"
+        )
+        _zillow_row(conn, "7001", 3, "auction", "offMarket", 0)
+        _zillow_row(conn, "7002", 3, "fsbo", "active", 5)
+        # Zillow row 7003 belongs to listing 4 now, but the external id is on listing 2:
+        # listing 2 gets the link, but no subtype of a different listing.
+        _zillow_row(conn, "7003", 4, "new_construction", "active", 0)
+    try:
+        body = client.get("/api/listings/3").json()
+        assert body["portal_links"] == [
+            {"scheme": "redfin", "label": "Redfin", "url": "https://www.redfin.com" + PAGE_PATH.format(n=3)},
+            {"scheme": "zillow", "label": "Zillow", "url": "https://www.zillow.com/homedetails/7002_zpid/"},
+        ]
+        assert body["zillow_subtype"] == "fsbo"
+        body = client.get("/api/listings/2").json()
+        assert [link["url"] for link in body["portal_links"]][1:] == [
+            "https://www.zillow.com/homedetails/7003_zpid/"
+        ]
+        assert body["zillow_subtype"] is None
+        # A listing with no zpid: no Zillow link and no subtype.
+        body = client.get("/api/listings/1").json()
+        assert [link["scheme"] for link in body["portal_links"]] == ["redfin"]
+        assert body["zillow_subtype"] is None
+        # Two rows with the same marketing status: the row of the last sweep wins.
+        with psycopg.connect(l11_db, autocommit=True) as conn:
+            conn.execute("UPDATE core.listing_zillow SET marketing_status = 'active' WHERE zpid = '7001'")
+        body = client.get("/api/listings/3").json()
+        assert body["portal_links"][1]["url"] == "https://www.zillow.com/homedetails/7001_zpid/"
+        assert body["zillow_subtype"] == "auction"
+    finally:
+        with psycopg.connect(l11_db, autocommit=True) as conn:
+            conn.execute("DELETE FROM core.listing_zillow WHERE zpid IN ('7001', '7002', '7003')")
+            conn.execute("DELETE FROM core.listing_external_id WHERE scheme = 'zillow'")

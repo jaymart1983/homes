@@ -82,7 +82,7 @@ Do these tests on your wife's iPhone with the TestFlight build. Write each resul
 | # | Test | Steps | Pass when |
 |---|---|---|---|
 | T1 | TestFlight install | Install the build from TestFlight. Open it. Log in. | The map shows. The login stays after you close and open the app. |
-| T2 | APNs push, phone locked | In the app, tap "Enable notifications" (Settings). Allow. Lock the phone. Send a test push (M8b command). | The notification shows on the lock screen. A tap opens the linked view. |
+| T2 | APNs push, phone locked | In the app, tap "Enable notifications" (Settings). Allow. Lock the phone. Send a test push: Settings > Devices and push > "Send a test push" (after `native-push.md`). | The notification shows on the lock screen. A tap opens the linked view. |
 | T3 | Universal link | Send yourself a message with `https://app.scoutguide.net/l/<an id>`. Tap it in Messages. | The app opens (not Safari) on that listing. Test also with the app closed. |
 | T4 | Link in mail | Open a mail in the Scout mail view. Tap a link to another site. | Safari opens with the link. The mail view stays in the app. |
 | T5 | Map after the background | Open the map. Use another app for 15 minutes or more. Return. | The map shows tiles and listings. Pan and zoom work. |

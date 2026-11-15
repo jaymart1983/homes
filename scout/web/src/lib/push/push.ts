@@ -26,6 +26,25 @@ export interface PushDevice {
 
 export type PushSupport = 'ok' | 'needs-install' | 'unsupported';
 
+export type ShellPushState = 'granted' | 'denied' | 'prompt' | 'unavailable';
+
+/**
+ * The API of the phone shell (M8b, scout/mobile/src/shell.ts). It exists only in the iPhone app and the
+ * Android app. The shell registers with APNs or FCM and sends the device token to the server.
+ */
+export interface ShellApi {
+	platform: 'ios' | 'android';
+	enablePush(): Promise<ShellPushState>;
+	pushState(): Promise<ShellPushState>;
+	setBadge?(count: number): Promise<boolean>;
+}
+
+/** Return the API of the phone shell, or null in a browser. */
+export function shellApi(): ShellApi | null {
+	const shell = (window as Window & { scoutShell?: ShellApi }).scoutShell;
+	return shell && typeof shell.enablePush === 'function' && typeof shell.pushState === 'function' ? shell : null;
+}
+
 const SYNC_KEY = 'scout.push.synced';
 const DEVICE_KEY = 'scout.push.device';
 const SYNC_EVERY_MS = 24 * 3600 * 1000;

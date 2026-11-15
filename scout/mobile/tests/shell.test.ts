@@ -180,3 +180,42 @@ test('a build of day 60 shows the reminder bar', async () => {
 	await flush();
 	assert.equal(fresh.bodyChildren.length, 0);
 });
+
+test('the shell sets the badge at the start, at a resume and for the web app (M8b)', async () => {
+	const x = fakeWindow();
+	const counts: number[] = [];
+	const gets: string[] = [];
+	const register = x.win.Capacitor.registerPlugin;
+	x.win.Capacitor.registerPlugin = (name: string) =>
+		name === 'ScoutShell'
+			? { ...(register(name) as object), setBadge: async (o: { count: number }) => void counts.push(o.count) }
+			: register(name);
+	let unread = 2;
+	x.win.fetch = async (url: string, init: RequestInit) => {
+		if (init.method !== 'GET') return new Response(null, { status: 201 });
+		gets.push(url);
+		return new Response(JSON.stringify({ own: { mailboxes: [{ role: 'inbox', unread_threads: unread }] }, alerts: null }), { status: 200 });
+	};
+	await startShell(x.win as never);
+	await flush();
+	assert.deepEqual(gets, ['/api/mail/mailboxes']);
+	assert.deepEqual(counts, [2]);
+	// The person read the mail on an other device. The resume reads the count again.
+	unread = 0;
+	x.pluginListeners.get('App:resume')?.(undefined);
+	await flush();
+	assert.deepEqual(counts, [2, 0]);
+	const api = x.win.scoutShell as { setBadge(n: unknown): Promise<boolean> };
+	assert.equal(await api.setBadge(7), true);
+	assert.equal(await api.setBadge(-1), false);
+	assert.deepEqual(counts, [2, 0, 7]);
+});
+
+test('without the native badge method the shell sends no mailbox request', async () => {
+	const x = fakeWindow();
+	await startShell(x.win as never);
+	await flush();
+	assert.deepEqual(x.posts, []);
+	const api = x.win.scoutShell as { setBadge(n: number): Promise<boolean> };
+	assert.equal(await api.setBadge(3), false);
+});

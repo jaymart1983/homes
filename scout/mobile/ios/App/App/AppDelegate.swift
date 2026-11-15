@@ -4,6 +4,9 @@ import Capacitor
 // App delegate of the Scout Guide iPhone shell (MOB-02).
 // - APNs: the delegate gives the device token to the Capacitor PushNotifications plugin.
 //   The shell script (scout/mobile/src/push.ts) sends the token to the Scout API.
+//   The worker sends mail notifications and the badge number through APNs (M8b, scout/scout/jobs/push_native.py).
+//   aps.badge sets the number on the app icon also when the app is closed. ScoutShellPlugin.setBadge sets it
+//   when the app is open.
 // - Links: the scene delegate (SceneDelegate.swift) gives universal links to the Capacitor App plugin.
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {

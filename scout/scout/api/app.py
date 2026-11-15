@@ -41,6 +41,7 @@ from scout.api import (
     mail_events,  # Work package M8a.
     mail_links,
     map_layers,
+    near,  # Work package AA-01.
     news,
     optional_layers,
     photos,
@@ -57,7 +58,7 @@ from scout.api import compare as compare_api
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
-from scout.auth import oauth_routes, oauth_settings
+from scout.auth import device_tokens, oauth_routes, oauth_settings
 from scout.auth import routes as auth_routes
 from scout.core import favorites  # noqa: F401 - registers the needs_research review handler (AG-12)
 from scout.explorer import routes as explorer_routes
@@ -157,6 +158,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(SecurityHeadersMiddleware, content_host=app.state.content.host)
     # E-8 last guard: no /api/ response can hold a portal image URL.
     app.add_middleware(OutputGuardMiddleware)
+    # AA-01: a device token of the car app gets 403 on each route other than GET /api/near.
+    # This gate is the last middleware in the list. Thus it runs first, before the content host rule.
+    app.add_middleware(device_tokens.DeviceTokenGate)
     # MCP-00: the OAuth routes and the exact route /mcp sit on the root app, before the web app mount.
     mcp_endpoint = mcp_server.McpEndpoint()
     # AG-4a: the exact route /mcp/agent for the cloud agents. Only the role agent can use it.
@@ -224,6 +228,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # DL-01: the deep link views and the two app-link documents of the phone shells.
     app.include_router(deeplinks.router)
     app.include_router(wellknown.router)
+    # AA-01: the device tokens of the car app (Settings) and the one route that they open.
+    app.include_router(device_tokens.router)
+    app.include_router(near.router)
     # AG-5: the run manifest of the cloud agents. The manifest token is its only credential.
     app.include_router(agent_manifest.router)
 

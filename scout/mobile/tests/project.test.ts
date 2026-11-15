@@ -134,3 +134,19 @@ test('the built shell script is a classic script with no import or export', () =
 		assert.doesNotMatch(js, /https?:\/\/(?!app\.scoutguide\.net)[a-z0-9.-]+\.[a-z]{2,}/i, `${f} names no other host`);
 	}
 });
+
+test('M8b: the badge method exists in both native plugins with the same limits as the shell script', () => {
+	const swift = read(`${IOS}/ScoutShellPlugin.swift`);
+	assert.match(swift, /CAPPluginMethod\(name: "setBadge", returnType: CAPPluginReturnPromise\)/);
+	assert.match(swift, /@objc func setBadge\(_ call: CAPPluginCall\)/);
+	assert.match(swift, /static let maxBadge = 9999\b/);
+	assert.match(swift, /static let mailThreadPrefix = "mail-"/);
+	const java = read('android/app/src/main/java/net/scoutguide/app/ScoutShellPlugin.java');
+	assert.match(java, /@PluginMethod\s+public void setBadge\(PluginCall call\)/);
+	const mail = read('android/app/src/main/java/net/scoutguide/app/MailPush.java');
+	assert.match(mail, /MAX_BADGE = 9999;/);
+	assert.match(mail, /MAIL_TAG_PREFIX = "mail-";/);
+	assert.match(read('src/push.ts'), /export const MAX_BADGE = 9999;/);
+	// The iPhone shows the alert, the badge and the sound also while the app is open.
+	assert.match(read('capacitor.config.ts'), /presentationOptions: \['badge', 'sound', 'alert'\]/);
+});

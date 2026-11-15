@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Scout car app (AA-01). The manifest merger adds these entries to the app net.scoutguide.app.
+  The car app asks for no foreground service and no background location.
+  It reads the position only while Android Auto holds the car session.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- PlaceListMapTemplate needs this permission. The host draws the map. -->
+    <uses-permission android:name="androidx.car.app.MAP_TEMPLATES" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+
+        <!-- Android Auto reads this file to find the template app. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+        <!-- The app works from Car API level 1. It asks for isAppDrivenRefreshEnabled only from level 6. -->
+        <meta-data
+            android:name="androidx.car.app.minCarApiLevel"
+            android:value="1" />
+
+        <!-- The Android Auto host binds this service. The library checks the host (ScoutCarAppService). -->
+        <service
+            android:name=".ScoutCarAppService"
+            android:exported="true"
+            android:label="@string/scout_car_app_name">
+            <intent-filter>
+                <action android:name="androidx.car.app.CarAppService" />
+                <category android:name="androidx.car.app.category.POI" />
+            </intent-filter>
+        </service>
+
+        <!--
+          Setup screen on the phone. It stores the near:read token from Settings > Car app.
+          Filter 1: the QR code link, a verified App Link. Filter 2: the link for a tap on this phone.
+          The token is in the URL fragment. The activity asks the person before it stores a token.
+        -->
+        <activity
+            android:name=".PairActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="@string/scout_car_pair_title"
+            android:launchMode="singleTop"
+            android:theme="@style/ScoutCarPairTheme">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="app.scoutguide.net" />
+                <data android:path="/car/pair" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="pair"
+                    android:scheme="net.scoutguide.app.car" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -72,7 +72,7 @@ If you lose the upload key, Play Console can reset it (Play App Signing keeps th
 1. Open the Firebase console with the existing Google account. Make a project, for example `scout-guide`. Turn off Google Analytics for the project.
 2. Add an Android app with the package name `net.scoutguide.app`.
 3. Download `google-services.json`. Copy it to `scout/mobile/android/app/google-services.json`. Git ignores this file. Do not commit it.
-4. In Project settings > Service accounts, make one private key for the FCM HTTP v1 API. Store the JSON file as a worker file secret on Unraid (the push hub package names the path). Do not paste the key in a chat.
+4. In Project settings > Service accounts, make one private key for the FCM HTTP v1 API. Store the JSON file as the worker file secret `fcm_service_account` on Unraid (`scout/ops/runbooks/native-push.md` step 1). Do not paste the key in a chat.
 
 A release build stops if `google-services.json` is missing.
 
@@ -145,7 +145,7 @@ Do each test on the owner's phone and on the wife's phone. Write the results in 
 3. Push:
    1. In the app, tap the button that enables notifications. Allow the notifications.
    2. Lock the phone.
-   3. Send a test push from Scout (the push hub sends FCM with `data.link` = an app path such as `/l/<id>`).
+   3. Send a test push from Scout: Settings > Devices and push > "Send a test push", after `scout/ops/runbooks/native-push.md` (the push hub sends FCM with `data.link` = an app path such as `/l/<id>`).
    4. The notification must show on the lock screen.
    5. Tap it. The app must open the listing of the link.
 4. App Link:

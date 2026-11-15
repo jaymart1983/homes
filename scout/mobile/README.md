@@ -19,6 +19,7 @@ The shell is a thin native app. It loads the web app from `https://app.scoutguid
 | Shell script | `src/shell.ts` (built to `www/scout-shell.js`) | The iPhone shell adds it to each app page (`WKUserScript`). It connects the native plugins to the web app. |
 | Links | `src/links.ts`, `ios/App/App/ScoutLinkPolicy.swift` | Same rules on both sides. Links to other hosts open in Safari. Mail frame links to the app open the view in the main frame. |
 | Push | `src/push.ts`, `ios/App/App/AppDelegate.swift` | APNs registration. The token goes to `POST /api/push/subscriptions`. A tap opens `data.link`. |
+| Mail push and badge (M8b) | `src/push.ts`, `ios/App/App/ScoutShellPlugin.swift` (`setBadge`), `android/.../MailPush.java`, `scout/scout/jobs/push_native.py` | The worker sends APNs and FCM messages with the count of unread Inbox threads. The shell sets the badge at each start and resume. The count 0 removes the mail notifications. Owner steps: `scout/ops/runbooks/native-push.md`. |
 | Resume | `src/resume.ts` | Event `scout:resume`. After iOS stops the app, the next start opens the last view (12 hours or less). |
 | Reminder | `src/reminder.ts`, `scripts/ios-build-number.mjs` | Build number `YYYYMMDDNN`. From day 60 the app shows a reminder bar one time each day. |
 | Native glue | `ios/App/App/ScoutBridgeViewController.swift`, `ScoutShellPlugin.swift` | Adds the shell script and the link policy plugin. |

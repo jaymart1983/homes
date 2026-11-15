@@ -10,6 +10,10 @@ Rules:
   URL with the text "[portal image URL removed]".
 - Portal page links (for example Redfin) are plain URLs in the response. The server never opens them.
   The web app shows them as text and opens one only on a tap.
+- Z-02 (OWNER-DECISIONS.md, "Open in Zillow or Redfin"): the listing view has a Redfin link and a Zillow
+  link. Redfin: https://www.redfin.com + the stored Redfin path. Zillow:
+  https://www.zillow.com/homedetails/<zpid>_zpid/, built from the zpid. The field zillow_subtype holds the
+  Zillow subtype of the listing for the badge of the listing panel.
 - The GeoJSON route sends an ETag. A request with a matching If-None-Match gets 304.
 """
 
@@ -92,6 +96,11 @@ PORTAL_ORIGINS = {
     "realtor": ("Realtor.com", "https://www.realtor.com"),
 }
 _PORTAL_PATH_RE = re.compile(r"^/(?!/)[A-Za-z0-9._~!$&'()*+,;=:@%/-]{1,400}$")
+# Z-02: the Zillow link form. The link comes from the zpid, not from the stored path.
+ZILLOW_LINK = ("Zillow", "https://www.zillow.com/homedetails/{zpid}_zpid/")
+_ZPID_RE = re.compile(r"[0-9]{1,12}")
+# The subtypes of core.listing_zillow.subtype.
+ZILLOW_SUBTYPES = frozenset({"agent", "fsbo", "auction", "bank_owned", "new_construction", "builder_plan"})
 
 
 def _props_sql(fields: tuple[str, ...]) -> str:
@@ -105,8 +114,21 @@ def _props_sql(fields: tuple[str, ...]) -> str:
     return "json_build_object(" + ", ".join(parts) + ")"
 
 
+def _first_zillow_row(rows: list[dict]) -> dict | None:
+    """Return the first Zillow row with a valid zpid. The caller sorts the rows."""
+    for row in rows:
+        zpid = row.get("external_id")
+        if row.get("scheme") == "zillow" and isinstance(zpid, str) and _ZPID_RE.fullmatch(zpid):
+            return row
+    return None
+
+
 def portal_links(rows: list[dict]) -> list[dict]:
-    """Return the portal page links of a listing. A path that is not a plain path gives no link."""
+    """Return the portal page links of a listing.
+
+    A path that is not a plain path gives no link. The Zillow link comes from the zpid (external_id).
+    Only the first Zillow row with a valid zpid gives a link.
+    """
     links = []
     for row in rows:
         origin = PORTAL_ORIGINS.get(row["scheme"])
@@ -115,7 +137,18 @@ def portal_links(rows: list[dict]) -> list[dict]:
             continue
         label, base = origin
         links.append({"scheme": row["scheme"], "label": label, "url": base + path})
+    zillow = _first_zillow_row(rows)
+    if zillow is not None:
+        label, form = ZILLOW_LINK
+        links.append({"scheme": "zillow", "label": label, "url": form.format(zpid=zillow["external_id"])})
     return links
+
+
+def zillow_subtype(rows: list[dict]) -> str | None:
+    """Return the Zillow subtype of the row that gives the Zillow link. None if there is no such row."""
+    zillow = _first_zillow_row(rows)
+    subtype = zillow.get("subtype") if zillow is not None else None
+    return subtype if subtype in ZILLOW_SUBTYPES else None
 
 
 async def photo_summary(
@@ -232,8 +265,14 @@ async def listing_detail(listing_id: int, request: Request) -> dict:
             events = await cur.fetchall()
             await cur.execute(
                 """
-                SELECT scheme, portal_path FROM core.listing_external_id
-                 WHERE listing_id = %s ORDER BY scheme, external_id
+                SELECT e.scheme, e.external_id, e.portal_path, z.subtype
+                  FROM core.listing_external_id e
+                  LEFT JOIN core.listing_zillow z
+                    ON e.scheme = 'zillow' AND z.zpid = e.external_id AND z.listing_id = e.listing_id
+                 WHERE e.listing_id = %s
+                 -- Z-02: the active Zillow row first, then the row of the last sweep.
+                 ORDER BY e.scheme, (z.marketing_status = 'active') DESC NULLS LAST,
+                          z.last_seen_at DESC NULLS LAST, e.external_id
                 """,
                 (listing_id,),
             )
@@ -249,6 +288,7 @@ async def listing_detail(listing_id: int, request: Request) -> dict:
         **row["properties"],
         "detail": row["detail"],
         "portal_links": portal_links(ids),
+        "zillow_subtype": zillow_subtype(ids),
         "photos": summary,
         "events": events,
     }

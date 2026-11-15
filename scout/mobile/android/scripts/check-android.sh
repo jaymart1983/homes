@@ -37,7 +37,8 @@ fi
 GRADLE=("$ANDROID_DIR/gradlew" -p "$ANDROID_DIR" --no-daemon --console=plain)
 
 log "Unit tests, lint and the debug build."
-"${GRADLE[@]}" :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+# AA-01: the car module has plain unit tests and Robolectric screen tests.
+"${GRADLE[@]}" :car:testDebugUnitTest :car:lintDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
 log "Signing guard: a release build must stop without the signing properties file."
 out="$("${GRADLE[@]}" -PscoutSigningProperties=/nonexistent/scout-signing.properties :app:bundleRelease --dry-run 2>&1 || true)"

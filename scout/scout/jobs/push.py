@@ -1,26 +1,35 @@
-"""Web Push for saved searches (work package MOB-01, PLAN.md section 10 item 1).
+"""The push sender of the worker: Web Push (MOB-01), APNs and FCM (M8b).
+
+Sources: PLAN.md section 10 item 1, design subsystem-mail.md section 9.6.
 
 The worker runs push_tick() in its maintenance loop, one time each minute. One tick does two steps:
 
 1. queue_matches(): for each saved search with notify "push", find the new listings that match
    (scout.core.saved_search.new_matches). Each listing counts one time for one search (ops.push_match).
-   The step writes one ops.outbox row for each enabled web push target of the household.
+   The step writes one ops.outbox row for each enabled push target of the household.
    One batch of matches thus gives one push to each phone.
 2. send_pending(): send the due push rows of ops.outbox. Each request goes through the egress client
-   (provider web-push, class push). The egress client checks the deny list, the allowlist, the path
-   prefixes and the per-host gap, and it writes the jobs.request_log row.
+   (class push). The egress client checks the deny list, the allowlist, the path prefixes and the
+   per-host gap, and it writes the jobs.request_log row.
+
+Targets and providers (ops.push_subscription.platform):
+- "web": a browser or an installed web app. Provider row web-push. Sender WebSender in this module.
+- "ios": the iPhone app. Provider row apns. Sender ApnsSender in scout.jobs.push_native.
+- "android": the Android app. Provider row fcm. Sender FcmSender in scout.jobs.push_native.
+Each provider has its own switch, pause and key. A provider that cannot send does not stop the others.
+The rows of a target type with no key wait. A row older than 24 hours ends "dead".
 
 Rules:
-- The step 2 sends nothing when the global pause is on or the provider web-push is off. It then writes
-  no ledger row (check E-10).
+- The step 2 sends nothing for a provider when the global pause is on or the provider is off. It then
+  writes no ledger row (check E-10).
 - The worker needs the VAPID private key (SCOUT_VAPID_PRIVATE_KEY or SCOUT_VAPID_PRIVATE_KEY_FILE).
-  Without the key, the worker sends no push and logs one warning.
+  Without the key, the worker sends no Web Push and logs one warning.
 - worker.env also holds the public key (SCOUT_VAPID_PUBLIC_KEY), the same value as in app.env. When it does
-  not belong to the private key, the worker sends no push and logs an error.
+  not belong to the private key, the worker sends no Web Push and logs an error.
 - The payload holds a title, a short text and an app path. It never holds a photo URL or a portal URL (E-8).
 - HTTP 404 or 410 from the push service removes the target (disabled_at).
-- HTTP 401 or 403 is a fault of one target. An example is a subscription made with an old VAPID key.
-  The row ends "dead". The second 401 or 403 in sequence disables the target. The provider gets no pause.
+- Web Push: HTTP 401 or 403 is a fault of one target. An example is a subscription made with an old VAPID
+  key. The row ends "dead". The second 401 or 403 in sequence disables the target. The provider gets no pause.
 - HTTP 429 is a block of the provider (scout.ingest.provider_state.record_block).
 
 Encryption: RFC 8291 (aes128gcm, one record). Sender identity: RFC 8292 (VAPID, JWT with ES256).
@@ -40,11 +49,11 @@ import os
 import struct
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -419,7 +428,7 @@ async def _targets(conn: AsyncConnection) -> list[dict[str, Any]]:
     await cur.execute(
         """
         SELECT id, user_id FROM ops.push_subscription
-         WHERE platform = 'web' AND disabled_at IS NULL
+         WHERE disabled_at IS NULL
          ORDER BY id
         """
     )
@@ -429,7 +438,9 @@ async def _targets(conn: AsyncConnection) -> list[dict[str, Any]]:
 async def queue_messages(
     conn: AsyncConnection, payload: Mapping[str, Any], dedupe_prefix: str, *, user_id: int | None = None
 ) -> int:
-    """Write one ops.outbox push row for each enabled web target (of one user, or of each user).
+    """Write one ops.outbox push row for each enabled target (of one user, or of each user).
+
+    A target is a browser (Web Push), the iPhone app (APNs) or the Android app (FCM).
 
     Return the count of new rows. The dedupe key "<prefix>:s:<target id>" stops a second copy.
     """
@@ -536,22 +547,32 @@ def _retry_after(headers: Any) -> float | None:
         return None
 
 
-async def _claim(conn: AsyncConnection, limit: int) -> list[dict[str, Any]]:
-    """Take the due push rows. A claimed row gets a lease, so that an other tick does not take it."""
+async def _claim(
+    conn: AsyncConnection, limit: int, platforms: Sequence[str] = ("web",), *, orphans: bool = True
+) -> list[dict[str, Any]]:
+    """Take the due push rows of the targets with one of the platforms.
+
+    A claimed row gets a lease, so that an other tick does not take it. With orphans, the step also takes
+    the rows that have no target row. The sender then ends them as "dead".
+    """
     cur = conn.cursor(row_factory=dict_row)
     await cur.execute(
         """
         UPDATE ops.outbox o
            SET next_attempt_at = now() + %(lease)s
-         WHERE o.id IN (SELECT id FROM ops.outbox
-                         WHERE channel = 'push' AND state IN ('pending', 'failed')
-                           AND next_attempt_at <= now()
-                         ORDER BY id
+         WHERE o.id IN (SELECT x.id FROM ops.outbox x
+                          LEFT JOIN ops.push_subscription s
+                            ON s.id = CASE WHEN x.payload->>'subscription_id' ~ '^[0-9]{1,18}$'
+                                           THEN (x.payload->>'subscription_id')::bigint END
+                         WHERE x.channel = 'push' AND x.state IN ('pending', 'failed')
+                           AND x.next_attempt_at <= now()
+                           AND (s.platform = ANY(%(platforms)s) OR (s.id IS NULL AND %(orphans)s))
+                         ORDER BY x.id
                          LIMIT %(limit)s
-                           FOR UPDATE SKIP LOCKED)
+                           FOR UPDATE OF x SKIP LOCKED)
         RETURNING o.id, o.payload, o.attempts, o.created_at, now() AS now
         """,
-        {"lease": CLAIM_LEASE, "limit": limit},
+        {"lease": CLAIM_LEASE, "limit": limit, "platforms": list(platforms), "orphans": orphans},
     )
     rows = await cur.fetchall()
     return sorted(rows, key=lambda r: r["id"])
@@ -631,44 +652,151 @@ def push_headers(vapid: Vapid, endpoint: str, *, tag: str | None = None) -> list
     return headers
 
 
+@dataclass(frozen=True)
+class Verdict:
+    """The result of one push request.
+
+    kind:
+    - "sent": the push service accepted the message.
+    - "gone": the target is not valid. The row ends "dead". The worker disables the target.
+    - "refused": the service refused this message. The row ends "dead". The target gets one failure.
+    - "target_auth": the service refused the sender key for this one target (Web Push 401 or 403).
+      The row ends "dead". The second such answer in sequence disables the target.
+    - "provider_auth": the service refused the key of the worker (APNs, FCM). It is not a fault of the
+      target. The row tries again later. The tick stops for this provider.
+    - "blocked": a block of the provider (HTTP 429). The provider gets a pause. The row tries again.
+    - "retry": the row tries again later.
+    """
+
+    kind: str
+    error: str | None = None
+    status: int | None = None
+    retry_after: float | None = None
+    # False when a "blocked" answer is not a fault of the target.
+    target_fault: bool = True
+
+
+class Sender(Protocol):
+    """One push service type: Web Push, APNs or FCM. deliver() sends through the egress client."""
+
+    provider_key: str
+    platforms: tuple[str, ...]
+    # True when a host that the egress client refuses is a fault of the target (a Web Push endpoint).
+    denied_is_target_fault: bool
+
+    async def deliver(
+        self, egress: EgressClient, target: Mapping[str, Any], message: Mapping[str, Any]
+    ) -> Verdict: ...
+
+
+@dataclass
+class WebSender:
+    """Sends the push rows of the browser targets (RFC 8030, RFC 8291, RFC 8292)."""
+
+    vapid: Vapid
+    provider_key: str = PROVIDER_KEY
+    platforms: tuple[str, ...] = ("web",)
+    denied_is_target_fault: bool = True
+
+    async def deliver(
+        self, egress: EgressClient, target: Mapping[str, Any], message: Mapping[str, Any]
+    ) -> Verdict:
+        try:
+            body = encrypt(
+                json.dumps(message, separators=(",", ":")).encode("utf-8"),
+                target["p256dh"],
+                target["auth_secret"],
+            )
+        except PushConfigError as exc:
+            return Verdict("gone", str(exc))
+        response = await egress.request(
+            "POST",
+            target["endpoint"],
+            provider_key=self.provider_key,
+            run_id=None,
+            headers=push_headers(self.vapid, target["endpoint"], tag=message["tag"]),
+            content=body,
+            timeout_s=REQUEST_TIMEOUT_S,
+        )
+        status = int(response.status_code)
+        if 200 <= status < 300:
+            return Verdict("sent", status=status)
+        if status in (404, 410):
+            return Verdict("gone", f"HTTP {status}. The target is gone.", status)
+        if status in (400, 413):
+            return Verdict("refused", f"HTTP {status}. The push service refused it.", status)
+        if status in TARGET_AUTH_STATUSES:
+            # The push service refused the VAPID key for this one subscription. A retry gives the same answer.
+            # The other targets and the provider are not at fault, so the provider gets no pause.
+            return Verdict(
+                "target_auth",
+                f"HTTP {status}. The push service refused the VAPID key for this target.",
+                status,
+            )
+        if status in BLOCK_STATUSES:
+            return Verdict(
+                "blocked", f"HTTP {status}. Block of the provider.", status, _retry_after(response.headers)
+            )
+        return Verdict("retry", f"HTTP {status}.", status)
+
+
 async def send_pending(
     pool: AsyncConnectionPool,
     egress: EgressClient | None,
     vapid: Vapid | None,
     *,
     limit: int = MAX_SEND_PER_TICK,
+    native: Sequence[Sender] = (),
 ) -> SendResult:
-    """Send the due push rows of ops.outbox through the egress client."""
+    """Send the due push rows of ops.outbox through the egress client.
+
+    vapid: the Web Push identity. native: the senders for the iPhone app and the Android app (M8b).
+    Each sender has its own provider row. A provider that cannot send does not stop the other providers.
+    The rows of a target type with no sender wait.
+    """
     result = SendResult()
-    if egress is None or vapid is None:
-        result.waiting = "no egress client" if egress is None else "no VAPID key"
+    senders: list[Sender] = ([WebSender(vapid)] if vapid is not None else []) + list(native)
+    reasons: list[str] = []
+    if egress is None:
+        result.waiting = "no egress client"
         return result
+    if vapid is None:
+        reasons.append("no VAPID key")
+    left = limit
     async with pool.connection() as conn:
-        try:
-            await check_can_send(conn, PROVIDER_KEY)
-        except SendRefused as exc:
-            # No request and no ledger row while the provider cannot send (check E-10).
-            result.waiting = exc.reason
-            return result
-        rows = await _claim(conn, limit)
-        for index, row in enumerate(rows):
-            outcome = await _send_one(conn, egress, vapid, row)
-            if outcome in ("stop", "blocked"):
-                # "stop": the current row did not leave. "blocked": the current row has its retry time.
-                rest = rows[index:] if outcome == "stop" else rows[index + 1 :]
-                await _release(conn, [r["id"] for r in rest], CLAIM_LEASE)
-                if outcome == "blocked":
-                    result.failed += 1
-                result.waiting = "The provider web-push stopped during the tick."
+        for position, sender in enumerate(senders):
+            if left <= 0:
                 break
-            setattr(result, outcome, getattr(result, outcome) + 1)
+            try:
+                await check_can_send(conn, sender.provider_key)
+            except SendRefused as exc:
+                # No request and no ledger row while the provider cannot send (check E-10).
+                reasons.append(exc.reason)
+                continue
+            rows = await _claim(conn, left, sender.platforms, orphans=position == 0)
+            left -= len(rows)
+            for index, row in enumerate(rows):
+                outcome = await _send_one(conn, egress, sender, row)
+                if outcome in ("stop", "blocked"):
+                    # "stop": the current row did not leave. "blocked": the current row has its retry time.
+                    rest = rows[index:] if outcome == "stop" else rows[index + 1 :]
+                    await _release(conn, [r["id"] for r in rest], CLAIM_LEASE)
+                    if outcome == "blocked":
+                        result.failed += 1
+                    reasons.append(f"The provider {sender.provider_key} stopped during the tick.")
+                    break
+                setattr(result, outcome, getattr(result, outcome) + 1)
+    result.waiting = " ".join(reasons) if reasons else None
     return result
 
 
-async def _send_one(conn: AsyncConnection, egress: EgressClient, vapid: Vapid, row: Mapping[str, Any]) -> str:
-    """Send one outbox row. Return "sent", "failed", "dead", "blocked" (HTTP 429) or "stop".
+async def _send_one(
+    conn: AsyncConnection, egress: EgressClient, sender: Sender, row: Mapping[str, Any]
+) -> str:
+    """Send one outbox row. Return "sent", "failed", "dead", "blocked" or "stop".
 
-    "stop" means that the provider cannot send now. The row did not leave.
+    "blocked" means that the provider stopped after this row (HTTP 429 or a refused key). The row has its
+    retry time. "stop" means that the provider cannot send now. The row did not leave.
     """
     row_id = int(row["id"])
     attempts = int(row["attempts"]) + 1
@@ -680,10 +808,13 @@ async def _send_one(conn: AsyncConnection, egress: EgressClient, vapid: Vapid, r
     cur = conn.cursor(row_factory=dict_row)
     await cur.execute(
         """
-        SELECT id, endpoint, p256dh, auth_secret, disabled_at FROM ops.push_subscription
-         WHERE id = %s AND platform = 'web'
+        SELECT id, platform, endpoint, p256dh, auth_secret, disabled_at FROM ops.push_subscription
+         WHERE id = %s AND platform = ANY(%s)
         """,
-        (target_id if isinstance(target_id, int) else None,),
+        (
+            target_id if isinstance(target_id, int) and not isinstance(target_id, bool) else None,
+            list(sender.platforms),
+        ),
     )
     target = await cur.fetchone()
     if target is None or target["disabled_at"] is not None:
@@ -697,75 +828,60 @@ async def _send_one(conn: AsyncConnection, egress: EgressClient, vapid: Vapid, r
     )
     # The mail alert type (M8a) adds the count of unread Inbox threads for the app badge.
     _with_badge(message, payload.get("badge"))
+    provider = sender.provider_key
     try:
-        body = encrypt(
-            json.dumps(message, separators=(",", ":")).encode("utf-8"),
-            target["p256dh"],
-            target["auth_secret"],
-        )
-    except PushConfigError as exc:
-        await _finish(conn, row_id, "dead", attempts=attempts, error=str(exc))
-        await _target_result(conn, target["id"], ok=False, gone=True)
-        return "dead"
-    try:
-        response = await egress.request(
-            "POST",
-            target["endpoint"],
-            provider_key=PROVIDER_KEY,
-            run_id=None,
-            headers=push_headers(vapid, target["endpoint"], tag=message["tag"]),
-            content=body,
-            timeout_s=REQUEST_TIMEOUT_S,
-        )
+        verdict = await sender.deliver(egress, target, message)
     except EgressDenied:
         await _finish(
             conn, row_id, "dead", attempts=attempts, error="The egress client refused the push service host."
         )
-        await _target_result(conn, target["id"], ok=False, gone=True)
+        if sender.denied_is_target_fault:
+            await _target_result(conn, target["id"], ok=False, gone=True)
+        else:
+            log.error(
+                "The egress client refused a host of the provider %s. Check its row in jobs.provider.",
+                provider,
+            )
         return "dead"
     except SendRefused:
         return "stop"
     except EgressNetworkError as exc:
         return await _retry_or_dead(conn, row_id, attempts, f"Network error: {type(exc).__name__}.")
-    status = int(response.status_code)
-    if 200 <= status < 300:
+    kind, error, status = verdict.kind, verdict.error, verdict.status
+    if kind == "sent":
         await _finish(conn, row_id, "sent", attempts=attempts)
         await _target_result(conn, target["id"], ok=True)
-        await record_success(conn, PROVIDER_KEY)
+        await record_success(conn, provider)
         return "sent"
-    if status in (404, 410):
-        await _finish(conn, row_id, "dead", attempts=attempts, error=f"HTTP {status}. The target is gone.")
+    if kind == "gone":
+        await _finish(conn, row_id, "dead", attempts=attempts, error=error)
         await _target_result(conn, target["id"], ok=False, gone=True)
         log.info("The push service removed the push target %s (HTTP %s).", target["id"], status)
         return "dead"
-    if status in (400, 413):
-        await _finish(
-            conn, row_id, "dead", attempts=attempts, error=f"HTTP {status}. The push service refused it."
-        )
+    if kind == "refused":
+        await _finish(conn, row_id, "dead", attempts=attempts, error=error)
         await _target_result(conn, target["id"], ok=False)
         return "dead"
-    if status in TARGET_AUTH_STATUSES:
-        # The push service refused the VAPID key for this one subscription. A retry gives the same answer.
-        # The other targets and the provider are not at fault, so the provider gets no pause.
-        await _finish(
-            conn,
-            row_id,
-            "dead",
-            attempts=attempts,
-            error=f"HTTP {status}. The push service refused the VAPID key for this target.",
-        )
+    if kind == "target_auth":
+        await _finish(conn, row_id, "dead", attempts=attempts, error=error)
         await _target_result(conn, target["id"], ok=False, limit=TARGET_AUTH_FAILURES_TO_DISABLE)
         log.warning(
             "The push service refused the VAPID key for the push target %s (HTTP %s).", target["id"], status
         )
         return "dead"
-    if status in BLOCK_STATUSES:
-        await _target_result(conn, target["id"], ok=False)
-        state = await record_block(conn, PROVIDER_KEY, status, _retry_after(response.headers))
+    if kind == "blocked":
+        if verdict.target_fault:
+            await _target_result(conn, target["id"], ok=False)
+        state = await record_block(conn, provider, status or 429, verdict.retry_after)
         wait = (state.paused_until - state.now) if state.paused_until else _backoff(attempts)
-        outcome = await _retry_or_dead(conn, row_id, attempts, f"HTTP {status}. Block of the provider.", wait)
+        outcome = await _retry_or_dead(conn, row_id, attempts, error or "Block of the provider.", wait)
         return "blocked" if outcome == "failed" else outcome
-    return await _retry_or_dead(conn, row_id, attempts, f"HTTP {status}.")
+    if kind == "provider_auth":
+        # The key of the worker is at fault. The other rows of this provider get the same answer, so the
+        # tick stops for this provider. The provider gets no pause: the next tick tries one row again.
+        outcome = await _retry_or_dead(conn, row_id, attempts, error or "The service refused the key.")
+        return "blocked" if outcome == "failed" else outcome
+    return await _retry_or_dead(conn, row_id, attempts, error or "The push service gave an error.")
 
 
 async def _retry_or_dead(
@@ -783,9 +899,11 @@ async def _retry_or_dead(
 
 @dataclass
 class PushTick:
-    """The push step of the worker maintenance loop. It loads the VAPID key one time."""
+    """The push step of the worker maintenance loop. It loads the VAPID key and the native keys one time."""
 
     vapid: Vapid | None = None
+    # M8b: the senders for the iPhone app (APNs) and the Android app (FCM). Empty without their keys.
+    native: tuple[Sender, ...] = ()
     _warned: bool = False
 
     @classmethod
@@ -794,7 +912,12 @@ class PushTick:
 
         The phones subscribe with the public key of app.env. A private key of an other pair makes each
         push fail with HTTP 403. Thus on a mismatch the worker sends no push.
+        The step also loads the APNs key and the FCM key (scout.jobs.push_native). A bad native setting
+        stops only its sender.
         """
+        # The import is here because push_native imports this module.
+        from scout.jobs import push_native
+
         env = os.environ if env is None else env
         try:
             vapid = load_vapid(env)
@@ -803,14 +926,20 @@ class PushTick:
         except PushConfigError as exc:
             log.error("The worker sends no Web Push. %s", exc)
             vapid = None
-        return cls(vapid=vapid)
+        return cls(vapid=vapid, native=push_native.load_senders(env))
+
+    async def send(self, pool: AsyncConnectionPool, egress: EgressClient | None) -> SendResult:
+        """Send the due push rows with each sender that has a key."""
+        return await send_pending(pool, egress, self.vapid, native=self.native)
 
     async def __call__(self, pool: AsyncConnectionPool, egress: EgressClient | None) -> SendResult:
         await queue_matches(pool)
         if self.vapid is None and not self._warned:
             self._warned = True
-            log.warning("SCOUT_VAPID_PRIVATE_KEY is not set. The worker queues push messages but sends none.")
-        return await send_pending(pool, egress, self.vapid)
+            log.warning(
+                "SCOUT_VAPID_PRIVATE_KEY is not set. The worker queues push messages but sends no Web Push."
+            )
+        return await self.send(pool, egress)
 
 
 def main(argv: list[str] | None = None) -> int:

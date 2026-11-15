@@ -1,12 +1,13 @@
 <!--
 	Settings > Devices and push (PLAN.md section 9.4, MOB-01).
 	A tap turns on push on this device. The list shows the push devices of the person, with no endpoint.
+	M8b: in the iPhone app and the Android app, the tap asks the phone shell (window.scoutShell) for native push.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, errorText } from '../api';
 	import { date } from '../format';
-	import { currentSubscription, disableLocalPush, enablePush, localDeviceId, permission, pushSupport, type PushConfig, type PushDevice } from './push';
+	import { currentSubscription, disableLocalPush, enablePush, localDeviceId, permission, pushSupport, shellApi, type PushConfig, type PushDevice, type ShellPushState } from './push';
 
 	let config = $state<PushConfig | null>(null);
 	let devices = $state<PushDevice[]>([]);
@@ -18,6 +19,27 @@
 	let error = $state('');
 	// M8a: "Hide sender and subject" for mail notifications. Null means that the value is not loaded.
 	let hideMail = $state<boolean | null>(null);
+	// M8b: the phone shell. Null in a browser.
+	const app = shellApi();
+	let appState = $state<ShellPushState | null>(null);
+	const APP_STATE_TEXT: Record<ShellPushState, string> = { granted: 'On', denied: 'Blocked', prompt: 'Off', unavailable: 'Not available' };
+
+	async function turnOnApp() {
+		if (!app) return;
+		busy = true;
+		error = '';
+		message = '';
+		try {
+			appState = await app.enablePush();
+			// The shell sends the device token to the server after the phone gives it.
+			if (appState === 'granted') await new Promise((r) => setTimeout(r, 2000));
+		} catch (err) {
+			error = errorText(err);
+		} finally {
+			busy = false;
+			await load();
+		}
+	}
 
 	async function loadHide() {
 		try {
@@ -53,6 +75,7 @@
 	onMount(() => {
 		load();
 		loadHide();
+		app?.pushState().then((s) => (appState = s)).catch(() => (appState = 'unavailable'));
 	});
 
 	async function turnOn() {
@@ -104,7 +127,20 @@
 
 <section class="card" aria-labelledby="push-h" data-testid="push-settings">
 	<h2 id="push-h">Devices and push</h2>
-	{#if support === 'needs-install'}
+	{#if app}
+		<p>
+			<button
+				class="primary"
+				onclick={turnOnApp}
+				disabled={busy || appState === 'denied' || appState === 'unavailable'}
+				title={appState === 'denied' ? 'Allow notifications for Scout Guide in the phone settings.' : undefined}
+				data-testid="push-enable-app"
+			>
+				{appState === 'granted' ? 'Renew push' : 'Turn on push'}
+			</button>
+			{#if appState}<span class="muted small" data-testid="push-app-state">{APP_STATE_TEXT[appState]}</span>{/if}
+		</p>
+	{:else if support === 'needs-install'}
 		<p data-testid="push-install-hint">
 			On the iPhone, push works only in the Scout app on the Home Screen. In Safari, tap Share, then
 			"Add to Home Screen". Open Scout from the Home Screen and come back to this page.
@@ -129,7 +165,7 @@
 			</button>
 		</p>
 	{/if}
-	{#if config && config.public_key && !config.provider_enabled}
+	{#if !app && config && config.public_key && !config.provider_enabled}
 		<p class="muted small">The worker sends no push now. The owner turns on the provider web-push.</p>
 	{/if}
 
