@@ -12,6 +12,9 @@ Rules:
 3. The file name gives the propertyId. A file with another name is skipped.
 4. A propertyId that already has a current detail raw record is skipped. A second import thus changes nothing,
    and an import never replaces a newer detail of the detail job.
+   Exception: a stored record with parse_error "listing_missing" whose listing exists now is written.
+   Thus an import after the search page import (realtyapi_redfin_search_import) writes the details that an
+   earlier import stored with no listing.
 5. For a listing that exists (scheme redfin id), the import writes the detail (apply_detail()).
    For a propertyId with no listing, the import stores only the raw record. The detail job writes it with
    0 requests when the listing is queued later (realtyapi_redfin_detail.stored_details()).
@@ -69,6 +72,8 @@ class ImportStats:
 
     files: int = 0
     skipped_present: int = 0
+    #: Stored records with no listing at an earlier import whose listing exists now (module rule 4).
+    listing_found: int = 0
     skipped_name: int = 0
     bad_files: int = 0
     stored: int = 0
@@ -180,8 +185,10 @@ class DetailImportConnector(Connector):
         listings = await self._listings(conn)
         for property_id, path in self.files:
             if property_id in present:
-                self.stats.skipped_present += 1
-                continue
+                if not (present[property_id] and property_id in listings):
+                    self.stats.skipped_present += 1
+                    continue
+                self.stats.listing_found += 1
             try:
                 payload = stored_payload(read_detail_file(path), property_id)
             except ValueError as exc:
@@ -225,14 +232,15 @@ class DetailImportConnector(Connector):
                 self.stats.errors += 1
         log.info(
             "Run %s: detail import of %s files: %s stored, %s written to a listing, %s with no listing yet, "
-            "%s present before, %s bad files, %s rejects, %s held by another run, %s write errors. "
-            "0 requests.",
+            "%s present before, %s with a listing now, %s bad files, %s rejects, %s held by another run, "
+            "%s write errors. 0 requests.",
             ctx.run_id,
             self.stats.files,
             self.stats.stored,
             self.stats.written,
             self.stats.listing_missing,
             self.stats.skipped_present,
+            self.stats.listing_found,
             self.stats.bad_files,
             self.stats.rejects,
             self.stats.busy,
@@ -240,11 +248,20 @@ class DetailImportConnector(Connector):
         )
 
     @staticmethod
-    async def _present(conn: AsyncConnection, source_id: int) -> set[str]:
+    async def _present(conn: AsyncConnection, source_id: int) -> dict[str, bool]:
+        """Return propertyId -> True when the current record had no listing at its import (module rule 4)."""
         cur = await conn.execute(
-            "SELECT external_id FROM raw.record WHERE source_id = %s AND is_current", (source_id,)
+            """
+            SELECT external_id, parse_status = 'skipped' AND parse_error IS NOT DISTINCT FROM %s
+              FROM raw.record WHERE source_id = %s AND is_current
+            """,
+            (d.OUT_MISSING, source_id),
         )
-        return {pid for (ext,) in await cur.fetchall() if (pid := d.property_id_of(str(ext))) is not None}
+        return {
+            pid: bool(missing)
+            for ext, missing in await cur.fetchall()
+            if (pid := d.property_id_of(str(ext))) is not None
+        }
 
     @staticmethod
     async def _listings(conn: AsyncConnection) -> dict[str, int]:

@@ -104,7 +104,8 @@ log "Build the app image."
 docker build -q --target app -t scout-app:local "$SCOUT_DIR" >/dev/null
 
 log "Start the app."
-docker run -d --name "$APP" --network "$NET" -p 127.0.0.1:55480:8000 \
+# The production tunnel sends app.scoutguide.net to http://backend:8000. The alias lets this Mac serve it.
+docker run -d --name "$APP" --network "$NET" --network-alias backend -p 127.0.0.1:55480:8000 \
   -e SCOUT_SESSION_KEY="$SESSION_KEY" -e SCOUT_SECRET_STORE_KEY="$STORE_KEY" \
   -e SCOUT_DB_APP_PASSWORD="$APP_PW" -e SCOUT_DB_EXPLORER_PASSWORD="$EXPLORER_PW" \
   -e SCOUT_DB_READONLY_PASSWORD="$READONLY_PW" -e SCOUT_DB_HOST=db \
@@ -112,4 +113,14 @@ docker run -d --name "$APP" --network "$NET" -p 127.0.0.1:55480:8000 \
   --entrypoint uvicorn scout-app:local scout.main:app --host 0.0.0.0 --port 8000 >/dev/null
 sleep 5
 docker logs "$APP" 2>&1 | tail -5
+
+# Optional: run the production tunnel on this Mac. The Keychain item scout-guide-app-tunnel-token holds its token.
+TUNNEL=scout-tunnel-local
+if [[ "${SCOUT_LOCAL_TUNNEL:-}" == "on" ]]; then
+  docker rm -f "$TUNNEL" >/dev/null 2>&1 || true
+  TUNNEL_TOKEN="$(security find-generic-password -s scout-guide-app-tunnel-token -w)" \
+    docker run -d --name "$TUNNEL" --restart unless-stopped --network "$NET" -e TUNNEL_TOKEN \
+    "$(sed -n 's/^ARG CLOUDFLARED_IMAGE=//p' "$SCOUT_DIR/Dockerfile")" tunnel --no-autoupdate run >/dev/null
+  log "The tunnel container $TUNNEL runs."
+fi
 log "Scout runs at $ORIGIN (local port 55480)."
