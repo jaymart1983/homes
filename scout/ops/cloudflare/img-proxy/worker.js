@@ -1,4 +1,5 @@
-// Photo Worker scout-img-proxy on img.scoutguide.net (subsystem-listings.md section 7.1, PLAN.md row L10).
+// Photo Worker scout-img-proxy on img.scoutguide.net (subsystem-listings.md section 7.1, PLAN.md rows L10
+// and L10b). The R2 binding PHOTOS holds the kept photos. lib/handler.js has the R2 rules.
 //
 // Do not run this Worker with a plain "wrangler dev". The local runtime fetches from the image host
 // with the home IP address (E-14). Test with the mock origin in test/ only. The deploy steps are in

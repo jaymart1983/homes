@@ -48,3 +48,16 @@ backups/
 # Rebuild tool output
 .svelte-kit/
 .ruff_cache/
+*firebase-adminsdk*.json
+google-services.json
+GoogleService-Info.plist
+*.p8
+*.jks
+*.keystore
+scout_secret_key_fernet
+cloudflare_pat
+rapidapi
+unraid_root
+/cloudflare
+/cloudflare-2
+/cloudflare-*

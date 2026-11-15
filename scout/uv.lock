@@ -1021,6 +1021,7 @@ dependencies = [
     { name = "procrastinate" },
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
+    { name = "pydantic" },
     { name = "uvicorn" },
 ]
 
@@ -1043,6 +1044,7 @@ requires-dist = [
     { name = "procrastinate", specifier = "==3.10.0" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.6" },
     { name = "psycopg-pool", specifier = "==3.3.3" },
+    { name = "pydantic", specifier = "==2.14.2" },
     { name = "uvicorn", specifier = "==0.54.0" },
 ]
 

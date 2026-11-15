@@ -4,8 +4,8 @@ The process runs these parts at the same time:
 1. A Procrastinate worker on the queue "interactive" with concurrency 1. This is the reserved slot.
    A long job never runs there, because long jobs use the queue "default".
 2. A Procrastinate worker on the queue "default" with DEFAULT_CONCURRENCY slots.
-3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, and one time each day
-   the removal of old finished queue jobs.
+3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, push step (MOB-01),
+   one time each day the removal of old finished queue jobs, and last the photo keep step (L10b).
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
 cancels them. A cancelled run ends with outcome "error" and keeps no partial data.
@@ -32,6 +32,8 @@ from scout.ingest.connector import QUEUE_DEFAULT, QUEUE_INTERACTIVE
 from scout.ingest.gate import EgressClient
 from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
+from scout.jobs.photo_keep import keep_tick
+from scout.jobs.push import PushTick
 from scout.jobs.queue import BlueprintFactory, make_app
 from scout.jobs.recovery import STALLED_AFTER_S, recover
 from scout.jobs.scheduler import schedule_tick
@@ -62,6 +64,10 @@ class RuntimeOptions:
     shutdown_grace_s: float = SHUTDOWN_GRACE_S
     fetch_poll_s: float = FETCH_POLL_S
     run_scheduler: bool = True
+    # Work package MOB-01: queue and send Web Push messages for saved searches in each maintenance step.
+    run_push: bool = True
+    # Work package L10b: R2 copies of kept photos. The step runs last and ends after 40 s at most.
+    run_photo_keep: bool = True
     blueprints: Sequence[BlueprintFactory] = ()
     connector_modules: Iterable[str] = field(default_factory=lambda: CONNECTOR_MODULES)
 
@@ -88,6 +94,7 @@ class WorkerRuntime:
         self.pool: AsyncConnectionPool | None = None
         self.app: procrastinate.App | None = None
         self._last_old_jobs = 0.0
+        self._push: PushTick | None = None
 
     async def _maintenance_step(self) -> None:
         pool, app = self.pool, self.app
@@ -99,6 +106,10 @@ class WorkerRuntime:
         ]
         if self.options.run_scheduler:
             steps.append(("scheduler", partial(schedule_tick, pool, app)))
+        if self.options.run_push:
+            if self._push is None:
+                self._push = PushTick.from_env()
+            steps.append(("push", partial(self._push, pool, self.egress)))
         if time.monotonic() - self._last_old_jobs > OLD_JOBS_EVERY_S or self._last_old_jobs == 0.0:
             steps.append(
                 (
@@ -107,6 +118,8 @@ class WorkerRuntime:
                 )
             )
             self._last_old_jobs = time.monotonic()
+        if self.options.run_photo_keep:
+            steps.append(("photo keep", partial(keep_tick, pool, self.egress)))
         for name, step in steps:
             try:
                 await step()

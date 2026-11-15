@@ -10,6 +10,9 @@ Rules:
 4. recover_interrupted_runs() finds each unfinished run with no lock holder. It sets outcome "error".
    A new run of the same connector starts from the plan again. It never continues an old run.
 5. A reprocess run reads the stored raw records and runs normalize again. It sends 0 requests.
+6. Connector.prepare() runs first in the data transaction of each run. It reads the state for normalize().
+7. normalize() raises SkipRecord for a valid record that the connector does not keep.
+   The raw record then gets parse_status 'skipped' and the reason in parse_error.
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
-from scout.ingest.connector import AreaRef, Connector, RawItem, RejectRecord
+from scout.ingest.connector import AreaRef, Connector, RawItem, RejectRecord, SkipRecord
 from scout.ingest.context import RunContext, RunCounters
 from scout.ingest.gate import EgressClient, GatedHttp
 from scout.ingest.provider_state import SendRefused, check_can_send
@@ -123,6 +126,9 @@ async def _apply_item(
     except RejectRecord as exc:
         ctx.counters.rejects += 1
         await set_parse_result(conn, raw_id, status="reject", error=exc.reason[:MAX_ERROR_TEXT])
+        return
+    except SkipRecord as exc:
+        await set_parse_result(conn, raw_id, status="skipped", error=exc.reason[:MAX_ERROR_TEXT])
         return
     first: tuple[str, int] | None = None
     for candidate in candidates:
@@ -251,6 +257,7 @@ async def _run_body(
             await check_can_send(conn, connector.provider_key)
         async with timeout:
             async with conn.transaction():
+                await connector.prepare(conn, ctx)
                 if reprocess:
                     await _reprocess(conn, connector, ctx)
                 else:

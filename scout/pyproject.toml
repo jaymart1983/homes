@@ -18,6 +18,8 @@ dependencies = [
     "procrastinate==3.10.0",
     "psycopg-pool==3.3.3",
     "psycopg[binary]==3.3.6",
+    # L4: the RealtyAPI response models. The same version that fastapi already locks.
+    "pydantic==2.14.2",
     "uvicorn==0.54.0",
 ]
 
