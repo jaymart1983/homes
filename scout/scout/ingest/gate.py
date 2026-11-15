@@ -83,6 +83,11 @@ class GatedHttp:
         self._network_allowed = network_allowed
         self.requests_made = 0
 
+    @property
+    def pool(self) -> AsyncConnectionPool:
+        """The database pool of the run. A connector can read its request counts with it (PLC-02)."""
+        return self._pool
+
     async def request(self, method: str, url: str, **kwargs: Any) -> EgressResponse:
         """Send one request through the egress client. Raise SendRefused when a switch refuses it."""
         if not self._network_allowed:

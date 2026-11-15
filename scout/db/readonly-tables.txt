@@ -52,3 +52,6 @@ core.parcel_point
 core.cluster_rule
 core.amenity_cluster
 core.amenity_cluster_place
+
+# NEWS-01 (0400). The publisher feed list of the news feed.
+core.news_feed

@@ -126,7 +126,7 @@ async def _apply_item(
         return
     first: tuple[str, int] | None = None
     for candidate in candidates:
-        result = await get_sink(candidate.entity_type).apply(conn, ctx, candidate, raw_id)
+        result = await get_sink(candidate.entity_type, ctx.connector_key).apply(conn, ctx, candidate, raw_id)
         ctx.counters.rows_created += int(result.created)
         ctx.counters.rows_updated += int(result.updated)
         if first is None and result.entity_id is not None:

@@ -48,6 +48,8 @@ COPY db/migrations /opt/scout/db/migrations
 COPY db/seeds /opt/scout/db/seeds
 COPY db/migrate_legacy /opt/scout/db/migrate_legacy
 COPY ops /opt/scout/ops
+# REF-01: the seed files (for example data/ref_layers.yaml). The worker reads them from /opt/scout/data.
+COPY data /opt/scout/data
 USER scout:scout
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

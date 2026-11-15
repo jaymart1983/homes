@@ -1,0 +1,156 @@
+# Reference layers for Utah (work package REF-01).
+# Sources: proposal-data-first.md section 7.5, slc.md sections 6, 8 and 10 (measured on 2026-11-14).
+#
+# The import job (scout/scout/connectors/ref_layers_utah.py) reads this file. It writes one core.ref_layer
+# row for each layer and one core.ref_feature row for each source feature.
+# Each layer belongs to one source. The source key is the connector key, the core.source slug and the
+# jobs.provider key (migration 0370_ref_01_ref_layers.sql). The provider path prefixes must allow each url.
+#
+# Rules for a layer entry:
+# - key: core.ref_layer key. The point lookup and work package PC-5 use these keys. Do not rename a key.
+# - url: ArcGIS layer URL that ends with the layer id. The job adds "/query".
+# - id_field: source field with a stable feature id. It becomes core.ref_feature.external_id.
+# - out_fields: the source fields to store. Never add an owner, a contact or a free-text HTML field.
+# - chunk_size: features in one request. Large polygons need a small value.
+# - geometry: point, line or polygon.
+
+version: 1
+
+# Box of Salt Lake County and the city of Lehi (WGS 84), from scout/data/areas/*.geojson with a small margin.
+# OWNER-DECISIONS.md: Davis County and Weber County are out.
+# [west, south, east, north]
+extent: [-112.27, 40.35, -111.55, 40.93]
+
+layers:
+  - key: fema_flood_zones
+    name: FEMA flood zones
+    group: hazard
+    source: ref-fema
+    url: https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28
+    geometry: polygon
+    id_field: FLD_AR_ID
+    name_field: FLD_ZONE
+    out_fields: [OBJECTID, DFIRM_ID, FLD_AR_ID, FLD_ZONE, ZONE_SUBTY, SFHA_TF, STATIC_BFE, DEPTH]
+    # Some flood polygons are more than 1 MB of GeoJSON.
+    chunk_size: 20
+    timeout_s: 120
+    attribution: FEMA National Flood Hazard Layer (NFHL)
+    note: For reference only. Not a site study. No polygon at a point gives "unknown", not zone X.
+    map_style: {type: fill, color_field: FLD_ZONE, opacity: 0.35}
+
+  - key: ugs_faults
+    name: Quaternary fault lines
+    group: hazard
+    source: ref-ugs
+    url: https://services.arcgis.com/ZzrwjTRez6FJiOq4/arcgis/rest/services/Utah_Quaternary_Faults_20201207/FeatureServer/1
+    geometry: line
+    id_field: OBJECTID
+    name_field: StrandName
+    out_fields: [OBJECTID, FaultNum, FaultZone, FaultName, SectionName, StrandName, MappedScale, SlipSense, FaultClass, FaultAge]
+    chunk_size: 500
+    timeout_s: 60
+    attribution: Utah Geological Survey, State of Utah, SGID
+    note: For reference only. Not a site study.
+    map_style: {type: line, color: "#b2182b", width: 1.5}
+
+  - key: ugs_fault_rupture_zones
+    name: Surface fault rupture special study zones
+    group: hazard
+    source: ref-ugs
+    url: https://services.arcgis.com/ZzrwjTRez6FJiOq4/arcgis/rest/services/Utah_Earthquake_Hazards/FeatureServer/3
+    geometry: polygon
+    id_field: OBJECTID
+    # SFRHazardLabel holds HTML (<sub>). The import does not read it.
+    out_fields: [OBJECTID, SFRHazardUnit, SFRMappedScale]
+    chunk_size: 25
+    timeout_s: 60
+    attribution: Utah Geological Survey (Utah Earthquake Hazards)
+    note: For reference only. Not a site study.
+    map_style: {type: fill, color: "#d6604d", opacity: 0.3}
+
+  - key: sgid_liquefaction
+    name: Liquefaction potential (Wasatch Front)
+    group: hazard
+    source: ref-ugrc
+    url: https://services1.arcgis.com/99lidPhWCzftIe9K/arcgis/rest/services/Utah_Potential_Liquefaction_Wasatch_Front/FeatureServer/0
+    geometry: polygon
+    id_field: OBJECTID
+    name_field: RelativeHazard
+    # RelativeHazard holds the class: VL, L, M or H (slc.md 10.2).
+    out_fields: [OBJECTID, County, RelativeHazard, MapType, Status]
+    # 43 large polygons in the box.
+    chunk_size: 5
+    timeout_s: 120
+    attribution: "Data Sources: UGRC SGID (data modified)"
+    note: For reference only. Not a site study.
+    map_style: {type: fill, color_field: RelativeHazard, opacity: 0.35}
+
+  - key: ffsl_wildfire_wui
+    name: High risk wildfire boundary (WUI)
+    group: hazard
+    source: ref-ffsl
+    url: https://services.arcgis.com/ZzrwjTRez6FJiOq4/arcgis/rest/services/Utah_High_Risk_WUI_Properties/FeatureServer/1
+    geometry: polygon
+    id_field: FID
+    out_fields: [FID, Id]
+    chunk_size: 100
+    timeout_s: 60
+    attribution: Utah Division of Forestry, Fire and State Lands (FFSL)
+    note: For reference only. Not a site study. HB 48 (2025) adds a fee for properties inside the boundary.
+    map_style: {type: fill, color: "#f46d43", opacity: 0.3}
+
+  - key: uta_trax_lines
+    name: TRAX lines
+    group: transit
+    source: ref-uta
+    url: https://maps.rideuta.com/server/rest/services/Hosted/UTA_TRAX_Light_Rail_Routes/FeatureServer/0
+    geometry: line
+    id_field: objectid
+    name_field: linename
+    out_fields: [objectid, lineabbr, linename, frequency, routetype]
+    chunk_size: 100
+    timeout_s: 60
+    attribution: Utah Transit Authority (UTA)
+    map_style: {type: line, color: "#1f78b4", width: 3}
+
+  - key: uta_trax_stations
+    name: TRAX stations
+    group: transit
+    source: ref-uta
+    url: https://maps.rideuta.com/server/rest/services/Hosted/TRAX_Light_Rail_Stations/FeatureServer/0
+    geometry: point
+    id_field: objectid
+    name_field: stationnam
+    out_fields: [objectid, stationnam, address, parknride, routename, status]
+    chunk_size: 500
+    timeout_s: 60
+    attribution: Utah Transit Authority (UTA)
+    map_style: {type: circle, color: "#1f78b4", radius: 5}
+
+  - key: uta_frontrunner_lines
+    name: FrontRunner line
+    group: transit
+    source: ref-uta
+    url: https://maps.rideuta.com/server/rest/services/Hosted/FrontRunner_Centerline/FeatureServer/0
+    geometry: line
+    id_field: objectid
+    name_field: linename
+    out_fields: [objectid, lineabbr, linename, frequency, routetype]
+    chunk_size: 100
+    timeout_s: 60
+    attribution: Utah Transit Authority (UTA)
+    map_style: {type: line, color: "#6a3d9a", width: 3}
+
+  - key: uta_frontrunner_stations
+    name: FrontRunner stations
+    group: transit
+    source: ref-uta
+    url: https://maps.rideuta.com/server/rest/services/Hosted/FrontRunnerStations/FeatureServer/0
+    geometry: point
+    id_field: objectid
+    name_field: name
+    out_fields: [objectid, name, address, p_and_r, status]
+    chunk_size: 500
+    timeout_s: 60
+    attribution: Utah Transit Authority (UTA)
+    map_style: {type: circle, color: "#6a3d9a", radius: 5}
