@@ -69,3 +69,6 @@ core.listing_source_price
 
 # UI-01 (0090)
 core.saved_search
+
+# NEWS-01 (0400). The publisher feed list of the news feed.
+core.news_feed

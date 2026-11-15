@@ -66,6 +66,14 @@ CONNECTOR_MODULES: tuple[str, ...] = (
     "scout.connectors.market_files",
     # Z-01: Zillow daily sweep and the first-pull import. The provider row stays disabled after install.
     "scout.connectors.zillow",
+    "scout.connectors.osm_places",  # PLC-02
+    "scout.connectors.overture_places",  # PLC-01
+    "scout.connectors.ref_layers_utah",  # REF-01
+    "scout.connectors.ref_layers_idaho",  # PC-5
+    "scout.connectors.news_rss",  # NEWS-01
+    "scout.connectors.ticketmaster",  # EVT-01
+    "scout.connectors.nowplayingutah",  # EVT-01
+    "scout.connectors.events_maintain",  # EVT-01
 )
 
 

@@ -35,7 +35,9 @@
 		type SourceData
 	} from './layers';
 	import { HEAT, PriceHeat, type HeatListener, type HeatMeasure } from './heat';
+	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
 	import { CLUSTER_MAX_ZOOM, stackIds } from './layers/listings';
+	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
 	import {
 		addPlanNotesLayer,
 		notesAt,
@@ -51,6 +53,10 @@
 	interface Props {
 		listings: FeatureCollection;
 		campgrounds: FeatureCollection;
+		/** UI-02: the places of the categories that are on, and the event pins of the date window. */
+		places: FeatureCollection;
+		events: FeatureCollection;
+		eventsOn: boolean;
 		visible: { listings: boolean; campgrounds: boolean; planNotes?: boolean };
 		/** CH-9: the "Plan notes" layer data (GeoJSON from /api/plan/notes.geojson). */
 		planNotes?: unknown;
@@ -67,6 +73,9 @@
 	let {
 		listings,
 		campgrounds,
+		places,
+		events,
+		eventsOn,
 		visible,
 		planNotes = null,
 		flavor,
@@ -78,6 +87,9 @@
 		onheat
 	}: Props = $props();
 	let heatCtl: PriceHeat | null = null;
+
+	/** Each layer that takes a tap, top layer first: plan notes, listings, then events, then places. */
+	const TAP_LAYERS = [...PLAN_NOTE_CLICK_LAYERS, ...CLICK_LAYERS, ...EVENT_CLICK_LAYERS, ...PLACE_CLICK_LAYERS];
 
 	let container: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
@@ -133,6 +145,9 @@
 		m.touchZoomRotate.disableRotation();
 		m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 		m.on('style.load', () => {
+			// The place and event layers come first, so that the listing layers draw above them.
+			addPlaceLayers(m, places, readPlaceColors());
+			addEventLayers(m, events, eventsOn, readEventColors());
 			addOverlays(m, overlayData(), visible, readColors());
 			addPlanNotesLayer(m, planNotes ?? EMPTY_FC, !!visible.planNotes, readPlanNoteColors());
 		});
@@ -140,7 +155,7 @@
 		m.on('webglcontextlost', onContextLost);
 		m.on('webglcontextrestored', onContextRestored);
 		m.on('click', onClick);
-		for (const id of [...CLICK_LAYERS, ...PLAN_NOTE_CLICK_LAYERS]) {
+		for (const id of TAP_LAYERS) {
 			m.on('mouseenter', id, () => (m.getCanvas().style.cursor = 'pointer'));
 			m.on('mouseleave', id, () => (m.getCanvas().style.cursor = ''));
 		}
@@ -205,7 +220,15 @@
 		const url = e.error?.url ?? '';
 		if (url.includes(OPENFREEMAP_HOST)) return true;
 		const id = e.sourceId;
-		return !!id && id !== LISTINGS && id !== CAMPGROUNDS && id !== PLAN_NOTES && id !== HEAT;
+		return (
+			!!id &&
+			id !== LISTINGS &&
+			id !== CAMPGROUNDS &&
+			id !== PLAN_NOTES &&
+			id !== HEAT &&
+			id !== PLACES &&
+			id !== EVENTS
+		);
 	}
 
 	async function onMapError(e: { error?: { url?: string; message?: string }; sourceId?: string }) {
@@ -231,7 +254,7 @@
 	async function onClick(e: MapLayerMouseEvent) {
 		const m = map;
 		if (!m) return;
-		const layers = [...PLAN_NOTE_CLICK_LAYERS, ...CLICK_LAYERS].filter((id) => m.getLayer(id));
+		const layers = TAP_LAYERS.filter((id) => m.getLayer(id));
 		// A tap target of 44 pixels: query a box around the point, not only the point.
 		const r = 10;
 		const hits = m.queryRenderedFeatures(
@@ -241,7 +264,7 @@
 			],
 			{ layers }
 		);
-		// The layer list holds the top layer first. Take the hit of the first layer that has one.
+		// TAP_LAYERS lists the top layer first. Take the hit of the first layer that has one.
 		const hit = layers.map((id) => hits.find((h) => h.layer.id === id)).find((h) => h);
 		if (!hit) {
 			onselect(null);
@@ -269,8 +292,35 @@
 			onselect({ kind: 'listing', id: Number(hit.id ?? hit.properties.id) });
 			return;
 		}
-		// CH-9: the place id lets the panel load the Plan notes of the place.
-		onselect({ kind: 'campground', properties: { ...hit.properties, id: hit.id ?? hit.properties.id } });
+		if (hit.layer.id === 'campgrounds-points') {
+			// CH-9: the place id lets the panel load the Plan notes of the place.
+			onselect({ kind: 'campground', properties: { ...hit.properties, id: hit.id ?? hit.properties.id } });
+			return;
+		}
+		if (hit.layer.id === 'places-clusters') {
+			const source = m.getSource(PLACES) as GeoJSONSource;
+			const zoom = await source.getClusterExpansionZoom(hit.properties.cluster_id as number);
+			const geom = hit.geometry as unknown as { coordinates: [number, number] };
+			m.easeTo({ center: geom.coordinates, zoom });
+			return;
+		}
+		if (hit.layer.id === 'events-points') {
+			// Many series can share one venue point. Take each event pin under the finger.
+			const pins = hits
+				.filter((h) => h.layer.id === 'events-points')
+				.map((h) => ({ ...h.properties, id: Number(h.id ?? h.properties.id) }))
+				.filter((p, i, all) => all.findIndex((q) => q.id === p.id) === i);
+			onselect({ kind: 'events', pins });
+			return;
+		}
+		// A daily life place or a park: the place card.
+		const geom = hit.geometry as unknown as { type: string; coordinates: [number, number] };
+		onselect({
+			kind: 'place',
+			id: Number(hit.id ?? hit.properties.id),
+			properties: { ...hit.properties },
+			point: geom.type === 'Point' ? [geom.coordinates[0], geom.coordinates[1]] : null
+		});
 	}
 
 	onMount(() => {
@@ -314,6 +364,20 @@
 	$effect(() => {
 		const data = planNotes;
 		if (map && data) setPlanNotesData(map, data);
+	});
+
+	// UI-02: new place and event data, and the event layer chip.
+	$effect(() => {
+		const p = places;
+		if (map) setPlaceData(map, p);
+	});
+	$effect(() => {
+		const ev = events;
+		if (map) setEventData(map, ev);
+	});
+	$effect(() => {
+		const on = eventsOn;
+		if (map) setGroupVisible(map, EVENT_LAYERS, on);
 	});
 
 	// Layer chips.

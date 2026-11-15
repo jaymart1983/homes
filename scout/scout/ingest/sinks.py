@@ -45,22 +45,45 @@ class NoSinkError(LookupError):
 
 
 _SINKS: dict[str, EntitySink] = {}
+# Sinks for one connector only, by (entity type, connector key). Such a sink wins over the sink of the type.
+# Work package PLC-02 added it: two place sources (Overture, OSM) need different match and merge rules.
+_CONNECTOR_SINKS: dict[tuple[str, str], EntitySink] = {}
 
 
-def register_sink(entity_type: str, sink: EntitySink) -> None:
-    """Register the sink of an entity type. A second sink for one type is an error."""
+def register_sink(entity_type: str, sink: EntitySink, *, connector_key: str | None = None) -> None:
+    """Register the sink of an entity type. A second sink for one type is an error.
+
+    With connector_key, the sink applies only to the candidates of that connector.
+    """
+    if connector_key is not None:
+        key = (entity_type, connector_key)
+        if key in _CONNECTOR_SINKS and _CONNECTOR_SINKS[key] is not sink:
+            raise ValueError(
+                f"A sink for the entity type {entity_type!r} and the connector {connector_key!r} "
+                "exists already."
+            )
+        _CONNECTOR_SINKS[key] = sink
+        return
     if entity_type in _SINKS and _SINKS[entity_type] is not sink:
         raise ValueError(f"A sink for the entity type {entity_type!r} exists already.")
     _SINKS[entity_type] = sink
 
 
-def unregister_sink(entity_type: str) -> None:
+def unregister_sink(entity_type: str, *, connector_key: str | None = None) -> None:
     """Remove the sink of an entity type. Tests use this function."""
+    if connector_key is not None:
+        _CONNECTOR_SINKS.pop((entity_type, connector_key), None)
+        return
     _SINKS.pop(entity_type, None)
 
 
-def get_sink(entity_type: str) -> EntitySink:
-    """Return the sink of an entity type. Raise NoSinkError when none exists."""
+def get_sink(entity_type: str, connector_key: str | None = None) -> EntitySink:
+    """Return the sink of an entity type. Raise NoSinkError when none exists.
+
+    A sink for the connector wins over the sink of the type.
+    """
+    if connector_key is not None and (entity_type, connector_key) in _CONNECTOR_SINKS:
+        return _CONNECTOR_SINKS[(entity_type, connector_key)]
     try:
         return _SINKS[entity_type]
     except KeyError:
