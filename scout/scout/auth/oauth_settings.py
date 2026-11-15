@@ -1,4 +1,4 @@
-"""API of the Admin page, Profile tab: "Connected AI apps" and "OAuth Clients" (MCP-01, OAUTH-UI).
+"""API of the Admin page, Settings tab: "OAuth Clients" and "Client registration" (MCP-01, OAUTH-UI).
 
 Routes for each person (full session, CSRF check on each change):
 - GET  /api/ai/connections: the AI apps that hold a token of the person.
@@ -6,28 +6,33 @@ Routes for each person (full session, CSRF check on each change):
 
 Routes for the admin only:
 - GET  /api/ai/clients: each OAuth client and the /register window.
-- POST /api/ai/clients: make a client (Gemini, custom or public). The answer shows the secret one time.
-- POST /api/ai/clients/gemini: make a manual Gemini client. The answer shows the secret one time.
+- POST /api/ai/clients: make a client (generic, custom or public). The answer shows the secret one time.
+  A generic client has a name only. Its first approval sets the redirect URI and the kind.
 - POST /api/ai/clients/{client}/secret: give the client a new secret. The answer shows it one time.
 - PATCH /api/ai/clients/{client}: change the display name of the client.
 - DELETE /api/ai/clients/{client}: delete the client, its tokens and its codes.
-- POST /api/ai/clients/{client}/rebind, /disable, /enable.
+- POST /api/ai/clients/{client}/revoke: delete each token of the client for each person.
+- POST /api/ai/clients/{client}/disable, /enable.
 - POST /api/ai/register-window and /api/ai/register-window/close.
 - GET  /api/ai/registration: the state of "Client registration" and the pending clients.
 - POST /api/ai/registration: turn the registration on (15 minutes, one client) or off.
 - POST /api/ai/registration/{client}/approve and /deny: approve or deny a pending client.
+- GET /api/ai/service: the state of the Claude API key (set, last 4 characters, time). Section "AI Service".
+- PUT /api/ai/service/claude-key: store a new key (encrypted). DELETE: remove the key.
+  No answer and no log line holds the full key.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
+from scout.auth import ai_key, oauth_register
 from scout.auth import oauth_config as cfg
-from scout.auth import oauth_register
 from scout.auth.crypto import SecretBox
 from scout.auth.deps import check_change, get_pools, get_settings, require_admin, require_user
 from scout.auth.sessions import SessionInfo
@@ -43,20 +48,14 @@ admin_router = APIRouter(
 )
 
 
-class GeminiBody(BaseModel):
-    label: str = Field(min_length=1, max_length=40)
-    bind_minutes: int = Field(default=15, ge=1, le=clients.MAX_BIND_MINUTES)
-
-
 class ClientBody(BaseModel):
-    """A new client. gemini: the Google redirect URI binds at the first connection.
+    """A new client. generic: a name and a secret. The first approval sets the redirect URI and the kind.
     custom: one exact redirect URI and a secret. public: one exact redirect URI and no secret.
-    With no kind: a redirect URI gives custom, and no redirect URI gives gemini."""
+    With no kind: a redirect URI gives custom, and no redirect URI gives generic."""
 
     name: str = Field(min_length=1, max_length=60)
-    kind: Literal["gemini", "custom", "public"] | None = None
+    kind: Literal["generic", "custom", "public"] | None = None
     redirect_uri: str | None = Field(default=None, max_length=cfg.MAX_REDIRECT_URI_LENGTH)
-    bind_minutes: int = Field(default=15, ge=1, le=clients.MAX_BIND_MINUTES)
 
 
 class RegistrationBody(BaseModel):
@@ -65,10 +64,6 @@ class RegistrationBody(BaseModel):
 
 class RenameBody(BaseModel):
     name: str = Field(min_length=1, max_length=60)
-
-
-class RebindBody(BaseModel):
-    bind_minutes: int = Field(default=15, ge=1, le=clients.MAX_BIND_MINUTES)
 
 
 class WindowBody(BaseModel):
@@ -116,24 +111,6 @@ async def all_clients(request: Request, response: Response) -> dict:
     return {"clients": rows, "register_window": window}
 
 
-@admin_router.post("/clients/gemini")
-async def add_gemini(
-    body: GeminiBody,
-    request: Request,
-    response: Response,
-    session: Annotated[SessionInfo, Depends(require_admin)],
-) -> dict:
-    """Make a manual Gemini client. The answer holds the client secret. Scout shows it one time only."""
-    _no_store(response)
-    settings = get_settings(request)
-    async with get_pools(request).app.connection() as conn:
-        made = await clients.add_gemini(
-            conn, SecretBox(settings.secret_store_key), body.label, body.bind_minutes
-        )
-    log.info("OAuth admin: user %s made Gemini client %s.", session.user_id, made["client_id"])
-    return made
-
-
 @admin_router.post("/clients")
 async def add_client(
     body: ClientBody,
@@ -148,18 +125,18 @@ async def add_client(
     _no_store(response)
     box = SecretBox(get_settings(request).secret_store_key)
     redirect_uri = (body.redirect_uri or "").strip()
-    kind = body.kind or ("custom" if redirect_uri else "gemini")
-    if kind == "gemini":
+    kind = body.kind or ("custom" if redirect_uri else "generic")
+    if kind == "generic":
         if redirect_uri:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "A Gemini client gets its redirect URI at the first connection. Remove the redirect URI.",
+                "A generic client gets its redirect URI at the first connection. Remove the redirect URI.",
             )
     elif not redirect_uri:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "This client kind needs a redirect URI.")
     async with get_pools(request).app.connection() as conn:
-        if kind == "gemini":
-            made = await clients.add_gemini(conn, box, body.name, body.bind_minutes, exact_name=True)
+        if kind == "generic":
+            made = await clients.add_generic(conn, box, body.name)
         else:
             try:
                 made = await clients.add_client(conn, box, body.name, redirect_uri, kind == "public")
@@ -234,20 +211,23 @@ async def delete_client(
     return {"status": "deleted", "removed_tokens": done["removed_tokens"]}
 
 
-@admin_router.post("/clients/{client_row_id}/rebind")
-async def rebind(
-    client_row_id: int,
-    body: RebindBody,
-    request: Request,
-    session: Annotated[SessionInfo, Depends(require_admin)],
+@admin_router.post("/clients/{client_row_id}/revoke")
+async def revoke_client(
+    client_row_id: int, request: Request, session: Annotated[SessionInfo, Depends(require_admin)]
 ) -> dict:
-    """Open a new bind window for a Gemini client. Its old tokens are revoked."""
+    """Delete each token and each code of a client for each person. The client stays active."""
     async with get_pools(request).app.connection() as conn:
-        done = await clients.rebind(conn, client_row_id, body.bind_minutes)
-    if not done:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No active manual Gemini client has this ID.")
-    log.info("OAuth admin: user %s opened a bind window for client %s.", session.user_id, client_row_id)
-    return {"status": "bind_open"}
+        try:
+            removed = await clients.revoke_all(conn, client_row_id)
+        except clients.ClientChangeRefused as exc:
+            raise _refused(exc) from exc
+    log.info(
+        "OAuth admin: user %s revoked the access of client %s. %s token(s) removed.",
+        session.user_id,
+        client_row_id,
+        removed,
+    )
+    return {"status": "revoked", "removed_tokens": removed}
 
 
 @admin_router.post("/clients/{client_row_id}/disable")
@@ -376,3 +356,67 @@ async def deny_registration(
         client_row_id,
     )
     return state
+
+
+# AI Service: the Claude API key ---------------------------------------------------------------------
+
+# A key body is small. A larger body is refused before the JSON parse.
+MAX_KEY_BODY_BYTES = 2048
+
+
+@admin_router.get("/service")
+async def ai_service(request: Request, response: Response) -> dict:
+    """Return the state of the Claude API key. The answer never holds the full key."""
+    _no_store(response)
+    box = SecretBox(get_settings(request).secret_store_key)
+    async with get_pools(request).app.connection() as conn:
+        return {"claude_key": await ai_key.status(conn, box)}
+
+
+async def _key_from_body(request: Request) -> str:
+    """Read {"key": "..."} from the body. Raise 422 or 413. The error text never holds the value."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_KEY_BODY_BYTES:
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "The request body is too large.")
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The body is not valid JSON.") from None
+    value = data.get("key") if isinstance(data, dict) else None
+    if not isinstance(value, str):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The body needs the text field key.")
+    try:
+        return ai_key.clean_key(value)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+
+
+@admin_router.put("/service/claude-key")
+async def set_claude_key(
+    request: Request, response: Response, session: Annotated[SessionInfo, Depends(require_admin)]
+) -> dict:
+    """Store a new Claude API key, encrypted with the secret store key. Replace the old key."""
+    _no_store(response)
+    key = await _key_from_body(request)
+    box = SecretBox(get_settings(request).secret_store_key)
+    async with get_pools(request).app.connection() as conn:
+        state = await ai_key.store(conn, box, key, f"user:{session.user_id}")
+    log.info("AI service audit: user %s set a new Claude API key.", session.user_id)
+    return {"claude_key": state}
+
+
+@admin_router.delete("/service/claude-key")
+async def remove_claude_key(
+    request: Request, response: Response, session: Annotated[SessionInfo, Depends(require_admin)]
+) -> dict:
+    """Remove the Claude API key. The worker then uses the key file, if it exists."""
+    _no_store(response)
+    box = SecretBox(get_settings(request).secret_store_key)
+    async with get_pools(request).app.connection() as conn:
+        if not await ai_key.remove(conn):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No Claude API key is set.")
+        state = await ai_key.status(conn, box)
+    log.info("AI service audit: user %s removed the Claude API key.", session.user_id)
+    return {"claude_key": state}

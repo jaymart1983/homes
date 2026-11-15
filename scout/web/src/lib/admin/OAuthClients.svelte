@@ -1,8 +1,10 @@
 <!--
-	Profile > OAuth Clients (admin only, PLAN.md section 7.1, work package OAUTH-UI).
-	The admin adds a client, sees its client ID and secret one time, resets the secret, renames or deletes it.
-	A client with a redirect URI is a custom client with a secret. A client with no redirect URI binds the
-	first Google (Gemini) redirect URI that connects in the next 15 minutes.
+	Admin > Settings > OAuth Clients (admin only, PLAN.md section 7.1, work package OAUTH-UI).
+	The header shows the MCP address. Each row shows the name, the status and the last use.
+	The admin adds a generic client (name only) and sees its client ID and secret one time.
+	The first connection of the client sets its redirect URI and its kind.
+	The row menu: Reset secret, Rename, Revoke access, Disable or Enable, Delete.
+	The Claude row (CIMD, public, no secret) has Revoke access and Disable or Enable only.
 	Each value shows as Svelte text. A redirect URI stays plain text (no link).
 -->
 <script lang="ts">
@@ -25,7 +27,7 @@
 		confidential: boolean;
 		created_at: string;
 		disabled_at: string | null;
-		bind_until: string | null;
+		last_used_at: string | null;
 		users: { user: string; tokens: number }[];
 	}
 
@@ -36,12 +38,12 @@
 		client_secret: string | null;
 	}
 
-	type Ask = { action: 'reset' | 'delete' | 'rename'; row: ClientRow };
+	type Ask = { action: 'reset' | 'delete' | 'rename' | 'revoke' | 'disable'; row: ClientRow };
 
-	const BIND_MINUTES = 15;
-	const REDIRECT_HELP = `Optional. Empty: the first Google Gemini redirect URI that connects in the next ${BIND_MINUTES} minutes is bound to the client. With a URI: only this exact URI works (https).`;
-
-	let { onchange }: { onchange?: () => void } = $props();
+	const CLAUDE_TIP = "Claude uses PKCE and needs no secret. To use a secret, add a client and type its ID and secret in Claude's advanced settings.";
+	const MCP_TIP =
+		'Type this address in the AI app, with no slash at the end. Claude: Settings, Connectors, Add custom connector. Gemini: type the client ID and the secret of an OAuth client in Advanced features.';
+	const ADD_TIP = 'Scout shows the client ID and the secret one time. The first connection of the app sets its redirect URI.';
 
 	let clients = $state<ClientRow[]>([]);
 	let loaded = $state(false);
@@ -50,11 +52,12 @@
 
 	let adding = $state(false);
 	let newName = $state('');
-	let newRedirect = $state('');
 	let dialogError = $state('');
 	let ask = $state<Ask | null>(null);
 	let renameTo = $state('');
 	let shown = $state<Shown | null>(null);
+
+	const mcpUrl = typeof location === 'undefined' ? '/mcp' : `${location.origin}/mcp`;
 
 	function when(v: string | null): string {
 		if (!v) return 'never';
@@ -66,12 +69,17 @@
 		return row.client_name ?? row.kind_label;
 	}
 
-	function waiting(row: ClientRow): boolean {
-		return row.redirect_uris.length === 0;
+	function pinned(row: ClientRow): boolean {
+		return row.registration === 'cimd';
+	}
+
+	function statusOf(row: ClientRow): 'Connected' | 'Not connected' | 'Disabled' {
+		if (row.disabled_at) return 'Disabled';
+		return row.users.length ? 'Connected' : 'Not connected';
 	}
 
 	function details(row: ClientRow): string {
-		const uri = row.redirect_uris.length ? row.redirect_uris.join(', ') : row.bind_until ? `not bound, open until ${when(row.bind_until)}` : 'not bound';
+		const uri = row.redirect_uris.length ? row.redirect_uris.join(', ') : 'none yet';
 		const tokens = row.users.length ? row.users.map((u) => `${u.user} ${u.tokens}`).join(', ') : 'none';
 		return `${row.kind_label}. Redirect URI: ${uri}. ${row.confidential ? 'Has a secret.' : 'No secret.'} Live tokens: ${tokens}. Made ${when(row.created_at)}.`;
 	}
@@ -97,7 +105,6 @@
 		try {
 			const result = await run();
 			await load();
-			onchange?.();
 			return result;
 		} catch (err) {
 			if (adding || ask) dialogError = errorText(err);
@@ -110,19 +117,14 @@
 
 	function openAdd() {
 		newName = '';
-		newRedirect = '';
 		dialogError = '';
 		adding = true;
 	}
 
 	async function add(e: SubmitEvent) {
 		e.preventDefault();
-		const uri = newRedirect.trim();
 		const made = await change(() =>
-			api<{ client_id: string; client_secret: string | null }>('/api/ai/clients', {
-				method: 'POST',
-				body: uri ? { name: newName, redirect_uri: uri } : { name: newName, bind_minutes: BIND_MINUTES }
-			})
+			api<{ client_id: string; client_secret: string | null }>('/api/ai/clients', { method: 'POST', body: { name: newName } })
 		);
 		if (!made) return;
 		const title = newName.trim();
@@ -143,8 +145,9 @@
 		if (done) ask = null;
 	}
 
-	async function remove(row: ClientRow) {
-		const done = await change(() => api(`/api/ai/clients/${row.id}`, { method: 'DELETE' }));
+	/** Run a POST or a DELETE from a confirm dialog. Close the dialog on success. */
+	async function confirmed(path: string, method = 'POST') {
+		const done = await change(() => api(path, { method }));
 		if (done) ask = null;
 	}
 
@@ -157,17 +160,15 @@
 	function menu(row: ClientRow): MenuItem[] {
 		const items: MenuItem[] = [];
 		// A client with a published identity (Claude) and a public client have no secret.
-		if (row.confidential && row.registration !== 'cimd') items.push({ label: 'Reset secret', run: () => open('reset', row) });
-		items.push({ label: 'Rename', run: () => open('rename', row) });
+		if (row.confidential && !pinned(row)) items.push({ label: 'Reset secret', run: () => open('reset', row) });
+		if (!pinned(row)) items.push({ label: 'Rename', run: () => open('rename', row) });
+		items.push({ label: 'Revoke access', run: () => open('revoke', row) });
 		if (row.disabled_at) {
 			items.push({ label: 'Enable', run: () => void change(() => api(`/api/ai/clients/${row.id}/enable`, { method: 'POST' })) });
-		} else if (waiting(row) && row.client_kind === 'gemini' && row.registration === 'manual' && !row.bind_until) {
-			items.push({
-				label: `Open for ${BIND_MINUTES} minutes`,
-				run: () => void change(() => api(`/api/ai/clients/${row.id}/rebind`, { method: 'POST', body: { bind_minutes: BIND_MINUTES } }))
-			});
+		} else {
+			items.push({ label: 'Disable', run: () => open('disable', row) });
 		}
-		items.push({ label: 'Delete', danger: true, run: () => open('delete', row) });
+		if (!pinned(row)) items.push({ label: 'Delete', danger: true, run: () => open('delete', row) });
 		return items;
 	}
 </script>
@@ -176,25 +177,30 @@
 	<div class="header">
 		<h2 id="clients-h">
 			OAuth Clients
-			<InfoTip text="A client ID and a secret let one AI app connect to Scout. Reset the secret or delete the client to stop the access of the app." />
+			<InfoTip text="A client ID and a secret let one AI app connect to Scout. Revoke access, disable or delete a client to stop the app." />
 		</h2>
 		<button class="primary" onclick={openAdd}>Add</button>
+	</div>
+	<div class="mcp">
+		<span class="muted small">MCP address <InfoTip text={MCP_TIP} /></span>
+		<span class="pair">
+			<span class="mono small value">{mcpUrl}</span>
+			<CopyButton value={mcpUrl} label="Copy the MCP address" />
+		</span>
 	</div>
 	{#if loaded && clients.length === 0 && !error}<p class="muted">None</p>{/if}
 	<ul class="rows">
 		{#each clients as c (c.id)}
+			{@const st = statusOf(c)}
 			<li class:off={c.disabled_at} data-testid="oauth-client">
 				<div class="main">
 					<div class="head">
 						<strong>{nameOf(c)}</strong>
-						{#if c.disabled_at}<span class="badge">Disabled</span>{/if}
-						{#if waiting(c)}
-							<span class="badge" title={c.bind_until ? `The first Google Gemini redirect URI that connects before ${when(c.bind_until)} is bound.` : 'No redirect URI is bound. Open the client again in the menu.'}
-								>{c.bind_until ? 'Waiting for connection' : 'Not bound'}</span
-							>
-						{/if}
+						<span class="badge" class:on={st === 'Connected'} data-testid="client-status">{st}</span>
+						{#if pinned(c)}<span class="badge">No secret</span> <InfoTip text={CLAUDE_TIP} />{/if}
 						<InfoTip text={details(c)} />
 					</div>
+					<div class="small muted">Last use {when(c.last_used_at)}</div>
 					<div class="idrow">
 						<span class="mono small id">{c.client_id}</span>
 						<CopyButton value={c.client_id} label="Copy the client ID" />
@@ -210,22 +216,8 @@
 {#if adding}
 	<Modal title="Add OAuth client" onclose={() => (adding = false)}>
 		<form onsubmit={add}>
-			<label for="oc-name">Name</label>
+			<label for="oc-name">Name <InfoTip text={ADD_TIP} /></label>
 			<input id="oc-name" maxlength="60" bind:value={newName} required />
-			<label for="oc-uri">Redirect URI <InfoTip text={REDIRECT_HELP} /></label>
-			<input
-				id="oc-uri"
-				class="mono"
-				type="url"
-				inputmode="url"
-				autocapitalize="off"
-				autocomplete="off"
-				spellcheck="false"
-				maxlength="400"
-				placeholder="Optional"
-				title={REDIRECT_HELP}
-				bind:value={newRedirect}
-			/>
 			{#if dialogError}<p class="error" role="alert">{dialogError}</p>{/if}
 			<div class="actions">
 				<button type="button" onclick={() => (adding = false)} disabled={busy}>Cancel</button>
@@ -258,17 +250,31 @@
 				<button class="danger" onclick={() => resetSecret(row)} disabled={busy}>Reset secret</button>
 			</div>
 		</Modal>
-	{:else}
-		<Modal title={`Delete ${nameOf(row)}?`} onclose={() => (ask = null)}>
-			<p class="small">
-				{row.registration === 'cimd'
-					? 'The tokens stop now. The client comes back when a person connects the app again.'
-					: 'The client ID, the secret and the tokens stop now. This cannot be undone.'}
-			</p>
+	{:else if ask.action === 'revoke'}
+		<Modal title={`Revoke access of ${nameOf(row)}?`} onclose={() => (ask = null)}>
+			<p class="small">Each token of this app stops now. The app must connect again.</p>
 			{#if dialogError}<p class="error" role="alert">{dialogError}</p>{/if}
 			<div class="actions">
 				<button type="button" onclick={() => (ask = null)} disabled={busy}>Cancel</button>
-				<button class="danger" onclick={() => remove(row)} disabled={busy}>Delete</button>
+				<button class="danger" onclick={() => confirmed(`/api/ai/clients/${row.id}/revoke`)} disabled={busy}>Revoke access</button>
+			</div>
+		</Modal>
+	{:else if ask.action === 'disable'}
+		<Modal title={`Disable ${nameOf(row)}?`} onclose={() => (ask = null)}>
+			<p class="small">Each token of this app stops now. The app cannot connect until you enable it.</p>
+			{#if dialogError}<p class="error" role="alert">{dialogError}</p>{/if}
+			<div class="actions">
+				<button type="button" onclick={() => (ask = null)} disabled={busy}>Cancel</button>
+				<button class="danger" onclick={() => confirmed(`/api/ai/clients/${row.id}/disable`)} disabled={busy}>Disable</button>
+			</div>
+		</Modal>
+	{:else}
+		<Modal title={`Delete ${nameOf(row)}?`} onclose={() => (ask = null)}>
+			<p class="small">The client ID, the secret and the tokens stop now. This cannot be undone.</p>
+			{#if dialogError}<p class="error" role="alert">{dialogError}</p>{/if}
+			<div class="actions">
+				<button type="button" onclick={() => (ask = null)} disabled={busy}>Cancel</button>
+				<button class="danger" onclick={() => confirmed(`/api/ai/clients/${row.id}`, 'DELETE')} disabled={busy}>Delete</button>
 			</div>
 		</Modal>
 	{/if}
@@ -308,6 +314,30 @@
 	.header h2 {
 		margin: 0;
 	}
+	.mcp {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 8px;
+		margin-bottom: 8px;
+	}
+	.mcp .pair {
+		flex: 1 1 200px;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.mcp .value {
+		flex: 1 1 auto;
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+	.mcp :global(.copy),
+	.idrow :global(.copy) {
+		border: 0;
+		background: transparent;
+	}
 	.rows {
 		list-style: none;
 		padding: 0;
@@ -342,10 +372,7 @@
 	}
 	.idrow .id {
 		min-width: 0;
-	}
-	.idrow :global(.copy) {
-		border: 0;
-		background: transparent;
+		overflow-wrap: anywhere;
 	}
 	.copyrow input {
 		flex: 1 1 auto;
@@ -365,6 +392,10 @@
 		border-radius: 999px;
 		border: 1px solid var(--border);
 		color: var(--text-2);
+	}
+	.badge.on {
+		border-color: var(--accent);
+		color: var(--accent);
 	}
 	.once {
 		margin-left: 6px;

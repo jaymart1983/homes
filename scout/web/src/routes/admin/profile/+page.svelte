@@ -1,11 +1,6 @@
-<!--
-	Admin > Profile: the account, the password, the authenticator (TOTP), the connected AI apps
-	and, for the admin only, the OAuth clients.
--->
+<!-- Admin > Profile: the account, the password and the authenticator (TOTP). -->
 <script lang="ts">
-	import ConnectedApps from '../../../lib/admin/ConnectedApps.svelte';
 	import InfoTip from '../../../lib/admin/InfoTip.svelte';
-	import OAuthClients from '../../../lib/admin/OAuthClients.svelte';
 	import TotpSection from '../../../lib/admin/TotpSection.svelte';
 	import { api, errorText } from '../../../lib/api';
 	import { session } from '../../../lib/session.svelte';
@@ -14,9 +9,6 @@
 	let newPw = $state('');
 	let pwMsg = $state('');
 	let pwError = $state('');
-	let appsRefresh = $state(0);
-
-	const isAdmin = $derived(session.user?.role === 'admin');
 
 	async function changePassword(e: SubmitEvent) {
 		e.preventDefault();
@@ -66,12 +58,6 @@
 	</section>
 
 	<TotpSection />
-
-	<ConnectedApps refresh={appsRefresh} />
-
-	{#if isAdmin}
-		<OAuthClients onchange={() => (appsRefresh += 1)} />
-	{/if}
 </main>
 
 <style>

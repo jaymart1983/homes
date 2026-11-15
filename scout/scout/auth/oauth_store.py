@@ -52,8 +52,6 @@ class OAuthClient:
     token_auth_method: str
     rotate_refresh: bool
     disabled: bool
-    bind_prefix: str | None
-    bind_open: bool
     # True for a client from /register that waits for the approval of the admin (OAUTH-UI).
     pending: bool = False
 
@@ -115,9 +113,7 @@ def pkce_matches(verifier: str, challenge: str) -> bool:
 
 _CLIENT_SQL = """
 SELECT id, client_id, client_kind, client_name, redirect_uris, token_auth_method, rotate_refresh,
-       disabled_at IS NOT NULL AS disabled, redirect_bind_prefix,
-       coalesce(redirect_bind_until > now(), false) AS bind_open,
-       pending_at IS NOT NULL AS pending
+       disabled_at IS NOT NULL AS disabled, pending_at IS NOT NULL AS pending
   FROM auth.oauth_client
 """
 
@@ -132,8 +128,6 @@ def _client(row: dict) -> OAuthClient:
         token_auth_method=row["token_auth_method"],
         rotate_refresh=row["rotate_refresh"],
         disabled=row["disabled"],
-        bind_prefix=row["redirect_bind_prefix"],
-        bind_open=row["bind_open"],
         pending=row["pending"],
     )
 
@@ -183,34 +177,56 @@ async def get_client(conn: AsyncConnection, client_id: str) -> OAuthClient | Non
 
 
 def redirect_match(client: OAuthClient, uri: str) -> str | None:
-    """Return "exact" for a registered URI, "bind" for a URI that can bind now, else None."""
+    """Return "exact" for a registered URI, "new" for a URI that the client can add, else None.
+
+    A public client needs an exact match. A confidential client also accepts a Google redirect URI
+    or a known AI app callback (cfg.is_known_ai_redirect). The secret and PKCE protect the code exchange.
+    """
     if uri in client.redirect_uris:
         return "exact"
-    if (
-        not client.redirect_uris
-        and client.bind_open
-        and client.bind_prefix
-        and uri.startswith(client.bind_prefix)
-        and (client.bind_prefix != cfg.GOOGLE_REDIRECT_PREFIX or cfg.is_google_redirect(uri))
-        and cfg.redirect_uri_problem(uri) is None
-    ):
-        return "bind"
+    if client.confidential and cfg.is_known_ai_redirect(uri) and cfg.redirect_uri_problem(uri) is None:
+        return "new"
     return None
 
 
-async def bind_redirect(conn: AsyncConnection, client: OAuthClient, uri: str) -> bool:
-    """Store the first redirect URI of a client. Return False when the window closed or a URI exists."""
+def with_redirect(uris: tuple[str, ...] | list[str], uri: str) -> list[str]:
+    """Return the URIs with this URI at the end. Keep MAX_REDIRECT_URIS or fewer. Drop the oldest URI."""
+    kept = [u for u in uris if u != uri] + [uri]
+    return kept[-cfg.MAX_REDIRECT_URIS :]
+
+
+async def record_redirect(conn: AsyncConnection, client: OAuthClient, uri: str) -> None:
+    """Add a new redirect URI to a confidential client after an approval.
+
+    A generic client (kind mcp_other and no URI yet) gets its kind and its refresh rule from the URI.
+    The row lock makes two approvals at the same time safe.
+    """
     cur = await conn.execute(
+        "SELECT redirect_uris, client_kind FROM auth.oauth_client WHERE id = %s FOR UPDATE", (client.id,)
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return
+    uris, kind = list(row[0] or ()), row[1]
+    if uri in uris:
+        return
+    generic = not uris and kind == "mcp_other"
+    await conn.execute(
         """
         UPDATE auth.oauth_client
-           SET redirect_uris = ARRAY[%(uri)s::text], redirect_bind_prefix = NULL,
-               redirect_bind_until = NULL
-         WHERE id = %(id)s AND cardinality(redirect_uris) = 0 AND redirect_bind_until > now()
-           AND starts_with(%(uri)s, redirect_bind_prefix)
+           SET redirect_uris = %(uris)s, redirect_bind_prefix = NULL, redirect_bind_until = NULL,
+               client_kind = CASE WHEN %(generic)s THEN %(kind)s ELSE client_kind END,
+               rotate_refresh = CASE WHEN %(generic)s THEN %(rotate)s ELSE rotate_refresh END
+         WHERE id = %(id)s
         """,
-        {"uri": uri, "id": client.id},
+        {
+            "uris": with_redirect(uris, uri),
+            "generic": generic,
+            "kind": cfg.client_kind_for_redirect(uri),
+            "rotate": cfg.rotates_refresh([uri]),
+            "id": client.id,
+        },
     )
-    return cur.rowcount == 1
 
 
 async def verify_client_secret(

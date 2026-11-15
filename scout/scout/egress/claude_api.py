@@ -4,8 +4,10 @@ The Anthropic SDK opens no connection of its own. Its HTTP client gets the egres
 so each request passes the deny list, the provider row "anthropic" (host api.anthropic.com, path
 /v1/messages), the per-host gap and the request ledger.
 
-The API key is a file secret of the worker: /run/secrets/anthropic_key (owner action 2.7).
-The variable SCOUT_SECRETS_DIR can give another directory. No function of this module logs the key.
+The admin can set the API key in Settings, section "AI Service" (stored encrypted, scout.auth.ai_key).
+The caller reads that key and gives it to read_api_key as db_key. The fallback is the file secret of the
+worker: /run/secrets/anthropic_key (owner action 2.7). The variable SCOUT_SECRETS_DIR can give another
+directory. No function of this module logs the key.
 The client sets no inference_geo, because that setting multiplies the prices by 1.1.
 """
 
@@ -26,15 +28,20 @@ REQUEST_TIMEOUT_S = 120.0
 
 
 class ApiKeyMissing(RuntimeError):
-    """The worker has no Claude API key file. No request was sent."""
+    """The worker has no Claude API key (no database key and no key file). No request was sent."""
 
 
 def secrets_dir() -> Path:
     return Path(os.environ.get("SCOUT_SECRETS_DIR") or "/run/secrets")
 
 
-def read_api_key(directory: Path | None = None) -> str:
-    """Read the API key from the file secret. Raise ApiKeyMissing when the file is missing or empty."""
+def read_api_key(directory: Path | None = None, *, db_key: str | None = None) -> str:
+    """Return the API key. Use db_key first. Else read the file secret.
+
+    Raise ApiKeyMissing when db_key is empty and the file is missing or empty.
+    """
+    if db_key and db_key.strip():
+        return db_key.strip()
     path = (directory or secrets_dir()) / KEY_FILE
     try:
         text = path.read_text(encoding="utf-8").strip()

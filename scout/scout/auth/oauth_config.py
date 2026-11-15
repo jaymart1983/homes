@@ -6,11 +6,13 @@ in this spike. The rules:
 - Claude uses a Client ID Metadata Document (CIMD) with the token method "none".
   Scout does not fetch a CIMD document. Scout accepts only the client IDs in CIMD_ALLOWLIST and uses
   the pinned copy of each document. Thus the app sends no outbound request for OAuth.
-- Gemini uses a manual client with a client ID and a client secret (oauth_admin.py makes it).
-- /register is closed. The admin can open it for 10 minutes or less (one client by default). Only then
+- Gemini and other apps use a manual client with a client ID and a client secret (the admin makes it).
+- /register is closed. The admin can open it for 15 minutes or less (one client). Only then
   does the metadata list a registration endpoint (MCP-01).
-- Each redirect URI is an exact match. A manual Gemini client can bind its first redirect URI one time,
-  inside a short window that the admin opens. The URI must start with a Google redirect prefix.
+- A public client (no secret, for example Claude CIMD) needs an exact redirect URI match.
+- A confidential client (with a secret) also accepts a Google redirect URI or a known AI app callback
+  (AI_APP_REDIRECT_URIS). The secret and PKCE protect the code exchange. Thus no bind window is necessary.
+  The first approval with a new URI adds the URI to the client (owner decision, 2026-11-15).
 """
 
 from __future__ import annotations
@@ -90,6 +92,10 @@ CLAUDE_CIMD = CimdClient(
 
 CIMD_ALLOWLIST: dict[str, CimdClient] = {CLAUDE_CIMD.client_id: CLAUDE_CIMD}
 
+# Exact callback URIs of known AI apps. A confidential client accepts each of them with no registration.
+# Add a URI here only for an AI app that the owner uses.
+AI_APP_REDIRECT_URIS: tuple[str, ...] = (CLAUDE_CIMD.redirect_uris[0],)
+
 
 def issuer(public_origin: str) -> str:
     """Return the issuer identifier. It is the app origin with no trailing slash."""
@@ -125,6 +131,11 @@ def is_google_redirect(uri: str) -> bool:
         and not parts.fragment
         and len(uri) <= MAX_REDIRECT_URI_LENGTH
     )
+
+
+def is_known_ai_redirect(uri: str) -> bool:
+    """Return True for a Google redirect URI or an exact callback URI in AI_APP_REDIRECT_URIS."""
+    return is_google_redirect(uri) or uri in AI_APP_REDIRECT_URIS
 
 
 def redirect_uri_problem(uri: str) -> str | None:

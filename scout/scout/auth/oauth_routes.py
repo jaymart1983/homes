@@ -25,7 +25,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from urllib.parse import parse_qsl, unquote, urlencode
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 import psycopg
 from fastapi import APIRouter, Request
@@ -39,10 +39,10 @@ from scout.auth.deps import client_ip, get_pools, get_settings
 from scout.auth.oauth_store import (
     OAuthClient,
     OAuthError,
-    bind_redirect,
     create_code,
     exchange_code,
     get_client,
+    record_redirect,
     redirect_match,
     refresh_grant,
     verify_client_secret,
@@ -189,7 +189,8 @@ class PageError(Exception):
 class AuthRequest:
     client: OAuthClient
     redirect_uri: str
-    bind: bool
+    # True for a URI that the confidential client does not have yet. The approval adds it.
+    new_redirect: bool
     state: str | None
     code_challenge: str
     requested: tuple[str, ...]
@@ -242,7 +243,7 @@ async def validate_auth_request(conn, public_origin: str, params: dict[str, str]
     match = redirect_match(client, redirect_uri)
     if match is None:
         raise PageError(
-            "The redirect URI is not registered for this app. Scout accepts only an exact match. "
+            "The redirect URI is not registered for this app. "
             f"The request sent: {redirect_uri[: cfg.MAX_REDIRECT_URI_LENGTH]}"
         )
     state = params.get("state") or None
@@ -270,7 +271,7 @@ async def validate_auth_request(conn, public_origin: str, params: dict[str, str]
     return AuthRequest(
         client=client,
         redirect_uri=redirect_uri,
-        bind=match == "bind",
+        new_redirect=match == "new",
         state=state,
         code_challenge=challenge,
         requested=requested,
@@ -342,7 +343,7 @@ async def authorize_page(request: Request) -> Response:
             client_name=_client_label(req.client),
             client_kind=req.client.client_kind,
             redirect_uri=req.redirect_uri,
-            bind=req.bind,
+            new_redirect=req.new_redirect,
             params=req.params,
             requested=req.requested,
             pending=req.client.pending,
@@ -450,7 +451,7 @@ async def authorize_decision(request: Request) -> Response:
                     client_name=label,
                     client_kind=req.client.client_kind,
                     redirect_uri=req.redirect_uri,
-                    bind=req.bind,
+                    new_redirect=req.new_redirect,
                     params=req.params,
                     requested=req.requested,
                     username=form.get("username", "")[:64],
@@ -484,38 +485,41 @@ async def authorize_decision(request: Request) -> Response:
                     req.client.id,
                     req.client.client_id,
                 )
-            if req.bind and not await bind_redirect(conn, req.client, req.redirect_uri):
-                result = _html(oauth_page.error_page("The bind window of this app is closed."), 400)
-            else:
-                scopes = [cfg.SCOPE_READ]
-                if form.get("grant_write") == "1":
-                    scopes.append(cfg.SCOPE_WRITE)
-                if form.get("grant_mail") == "1":
-                    scopes.append(cfg.SCOPE_MAIL)
-                code = await create_code(
-                    conn,
-                    settings.session_key,
-                    client=req.client,
-                    user_id=login.user_id,
-                    redirect_uri=req.redirect_uri,
-                    scopes=tuple(scopes),
-                    resource=req.resource,
-                    code_challenge=req.code_challenge,
-                )
-                values = {"code": code}
-                if req.state is not None:
-                    values["state"] = req.state
-                values["iss"] = iss
+            if req.new_redirect:
+                await record_redirect(conn, req.client, req.redirect_uri)
                 log.info(
-                    "OAuth approval: user %s approved client %s (%s) with scopes %s.",
+                    "OAuth redirect audit: user %s added a redirect URI with host %s to client %s.",
                     login.user_id,
+                    urlsplit(req.redirect_uri).hostname,
                     req.client.id,
-                    req.client.client_kind,
-                    " ".join(scopes),
                 )
-                result = _html(
-                    oauth_page.return_page(label, with_query(req.redirect_uri, values), approved=True)
-                )
+            scopes = [cfg.SCOPE_READ]
+            if form.get("grant_write") == "1":
+                scopes.append(cfg.SCOPE_WRITE)
+            if form.get("grant_mail") == "1":
+                scopes.append(cfg.SCOPE_MAIL)
+            code = await create_code(
+                conn,
+                settings.session_key,
+                client=req.client,
+                user_id=login.user_id,
+                redirect_uri=req.redirect_uri,
+                scopes=tuple(scopes),
+                resource=req.resource,
+                code_challenge=req.code_challenge,
+            )
+            values = {"code": code}
+            if req.state is not None:
+                values["state"] = req.state
+            values["iss"] = iss
+            log.info(
+                "OAuth approval: user %s approved client %s (%s) with scopes %s.",
+                login.user_id,
+                req.client.id,
+                req.client.client_kind,
+                " ".join(scopes),
+            )
+            result = _html(oauth_page.return_page(label, with_query(req.redirect_uri, values), approved=True))
     # The block above commits the attempt row and the code before the response goes out.
     return result
 

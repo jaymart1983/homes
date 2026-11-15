@@ -1,8 +1,13 @@
-<!-- Admin > Settings: sessions, connected devices (push, MOB-01), client registration (admin), basemap, drive in the background. -->
+<!--
+	Admin > Settings: sessions, connected devices (push, MOB-01), OAuth clients, client registration and AI service
+	(admin only), basemap, drive in the background.
+-->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import AiService from '../../../lib/admin/AiService.svelte';
 	import ClientRegistration from '../../../lib/admin/ClientRegistration.svelte';
 	import InfoTip from '../../../lib/admin/InfoTip.svelte';
+	import OAuthClients from '../../../lib/admin/OAuthClients.svelte';
 	import { api, errorText } from '../../../lib/api';
 	import DriveBackgroundSettings from '../../../lib/drive-background/DriveBackgroundSettings.svelte';
 	import { date } from '../../../lib/format';
@@ -72,7 +77,9 @@
 	<PushSettings />
 
 	{#if session.user?.role === 'admin'}
+		<OAuthClients />
 		<ClientRegistration />
+		<AiService />
 	{/if}
 
 	<section class="card" aria-labelledby="basemap-h">

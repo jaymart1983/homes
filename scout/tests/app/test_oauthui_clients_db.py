@@ -1,7 +1,7 @@
 """OAUTH-UI tests against a real database (set SCOUT_TEST_PG_URL, see conftest.py).
 
 The admin section "OAuth clients" of Settings "AI connections":
-- POST /api/ai/clients makes a Gemini client, a custom client or a public client.
+- POST /api/ai/clients makes a generic client (name only), a custom client or a public client.
 - POST /api/ai/clients/{id}/secret gives a new secret. The old secret, the tokens and the open codes stop.
 - DELETE /api/ai/clients/{id} deletes the client. The audit rows in ops.mcp_call stay.
 - PATCH /api/ai/clients/{id} changes the display name.
@@ -164,27 +164,31 @@ def test_create_custom_client_shows_the_secret_one_time(
     assert r.status_code == 401
 
 
-def test_create_gemini_client_through_the_new_route(admin: TestClient, superuser) -> None:
-    made = _make(admin, name="Wife", kind="gemini", bind_minutes=5)
-    assert made["client_id"].startswith("scout-gemini-")
+def test_create_generic_client_with_a_name_only(admin: TestClient, superuser) -> None:
+    made = _make(admin, name="Wife")
+    assert made["client_id"].startswith("scout-client-")
     assert made["client_secret"].startswith(cfg.CLIENT_SECRET_PREFIX)
-    assert made["bind_until"] is not None
+    assert "bind_until" not in made
     row = _listed(admin, made["client_id"])
     assert row is not None
-    assert row["client_kind"] == "gemini" and row["client_name"] == "Wife"
-    assert row["redirect_uris"] == [] and row["bind_until"] is not None and row["rotate_refresh"] is False
-    # With no kind: no redirect URI gives a Gemini client, and a redirect URI gives a custom client.
-    made = _make(admin, name="Generic")
+    assert row["client_kind"] == "mcp_other" and row["client_name"] == "Wife" and row["confidential"]
+    assert row["redirect_uris"] == [] and row["rotate_refresh"] is True
+    # No bind window: the bind columns stay null.
+    bind = superuser.execute(
+        "SELECT redirect_bind_prefix, redirect_bind_until FROM auth.oauth_client WHERE id = %s", (made["id"],)
+    ).fetchone()
+    assert bind == (None, None)
+    made = _make(admin, name="Generic", kind="generic")
     row = _listed(admin, made["client_id"])
-    assert row is not None and row["client_kind"] == "gemini" and row["bind_until"] is not None
-    assert made["client_secret"].startswith(cfg.CLIENT_SECRET_PREFIX)
+    assert row is not None and row["client_kind"] == "mcp_other" and row["redirect_uris"] == []
+    # A redirect URI with no kind gives a custom client.
     made = _make(admin, name="Generic tool", redirect_uri=CUSTOM_URI)
     row = _listed(admin, made["client_id"])
     assert row is not None and row["client_kind"] == "mcp_other" and row["confidential"]
     assert row["redirect_uris"] == [CUSTOM_URI] and made["client_secret"].startswith(cfg.CLIENT_SECRET_PREFIX)
-    # The old route stays.
+    # The old Gemini route is gone.
     r = admin.post("/api/ai/clients/gemini", json={"label": "Old route"}, headers=_csrf(admin))
-    assert r.status_code == 200 and r.json()["client_secret"].startswith(cfg.CLIENT_SECRET_PREFIX)
+    assert r.status_code in (404, 405, 422)
 
 
 def test_create_public_client_has_no_secret(
@@ -208,12 +212,13 @@ def test_create_public_client_has_no_secret(
     [
         {"name": "x", "kind": "custom"},
         {"name": "x", "redirect_uri": "http://tool.example.test/cb"},
-        {"kind": "gemini"},
+        {"kind": "generic"},
         {"name": "x", "kind": "public", "redirect_uri": "  "},
         {"name": "x", "kind": "custom", "redirect_uri": "http://tool.example.test/cb"},
         {"name": "x", "kind": "custom", "redirect_uri": "https://tool.example.test/cb#frag"},
         {"name": "x", "kind": "public", "redirect_uri": GOOGLE_URI},
-        {"name": "x", "kind": "gemini", "redirect_uri": GOOGLE_URI},
+        {"name": "x", "kind": "generic", "redirect_uri": GOOGLE_URI},
+        {"name": "x", "kind": "gemini"},
         {"name": "", "kind": "custom", "redirect_uri": CUSTOM_URI},
         {"name": "x", "kind": "other", "redirect_uri": CUSTOM_URI},
     ],
@@ -434,15 +439,15 @@ def test_delete_removes_the_client_and_keeps_the_audit_rows(
         superuser.execute("UPDATE auth.oauth_client SET disabled_at = NULL WHERE id = %s", (row_id,))
 
 
-def test_delete_gemini_client_with_an_open_bind_window(admin: TestClient, client: TestClient) -> None:
-    made = _make(admin, name="Gone", kind="gemini")
+def test_delete_generic_client_with_no_redirect_uri(admin: TestClient, client: TestClient) -> None:
+    made = _make(admin, name="Gone")
+    r = client.get("/authorize", params=auth_params(made["client_id"], GOOGLE_URI, new_verifier()))
+    assert r.status_code == 200
     assert admin.delete(f"/api/ai/clients/{made['id']}", headers=_csrf(admin)).status_code == 200
     assert _listed(admin, made["client_id"]) is None
     r = client.get("/authorize", params=auth_params(made["client_id"], GOOGLE_URI, new_verifier()))
     assert r.status_code == 400
-    assert (
-        admin.post(f"/api/ai/clients/{made['id']}/rebind", json={}, headers=_csrf(admin)).status_code == 404
-    )
+    assert admin.post(f"/api/ai/clients/{made['id']}/revoke", headers=_csrf(admin)).status_code == 404
 
 
 # Commands -------------------------------------------------------------------------------------------

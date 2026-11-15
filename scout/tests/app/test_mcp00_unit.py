@@ -11,11 +11,16 @@ from scout.api.app import create_app
 from scout.api.config import Settings
 from scout.auth import oauth_config as cfg
 from scout.auth.oauth_routes import authorization_server_metadata, parse_scope, protected_resource_metadata
-from scout.auth.oauth_store import OAuthClient, pkce_matches, redirect_match
+from scout.auth.oauth_store import OAuthClient, pkce_matches, redirect_match, with_redirect
 from scout.mcp import server as mcp_server
 from tests.app.conftest import ORIGIN
 
 GOOGLE_URI = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1234567890-testserver"
+# The URI that Gemini sent on 2026-11-15 to a client with a closed bind window.
+GEMINI_SEEN_URI = (
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-39cda54858c24808b6240fda"
+)
+CLAUDE_CALLBACK = cfg.CLAUDE_CIMD.redirect_uris[0]
 
 
 @pytest.fixture(scope="module")
@@ -37,14 +42,12 @@ def _client(**overrides) -> OAuthClient:
     values = dict(
         id=1,
         client_id="scout-gemini-abc",
-        client_kind="gemini",
-        client_name="Gemini (test)",
+        client_kind="mcp_other",
+        client_name="Generic (test)",
         redirect_uris=(),
         token_auth_method="client_secret_post",
-        rotate_refresh=False,
+        rotate_refresh=True,
         disabled=False,
-        bind_prefix=cfg.GOOGLE_REDIRECT_PREFIX,
-        bind_open=True,
     )
     values.update(overrides)
     return OAuthClient(**values)
@@ -150,17 +153,66 @@ def test_google_redirect_rule() -> None:
     assert not cfg.is_google_redirect("http://oauth-redirect.googleusercontent.com/r/abc")
 
 
-def test_redirect_match_exact_and_bind() -> None:
-    bound = _client(redirect_uris=(GOOGLE_URI,), bind_prefix=None, bind_open=False)
+def test_confidential_client_accepts_a_gemini_uri_with_no_bind_window() -> None:
+    # The client of the 2026-11-15 report: no redirect URI and no open bind window.
+    fresh = _client()
+    assert redirect_match(fresh, GEMINI_SEEN_URI) == "new"
+    assert redirect_match(fresh, GOOGLE_URI) == "new"
+    # A client with a URI also accepts a second Google URI.
+    bound = _client(redirect_uris=(GOOGLE_URI,), client_kind="gemini", rotate_refresh=False)
     assert redirect_match(bound, GOOGLE_URI) == "exact"
-    # No prefix match after the bind.
-    assert redirect_match(bound, GOOGLE_URI + "x") is None
-    pending = _client()
-    assert redirect_match(pending, GOOGLE_URI) == "bind"
-    assert redirect_match(pending, "https://evil.example/r/x") is None
-    assert redirect_match(pending, "https://oauth-redirect.googleusercontent.com/x/abc") is None
-    closed = _client(bind_open=False)
-    assert redirect_match(closed, GOOGLE_URI) is None
+    assert redirect_match(bound, GEMINI_SEEN_URI) == "new"
+
+
+def test_confidential_client_refuses_an_unknown_uri() -> None:
+    fresh = _client()
+    bound = _client(redirect_uris=(GOOGLE_URI,))
+    for uri in (
+        "https://evil.example/r/x",
+        "https://oauth-redirect.googleusercontent.com/x/abc",
+        "https://oauth-redirect.googleusercontent.com.evil.example/r/abc",
+        "https://oauth-redirect-sandbox.googleusercontent.com/r/abc",
+        GOOGLE_URI + "?x=1",
+        GOOGLE_URI + "#x",
+        CLAUDE_CALLBACK + "/x",
+        "http://localhost:6274/oauth/callback",
+    ):
+        assert redirect_match(fresh, uri) is None, uri
+        assert redirect_match(bound, uri) is None, uri
+
+
+def test_confidential_client_accepts_the_claude_callback() -> None:
+    assert CLAUDE_CALLBACK in cfg.AI_APP_REDIRECT_URIS
+    assert redirect_match(_client(), CLAUDE_CALLBACK) == "new"
+    assert redirect_match(_client(redirect_uris=(CLAUDE_CALLBACK,)), CLAUDE_CALLBACK) == "exact"
+
+
+def test_public_client_needs_an_exact_match() -> None:
+    claude = _client(
+        client_id=cfg.CLAUDE_CIMD.client_id,
+        client_kind="claude",
+        redirect_uris=(CLAUDE_CALLBACK,),
+        token_auth_method="none",
+    )
+    assert redirect_match(claude, CLAUDE_CALLBACK) == "exact"
+    assert redirect_match(claude, GOOGLE_URI) is None
+    public = _client(token_auth_method="none", redirect_uris=("http://localhost:6274/oauth/callback",))
+    assert redirect_match(public, "http://localhost:6274/oauth/callback") == "exact"
+    assert redirect_match(public, CLAUDE_CALLBACK) is None
+    assert redirect_match(public, GOOGLE_URI) is None
+
+
+def test_with_redirect_keeps_the_newest_uris() -> None:
+    assert with_redirect((), GOOGLE_URI) == [GOOGLE_URI]
+    # A known URI moves to the end. No URI occurs two times.
+    assert with_redirect((GOOGLE_URI, CLAUDE_CALLBACK), GOOGLE_URI) == [CLAUDE_CALLBACK, GOOGLE_URI]
+    full = tuple(
+        f"https://oauth-redirect.googleusercontent.com/r/app-{n}" for n in range(cfg.MAX_REDIRECT_URIS)
+    )
+    out = with_redirect(full, GEMINI_SEEN_URI)
+    assert len(out) == cfg.MAX_REDIRECT_URIS
+    # The oldest URI goes out.
+    assert out == [*full[1:], GEMINI_SEEN_URI]
 
 
 def test_client_kind_never_from_name() -> None:

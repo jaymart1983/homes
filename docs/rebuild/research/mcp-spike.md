@@ -175,6 +175,8 @@ The list is empty before the first connection.
 
 ### Step 7. Gemini (the wife, then the owner if he uses Gemini)
 
+> **Changed by OAUTH-UI (2026-11-15).** The bind window, `add-gemini` and `rebind` are gone. Make the client in Admin, Settings tab, "OAuth Clients", "Add" (or `oauth_admin add NAME`). A client with a secret accepts each Google redirect URI. There is no time limit. The consent page shows "New redirect URI" in place of "First use of this client". Runbook `scout/ops/runbooks/mcp-oauth.md` step 3 has the current steps. Items 3 to 6 below stay valid.
+
 Do steps 1 to 4 in one sitting. The bind window is 15 minutes.
 
 1. The owner makes one client for the person:

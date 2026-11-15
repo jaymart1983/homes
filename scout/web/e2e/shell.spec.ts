@@ -97,18 +97,22 @@ test('admin: the tabs, the profile, the sessions and the theme button', async ({
 	await expect(page.getByRole('heading', { name: 'Sessions' })).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'Connected devices' })).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'Basemap' })).toBeVisible();
+	for (const name of ['OAuth Clients', 'Client registration', 'AI Service']) {
+		await expect(page.getByRole('heading', { name })).toBeVisible();
+	}
 	await expect(page.getByText('iPhone')).toBeVisible();
 	await page.getByRole('button', { name: 'End' }).click();
 	await expect.poll(() => api.posts.map((p) => p.path)).toContain('/api/auth/sessions/8/revoke');
 	await noHorizontalScroll(page);
 
-	// The Profile tab: account, password, TOTP, connected AI apps and OAuth clients.
+	// The Profile tab: account, password and TOTP only.
 	await tabs.getByRole('link', { name: 'Profile' }).click();
 	await expect(page).toHaveURL(/\/admin\/profile$/);
 	await expect(page.getByText('(owner, admin)')).toBeVisible();
-	for (const name of ['Account', 'Password', 'Authenticator (TOTP)', 'Connected AI apps', 'OAuth Clients']) {
+	for (const name of ['Account', 'Password', 'Authenticator (TOTP)']) {
 		await expect(page.getByRole('heading', { name })).toBeVisible();
 	}
+	await expect(page.getByRole('heading', { name: 'OAuth Clients' })).toHaveCount(0);
 	await expect(page.getByTestId('totp-status')).toHaveText('Enabled');
 	await noHorizontalScroll(page);
 
@@ -157,7 +161,7 @@ test('each old Admin path opens the new tab and keeps the query', async ({ page,
 	for (const [from, to] of [
 		['/more', '/admin/settings'],
 		['/settings', '/admin/settings'],
-		['/settings/ai', '/admin/profile'],
+		['/settings/ai', '/admin/settings'],
 		['/jobs', '/admin/jobs'],
 		['/data', '/admin/data'],
 		['/data/review?kind=x', '/admin/data/review?kind=x'],

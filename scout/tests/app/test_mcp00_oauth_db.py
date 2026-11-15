@@ -481,9 +481,18 @@ def test_public_client_with_secret_is_refused(client: TestClient) -> None:
 # Gemini (manual client) -----------------------------------------------------------------------------
 
 
-def make_gemini(superuser, settings: Settings, minutes: int = 10) -> tuple[str, str]:
+def make_gemini(superuser, settings: Settings) -> tuple[str, str]:
+    """Make a generic confidential client. The first redirect URI sets its kind."""
     box = SecretBox(settings.secret_store_key)
-    return oauth_admin.add_gemini(superuser, box, "test", minutes)
+    return oauth_admin.add_generic(superuser, box, "test")
+
+
+def client_row(superuser, client_id: str) -> tuple:
+    return superuser.execute(
+        "SELECT redirect_uris, redirect_bind_prefix, redirect_bind_until, client_kind, rotate_refresh"
+        " FROM auth.oauth_client WHERE client_id = %s",
+        (client_id,),
+    ).fetchone()
 
 
 def test_gemini_manual_client_flow(client: TestClient, superuser, db_settings) -> None:
@@ -498,17 +507,18 @@ def test_gemini_manual_client_flow(client: TestClient, superuser, db_settings) -
     verifier = new_verifier()
     # Google does not send the resource parameter in each case. Scout uses the /mcp URL then.
     params = auth_params(client_id, GOOGLE_URI, verifier, resource=None)
+    assert client_row(superuser, client_id) == ([], None, None, "mcp_other", True)
     r = client.get("/authorize", params=params)
     assert r.status_code == 200
-    assert "First use of this client" in r.text and GOOGLE_URI in r.text
+    # The page shows the full URI, the host as plain text and the note for a new URI.
+    assert GOOGLE_URI in r.text and "New redirect URI" in r.text
+    assert "oauth-redirect.googleusercontent.com</strong>" in r.text
+    # The page view changes nothing.
+    assert client_row(superuser, client_id)[0] == []
     r = approve(client, params, username, PASSWORD, code_now(secret))
     q = query_of(return_url(r))
-    row = superuser.execute(
-        "SELECT redirect_uris, redirect_bind_until, client_kind, rotate_refresh FROM auth.oauth_client"
-        " WHERE client_id = %s",
-        (client_id,),
-    ).fetchone()
-    assert row == ([GOOGLE_URI], None, "gemini", False)
+    # The approval records the URI. The URI sets the kind and the refresh rule of the generic client.
+    assert client_row(superuser, client_id) == ([GOOGLE_URI], None, None, "gemini", False)
 
     data = {
         "grant_type": "authorization_code",
@@ -539,30 +549,70 @@ def test_gemini_manual_client_flow(client: TestClient, superuser, db_settings) -
     assert r.status_code == 401
     assert r.headers["www-authenticate"].startswith("Basic")
 
-    # After the bind, only the exact URI works. A second Google URI is refused.
-    other = auth_params(client_id, GOOGLE_URI.replace("1111", "2222"), new_verifier())
-    assert client.get("/authorize", params=other).status_code == 400
+    # A second Google URI also works. The approval adds it. The kind stays.
+    other_uri = GOOGLE_URI.replace("1111", "2222")
+    get_code(client, auth_params(client_id, other_uri, new_verifier()), username, secret)
+    assert client_row(superuser, client_id) == ([GOOGLE_URI, other_uri], None, None, "gemini", False)
 
 
-def test_gemini_bind_rules(client: TestClient, superuser, db_settings) -> None:
+def test_new_redirect_uri_rules(client: TestClient, superuser, db_settings) -> None:
     username, secret = enroll(superuser, db_settings)
     client_id, _ = make_gemini(superuser, db_settings)
-    # A non-Google URI cannot bind.
-    r = client.get("/authorize", params=auth_params(client_id, "https://evil.example/r/x", new_verifier()))
-    assert r.status_code == 400
-    # A closed window cannot bind.
-    superuser.execute(
-        "UPDATE auth.oauth_client SET redirect_bind_until = now() - interval '1 second' WHERE client_id = %s",
-        (client_id,),
-    )
-    r = client.get("/authorize", params=auth_params(client_id, GOOGLE_URI, new_verifier()))
-    assert r.status_code == 400
-    # rebind opens a new window.
-    assert oauth_admin.rebind(superuser, client_id, 5)
+    # An unknown URI that is not a Google URI is refused.
+    for uri in ("https://evil.example/r/x", "https://oauth-redirect.googleusercontent.com/x/abc"):
+        r = client.get("/authorize", params=auth_params(client_id, uri, new_verifier()))
+        assert r.status_code == 400 and "not registered" in r.text
+    # A failed approval records nothing.
     params = auth_params(client_id, GOOGLE_URI, new_verifier())
-    assert client.get("/authorize", params=params).status_code == 200
-    with pytest.raises(SystemExit):
-        oauth_admin.rebind(superuser, client_id, 0)
+    assert approve(client, params, username, "wrong password", "000000").status_code == 401
+    assert client_row(superuser, client_id)[0] == []
+    # The Claude callback works for a confidential client. It sets the kind claude and keeps the rotation.
+    get_code(client, auth_params(client_id, CLAUDE_REDIRECT, new_verifier()), username, secret)
+    assert client_row(superuser, client_id) == ([CLAUDE_REDIRECT], None, None, "claude", True)
+    # The client keeps 5 URIs or fewer. The oldest URI goes out.
+    uris = [GOOGLE_URI.replace("1111", f"{n}{n}{n}{n}") for n in range(2, 7)]
+    for uri in uris:
+        get_code(client, auth_params(client_id, uri, new_verifier()), username, secret)
+    row = client_row(superuser, client_id)
+    assert row[0] == uris and len(row[0]) == cfg.MAX_REDIRECT_URIS
+    # The kind of a client with a kind stays.
+    assert row[3:] == ("claude", True)
+
+
+def test_gemini_uri_with_a_closed_bind_window_is_accepted(client: TestClient, superuser, db_settings) -> None:
+    # The client of the 2026-11-15 report: no redirect URI, and a bind window that closed.
+    username, secret = enroll(superuser, db_settings)
+    client_id, client_secret = make_gemini(superuser, db_settings)
+    superuser.execute(
+        "UPDATE auth.oauth_client SET client_kind = 'gemini', rotate_refresh = false,"
+        " redirect_bind_prefix = %s, redirect_bind_until = now() - interval '1 day' WHERE client_id = %s",
+        (cfg.GOOGLE_REDIRECT_PREFIX, client_id),
+    )
+    seen = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-39cda54858c24808b6240fda"
+    verifier = new_verifier()
+    q = get_code(client, auth_params(client_id, seen, verifier, resource=None), username, secret)
+    assert client_row(superuser, client_id)[0] == [seen]
+    data = {
+        "grant_type": "authorization_code",
+        "code": q["code"],
+        "redirect_uri": seen,
+        "code_verifier": verifier,
+    }
+    r = token_request(client, data, auth=(client_id, client_secret))
+    assert r.status_code == 200, r.text
+
+
+def test_public_client_needs_an_exact_redirect_uri(client: TestClient, superuser, db_settings) -> None:
+    box = SecretBox(db_settings.secret_store_key)
+    local = "http://localhost:6274/oauth/callback"
+    client_id, _ = oauth_admin.add_client(superuser, box, "Public", local, public=True)
+    for uri in (GOOGLE_URI, CLAUDE_REDIRECT):
+        assert client.get("/authorize", params=auth_params(client_id, uri, new_verifier())).status_code == 400
+    assert client.get("/authorize", params=auth_params(client_id, local, new_verifier())).status_code == 200
+    # Claude (CIMD, public) accepts only its pinned callback.
+    assert (
+        client.get("/authorize", params=auth_params(CLAUDE_ID, GOOGLE_URI, new_verifier())).status_code == 400
+    )
 
 
 def test_disabled_client_tokens_stop(client: TestClient, superuser, db_settings) -> None:

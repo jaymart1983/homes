@@ -126,7 +126,7 @@ def test_consent_page_shows_full_redirect_uri_and_sends_iss(
     client: TestClient, superuser, db_settings
 ) -> None:
     username, secret = enroll(superuser, db_settings)
-    client_id, _ = oauth_admin.add_gemini(superuser, SecretBox(db_settings.secret_store_key), "page", 10)
+    client_id, _ = oauth_admin.add_generic(superuser, SecretBox(db_settings.secret_store_key), "page")
     long_uri = GOOGLE_URI + "-" + "x" * 120
     params = auth_params(client_id, long_uri, new_verifier(), resource=None)
     page = client.get("/authorize", params=params)
@@ -263,7 +263,9 @@ def test_member_cannot_use_admin_routes(session_client: TestClient, superuser, d
     username, secret = enroll(superuser, db_settings, role="member")
     login(session_client, username, secret)
     assert session_client.get("/api/ai/clients").status_code == 403
-    r = session_client.post("/api/ai/clients/gemini", json={"label": "x"}, headers=_csrf(session_client))
+    r = session_client.post("/api/ai/clients", json={"name": "x"}, headers=_csrf(session_client))
+    assert r.status_code == 403
+    r = session_client.post("/api/ai/clients/1/revoke", headers=_csrf(session_client))
     assert r.status_code == 403
     r = session_client.post("/api/ai/register-window", json={}, headers=_csrf(session_client))
     assert r.status_code == 403
@@ -276,7 +278,7 @@ def test_admin_makes_gemini_client_and_token_request_with_secret_passes(
     wife, wife_secret = enroll(superuser, db_settings, role="member")
     c = session_client
     login(c, admin, admin_secret)
-    r = c.post("/api/ai/clients/gemini", json={"label": "Wife", "bind_minutes": 15}, headers=_csrf(c))
+    r = c.post("/api/ai/clients", json={"name": "Wife"}, headers=_csrf(c))
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "no-store"
     made = r.json()
@@ -296,8 +298,8 @@ def test_admin_makes_gemini_client_and_token_request_with_secret_passes(
     assert listing.status_code == 200
     assert client_secret not in listing.text
     row = next(x for x in listing.json()["clients"] if x["client_id"] == client_id)
-    assert row["client_kind"] == "gemini" and row["registration"] == "manual" and row["confidential"]
-    assert row["bind_until"] is not None and row["rotate_refresh"] is False
+    assert row["client_kind"] == "mcp_other" and row["registration"] == "manual" and row["confidential"]
+    assert row["redirect_uris"] == [] and "bind_until" not in row and row["last_used_at"] is None
 
     # The wife connects Gemini. The token request with the secret passes.
     verifier = new_verifier()
@@ -321,19 +323,29 @@ def test_admin_makes_gemini_client_and_token_request_with_secret_passes(
     )
     assert r.status_code == 200 and "refresh_token" not in r.json()
 
-    # Rebind revokes the tokens. Disable and enable work.
+    # The first Google URI set the kind gemini and no refresh rotation.
+    row = next(x for x in c.get("/api/ai/clients").json()["clients"] if x["client_id"] == client_id)
+    assert row["client_kind"] == "gemini" and row["rotate_refresh"] is False
+    assert row["redirect_uris"] == [GOOGLE_URI] and row["last_used_at"] is not None
+
+    # "Revoke access" removes each token of the client. The client stays active.
     url = f"/api/ai/clients/{made['id']}"
-    assert c.post(url + "/rebind", json={"bind_minutes": 5}, headers=_csrf(c)).status_code == 200
+    assert c.post(url + "/revoke", headers={"Origin": ORIGIN}).status_code == 403
+    r = c.post(url + "/revoke", headers=_csrf(c))
+    assert r.status_code == 200 and r.json()["removed_tokens"] >= 2
     assert mcp_call(client, tok["access_token"], "tools/list").status_code == 401
+    row = next(x for x in c.get("/api/ai/clients").json()["clients"] if x["client_id"] == client_id)
+    assert row["users"] == [] and row["disabled_at"] is None
     assert c.post(url + "/disable", headers=_csrf(c)).status_code == 200
     assert (
         client.get("/authorize", params=auth_params(client_id, GOOGLE_URI, new_verifier())).status_code == 400
     )
     assert c.post(url + "/disable", headers=_csrf(c)).status_code == 404
     assert c.post(url + "/enable", headers=_csrf(c)).status_code == 200
-    # Rebind of a CIMD client is refused.
+    # The rebind route is gone. An unknown client gives 404 on revoke.
     claude_row = _claude_row_id(superuser)
-    assert c.post(f"/api/ai/clients/{claude_row}/rebind", json={}, headers=_csrf(c)).status_code == 404
+    assert c.post(f"/api/ai/clients/{claude_row}/rebind", json={}, headers=_csrf(c)).status_code in (404, 405)
+    assert c.post("/api/ai/clients/99999999/revoke", headers=_csrf(c)).status_code == 404
 
 
 # /register: closed, and open only inside an admin window --------------------------------------------
@@ -428,7 +440,7 @@ def test_register_window_and_client_kind(
     assert "registration_endpoint" not in client.get("/.well-known/oauth-authorization-server").json()
     assert c.get("/api/ai/clients").json()["register_window"] is None
 
-    # A registered client works with an exact redirect URI only.
+    # A registered client works with its redirect URI.
     username, secret = enroll(superuser, db_settings)
     verifier = new_verifier()
     q = get_code(client, auth_params(body["client_id"], GOOGLE_URI, verifier), username, secret)
@@ -438,7 +450,10 @@ def test_register_window_and_client_kind(
         auth=(body["client_id"], body["client_secret"]),
     )
     assert r.status_code == 200, r.text
+    # A confidential client also accepts another Google URI. An unknown URI of another host is refused.
     other = auth_params(body["client_id"], GOOGLE_URI + "x", new_verifier())
+    assert client.get("/authorize", params=other).status_code == 200
+    other = auth_params(body["client_id"], "https://third.example/cb", new_verifier())
     assert client.get("/authorize", params=other).status_code == 400
 
     # The admin closes a window. The command line can open one.

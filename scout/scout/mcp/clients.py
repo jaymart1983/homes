@@ -1,12 +1,14 @@
-"""AI connections of the MCP server: the data of "Connected AI apps" and "OAuth Clients" (MCP-01, OAUTH-UI).
+"""AI connections of the MCP server: the data of "OAuth Clients" in Settings (MCP-01, OAUTH-UI).
 
-Each person sees the AI apps (OAuth clients) that hold a token of the person, and can revoke them.
+The API also gives each person the AI apps (OAuth clients) that hold a token of the person, and a revoke.
 A revoke deletes each token and each unused code of that person and that client. The client must then
 ask for a new approval (password and TOTP).
 
-The admin also sees each client, makes a client (Gemini, custom or public), resets a client secret,
-renames a client, deletes a client, opens a new bind window, disables a client, and opens or closes
-the /register window.
+The admin also sees each client, makes a client (generic, custom or public), resets a client secret,
+renames a client, deletes a client, revokes each token of a client, disables a client, and opens or
+closes the /register window.
+A generic client has a name and a secret only. The first approval with a Google redirect URI or a known
+AI app callback gives it the URI, the kind and the refresh rule (scout.auth.oauth_store.record_redirect).
 
 Rules:
 - No function returns a token, a token hash, a code or a stored secret.
@@ -19,7 +21,6 @@ Rules:
 from __future__ import annotations
 
 import secrets
-from datetime import timedelta
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -29,8 +30,6 @@ from scout.auth import oauth_config as cfg
 from scout.auth import oauth_register
 from scout.auth.crypto import SecretBox, new_token
 from scout.auth.oauth_store import secret_context
-
-MAX_BIND_MINUTES = 60
 
 
 class ClientChangeRefused(Exception):
@@ -136,7 +135,8 @@ async def list_clients(conn: AsyncConnection) -> list[dict[str, Any]]:
             """
             SELECT c.id, c.client_id, c.client_kind, c.client_name, c.redirect_uris, c.token_auth_method,
                    c.rotate_refresh, c.metadata_url, c.register_window_id, c.created_at, c.disabled_at,
-                   CASE WHEN c.redirect_bind_until > now() THEN c.redirect_bind_until END AS bind_until,
+                   (SELECT max(t.last_used_at) FROM auth.oauth_token t WHERE t.client_id = c.id)
+                     AS last_used_at,
                    coalesce((SELECT json_agg(json_build_object('user', u.display_name, 'tokens', n.n)
                                              ORDER BY u.display_name)
                                FROM (SELECT t.user_id, count(*) AS n FROM auth.oauth_token t
@@ -184,45 +184,32 @@ async def register_window(conn: AsyncConnection) -> dict[str, Any] | None:
     }
 
 
-def _bind_window(minutes: int) -> timedelta:
-    if not 1 <= minutes <= MAX_BIND_MINUTES:
-        raise ValueError(f"The bind window must be 1 to {MAX_BIND_MINUTES} minutes.")
-    return timedelta(minutes=minutes)
+async def add_generic(conn: AsyncConnection, box: SecretBox, name: str) -> dict[str, Any]:
+    """Make a generic confidential client with a name and a secret only. Return the client ID and the secret.
 
-
-async def add_gemini(
-    conn: AsyncConnection, box: SecretBox, label: str, minutes: int, *, exact_name: bool = False
-) -> dict[str, Any]:
-    """Make a manual Gemini client with an open bind window. Return the client ID and the secret.
-
-    The secret is stored encrypted with the secret store key. Scout shows the plain secret one time.
-    The client name is "Gemini (label)", or the label only when exact_name is true.
+    The client has no redirect URI. The first approval with a Google redirect URI or a known AI app
+    callback adds the URI and sets the kind. The secret is stored encrypted with the secret store key.
+    Scout shows the plain secret one time.
     """
-    window = _bind_window(minutes)
-    label = oauth_register.clean_name(label) or "Gemini"
-    name = label if exact_name else f"Gemini ({label})"
-    client_id = new_client_id("gemini")
+    client_id = new_client_id("client")
     secret = new_client_secret()
-    async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(
-            """
-            INSERT INTO auth.oauth_client
-                   (client_id, client_kind, client_name, redirect_uris, token_auth_method, client_secret_enc,
-                    rotate_refresh, redirect_bind_prefix, redirect_bind_until)
-            VALUES (%s, 'gemini', %s, '{}', 'client_secret_post', %s, false, %s, now() + %s)
-            RETURNING id, redirect_bind_until AS bind_until
-            """,
-            (
-                client_id,
-                name[: cfg.MAX_CLIENT_NAME_LENGTH],
-                box.encrypt(secret.encode(), secret_context(client_id)),
-                cfg.GOOGLE_REDIRECT_PREFIX,
-                window,
-            ),
-        )
-        row = await cur.fetchone()
+    cur = await conn.execute(
+        """
+        INSERT INTO auth.oauth_client
+               (client_id, client_kind, client_name, redirect_uris, token_auth_method, client_secret_enc,
+                rotate_refresh)
+        VALUES (%s, 'mcp_other', %s, '{}', 'client_secret_post', %s, true)
+        RETURNING id
+        """,
+        (
+            client_id,
+            oauth_register.clean_name(name) or "AI app",
+            box.encrypt(secret.encode(), secret_context(client_id)),
+        ),
+    )
+    row = await cur.fetchone()
     assert row is not None
-    return {"id": row["id"], "client_id": client_id, "client_secret": secret, "bind_until": row["bind_until"]}
+    return {"id": row[0], "client_id": client_id, "client_secret": secret}
 
 
 async def add_client(
@@ -256,7 +243,7 @@ async def add_client(
     )
     row = await cur.fetchone()
     assert row is not None
-    return {"id": row[0], "client_id": client_id, "client_secret": secret, "bind_until": None}
+    return {"id": row[0], "client_id": client_id, "client_secret": secret}
 
 
 async def _client_for_change(conn: AsyncConnection, client_row_id: int) -> dict[str, Any]:
@@ -340,8 +327,7 @@ async def delete_client(conn: AsyncConnection, client_row_id: int) -> dict[str, 
             """
             UPDATE auth.oauth_client
                SET deleted_at = now(), disabled_at = coalesce(disabled_at, now()), client_secret_enc = NULL,
-                   redirect_bind_until = CASE WHEN redirect_bind_until IS NOT NULL
-                                              THEN least(redirect_bind_until, now()) END,
+                   redirect_bind_prefix = NULL, redirect_bind_until = NULL,
                    client_id = CASE WHEN %s THEN 'deleted:' || id || ':' || client_id ELSE client_id END
              WHERE id = %s
             """,
@@ -368,25 +354,15 @@ async def rename(conn: AsyncConnection, client_row_id: int, name: str) -> str:
     return clean
 
 
-async def rebind(conn: AsyncConnection, client_row_id: int, minutes: int) -> bool:
-    """Remove the redirect URI of a Gemini client and open a new bind window. Revoke its tokens."""
-    window = _bind_window(minutes)
-    cur = await conn.execute(
-        """
-        UPDATE auth.oauth_client
-           SET redirect_uris = '{}', redirect_bind_prefix = %s, redirect_bind_until = now() + %s
-         WHERE id = %s AND client_kind = 'gemini' AND metadata_url IS NULL AND disabled_at IS NULL
-           AND client_secret_enc IS NOT NULL
-        """,
-        (cfg.GOOGLE_REDIRECT_PREFIX, window, client_row_id),
-    )
-    if cur.rowcount != 1:
-        return False
-    await conn.execute(
-        "UPDATE auth.oauth_token SET revoked_at = now() WHERE client_id = %s AND revoked_at IS NULL",
-        (client_row_id,),
-    )
-    return True
+async def revoke_all(conn: AsyncConnection, client_row_id: int) -> int:
+    """Delete each token and each code of a client for each person. Return the token count.
+
+    The client stays active. Each person must approve the app again.
+    Raise ClientChangeRefused for an unknown client.
+    """
+    async with conn.transaction():
+        await _client_for_change(conn, client_row_id)
+        return await _end_grants(conn, client_row_id, delete=True)
 
 
 async def disable(conn: AsyncConnection, client_row_id: int) -> bool:

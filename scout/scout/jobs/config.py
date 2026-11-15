@@ -7,12 +7,19 @@ The error messages give the variable names only. They never show a value.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from psycopg.conninfo import make_conninfo
+
+from scout.auth.crypto import SecretBox
+
+log = logging.getLogger("scout.worker.config")
 
 REQUIRED_KEYS = ("SCOUT_DB_WORKER_PASSWORD",)
 
@@ -86,3 +93,29 @@ def load_worker_settings(env: Mapping[str, str] | None = None) -> WorkerSettings
         db_name=opt["SCOUT_DB_NAME"],
         db_user=opt["SCOUT_DB_WORKER_USER"],
     )
+
+
+def secret_box_from_env(env: Mapping[str, str] | None = None) -> SecretBox | None:
+    """Return a SecretBox for the optional SCOUT_SECRET_STORE_KEY (or SCOUT_SECRET_STORE_KEY_FILE).
+
+    The worker needs the key only to read the Claude API key that the admin set in Settings.
+    No value or a bad value gives None. Then the worker uses the key file only. The log never shows a value.
+    """
+    env = os.environ if env is None else env
+    try:
+        value = _read(env, "SCOUT_SECRET_STORE_KEY")
+    except WorkerConfigError:
+        log.warning(
+            "The worker cannot read SCOUT_SECRET_STORE_KEY_FILE. It uses the Claude API key file only."
+        )
+        return None
+    if not value:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(
+            (value + "=" * (-len(value) % 4)).replace("+", "-").replace("/", "_").encode("ascii")
+        )
+        return SecretBox(raw)
+    except (binascii.Error, ValueError, UnicodeEncodeError):
+        log.warning("SCOUT_SECRET_STORE_KEY of the worker is not a 32-byte base64 key. It is not used.")
+        return None

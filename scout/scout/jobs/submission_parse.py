@@ -52,11 +52,13 @@ from psycopg_pool import AsyncConnectionPool
 
 from scout.ai import budget
 from scout.ai import parser as P
+from scout.auth import ai_key
 from scout.core import changesets, plan_notes
 from scout.core import submission_handlers as H
 from scout.core import submissions as S
 from scout.egress import claude_api
 from scout.ingest.provider_state import GlobalPauseOn, ProviderPaused, SendRefused, check_can_send
+from scout.jobs.config import secret_box_from_env
 from scout.jobs.tasks import DEPS_KEY, WorkerDeps
 
 log = logging.getLogger("scout.jobs.submission_parse")
@@ -81,8 +83,11 @@ class TransientParseError(RuntimeError):
 
 @asynccontextmanager
 async def default_client(pool: AsyncConnectionPool) -> AsyncIterator[Any]:
-    """Yield an AsyncAnthropic client on a new egress client. Close both at the end."""
-    key = claude_api.read_api_key()
+    """Yield an AsyncAnthropic client on a new egress client. Close both at the end.
+
+    The key from Settings ("AI Service") comes first. The key file is the fallback.
+    """
+    key = claude_api.read_api_key(db_key=await _stored_key(pool))
     egress = claude_api.parser_egress(pool)
     client = claude_api.make_client(egress, key)
     try:
@@ -90,6 +95,22 @@ async def default_client(pool: AsyncConnectionPool) -> AsyncIterator[Any]:
     finally:
         await client.close()
         await egress.aclose()
+
+
+async def _stored_key(pool: AsyncConnectionPool) -> str | None:
+    """Return the Claude API key from Settings, or None. The worker needs SCOUT_SECRET_STORE_KEY for it."""
+    box = secret_box_from_env()
+    if box is None:
+        return None
+    try:
+        async with pool.connection() as conn:
+            return await ai_key.worker_claude_key(conn, box)
+    except psycopg.Error as exc:
+        log.warning(
+            "The worker cannot read the Claude API key from Settings (%s). It uses the key file.",
+            type(exc).__name__,
+        )
+        return None
 
 
 def utcnow() -> datetime:

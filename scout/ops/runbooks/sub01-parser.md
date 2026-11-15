@@ -15,6 +15,13 @@ The cost of each request goes to `ops.ai_usage` with the feature `parser`.
 
 ## 2. Store the API key (owner action 2.7)
 
+Two places can hold the key. The worker uses the first key that it finds:
+
+1. Admin, Settings tab, "AI Service", "Claude API key" (OAUTH-UI). Scout stores the key encrypted in the database.
+   The worker needs `SCOUT_SECRET_STORE_KEY` in `worker.env` with the same value as in `app.env`. Then restart the worker.
+   Without this variable, the worker ignores the key in Settings.
+2. The file secret `anthropic_key` (the steps below).
+
 1. In the Claude Console, create the workspace `scout` with a spend limit of 70 USD (95 USD while route B is active).
 2. Create one API key in the workspace `scout`.
 3. Write the key into the file secret. Do not paste the key in a chat, a ticket or a log.

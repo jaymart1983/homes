@@ -1,6 +1,6 @@
-<!-- Old path. The page moved to /admin/profile (Admin page with tabs). -->
+<!-- Old path. The AI sections moved to /admin/settings (Admin page with tabs). -->
 <script lang="ts">
 	import Redirect from '../../../lib/admin/Redirect.svelte';
 </script>
 
-<Redirect to="/admin/profile" />
+<Redirect to="/admin/settings" />

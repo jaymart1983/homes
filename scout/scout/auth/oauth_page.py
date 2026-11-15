@@ -2,7 +2,7 @@
 
 Rules:
 - The server makes each page. The page has no script. Each value is HTML-escaped.
-- The consent page shows the client name, the client kind and the full redirect URI.
+- The consent page shows the client name, the client kind, the redirect host and the full redirect URI.
 - The consent page asks for the user name, the password and a TOTP code on each approval.
 - The return page sends the browser to the client with a meta refresh and a link. The CSP rule
   "form-action 'self'" blocks a redirect after a form post to another origin. A meta refresh is
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from html import escape
+from urllib.parse import urlsplit
 
 from scout.auth import oauth_config as cfg
 
@@ -100,7 +101,7 @@ def consent_page(
     client_name: str,
     client_kind: str,
     redirect_uri: str,
-    bind: bool,
+    new_redirect: bool,
     params: Mapping[str, str],
     requested: tuple[str, ...],
     username: str = "",
@@ -112,17 +113,20 @@ def consent_page(
         f'<input type="hidden" name="{escape(name, quote=True)}" value="{escape(value, quote=True)}">'
         for name, value in params.items()
     )
-    bind_note = ""
-    if bind:
-        bind_note = (
-            '<p class="muted">First use of this client: Scout stores this exact redirect URI now. '
-            "After that, the client works only with this URI.</p>"
+    note = ""
+    if new_redirect:
+        note = (
+            '<p class="muted"><strong>New redirect URI.</strong> Scout adds it to this app at approval.</p>'
         )
     if pending:
-        bind_note += (
+        note += (
             '<p class="muted"><strong>New app.</strong> This app registered itself. It waits for an '
             "approval. Only a Scout admin can approve it. The approval of an admin also approves the app.</p>"
         )
+    try:
+        host = urlsplit(redirect_uri).hostname or redirect_uri
+    except ValueError:
+        host = redirect_uri
     write_checked = " checked" if cfg.SCOPE_WRITE in requested else ""
     # mail:read is an option that the person selects (PLAN.md section 7.1). It is never preselected.
     mail_checked = ""
@@ -132,9 +136,10 @@ def consent_page(
 <div class="card">
   <div><strong>App:</strong> {escape(client_name)}</div>
   <div class="muted">Kind: {escape(KIND_LABELS.get(client_kind, client_kind))}</div>
-  <div style="margin-top:10px"><strong>Redirect URI (full):</strong>
+  <div style="margin-top:10px">Sends the code to: <strong>{escape(host)}</strong></div>
+  <div style="margin-top:6px"><strong>Redirect URI (full):</strong>
     <span class="uri">{escape(redirect_uri)}</span></div>
-  {bind_note}
+  {note}
 </div>
 <div class="warn">Approve only a connection that you started in Claude or Gemini a moment ago.
 If you did not start it, select Deny.</div>
