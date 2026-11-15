@@ -28,6 +28,51 @@ Other rules:
 - When a search run holds a listing row, the detail run does not wait. The listing stays queued with its
   raw record stored. A later run writes the stored detail with 0 requests.
 
+## 2a. Search page import (do this once, before section 2)
+
+Owner decision "First pull" (2026-11-14): the lead stored each search page of the first pull in
+`.realtyapi-samples/live-2026-11-14/` (`slco_p<N>.json`, `lehi_p<N>.json`, `ada_p<N>.json`).
+The search page import writes these pages as listings and sends 0 requests.
+Code: `scout/scout/connectors/realtyapi_redfin_search_import.py`.
+
+Rules of the import:
+
+- It uses the rules of a search run: page check, duplicate rule, area filter, price band, raw store, merge.
+- It reads only files `<name>_p<N>.json` or `<name>_p<N>.json.gz`. It does not read `ids_*.json` or `detail/`.
+- It does not reconcile. No listing gets a miss and no listing becomes `off_market`.
+- It works with the global pause on and with `realtyapi-redfin` disabled. It sends no request.
+- It does not replace a row that a later search run (outcome `ok`) saw.
+- It queues the new listings for a detail. It does not make the detail job due.
+- You can run it again. A second run adds no row.
+
+Do these steps in this order:
+
+1. Make sure that no run of `realtyapi-redfin` is active. Else the import stops with an error.
+2. Copy the search page files (not `detail/`) from your Mac to the server share
+   `/mnt/user/appdata/scout/import/search-2026-11-14/`. Do not copy them into git.
+3. Run the import in a one-time worker container. The folder is mounted read-only.
+
+```sh
+cd /mnt/user/appdata/scout/ops
+./dc.sh run --rm -T -v /mnt/user/appdata/scout/import/search-2026-11-14:/import:ro \
+  worker python -m scout.connectors.realtyapi_redfin_search_import /import
+```
+
+4. Read the last log line. It must say `The search page import ended ok` and `Requests: 0`.
+5. Check the import run:
+
+```sh
+./dc.sh exec -T db psql -X -U scout -d scoutguide -c \
+  "select r.id, r.kind, r.outcome, r.requests_made, r.complete_pull, r.records_seen, r.rows_created, r.error
+     from jobs.run r join core.source s on s.id = r.source_id
+    where s.slug = 'realtyapi-redfin' order by r.id desc limit 5"
+```
+
+   The import row has kind `import`, outcome `ok`, `requests_made = 0` and `complete_pull = false`.
+6. Do section 2 (the detail import).
+
+If the import ends with an error, it keeps no listing. Read the error, correct it, and run the import again.
+
 ## 2. First-load import (do this once, before you turn on `listings.details`)
 
 Owner decision "First pull" (2026-11-14): the first pull stored a detail response for about 9,441 listings in
@@ -38,10 +83,11 @@ Until an import run ends `ok` with one record or more, the detail job sends no r
 Do these steps in this order:
 
 1. Make sure that the newest `ops.backup_log` row is less than 24 hours old.
-2. Run the first refresh first (`scout/ops/runbooks/listing-jobs.md`, section 3). Then the listings exist,
-   and the import writes each detail at once.
-   If you import before the first refresh, the import stores the responses only. The detail job then writes
-   500 stored responses in each hourly run, with 0 requests.
+2. Import the stored search pages first (section 2a). Do not run a refresh for the first load.
+   Then the listings exist, and the detail import writes each detail at once.
+   If you import the details before the search pages, the detail import stores the responses only.
+   Run the detail import again after the search page import. It then writes each stored response
+   that has a listing now, with 0 requests.
 3. Copy the folder `detail/` from your Mac to the server share
    `/mnt/user/appdata/scout/import/detail-2026-11-14/`. Do not copy it into git.
 4. Run the import in a one-time worker container. The folder is mounted read-only.
@@ -69,6 +115,7 @@ cd /mnt/user/appdata/scout/ops
 7. Turn on `listings.details` (`scout/ops/runbooks/listing-jobs.md`, section 3).
 
 You can run the import again. It skips each response that is already stored.
+Exception: a stored response with `listing_missing` whose listing exists now is written.
 If the import ends with an error, nothing is written. Read the error, correct it, and run the import again.
 
 ## 3. Turn off the import guard (only with no stored responses)
