@@ -7,7 +7,8 @@ in this spike. The rules:
   Scout does not fetch a CIMD document. Scout accepts only the client IDs in CIMD_ALLOWLIST and uses
   the pinned copy of each document. Thus the app sends no outbound request for OAuth.
 - Gemini uses a manual client with a client ID and a client secret (oauth_admin.py makes it).
-- /register is closed. The metadata does not list a registration endpoint.
+- /register is closed. The admin can open it for 10 minutes or less (one client by default). Only then
+  does the metadata list a registration endpoint (MCP-01).
 - Each redirect URI is an exact match. A manual Gemini client can bind its first redirect URI one time,
   inside a short window that the admin opens. The URI must start with a Google redirect prefix.
 """
@@ -47,6 +48,18 @@ CLIENT_SECRET_PREFIX = "sgcs_"  # noqa: S105 (a prefix, not a secret)
 MAX_STATE_LENGTH = 1024
 MAX_REDIRECT_URI_LENGTH = 400
 MAX_FORM_BYTES = 16 * 1024
+MAX_CLIENT_NAME_LENGTH = 80
+MAX_REDIRECT_URIS = 5
+
+# Dynamic Client Registration window (PLAN.md section 7.1: "The admin opens it for 10 minutes only").
+REGISTER_MAX_MINUTES = 10
+REGISTER_DEFAULT_MINUTES = 10
+
+# Rate limits of /token (MCP-01). Claude calls come from a few Anthropic addresses. Thus the main key is
+# the pair of client ID and address. The address alone has a higher limit. Both count failures in
+# 15 minutes (scout.auth.ratelimit.WINDOW).
+TOKEN_MAX_FAILURES_CLIENT_IP = 20
+TOKEN_MAX_FAILURES_IP = 100
 
 # The prefix of each Google redirect URI for a Gemini custom app (research/mcp-gemini.md Verification).
 # Scout permits the paths /r/ and /a/ only. The sandbox host and the test host are not permitted.
@@ -144,3 +157,24 @@ def client_kind_for_redirect(uri: str) -> str:
     if uri in CLAUDE_CIMD.redirect_uris:
         return "claude"
     return "mcp_other"
+
+
+def client_kind_for(client_id: str, redirect_uris: tuple[str, ...] | list[str]) -> str:
+    """Return the client kind from the CIMD client ID or the redirect URIs (subsystem-shared-chat.md 5.2).
+
+    Rules:
+    - A client ID in the CIMD allowlist gives the kind of the pinned document.
+    - Else each redirect URI gives a kind. One kind for all URIs gives that kind.
+    - Mixed kinds or no URI give mcp_other.
+    Scout never uses the self-asserted client_name for this value.
+    """
+    pinned = CIMD_ALLOWLIST.get(client_id)
+    if pinned is not None:
+        return pinned.client_kind
+    kinds = {client_kind_for_redirect(uri) for uri in redirect_uris}
+    return kinds.pop() if len(kinds) == 1 else "mcp_other"
+
+
+def rotates_refresh(redirect_uris: tuple[str, ...] | list[str]) -> bool:
+    """Return False when a redirect URI is a Google URI. Google asks for no refresh rotation."""
+    return not any(is_google_redirect(uri) for uri in redirect_uris)

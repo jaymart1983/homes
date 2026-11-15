@@ -558,6 +558,10 @@ async def create_note(
     validate_input(note)
     if actor.channel not in AUDIT_CHANNELS:
         raise PlanNoteError("invalid", f"The audit channel must be one of: {', '.join(AUDIT_CHANNELS)}.")
+    if note.kind == "session_summary" and not (actor.ai and actor.channel == "parser"):
+        # Only the submission parser writes a session summary. A summary skips the AI daily limit
+        # and the duplicate check, so other actors cannot use this kind.
+        raise PlanNoteError("invalid", "Only the submission parser can save a session_summary note.")
     origin = origin_for(actor, note.pinned_text)
     client = actor.client
     title = note.title.strip()
@@ -895,6 +899,7 @@ async def search_notes(
     entity_type: str | None = None,
     entity_id: int | None = None,
     area: int | str | None = None,
+    near: tuple[float, float, float] | None = None,
     since: datetime | None = None,
     include_superseded: bool = False,
     include_archived: bool = False,
@@ -905,6 +910,9 @@ async def search_notes(
 
     author: me, other, both, or a user id. area: an area id or name. It matches a link to the area,
     a link to a listing, place or event inside the area, and a note point inside the area.
+    near: (lat, lon, radius_m) from the MCP location argument (CH-6). It matches a note point inside the
+    radius, a link to a listing, place or event inside the radius, and a link to an area that covers
+    the point.
     """
     limit = max(1, min(limit, PAGE_LIMIT))
     where = ["TRUE"]
@@ -966,6 +974,31 @@ async def search_notes(
                           WHERE l.note_id = n.id AND ST_Covers(a.geom, coalesce(x.geom, pl.geom, ev.geom)))
               OR (n.geom IS NOT NULL AND EXISTS (SELECT 1 FROM core.area a
                                                   WHERE a.id = %(area_id)s AND ST_Covers(a.geom, n.geom)))
+            )"""
+        )
+    if near is not None:
+        n_lat, n_lon, n_radius = near
+        if not (-90 <= n_lat <= 90 and -180 <= n_lon <= 180 and 0 < n_radius <= 50000):
+            raise PlanNoteError(
+                "invalid", "The location must have a valid point and a radius of 50,000 m or less."
+            )
+        params.update({"n_lat": n_lat, "n_lon": n_lon, "n_radius": n_radius})
+        where.append(
+            """(
+              (n.geom IS NOT NULL AND ST_DWithin(n.geom,
+                  ST_SetSRID(ST_MakePoint(%(n_lon)s, %(n_lat)s), 4326)::geography,
+                  %(n_radius)s))
+              OR EXISTS (SELECT 1 FROM core.scouting_note_link l
+                           LEFT JOIN core.listing x ON l.entity_type = 'listing' AND x.id = l.entity_id
+                           LEFT JOIN core.place pl ON l.entity_type = 'place' AND pl.id = l.entity_id
+                           LEFT JOIN core.event ev ON l.entity_type = 'event' AND ev.id = l.entity_id
+                           LEFT JOIN core.area ar ON l.entity_type = 'area' AND ar.id = l.entity_id
+                          WHERE l.note_id = n.id
+                            AND (ST_DWithin(coalesce(x.geom, pl.geom, ev.geom),
+                                   ST_SetSRID(ST_MakePoint(%(n_lon)s, %(n_lat)s), 4326)::geography,
+                                   %(n_radius)s)
+                                 OR (NOT ar.is_rule_area AND ST_Covers(ar.geom,
+                                   ST_SetSRID(ST_MakePoint(%(n_lon)s, %(n_lat)s), 4326)::geography))))
             )"""
         )
     if since is not None:

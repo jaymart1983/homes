@@ -24,6 +24,7 @@ from mcp.types import ToolAnnotations
 from scout.auth import oauth_config as cfg
 from scout.core import compare
 from scout.mcp.output_filter import filter_result
+from scout.mcp.tools.base import write_call_audit
 
 log = logging.getLogger("scout.mcp.compare")
 
@@ -98,7 +99,16 @@ async def _run(tool: str, fn: Any, *args: Any, **kwargs: Any) -> str:
         except compare.CompareError as exc:
             status = "error"
             result = json.dumps({"error": str(exc)}, ensure_ascii=False)
-        await server._audit(ctx, conn, tool, status, started, result)
+        await write_call_audit(
+            conn,
+            ctx,
+            tool,
+            status,
+            started=started,
+            error_code=None if status == "ok" else "compare_error",
+            result_bytes=len(result.encode("utf-8")),
+            result_rows=1,
+        )
     return result
 
 

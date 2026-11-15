@@ -220,9 +220,12 @@ test('listing layer: out-of-band rows hidden, legacy note, panel with tap-only l
 	await expect(panel.getByTestId('legacy-note')).toHaveText('data from before 2026-11-03');
 	expect(await page.locator('img').count()).toBe(0);
 	// Phase 1 (UI-01, owner decision): outside links open only on a tap, in a new tab, with no referrer.
+	// CH-9 adds app-internal links to Plan notes in the panel.
 	const links = panel.locator('a');
 	expect(await links.count()).toBeGreaterThan(0);
 	for (const a of await links.all()) {
+		const href = (await a.getAttribute('href')) ?? '';
+		if (href.startsWith('/') && !href.startsWith('//')) continue;
 		expect(await a.getAttribute('target')).toBe('_blank');
 		expect(await a.getAttribute('rel')).toBe('noopener noreferrer');
 	}

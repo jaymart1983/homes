@@ -6,8 +6,11 @@ Rules:
   constant time. Scout never compares a plain secret from the table.
 - Each code works one time. A code expires after 5 minutes.
 - Each token maps to one Scout user and one OAuth client.
-- A refresh with a revoked refresh token of a rotating client revokes each active token of that user
-  and that client (reuse detection).
+- A refresh with a revoked refresh token of a rotating client revokes each active token of its grant
+  (reuse detection). A token from before MCP-01 has no grant, so then each token of that user and that
+  client is revoked.
+- Each token keeps the hash of the code that started its grant (MCP-01). A used code that comes back
+  revokes each token of that grant (RFC 6749 section 4.1.2).
 """
 
 from __future__ import annotations
@@ -69,6 +72,10 @@ class Caller:
     client_row_id: int
     client_kind: str
     scopes: tuple[str, ...]
+
+    def has_scope(self, scope: str) -> bool:
+        """Return True when the token holds the scope. A read-only grant holds only scout:read."""
+        return scope in self.scopes
 
 
 @dataclass(frozen=True)
@@ -265,13 +272,15 @@ async def _issue(
     access_parent: int | None,
     new_refresh: bool,
     refresh_parent: int | None,
+    grant_code_hash: bytes | None,
 ) -> tuple[str, str | None]:
     access = cfg.ACCESS_PREFIX + new_token(32)
     await conn.execute(
         """
         INSERT INTO auth.oauth_token
-               (kind, token_hash, client_id, user_id, scopes, resource, parent_id, expires_at)
-        VALUES ('access', %s, %s, %s, %s, %s, %s, now() + %s)
+               (kind, token_hash, client_id, user_id, scopes, resource, parent_id, expires_at,
+                grant_code_hash)
+        VALUES ('access', %s, %s, %s, %s, %s, %s, now() + %s, %s)
         """,
         (
             access_hash(key, access),
@@ -281,6 +290,7 @@ async def _issue(
             resource,
             access_parent,
             cfg.ACCESS_TOKEN_LIFETIME,
+            grant_code_hash,
         ),
     )
     refresh: str | None = None
@@ -289,8 +299,9 @@ async def _issue(
         await conn.execute(
             """
             INSERT INTO auth.oauth_token
-               (kind, token_hash, client_id, user_id, scopes, resource, parent_id, expires_at)
-            VALUES ('refresh', %s, %s, %s, %s, %s, %s, now() + %s)
+               (kind, token_hash, client_id, user_id, scopes, resource, parent_id, expires_at,
+                grant_code_hash)
+            VALUES ('refresh', %s, %s, %s, %s, %s, %s, now() + %s, %s)
             """,
             (
                 refresh_hash(key, refresh),
@@ -300,6 +311,7 @@ async def _issue(
                 resource,
                 refresh_parent,
                 cfg.REFRESH_TOKEN_LIFETIME,
+                grant_code_hash,
             ),
         )
     return access, refresh
@@ -315,7 +327,12 @@ async def exchange_code(
     code_verifier: str,
     resource: str | None,
 ) -> TokenSet:
-    """Use a code one time and return new tokens. Raise OAuthError("invalid_grant") on each problem."""
+    """Use a code one time and return new tokens. Raise OAuthError("invalid_grant") on each problem.
+
+    A used code that comes back revokes each token of its grant. The caller must commit the
+    transaction also when this function raises, so that the revoke stays.
+    """
+    hashed = code_hash(key, code)
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             """
@@ -324,11 +341,14 @@ async def exchange_code(
             RETURNING client_id, user_id, redirect_uri, scopes, resource, code_challenge,
                       expires_at > now() AS live
             """,
-            (code_hash(key, code),),
+            (hashed,),
         )
         row = await cur.fetchone()
     bad = OAuthError("invalid_grant", "The authorization code is not valid, expired or used.")
-    if row is None or not row["live"] or row["client_id"] != client.id:
+    if row is None:
+        await revoke_grant_of_used_code(conn, hashed, client.id)
+        raise bad
+    if not row["live"] or row["client_id"] != client.id:
         raise bad
     if redirect_uri is not None and redirect_uri != row["redirect_uri"]:
         raise bad
@@ -349,8 +369,38 @@ async def exchange_code(
         access_parent=None,
         new_refresh=True,
         refresh_parent=None,
+        grant_code_hash=hashed,
     )
     return TokenSet(access, refresh, scopes)
+
+
+async def revoke_grant_of_used_code(conn: AsyncConnection, hashed: bytes, client_row_id: int) -> int:
+    """Revoke each token of the grant of a used code. Return the count.
+
+    Only the client of the code can cause the revoke. A request for an unknown code changes nothing.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE auth.oauth_token t SET revoked_at = now()
+          FROM auth.oauth_code c
+         WHERE c.code_hash = %(h)s AND c.used_at IS NOT NULL AND c.client_id = %(client)s
+           AND t.grant_code_hash = %(h)s AND t.client_id = %(client)s AND t.revoked_at IS NULL
+        """,
+        {"h": hashed, "client": client_row_id},
+    )
+    return cur.rowcount
+
+
+async def revoke_grant(conn: AsyncConnection, grant_code_hash: bytes, client_row_id: int) -> int:
+    """Revoke each active token of one grant. Return the count."""
+    cur = await conn.execute(
+        """
+        UPDATE auth.oauth_token SET revoked_at = now()
+         WHERE grant_code_hash = %s AND client_id = %s AND revoked_at IS NULL
+        """,
+        (grant_code_hash, client_row_id),
+    )
+    return cur.rowcount
 
 
 async def revoke_client_tokens(conn: AsyncConnection, user_id: int, client_row_id: int) -> int:
@@ -379,7 +429,7 @@ async def refresh_grant(
         await cur.execute(
             """
             SELECT id, client_id, user_id, scopes, resource, revoked_at IS NOT NULL AS revoked,
-                   expires_at > now() AS live
+                   expires_at > now() AS live, grant_code_hash
               FROM auth.oauth_token
              WHERE token_hash = %s AND kind = 'refresh'
                FOR UPDATE
@@ -393,7 +443,11 @@ async def refresh_grant(
     if row["revoked"]:
         if client.rotate_refresh:
             # A rotated refresh token came back. Somebody can hold a copy. End the grant.
-            await revoke_client_tokens(conn, row["user_id"], client.id)
+            # A token from before MCP-01 has no grant hash. Then end each grant of the user and the client.
+            if row["grant_code_hash"] is not None:
+                await revoke_grant(conn, row["grant_code_hash"], client.id)
+            else:
+                await revoke_client_tokens(conn, row["user_id"], client.id)
         raise bad
     if not row["live"] or not await _user_can_hold_token(conn, row["user_id"]):
         raise bad
@@ -416,6 +470,7 @@ async def refresh_grant(
         access_parent=row["id"],
         new_refresh=client.rotate_refresh,
         refresh_parent=row["id"],
+        grant_code_hash=row["grant_code_hash"],
     )
     return TokenSet(access, refresh, granted)
 

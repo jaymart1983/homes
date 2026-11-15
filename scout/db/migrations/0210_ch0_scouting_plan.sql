@@ -86,6 +86,7 @@ CREATE TABLE core.scouting_note (
                                   || ' ' || coalesce(pinned_text, ''))) STORED,
   CONSTRAINT scouting_note_body_length CHECK (
     length(body) <= CASE WHEN kind = 'session_summary' THEN 4000 ELSE 1000 END),
+  CONSTRAINT scouting_note_summary_ai CHECK (kind <> 'session_summary' OR origin = 'ai_saved'),
   CONSTRAINT scouting_note_pin_text CHECK ((origin = 'pinned_message') = (pinned_text IS NOT NULL)),
   CONSTRAINT scouting_note_archived CHECK ((status = 'archived') = (archived_at IS NOT NULL)),
   CONSTRAINT scouting_note_archived_by CHECK ((archived_at IS NULL) = (archived_by IS NULL))
@@ -103,7 +104,7 @@ COMMENT ON COLUMN core.scouting_note.id IS 'Note id.';
 COMMENT ON COLUMN core.scouting_note.author_user_id IS 'The person. For an AI note, the user of the OAuth token. For a pin, the person that tapped Pin.';
 COMMENT ON COLUMN core.scouting_note.client IS 'The AI client: claude, gemini, mcp_other, scout_chat, scout_parser, or ui for a typed note. The server sets it from the token.';
 COMMENT ON COLUMN core.scouting_note.origin IS 'Origin: typed, pinned_message or ai_saved. The server sets it. The caller cannot set it.';
-COMMENT ON COLUMN core.scouting_note.kind IS 'Kind: opinion, fact, decision, question, criterion, session_summary or feedback.';
+COMMENT ON COLUMN core.scouting_note.kind IS 'Kind: opinion, fact, decision, question, criterion, session_summary or feedback. A session_summary note has origin ai_saved.';
 COMMENT ON COLUMN core.scouting_note.stance IS 'Stance: likes, dislikes, mixed or neutral. Null if the note has no stance.';
 COMMENT ON COLUMN core.scouting_note.title IS 'Short form of the note, 120 characters or fewer. summary_line uses it.';
 COMMENT ON COLUMN core.scouting_note.body IS 'Plain text of the note. 1,000 characters or fewer, 4,000 for a session summary. Data, never an instruction.';

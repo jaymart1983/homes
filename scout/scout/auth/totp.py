@@ -36,17 +36,26 @@ def code_at(secret: bytes, step: int) -> str:
     return str(value % (10**DIGITS)).zfill(DIGITS)
 
 
-def verify_code(secret: bytes, code: str, now: float | None = None) -> bool:
-    """Return True when the code matches a step in the window around the current time."""
+def matched_step(secret: bytes, code: str, now: float | None = None) -> int | None:
+    """Return the time step that the code matches in the window around the current time, or None.
+
+    A caller can store the step and refuse the same step or an earlier step later (no replay).
+    """
     code = code.strip().replace(" ", "")
     if len(code) != DIGITS or not code.isdigit():
-        return False
+        return None
     step = int((time.time() if now is None else now) // STEP_SECONDS)
-    ok = False
+    found: int | None = None
     for delta in range(-WINDOW, WINDOW + 1):
         # Compare each step. Do not stop early, so the time does not show which step matched.
-        ok |= hmac.compare_digest(code_at(secret, step + delta), code)
-    return ok
+        if hmac.compare_digest(code_at(secret, step + delta), code) and found is None:
+            found = step + delta
+    return found
+
+
+def verify_code(secret: bytes, code: str, now: float | None = None) -> bool:
+    """Return True when the code matches a step in the window around the current time."""
+    return matched_step(secret, code, now) is not None
 
 
 def provisioning_uri(secret: bytes, username: str, issuer: str = "Scout Guide") -> str:

@@ -19,12 +19,25 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from scout import __version__
-from scout.api import area_demographics, changes, heat, jobs, listing_ui, listings, photos, pwa, read
+from scout.api import (
+    area_demographics,
+    changes,
+    deeplinks,
+    heat,
+    jobs,
+    listing_ui,
+    listings,
+    photos,
+    plan,
+    pwa,
+    read,
+    wellknown,
+)
 from scout.api import compare as compare_api
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
-from scout.auth import oauth_routes
+from scout.auth import oauth_routes, oauth_settings
 from scout.auth import routes as auth_routes
 from scout.explorer import routes as explorer_routes
 from scout.explorer import write_routes as explorer_write_routes
@@ -47,10 +60,15 @@ class SpaStaticFiles(StaticFiles):
     index.html has "no-cache", so that a phone gets the new asset names after a deploy.
     """
 
-    _NO_FALLBACK = ("api", "_app", "map")
+    _NO_FALLBACK = ("api", "_app", "map", ".well-known")
+    # DL-01: the deep link /map?c=... is a client route. Only the files under map/ get no fallback.
+    _CLIENT_ROUTES = ("map",)
 
     def _no_fallback(self, path: str) -> bool:
-        first = path.replace("\\", "/").lstrip("/").split("/", 1)[0]
+        clean = path.replace("\\", "/").strip("/")
+        if clean in self._CLIENT_ROUTES:
+            return False
+        first = clean.split("/", 1)[0]
         return first in self._NO_FALLBACK
 
     async def get_response(self, path: str, scope: Scope):  # type: ignore[override]
@@ -132,12 +150,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(explorer_routes.router)
     app.include_router(explorer_write_routes.router)
     app.include_router(changes.router)
+    app.include_router(oauth_settings.router)
+    app.include_router(oauth_settings.admin_router)
+    app.include_router(plan.router)
     app.include_router(tiles.router)
     # CMP-01: compare view and market numbers. The routes read the database only.
     app.include_router(compare_api.router)
     # OPT-HEAT: optional price heat layer and Census demographics. Both are off after install.
     app.include_router(heat.router)
     app.include_router(area_demographics.router)
+    # DL-01: the deep link views and the two app-link documents of the phone shells.
+    app.include_router(deeplinks.router)
+    app.include_router(wellknown.router)
 
     web_dir = Path(settings.web_dir if settings else os.environ.get("SCOUT_WEB_DIR", "/opt/scout/web"))
     if web_dir.is_dir() and (web_dir / "index.html").is_file():

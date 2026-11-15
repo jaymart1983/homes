@@ -2,6 +2,8 @@
 	Map (start view): region switch, map search, layer chips, filter sheet, map, listing panel (PLAN.md section 9.2).
 	The listing filters apply in the browser (lib/listing/filters.ts). The search uses local data only.
 	A link /?listing=<id> opens one listing (the Feed uses it).
+	DL-01: the deep links of section 7.5 open this page with ?c=, ?layers= and ?sel=<type>:<id>
+	(lib/links/deeplink.ts). sel=place:<id> selects a campground. sel=area:<slug> fits the map to the area.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
@@ -22,6 +24,10 @@
 	import HeatLegendView from '../lib/map/HeatLegend.svelte';
 	import { HEAT_OFF, loadHeatConfig, type HeatConfig, type HeatLegend, type HeatMeasure } from '../lib/map/heat';
 	import type { CameraRequest, Selection } from '../lib/map/types';
+	import type { PinProps } from '../lib/plan/types';
+	import { PLAN_NOTES_URL } from '../lib/map/layers/planNotes';
+	import { parseMapFocus } from '../lib/plan/api';
+	import { parseLayers, parseSel } from '../lib/links/deeplink';
 	import { getBasemapPref, getLayerPrefs, setLayerPrefs } from '../lib/prefs';
 	import { buildIndex, type Area, type SearchHit } from '../lib/search/search';
 	import { syncPush } from '../lib/push/push';
@@ -32,7 +38,15 @@
 	let campgrounds = $state<FeatureCollection>(EMPTY);
 	let areas = $state<Area[]>([]);
 	const saved = getLayerPrefs();
-	let visible = $state({ listings: saved.listings !== false, campgrounds: saved.campgrounds !== false });
+	let planNotes = $state<FeatureCollection>(EMPTY);
+	// DL-01: a link turns on its layers for this view only. The saved layer choice does not change.
+	const linkSel = parseSel(page.url.searchParams.get('sel'));
+	const linkLayers = parseLayers(page.url.searchParams.get('layers'));
+	let visible = $state({
+		listings: saved.listings !== false || linkLayers.includes('listings'),
+		campgrounds: saved.campgrounds !== false || linkLayers.includes('campgrounds'),
+		planNotes: saved.planNotes !== false || linkLayers.includes('planNotes')
+	});
 	let selection = $state<Selection | null>(null);
 	let camera = $state<CameraRequest | null>(null);
 	let region = $state<Region['id']>('utah');
@@ -79,13 +93,26 @@
 			.then(([l, c]) => {
 				listings = l;
 				campgrounds = c;
+				if (linkSel?.kind === 'place') selectPlace(Number(linkSel.key));
+			})
+			.catch((err) => {
+				if (!signal.aborted) loadError = errorText(err);
+			});
+		// CH-9: the "Plan notes" layer loads on its own, so a failure does not stop the other layers.
+		api<FeatureCollection>(PLAN_NOTES_URL, { signal: signal })
+			.then((n) => {
+				planNotes = n;
+				if (focusNote !== null) selectNote(focusNote);
 			})
 			.catch((err) => {
 				if (!signal.aborted) loadError = errorText(err);
 			});
 		loadHeatConfig(signal).then((c) => (heatConfig = c));
 		api<{ areas: Area[] }>('/api/areas', { signal })
-			.then((r) => (areas = r.areas))
+			.then((r) => {
+				areas = r.areas;
+				if (linkSel?.kind === 'area') showArea(linkSel.key);
+			})
 			.catch(() => {
 				// The search then finds listing addresses only. The filter sheet shows no area.
 			});
@@ -127,7 +154,47 @@
 		saveFilters(f);
 	}
 
-	function toggle(key: 'listings' | 'campgrounds') {
+	// A map link (section 7.5 form ?c=<lat>,<lon>,<zoom>&sel=note:<id>) sets the start view and opens a note.
+	const focus = parseMapFocus(page.url);
+	const focusNote = focus?.noteId ?? null;
+	if (focus) {
+		camera = { center: focus.center, zoom: focus.zoom, nonce: Date.now() };
+		if (focusNote !== null) showPlanNotes();
+	}
+
+	function selectPlace(id: number) {
+		const f = campgrounds.features.find((x) => Number(x.id ?? x.properties?.id) === id);
+		if (!f) {
+			notice = 'The map does not show the place of this link.';
+			return;
+		}
+		visible = { ...visible, campgrounds: true };
+		selection = { kind: 'campground', properties: { ...f.properties, id } };
+	}
+
+	function showArea(slug: string) {
+		const a = areas.find((x) => x.slug === slug);
+		if (!a) {
+			notice = 'The area of this link does not exist.';
+			return;
+		}
+		if (a.west !== null && a.south !== null && a.east !== null && a.north !== null) {
+			camera = { bounds: [[a.west, a.south], [a.east, a.north]], nonce: Date.now() };
+		} else if (a.label_lat !== null && a.label_lon !== null) {
+			camera = { center: [a.label_lon, a.label_lat], zoom: 12, nonce: Date.now() };
+		}
+	}
+
+	function showPlanNotes() {
+		visible = { ...visible, planNotes: true };
+	}
+
+	function selectNote(id: number) {
+		const f = planNotes.features.find((x) => x.properties?.note_id === id);
+		if (f?.properties) selection = { kind: 'plan_notes', notes: [f.properties as unknown as PinProps] };
+	}
+
+	function toggle(key: 'listings' | 'campgrounds' | 'planNotes') {
 		visible = { ...visible, [key]: !visible[key] };
 		setLayerPrefs({ ...visible, heat: heatOn });
 	}
@@ -160,6 +227,7 @@
 	<MapView
 		listings={mapData}
 		{campgrounds}
+		{planNotes}
 		{visible}
 		flavor={theme.effective}
 		{basemapPref}
@@ -188,6 +256,9 @@
 			</button>
 			<button class="chip" class:on={visible.campgrounds} aria-pressed={visible.campgrounds} onclick={() => toggle('campgrounds')}>
 				Campgrounds ({campgrounds.features.length})
+			</button>
+			<button class="chip" class:on={visible.planNotes} aria-pressed={visible.planNotes} onclick={() => toggle('planNotes')} data-testid="chip-plan-notes">
+				Plan notes ({planNotes.features.length})
 			</button>
 			{#if heatConfig.enabled}
 				<button class="chip" class:on={heatOn} aria-pressed={heatOn} onclick={toggleHeat} data-testid="heat-chip">
@@ -234,7 +305,8 @@
 		{/key}
 	{:else if selection?.kind === 'stack'}
 		<StackList ids={selection.ids} listings={mapData} onpick={(id) => (selection = { kind: 'listing', id })} onclose={() => (selection = null)} />
-	{:else if selection?.kind === 'campground'}
+	{:else if selection?.kind === 'campground' || selection?.kind === 'plan_notes'}
+		<!-- CH-9: DetailPanel shows a campground and the notes of a Plan notes pin. -->
 		<DetailPanel {selection} onclose={() => (selection = null)} />
 	{/if}
 </div>
