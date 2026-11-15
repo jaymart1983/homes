@@ -132,7 +132,7 @@
 				if (!signal.aborted) loadError = errorText(err);
 			});
 		// CH-9: the "Plan notes" layer loads on its own, so a failure does not stop the other layers.
-		api<FeatureCollection>(PLAN_NOTES_URL, { signal: signal })
+		api<FeatureCollection>(PLAN_NOTES_URL, { signal })
 			.then((n) => {
 				planNotes = n;
 				if (focusNote !== null) selectNote(focusNote);
@@ -440,7 +440,11 @@
 
 	{#if selection?.kind === 'listing'}
 		{#key selection.id}
-			<ListingPanel listingId={selection.id} onclose={() => (selection = null)} />
+			<ListingPanel
+				listingId={selection.id}
+				startTab={page.url.searchParams.get('listing') === String(selection.id) && page.url.searchParams.get('tab') === 'research' ? 'research' : 'details'}
+				onclose={() => (selection = null)}
+			/>
 		{/key}
 	{:else if selection?.kind === 'stack'}
 		<StackList ids={selection.ids} listings={mapData} onpick={(id) => (selection = { kind: 'listing', id })} onclose={() => (selection = null)} />

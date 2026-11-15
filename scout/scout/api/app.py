@@ -20,8 +20,11 @@ from starlette.types import Scope
 
 from scout import __version__
 from scout.api import (
+    agent_manifest,
     area_demographics,
+    candidates,
     changes,
+    criteria,
     deeplinks,
     heat,
     jobs,
@@ -34,8 +37,10 @@ from scout.api import (
     photos,
     places,
     plan,
+    profile,
     pwa,
     read,
+    threads,
     wellknown,
 )
 from scout.api import compare as compare_api
@@ -44,8 +49,10 @@ from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
 from scout.auth import oauth_routes, oauth_settings
 from scout.auth import routes as auth_routes
+from scout.core import favorites  # noqa: F401 - registers the needs_research review handler (AG-12)
 from scout.explorer import routes as explorer_routes
 from scout.explorer import write_routes as explorer_write_routes
+from scout.mcp import agent_server
 from scout.mcp import server as mcp_server
 from scout.web import tiles
 from scout.web.security import SecurityHeadersMiddleware
@@ -113,7 +120,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.pools = pools
         log.info("The app started. Authentication is always on.")
         try:
-            async with mcp_endpoint.running(active.public_origin):
+            async with (
+                mcp_endpoint.running(active.public_origin),
+                agent_endpoint.running(active.public_origin),
+            ):
                 yield
         finally:
             await pools.close()
@@ -134,8 +144,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(OutputGuardMiddleware)
     # MCP-00: the OAuth routes and the exact route /mcp sit on the root app, before the web app mount.
     mcp_endpoint = mcp_server.McpEndpoint()
+    # AG-4a: the exact route /mcp/agent for the cloud agents. Only the role agent can use it.
+    agent_endpoint = agent_server.AgentMcpEndpoint()
     app.include_router(oauth_routes.router)
     app.router.routes.append(mcp_endpoint.route())
+    app.router.routes.append(agent_endpoint.route())
 
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> dict[str, str]:
@@ -160,9 +173,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(explorer_routes.router)
     app.include_router(explorer_write_routes.router)
     app.include_router(changes.router)
+    app.include_router(criteria.router)
+    # AG-9: candidate inbox, research tab and Settings > AI agents.
+    app.include_router(candidates.router)
     app.include_router(oauth_settings.router)
     app.include_router(oauth_settings.admin_router)
     app.include_router(plan.router)
+    app.include_router(threads.router)
+    # JRN-02: the Journal and Profile tabs of the Plan destination.
+    app.include_router(profile.router)
     app.include_router(tiles.router)
     # CMP-01: compare view and market numbers. The routes read the database only.
     app.include_router(compare_api.router)
@@ -172,6 +191,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # DL-01: the deep link views and the two app-link documents of the phone shells.
     app.include_router(deeplinks.router)
     app.include_router(wellknown.router)
+    # AG-5: the run manifest of the cloud agents. The manifest token is its only credential.
+    app.include_router(agent_manifest.router)
 
     web_dir = Path(settings.web_dir if settings else os.environ.get("SCOUT_WEB_DIR", "/opt/scout/web"))
     if web_dir.is_dir() and (web_dir / "index.html").is_file():

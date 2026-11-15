@@ -105,8 +105,13 @@ def consent_page(
     requested: tuple[str, ...],
     username: str = "",
     error: str | None = None,
+    offered: tuple[str, ...] = cfg.ALL_SCOPES,
+    resource_name: str = "Scout Guide",
 ) -> str:
-    """Return the consent page. params holds the authorization request values for the hidden fields."""
+    """Return the consent page. params holds the authorization request values for the hidden fields.
+
+    offered holds the scopes that the requested resource permits. The page shows no box for another scope.
+    """
     hidden = "".join(
         f'<input type="hidden" name="{escape(name, quote=True)}" value="{escape(value, quote=True)}">'
         for name, value in params.items()
@@ -120,12 +125,25 @@ def consent_page(
     write_checked = " checked" if cfg.SCOPE_WRITE in requested else ""
     # mail:read is an option that the person selects (PLAN.md section 7.1). It is never preselected.
     mail_checked = ""
+    write_box = ""
+    if cfg.SCOPE_WRITE in offered:
+        write_box = (
+            f'<label class="scope"><input type="checkbox" name="grant_write" value="1"{write_checked}>'
+            f"<span>{escape(SCOPE_TEXT[cfg.SCOPE_WRITE])}</span></label>"
+        )
+    mail_box = ""
+    if cfg.SCOPE_MAIL in offered:
+        mail_box = (
+            f'<label class="scope"><input type="checkbox" name="grant_mail" value="1"{mail_checked}>'
+            f"<span>{escape(SCOPE_TEXT[cfg.SCOPE_MAIL])}</span></label>"
+        )
     err = f'<p class="err" role="alert">{escape(error)}</p>' if error else ""
     body = f"""
 <h1>Connect an AI app to Scout</h1>
 <div class="card">
   <div><strong>App:</strong> {escape(client_name)}</div>
   <div class="muted">Kind: {escape(KIND_LABELS.get(client_kind, client_kind))}</div>
+  <div><strong>Scout endpoint:</strong> {escape(resource_name)}</div>
   <div style="margin-top:10px"><strong>Redirect URI (full):</strong>
     <span class="uri">{escape(redirect_uri)}</span></div>
   {bind_note}
@@ -138,10 +156,8 @@ If you did not start it, select Deny.</div>
   <div><strong>Access</strong></div>
   <label class="scope"><input type="checkbox" checked disabled>
     <span>{escape(SCOPE_TEXT[cfg.SCOPE_READ])}</span></label>
-  <label class="scope"><input type="checkbox" name="grant_write" value="1"{write_checked}>
-    <span>{escape(SCOPE_TEXT[cfg.SCOPE_WRITE])}</span></label>
-  <label class="scope"><input type="checkbox" name="grant_mail" value="1"{mail_checked}>
-    <span>{escape(SCOPE_TEXT[cfg.SCOPE_MAIL])}</span></label>
+  {write_box}
+  {mail_box}
   <label for="username">Scout user name</label>
   <input type="text" id="username" name="username" value="{escape(username, quote=True)}"
     autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64">

@@ -3,10 +3,11 @@
   "proxy_origin": "https://img.scoutguide.net",
   "source_origin": "https://ssl.cdn-redfin.com",
   "url_form": "<proxy_origin>/r/<size><path>?e=<expiry>&s=<signature>",
+  "agent_url_form": "<proxy_origin>/r/<size><path>?e=<expiry>&s=<signature>&a=1",
   "signature": {
     "message": "scout-img-proxy/v1\\n<purpose>\\n<size>\\n<path>\\n<expiry>",
     "algorithm": "HMAC-SHA256, first 16 bytes, base64url with no padding",
-    "purposes": ["view", "keep", "admin"],
+    "purposes": ["view", "keep", "agent", "admin"],
     "sizes": ["m", "l"]
   },
   "keep": {
@@ -17,6 +18,14 @@
     "result_header": "X-Scout-Kept",
     "result_values": ["stored", "exists", "none", "failed", "no_bucket"],
     "origin_header": "X-Scout-Origin"
+  },
+  "agent": {
+    "description": "Row AG-5. An agent URL has the purpose agent in its signature and the flag a=1 in its query. The Worker checks a URL with the flag against the purpose agent only, and a URL without the flag against view and keep only. An agent request reads R2, then the cache, then the image host. It never writes R2. The Worker counts each agent request with a correct signature. It refuses a request after the daily limit with 429 and the header X-Scout-Agent: limit. The day is the UTC day. The Worker variable AGENT_DAILY_LIMIT can lower the limit. The Worker refuses an agent expiry more than max_expiry_seconds ahead.",
+    "flag": "a=1",
+    "daily_limit": 2500,
+    "max_expiry_seconds": 25200,
+    "limit_status": 429,
+    "limit_header": "X-Scout-Agent"
   },
   "alert_signature": {
     "message": "scout-img-alert/v1\\n<timestamp>\\n<body>",
@@ -45,6 +54,13 @@
       "path": "/photo/48/bigphoto/123/12345678_0_1.jpg",
       "expiry": 1767312000,
       "signature": "QbMFgcs75Ha8Mhfoy33UtQ"
+    },
+    {
+      "purpose": "agent",
+      "size": "m",
+      "path": "/photo/48/islphoto/123/genIslnoResize.12345678_0_1.jpg",
+      "expiry": 1767236400,
+      "signature": "IsGGkOaUic0qKtEETy5roA"
     },
     {
       "purpose": "admin",

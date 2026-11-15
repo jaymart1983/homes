@@ -348,11 +348,29 @@ SELECT pg_temp.ag1_expect_error(
   'Feedback on a report without an item key is refused');
 
 -- 12. jobs.agent_job_watch. CH-1 adds the foreign keys to the chat tables.
+--     After the CH-1 migration, the watch rows need a real thread and real messages of that thread.
+CREATE TEMP TABLE ag1_watch (t bigint, m1 bigint, m2 bigint);
+DO $$
+DECLARE
+  t bigint;
+BEGIN
+  IF to_regclass('core.chat_message') IS NULL THEN
+    INSERT INTO ag1_watch VALUES (7, 70, 71);
+  ELSE
+    EXECUTE $q$INSERT INTO core.chat_thread (title, created_by) SELECT 'ag1 thread', u1 FROM ag1_ids RETURNING id$q$
+      INTO t;
+    EXECUTE $q$INSERT INTO core.chat_message (thread_id, author_kind, kind, body)
+               VALUES ($1, 'system', 'job_status', 'ag1 watch 1'), ($1, 'system', 'job_status', 'ag1 watch 2')$q$
+      USING t;
+    EXECUTE $q$INSERT INTO ag1_watch
+               SELECT $1, min(id), max(id) FROM core.chat_message WHERE thread_id = $1$q$ USING t;
+  END IF;
+END $$;
 INSERT INTO jobs.agent_job_watch (job_id, thread_id, message_id, created_by)
-SELECT (SELECT id FROM jobs.agent_job WHERE kind = 'candidate_screen'), 7, 70, u1 FROM ag1_ids;
+SELECT (SELECT id FROM jobs.agent_job WHERE kind = 'candidate_screen'), t, m1, u1 FROM ag1_ids, ag1_watch;
 SELECT pg_temp.ag1_expect_error(
   $q$INSERT INTO jobs.agent_job_watch (job_id, thread_id, message_id, created_by)
-     SELECT (SELECT id FROM jobs.agent_job WHERE kind = 'candidate_screen'), 7, 71, u1 FROM ag1_ids$q$,
+     SELECT (SELECT id FROM jobs.agent_job WHERE kind = 'candidate_screen'), t, m2, u1 FROM ag1_ids, ag1_watch$q$,
   'A second watch of one thread on one job is refused');
 
 -- 13. Grants. The app roles cannot change or delete a finding. No role deletes agent results.

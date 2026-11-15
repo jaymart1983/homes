@@ -41,16 +41,19 @@ export function groupKey(path) {
 
 /**
  * Parse the request URL.
- * Return { kind: "photo", size, path, expiry, signature }, { kind: "admin", action, expiry, signature }
- * or { kind: "none" }.
+ * Return { kind: "photo", size, path, expiry, signature, agent }, { kind: "admin", action, expiry, signature }
+ * or { kind: "none" }. agent is the text of the query value "a", or null when the URL has no such value.
+ * A URL with more than one "a" value gives a text that is not "1".
  */
 export function parseRoute(url) {
   const { pathname, searchParams } = url;
   const expiry = searchParams.get("e");
   const signature = searchParams.get("s");
+  const flags = searchParams.getAll("a");
+  const agent = flags.length === 0 ? null : flags.length === 1 ? flags[0] : "";
   const photo = /^\/r\/([^/]*)(\/.*)$/.exec(pathname);
-  if (photo) return { kind: "photo", size: photo[1], path: photo[2], expiry, signature };
-  if (pathname.startsWith("/r/")) return { kind: "photo", size: "", path: "", expiry, signature };
+  if (photo) return { kind: "photo", size: photo[1], path: photo[2], expiry, signature, agent };
+  if (pathname.startsWith("/r/")) return { kind: "photo", size: "", path: "", expiry, signature, agent };
   const admin = /^\/admin\/(status|test-alert|reset)$/.exec(pathname);
   if (admin) return { kind: "admin", action: admin[1], expiry, signature };
   return { kind: "none" };

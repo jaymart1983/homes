@@ -1,0 +1,469 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://app.scoutguide.net/contracts/agent/v1/report.schema.json",
+  "title": "save_research_report input",
+  "description": "Arguments of the agent tool save_research_report (design/subsystem-ai-agents.md sections 4.4, 7.2 and 7.5). The server also checks these limits: body 1,800 words or fewer, each photo_key in the listing's photo set, each refs key in the listing context, one report for each job. The server sets unverified_source. $defs/response is the tool result. $defs/stored_report is the stored form that the UI and the read tools give.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "claim_token",
+    "job_id",
+    "report"
+  ],
+  "properties": {
+    "claim_token": {
+      "$ref": "#/$defs/claim_token"
+    },
+    "job_id": {
+      "$ref": "#/$defs/id"
+    },
+    "report": {
+      "$ref": "#/$defs/report_input"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "claim_token": {
+      "description": "Claim token from start_agent_job. It is a secret. Never write it to a file or a log.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{32,128}$"
+    },
+    "model": {
+      "description": "Model ID or alias that the session reports. Only Haiku, Sonnet and Opus models are permitted.",
+      "type": "string",
+      "pattern": "^(claude-(haiku|sonnet|opus)-[0-9]+(-[0-9]+)*|haiku|sonnet|opus)$"
+    },
+    "photo_key": {
+      "description": "Stable photo key '<mlsId>_<n>_<version>' from the file name, for example 2196291_11_4.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]{1,40}_[0-9]{1,4}_[0-9]{1,4}$"
+    },
+    "context_key": {
+      "description": "A stable code-fact key of the listing context, for example flood.zone.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,39}(\\.[a-z0-9_]{1,40}){0,3}$"
+    },
+    "date": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "date_time": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "web_url": {
+      "description": "A public https URL. A host on the portal deny list is refused. The server parses the URL again and applies the same deny list.",
+      "type": "string",
+      "maxLength": 2000,
+      "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?([/?#][^\\s]*)?$",
+      "not": {
+        "pattern": "^https://([A-Za-z0-9-]+\\.)*([Rr][Ee][Dd][Ff][Ii][Nn]|[Zz][Ii][Ll][Ll][Oo][Ww]|[Rr][Ee][Aa][Ll][Tt][Oo][Rr]|[Hh][Oo][Mm][Ee][Ss]|[Tt][Rr][Uu][Ll][Ii][Aa]|[Cc][Dd][Nn]-[Rr][Ee][Dd][Ff][Ii][Nn]|[Rr][Dd][Cc][Pp][Ii][Xx]|[Zz][Ii][Ll][Ll][Oo][Ww][Ss][Tt][Aa][Tt][Ii][Cc])\\.[Cc][Oo][Mm]\\.?([:/?#]|$)"
+      }
+    },
+    "item_fields": {
+      "description": "Item format {key, section, type, text, photo_keys, refs, url, accessed, unverified_source} (design section 7.2).",
+      "type": "object",
+      "required": [
+        "key",
+        "section",
+        "type",
+        "text"
+      ],
+      "properties": {
+        "key": {
+          "description": "Item key, unique in the report.",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,39}$"
+        },
+        "section": {
+          "description": "Report section 2 to 12 of design section 7.2. The UI renders section 1 (header) from the report fields.",
+          "enum": [
+            "summary",
+            "photos",
+            "listing_text",
+            "street",
+            "news",
+            "hoa",
+            "schools",
+            "noise",
+            "questions",
+            "gaps",
+            "sources"
+          ]
+        },
+        "type": {
+          "enum": [
+            "photo",
+            "text",
+            "web",
+            "interpretation",
+            "question",
+            "gap"
+          ]
+        },
+        "text": {
+          "description": "40 words or fewer, with no space at the start or the end.",
+          "type": "string",
+          "maxLength": 400,
+          "pattern": "^\\S+(\\s+\\S+){0,39}$"
+        },
+        "photo_keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/photo_key"
+          }
+        },
+        "refs": {
+          "description": "Context keys that the item explains. The UI links each key to its panel.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/context_key"
+          }
+        },
+        "url": {
+          "$ref": "#/$defs/web_url"
+        },
+        "accessed": {
+          "$ref": "#/$defs/date"
+        },
+        "unverified_source": {
+          "description": "Set by the server only. True when the URL host is not on the research allowlist. The UI then shows the URL as plain text.",
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "photo"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "photo_keys"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "web"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "url",
+              "accessed"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "url"
+                  ]
+                },
+                {
+                  "required": [
+                    "accessed"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "interpretation"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "refs"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "section": {
+                "const": "sources"
+              }
+            },
+            "required": [
+              "section"
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "web"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "section": {
+                "const": "gaps"
+              }
+            },
+            "required": [
+              "section"
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "gap"
+              }
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "item_input": {
+      "description": "A report item as the agent sends it. The agent never sets unverified_source.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/item_fields"
+        },
+        {
+          "not": {
+            "required": [
+              "unverified_source"
+            ]
+          }
+        }
+      ]
+    },
+    "item_stored": {
+      "description": "A stored report item. Each web item has unverified_source.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/item_fields"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "web"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "unverified_source"
+            ]
+          }
+        }
+      ]
+    },
+    "item_rules": {
+      "description": "Rules on the item list: 1 to 5 summary items, 60 or fewer web items (sources).",
+      "allOf": [
+        {
+          "contains": {
+            "properties": {
+              "section": {
+                "const": "summary"
+              }
+            },
+            "required": [
+              "section"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 5
+        },
+        {
+          "contains": {
+            "properties": {
+              "type": {
+                "const": "web"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "minContains": 0,
+          "maxContains": 60
+        }
+      ]
+    },
+    "report_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "photo_set",
+        "items"
+      ],
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/model"
+        },
+        "photo_set": {
+          "description": "The photo_set value of the listing in the manifest.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9:_-]{8,128}$"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/item_input"
+          },
+          "allOf": [
+            {
+              "$ref": "#/$defs/item_rules"
+            }
+          ]
+        }
+      }
+    },
+    "stored_report": {
+      "description": "A stored core.research_report row, as the UI and the read tools give it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "listing_id",
+        "job_id",
+        "model",
+        "photo_set",
+        "label",
+        "word_count",
+        "source_count",
+        "created_at",
+        "items"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "listing_id": {
+          "$ref": "#/$defs/id"
+        },
+        "job_id": {
+          "$ref": "#/$defs/id"
+        },
+        "model": {
+          "$ref": "#/$defs/model"
+        },
+        "photo_set": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9:_-]{8,128}$"
+        },
+        "label": {
+          "const": "AI research. Check each item before you act."
+        },
+        "word_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1800
+        },
+        "source_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "created_at": {
+          "$ref": "#/$defs/date_time"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/item_stored"
+          },
+          "allOf": [
+            {
+              "$ref": "#/$defs/item_rules"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "description": "Result of save_research_report. report_id is null when the server refused the report.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "report_id",
+        "errors"
+      ],
+      "properties": {
+        "report_id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "errors": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "message"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

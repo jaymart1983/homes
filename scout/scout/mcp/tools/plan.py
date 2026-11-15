@@ -179,7 +179,7 @@ SELECT i.id, i.person_user_id, p.display_name AS person, i.topic, i.statement, i
        i.locked_by_person
   FROM core.preference_item i
   LEFT JOIN core.plan_person p ON p.id = i.person_user_id
- WHERE i.status = 'active'
+ WHERE i.status = 'active' AND i.hidden_at IS NULL
  ORDER BY (i.topic = ANY(%(topics)s)) DESC, i.strength DESC, i.locked_by_person DESC,
           i.last_seen_at DESC NULLS LAST, i.id DESC
  LIMIT %(limit)s

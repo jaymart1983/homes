@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://app.scoutguide.net/contracts/agent/v1/screen_results.schema.json",
+  "title": "submit_screen_results input",
+  "description": "Arguments of the agent tool submit_screen_results (design/subsystem-ai-agents.md sections 4.4 and 6.5). The model gives verdicts only. The server applies the code rule of section 6.4 and gives the result. $defs/response is the tool result.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["claim_token", "run_id", "results"],
+  "properties": {
+    "claim_token": { "$ref": "#/$defs/claim_token" },
+    "run_id": { "$ref": "#/$defs/id" },
+    "results": {
+      "description": "One result for each claimed item. 40 or fewer for each call. Each item one time.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item_id", "listing_id", "photos_seen", "findings"],
+        "properties": {
+          "item_id": { "$ref": "#/$defs/id" },
+          "listing_id": { "$ref": "#/$defs/id" },
+          "photos_seen": {
+            "description": "Count of the photos that the screener saw.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 200
+          },
+          "findings": {
+            "description": "One finding for each active criterion of the item's search. 8 or fewer.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "allOf": [{ "$ref": "#/$defs/finding" }],
+              "properties": { "stage": { "const": "screen" } }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "integer", "minimum": 1 },
+    "claim_token": {
+      "description": "Claim token from start_agent_job. It is a secret. Never write it to a file or a log.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{32,128}$"
+    },
+    "photo_key": {
+      "description": "Stable photo key '<mlsId>_<n>_<version>' from the file name, for example 2196291_11_4.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]{1,40}_[0-9]{1,4}_[0-9]{1,4}$"
+    },
+    "model": {
+      "description": "Model ID or alias that the session reports. Only Haiku, Sonnet and Opus models are permitted.",
+      "type": "string",
+      "pattern": "^(claude-(haiku|sonnet|opus)-[0-9]+(-[0-9]+)*|haiku|sonnet|opus)$"
+    },
+    "reason25": {
+      "description": "Plain words, 25 words or fewer, with no space at the start or the end.",
+      "type": "string",
+      "maxLength": 300,
+      "pattern": "^\\S+(\\s+\\S+){0,24}$"
+    },
+    "box": {
+      "description": "Approximate box as fractions of the photo width and height. The UI labels it 'approximate'.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "w", "h"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1 },
+        "w": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "h": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["photo_key", "seq"],
+      "properties": {
+        "photo_key": { "$ref": "#/$defs/photo_key" },
+        "seq": {
+          "description": "Position of the photo at the review time.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 999
+        },
+        "region": {
+          "description": "Optional. Words such as 'left half', or an approximate box.",
+          "oneOf": [
+            { "type": "string", "minLength": 1, "maxLength": 60 },
+            { "$ref": "#/$defs/box" }
+          ]
+        }
+      }
+    },
+    "finding": {
+      "description": "One finding for one listing, one criterion and one stage (design section 6.5). A yes or no verdict needs one photo or more, or source 'text' with the quoted words in the reason. 'not_shown' means that no photo shows the area. The server sets the criteria version and the photo set from the claim.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["criterion_id", "stage", "model", "verdict", "confidence", "evidence", "reason", "source"],
+      "properties": {
+        "criterion_id": { "$ref": "#/$defs/id" },
+        "stage": { "enum": ["screen", "verify"] },
+        "model": { "$ref": "#/$defs/model" },
+        "verdict": { "enum": ["yes", "no", "unclear", "not_shown"] },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "evidence": {
+          "type": "array",
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/evidence" }
+        },
+        "reason": { "$ref": "#/$defs/reason25" },
+        "source": { "enum": ["photo", "text", "both", "code"] }
+      },
+      "if": {
+        "properties": { "verdict": { "enum": ["yes", "no"] } },
+        "required": ["verdict"]
+      },
+      "then": {
+        "anyOf": [
+          { "properties": { "evidence": { "minItems": 1 } } },
+          {
+            "properties": {
+              "source": { "const": "text" },
+              "reason": { "pattern": "[\"“][^\"“”]+[\"”]" }
+            }
+          }
+        ]
+      }
+    },
+    "response": {
+      "description": "Result of submit_screen_results.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "verify", "counts"],
+      "properties": {
+        "run_id": { "$ref": "#/$defs/id" },
+        "verify": {
+          "description": "Listings for the verifier, sorted by screen score. 10 or fewer (setting, default 8).",
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["listing_id", "photo_keys"],
+            "properties": {
+              "listing_id": { "$ref": "#/$defs/id" },
+              "photo_keys": {
+                "description": "Up to 10 photos to check.",
+                "type": "array",
+                "maxItems": 10,
+                "uniqueItems": true,
+                "items": { "$ref": "#/$defs/photo_key" }
+              }
+            }
+          }
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["match", "not_shown", "weak", "low_score"],
+          "properties": {
+            "match": { "type": "integer", "minimum": 0 },
+            "not_shown": { "type": "integer", "minimum": 0 },
+            "weak": { "type": "integer", "minimum": 0 },
+            "low_score": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    }
+  }
+}

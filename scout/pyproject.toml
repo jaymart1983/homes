@@ -5,7 +5,7 @@ description = "Scout Guide rebuild: one Python package for the app and worker im
 requires-python = ">=3.12,<3.13"
 # Pin each dependency to an exact version that is 14 days old or more.
 dependencies = [
-    # SUB-01: the Claude API SDK of the parser. Only scout/scout/egress/claude_api.py imports it.
+    # JRN-01 and SUB-01: the Claude API SDK of the Scout AI features. Only scout/scout/egress/ imports it.
     "anthropic==2.3.0",
     "argon2-cffi==25.1.0",
     "cryptography==50.0.2",

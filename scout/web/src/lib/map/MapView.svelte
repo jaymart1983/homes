@@ -271,9 +271,9 @@
 			return;
 		}
 		if (PLAN_NOTE_CLICK_LAYERS.includes(hit.layer.id)) {
-			const r = await notesAt(m, hit);
-			if ('zoom' in r) m.easeTo({ center: r.center, zoom: r.zoom });
-			else onselect({ kind: 'plan_notes', notes: r.notes });
+			const found = await notesAt(m, hit);
+			if ('zoom' in found) m.easeTo({ center: found.center, zoom: found.zoom });
+			else onselect({ kind: 'plan_notes', notes: found.notes });
 			return;
 		}
 		if (hit.layer.id === 'listings-clusters') {

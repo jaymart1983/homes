@@ -5,10 +5,10 @@ The process runs these parts at the same time:
    A long job never runs there, because long jobs use the queue "default".
 2. A Procrastinate worker on the queue "default" with DEFAULT_CONCURRENCY slots.
 3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, agent queue tick (AG-6),
-   key state (L12: each hour, the state of the RealtyAPI key file for the Jobs page), alert step (L8:
-   the push of alerts, and each hour the ledger checks E-5 and E-6), push step (MOB-01), one time each
-   day the removal of old finished queue jobs, and last the photo keep step (L10b). The first step runs
-   before the queues start. It does not include the push step and the photo keep step.
+   journal tick (JRN-01), key state (L12: each hour, the state of the RealtyAPI key file for the Jobs page),
+   alert step (L8: the push of alerts, and each hour the ledger checks E-5 and E-6), push step (MOB-01),
+   one time each day the removal of old finished queue jobs, and last the photo keep step (L10b). The first
+   step runs before the queues start. It does not include the push step and the photo keep step.
 4. Only when the mail ingest is on (work package M3, scout.jobs.mail): a Procrastinate worker on the queue
    "mail" with one slot, and a timer that queues one ingest job each 30 seconds.
 
@@ -38,6 +38,7 @@ from scout.jobs.agents_fire import agents_tick
 from scout.jobs.alerts import AlertTick
 from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
+from scout.jobs.journal import journal_tick
 from scout.jobs.key_state import KeyStateTick
 from scout.jobs.mail import INTERVAL_S as MAIL_INTERVAL_S
 from scout.jobs.mail import MAIL_DEPS_KEY, MAIL_QUEUE, MailIngestDeps, load_deps, mail_timer
@@ -151,6 +152,8 @@ class WorkerRuntime:
             steps.append(("scheduler", partial(schedule_tick, pool, app)))
             # AG-6: the repair rules and the fires of the agent queue.
             steps.append(("agents", partial(agents_tick, pool, egress=self.egress)))
+            # JRN-01: queue the Scouting journal from 21:30 local time.
+            steps.append(("journal", partial(journal_tick, pool, app)))
         if self.options.run_key_state:
             steps.append(("key state", partial(self._key_state, pool)))
         if self.options.run_alerts:

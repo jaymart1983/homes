@@ -20,6 +20,9 @@ routes = [
 [vars]
 # The breaker sends its alert to this app route. The app checks the signature.
 ALERT_URL = "https://app.scoutguide.net/api/photo-proxy/alert"
+# Agent photo requests each UTC day (PLAN.md row AG-5, design value). The code limit is 2,500.
+# A lower whole number lowers the limit. The value "0" stops agent photos. UI requests have no such limit.
+AGENT_DAILY_LIMIT = "2500"
 
 # Private R2 bucket for kept photos (PLAN.md row L10b). The owner makes the bucket before the deploy
 # (scout/ops/runbooks/photo-keep.md). The bucket has no public access: no r2.dev URL and no custom domain.

@@ -47,6 +47,15 @@ PUBLIC_ROUTES |= {
     ("GET", "/.well-known/apple-app-site-association"),
     ("GET", "/.well-known/assetlinks.json"),
 }
+# AG-4a: the metadata document of the agent endpoint. /mcp/agent is not an APIRoute
+# (tests/app/test_ag_4a_unit.py).
+PUBLIC_ROUTES |= {
+    ("GET", "/.well-known/oauth-protected-resource/mcp/agent"),
+    ("OPTIONS", "/.well-known/oauth-protected-resource/mcp/agent"),
+}
+# AG-5: the run manifest of the cloud agents. The manifest token in the path is its credential.
+# A wrong token gets 403 (tests/app/test_ag_5_unit.py and test_ag_5_manifest_db.py).
+PUBLIC_ROUTES |= {("GET", "/agent/m/{token}")}
 
 
 # Start refusal ----------------------------------------------------------------------------------

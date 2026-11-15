@@ -1,0 +1,11 @@
+{
+  "session_id": "fixture",
+  "transcript_path": "/tmp/fixture.jsonl",
+  "cwd": "/repo",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "WebFetch",
+  "tool_input": {
+    "url": "https://ssl.cdn-redfin.com/photo/48/bigphoto/291/x.jpg",
+    "prompt": "x"
+  }
+}

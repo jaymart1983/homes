@@ -37,6 +37,9 @@ core.note_topic
 core.scouting_note
 core.scouting_note_link
 
+# AG-2 (0850)
+core.criteria_version
+
 # PC-1 (0300). core.insurance_quote is not listed: the couple enters it.
 ref.tax_rate
 ref.tax_rule
@@ -72,3 +75,7 @@ core.saved_search
 
 # NEWS-01 (0400). The publisher feed list of the news feed.
 core.news_feed
+
+# JRN-01 (0890). Journal entries and the preference profile.
+core.journal_entry
+core.preference_item
