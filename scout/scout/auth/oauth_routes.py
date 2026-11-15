@@ -2,6 +2,7 @@
 
 Routes on the root app (not below /mcp):
 - GET /.well-known/oauth-protected-resource/mcp and /.well-known/oauth-protected-resource (RFC 9728)
+- GET /.well-known/oauth-protected-resource/mcp/agent (RFC 9728, the agent endpoint of AG-4a)
 - GET /.well-known/oauth-authorization-server (RFC 8414)
 - GET /authorize: the consent page. POST /authorize: approve or deny.
 - POST /token: authorization_code and refresh_token grants. Form-encoded.
@@ -26,6 +27,7 @@ from psycopg.rows import dict_row
 
 from scout.auth import oauth_config as cfg
 from scout.auth import oauth_page, passwords, ratelimit, totp
+from scout.auth import oauth_resources as res
 from scout.auth.crypto import DecryptError, SecretBox, keyed_hash
 from scout.auth.deps import client_ip, get_pools, get_settings
 from scout.auth.oauth_store import (
@@ -74,15 +76,9 @@ _BAD_LOGIN = "The user name, the password or the TOTP code is not correct."
 # Metadata documents ---------------------------------------------------------------------------------
 
 
-def protected_resource_metadata(public_origin: str) -> dict:
-    """Return the RFC 9728 document for /mcp. The resource is the exact MCP URL with its path."""
-    return {
-        "resource": cfg.resource_url(public_origin),
-        "authorization_servers": [cfg.issuer(public_origin)],
-        "scopes_supported": list(cfg.ALL_SCOPES),
-        "bearer_methods_supported": ["header"],
-        "resource_name": "Scout Guide",
-    }
+def protected_resource_metadata(public_origin: str, resource: res.ProtectedResource = res.COUPLE_MCP) -> dict:
+    """Return the RFC 9728 document of one MCP endpoint. The resource is the exact URL with its path."""
+    return resource.metadata(public_origin)
 
 
 def authorization_server_metadata(public_origin: str) -> dict:
@@ -109,6 +105,14 @@ def authorization_server_metadata(public_origin: str) -> dict:
 async def well_known_protected_resource(request: Request) -> JSONResponse:
     settings = get_settings(request)
     return JSONResponse(protected_resource_metadata(settings.public_origin), headers=METADATA_HEADERS)
+
+
+@router.get("/.well-known/oauth-protected-resource/mcp/agent")
+async def well_known_agent_resource(request: Request) -> JSONResponse:
+    settings = get_settings(request)
+    return JSONResponse(
+        protected_resource_metadata(settings.public_origin, res.AGENT_MCP), headers=METADATA_HEADERS
+    )
 
 
 @router.get("/.well-known/oauth-authorization-server")
@@ -158,6 +162,7 @@ class AuthRequest:
     code_challenge: str
     requested: tuple[str, ...]
     resource: str
+    target: res.ProtectedResource
     params: dict[str, str]
 
 
@@ -224,12 +229,13 @@ async def validate_auth_request(conn, public_origin: str, params: dict[str, str]
     requested = parse_scope(params.get("scope"))
     if requested is None:
         raise fail("invalid_scope", "The request has an unknown scope.")
-    if not requested:
-        requested = cfg.CHALLENGE_SCOPES
-    expected = cfg.resource_url(public_origin)
-    resource = cfg.normalize_resource(params.get("resource") or expected)
-    if resource != expected:
-        raise fail("invalid_target", "The resource is not the Scout MCP endpoint.")
+    # A request with no resource is for the couple endpoint /mcp.
+    resource = cfg.normalize_resource(params.get("resource") or cfg.resource_url(public_origin))
+    target = res.for_url(public_origin, resource)
+    if target is None:
+        raise fail("invalid_target", "The resource is not a Scout MCP endpoint.")
+    # Scout drops each scope that a token for this resource cannot hold (mail:read on /mcp/agent).
+    requested = res.granted_scopes(target, requested) or target.challenge_scopes
     kept = {name: params[name] for name in _AUTH_PARAMS if params.get(name)}
     return AuthRequest(
         client=client,
@@ -239,6 +245,7 @@ async def validate_auth_request(conn, public_origin: str, params: dict[str, str]
         code_challenge=challenge,
         requested=requested,
         resource=resource,
+        target=target,
         params=kept,
     )
 
@@ -272,6 +279,7 @@ def _query_params(request: Request) -> dict[str, str]:
 
 @router.options("/.well-known/oauth-protected-resource")
 @router.options("/.well-known/oauth-protected-resource/mcp")
+@router.options("/.well-known/oauth-protected-resource/mcp/agent")
 @router.options("/.well-known/oauth-authorization-server")
 @router.options("/token")
 async def cors_preflight() -> Response:
@@ -300,6 +308,8 @@ async def authorize_page(request: Request) -> Response:
             bind=req.bind,
             params=req.params,
             requested=req.requested,
+            offered=req.target.scopes,
+            resource_name=req.target.name,
         )
     )
 
@@ -311,8 +321,13 @@ class _Login:
     blocked: bool = False
 
 
-async def _check_login(conn, request: Request, settings, form: dict[str, str]) -> _Login:
-    """Check the user name, the password and the TOTP code. Write one attempt row."""
+async def _check_login(
+    conn, request: Request, settings, form: dict[str, str], roles: frozenset[str]
+) -> _Login:
+    """Check the user name, the password and the TOTP code. Write one attempt row.
+
+    The role of the user must be a role of the requested resource (oauth_resources.py).
+    """
     username = form.get("username", "").strip().lower()[:64]
     password = form.get("password", "")[: passwords.MAX_PASSWORD_LENGTH]
     code = form.get("totp", "")[:10]
@@ -331,11 +346,7 @@ async def _check_login(conn, request: Request, settings, form: dict[str, str]) -
         user = await cur.fetchone()
     ok = passwords.verify_password(user["pw_hash"] if user else None, password)
     if ok and user is not None:
-        ok = (
-            not user["disabled"]
-            and user["role"] in ("admin", "member")
-            and user["totp_secret_enc"] is not None
-        )
+        ok = not user["disabled"] and user["role"] in roles and user["totp_secret_enc"] is not None
     if ok and user is not None:
         try:
             secret = SecretBox(settings.secret_store_key).decrypt(
@@ -380,7 +391,7 @@ async def authorize_decision(request: Request) -> Response:
                 values["state"] = req.state
             values["iss"] = iss
             return _html(oauth_page.return_page(label, with_query(req.redirect_uri, values), approved=False))
-        login = await _check_login(conn, request, settings, form)
+        login = await _check_login(conn, request, settings, form, req.target.roles)
         if login.blocked or not login.ok or login.user_id is None:
             message = (
                 "Too many failed attempts. Wait 15 minutes and try again." if login.blocked else _BAD_LOGIN
@@ -393,6 +404,8 @@ async def authorize_decision(request: Request) -> Response:
                     bind=req.bind,
                     params=req.params,
                     requested=req.requested,
+                    offered=req.target.scopes,
+                    resource_name=req.target.name,
                     username=form.get("username", "")[:64],
                     error=message,
                 ),
@@ -407,6 +420,7 @@ async def authorize_decision(request: Request) -> Response:
                     scopes.append(cfg.SCOPE_WRITE)
                 if form.get("grant_mail") == "1":
                     scopes.append(cfg.SCOPE_MAIL)
+                scopes = list(res.granted_scopes(req.target, tuple(scopes)))
                 code = await create_code(
                     conn,
                     settings.session_key,

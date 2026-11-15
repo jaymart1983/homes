@@ -19,13 +19,14 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from scout import __version__
-from scout.api import changes, photos, read
+from scout.api import changes, criteria, photos, read
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.auth import oauth_routes
 from scout.auth import routes as auth_routes
 from scout.explorer import routes as explorer_routes
 from scout.explorer import write_routes as explorer_write_routes
+from scout.mcp import agent_server
 from scout.mcp import server as mcp_server
 from scout.web import tiles
 from scout.web.security import SecurityHeadersMiddleware
@@ -88,7 +89,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.pools = pools
         log.info("The app started. Authentication is always on.")
         try:
-            async with mcp_endpoint.running(active.public_origin):
+            async with (
+                mcp_endpoint.running(active.public_origin),
+                agent_endpoint.running(active.public_origin),
+            ):
                 yield
         finally:
             await pools.close()
@@ -107,8 +111,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(SecurityHeadersMiddleware)
     # MCP-00: the OAuth routes and the exact route /mcp sit on the root app, before the web app mount.
     mcp_endpoint = mcp_server.McpEndpoint()
+    # AG-4a: the exact route /mcp/agent for the cloud agents. Only the role agent can use it.
+    agent_endpoint = agent_server.AgentMcpEndpoint()
     app.include_router(oauth_routes.router)
     app.router.routes.append(mcp_endpoint.route())
+    app.router.routes.append(agent_endpoint.route())
 
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> dict[str, str]:
@@ -124,6 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(explorer_routes.router)
     app.include_router(explorer_write_routes.router)
     app.include_router(changes.router)
+    app.include_router(criteria.router)
     app.include_router(tiles.router)
 
     web_dir = Path(settings.web_dir if settings else os.environ.get("SCOUT_WEB_DIR", "/opt/scout/web"))

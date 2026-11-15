@@ -36,3 +36,6 @@ core.research_report
 core.note_topic
 core.scouting_note
 core.scouting_note_link
+
+# AG-2 (0850)
+core.criteria_version

@@ -1,6 +1,7 @@
 <!-- Settings (phase 0): account, authenticator (TOTP), sessions, theme, basemap. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { api, errorText } from '../../lib/api';
 	import TotpEnroll from '../../lib/components/TotpEnroll.svelte';
 	import { date } from '../../lib/format';
@@ -133,6 +134,12 @@
 			{/each}
 		</ul>
 		{#if sessionsError}<p class="error" role="alert">{sessionsError}</p>{/if}
+	</section>
+
+	<section class="card" aria-labelledby="candidates-h">
+		<h2 id="candidates-h">Candidate search</h2>
+		<p class="muted">The photo criteria of the candidate agent for each saved search.</p>
+		<a href={resolve('/settings/candidates')}>Edit the photo criteria</a>
 	</section>
 
 	<section class="card" aria-labelledby="theme-h">

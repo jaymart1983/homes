@@ -44,11 +44,13 @@ BEGIN
 END $$;
 
 -- 3. core.scouting_note has no source_message_id and no thread_id. Work package CH-1 adds them.
+--    After the CH-1 migration (core.chat_message exists), scout/db/tests/ch_1_chat.sql checks them.
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'core' AND table_name = 'scouting_note'
-               AND column_name IN ('source_message_id', 'thread_id')) THEN
+  IF to_regclass('core.chat_message') IS NULL
+     AND EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = 'core' AND table_name = 'scouting_note'
+                   AND column_name IN ('source_message_id', 'thread_id')) THEN
     RAISE EXCEPTION 'Check failed: core.scouting_note has a CH-1 column.';
   END IF;
 END $$;

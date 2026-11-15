@@ -21,10 +21,11 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 from scout.auth import oauth_config as cfg
+from scout.auth import oauth_resources
 from scout.auth.crypto import DecryptError, SecretBox, keyed_hash, new_token
 
-# Roles that can hold a token for /mcp. The agent role uses /mcp/agent (not part of this spike).
-MCP_ROLES = frozenset({"admin", "member"})
+# Roles that can hold a token for /mcp. The agent role uses only /mcp/agent (oauth_resources.py, AG-4a).
+MCP_ROLES = oauth_resources.COUPLE_MCP.roles
 
 
 class OAuthError(Exception):
@@ -248,10 +249,11 @@ async def create_code(
     return code
 
 
-async def _user_can_hold_token(conn: AsyncConnection, user_id: int) -> bool:
+async def _user_can_hold_token(conn: AsyncConnection, user_id: int, resource: str) -> bool:
+    """Return True when the user is active and the role of the user can hold a token for the resource."""
     cur = await conn.execute("SELECT role, disabled_at IS NULL FROM auth.app_user WHERE id = %s", (user_id,))
     row = await cur.fetchone()
-    return row is not None and row[0] in MCP_ROLES and bool(row[1])
+    return row is not None and bool(row[1]) and oauth_resources.role_can_hold(row[0], resource)
 
 
 async def _issue(
@@ -336,7 +338,7 @@ async def exchange_code(
         raise OAuthError("invalid_target", "The resource is not the resource of the code.")
     if not pkce_matches(code_verifier, row["code_challenge"]):
         raise bad
-    if not await _user_can_hold_token(conn, row["user_id"]):
+    if not await _user_can_hold_token(conn, row["user_id"], row["resource"]):
         raise bad
     scopes = tuple(row["scopes"])
     access, refresh = await _issue(
@@ -395,7 +397,7 @@ async def refresh_grant(
             # A rotated refresh token came back. Somebody can hold a copy. End the grant.
             await revoke_client_tokens(conn, row["user_id"], client.id)
         raise bad
-    if not row["live"] or not await _user_can_hold_token(conn, row["user_id"]):
+    if not row["live"] or not await _user_can_hold_token(conn, row["user_id"], row["resource"]):
         raise bad
     if resource is not None and cfg.normalize_resource(resource) != row["resource"]:
         raise OAuthError("invalid_target", "The resource is not the resource of the refresh token.")
@@ -454,3 +456,26 @@ async def verify_access_token(conn: AsyncConnection, key: bytes, token: str, res
         client_kind=row["client_kind"],
         scopes=tuple(row["scopes"]),
     )
+
+
+async def token_role(conn: AsyncConnection, key: bytes, token: str) -> str | None:
+    """Return the role of the user of a valid access token for any resource. Return None if not valid.
+
+    An MCP endpoint calls this only after verify_access_token fails for its own resource.
+    The endpoint then gives 403 to a valid token of a wrong role (oauth_resources.bearer_decision).
+    """
+    if not token.startswith(cfg.ACCESS_PREFIX) or len(token) > 200:
+        return None
+    cur = await conn.execute(
+        """
+        SELECT u.role
+          FROM auth.oauth_token t
+          JOIN auth.oauth_client c ON c.id = t.client_id
+          JOIN auth.app_user u ON u.id = t.user_id
+         WHERE t.token_hash = %s AND t.kind = 'access' AND t.revoked_at IS NULL
+           AND t.expires_at > now() AND c.disabled_at IS NULL AND u.disabled_at IS NULL
+        """,
+        (access_hash(key, token),),
+    )
+    row = await cur.fetchone()
+    return row[0] if row else None

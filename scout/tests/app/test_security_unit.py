@@ -42,6 +42,12 @@ PUBLIC_ROUTES |= {
     ("OPTIONS", "/.well-known/oauth-authorization-server"),
     ("OPTIONS", "/token"),
 }
+# AG-4a: the metadata document of the agent endpoint. /mcp/agent is not an APIRoute
+# (tests/app/test_ag_4a_unit.py).
+PUBLIC_ROUTES |= {
+    ("GET", "/.well-known/oauth-protected-resource/mcp/agent"),
+    ("OPTIONS", "/.well-known/oauth-protected-resource/mcp/agent"),
+}
 
 
 # Start refusal ----------------------------------------------------------------------------------
