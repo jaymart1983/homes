@@ -415,7 +415,8 @@ print(n)' <<<"$snap2")"
   if cmp -s "$WORK/mail_jmap_app" "$B/secrets/mail_jmap_app" || cmp -s "$WORK/mail_jmap_worker" "$B/secrets/mail_jmap_worker"; then
     fail "M-R9: a key file did not change."
   fi
-  [[ "$(stat -f '%Lp' "$B/secrets/mail_jmap_app" 2>/dev/null || stat -c '%a' "$B/secrets/mail_jmap_app")" == "600" ]] ||
+  # Try GNU stat first. On Linux, "stat -f" reads the file system and exits 0 with a wrong value.
+  [[ "$(stat -c '%a' "$B/secrets/mail_jmap_app" 2>/dev/null || stat -f '%Lp' "$B/secrets/mail_jmap_app")" == "600" ]] ||
     fail "M-R9: the new key file does not have mode 600."
   out="$(jmap_app OWNER 172.30.240.3 <<<"${mailbox_req/@ACC@/$(acc_of app OWNER)}")"
   grep -q 'HTTP=200' <<<"$out" && grep -q '"Mailbox/get"' <<<"$out" || fail "M-R9: JMAP with the new key file failed: $(grep HTTP= <<<"$out")"
