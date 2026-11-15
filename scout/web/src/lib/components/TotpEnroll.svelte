@@ -1,8 +1,9 @@
 <!--
-	TOTP enroll: password, then the secret as text, then one code. The server returns new recovery codes once.
-	The page shows no QR image. The user types or pastes the secret into the authenticator app.
+	TOTP enroll: password, then a QR code and the secret as text, then one code. The server returns new recovery codes once.
+	The QR code is an inline SVG made in the browser from the otpauth URI. No request leaves the app.
 -->
 <script lang="ts">
+	import { encode } from 'uqr';
 	import { api, errorText } from '../api';
 	import type { User } from '../session.svelte';
 
@@ -20,9 +21,30 @@
 	let busy = $state(false);
 	let error = $state('');
 
+	// Fill the password from the login step one time only. The user can then clear the field.
+	let filled = false;
 	$effect.pre(() => {
-		if (!pw && password) pw = password;
+		if (!filled && password) {
+			pw = password;
+			filled = true;
+		}
 	});
+
+	// Quiet zone of 4 modules on each side, as the QR standard requires.
+	const QUIET = 4;
+	let qr = $derived.by(() => {
+		if (!start) return null;
+		const { size, data } = encode(start.otpauth_uri, { ecc: 'M', border: 0 });
+		let d = '';
+		for (let y = 0; y < size; y++) {
+			for (let x = 0; x < size; x++) {
+				if (data[y][x]) d += `M${x + QUIET} ${y + QUIET}h1v1h-1z`;
+			}
+		}
+		return { box: size + 2 * QUIET, d };
+	});
+	// Groups of 4 characters are easier to type. Authenticator apps ignore the spaces.
+	let secretGroups = $derived(start ? (start.secret.match(/.{1,4}/g) ?? []).join(' ') : '');
 
 	async function begin(e: SubmitEvent) {
 		e.preventDefault();
@@ -69,8 +91,18 @@
 	</div>
 {:else if start}
 	<form onsubmit={confirm}>
-		<p>Add this secret to the authenticator app (type: time based, 6 digits).</p>
-		<p class="mono secret">{start.secret}</p>
+		<p>Scan this QR code with the authenticator app on your phone.</p>
+		{#if qr}
+			<svg class="qr" viewBox="0 0 {qr.box} {qr.box}" role="img" aria-label="QR code for the authenticator app" shape-rendering="crispEdges">
+				<rect width={qr.box} height={qr.box} fill="#fff" />
+				<path d={qr.d} fill="#000" />
+			</svg>
+		{/if}
+		<details>
+			<summary>Cannot scan? Type the setup key</summary>
+			<p>Type: time based, 6 digits. The key has only the letters A to Z and the digits 2 to 7. It has no 0, 1, 8 or 9.</p>
+			<p class="mono secret" data-testid="totp-secret">{secretGroups}</p>
+		</details>
 		<label for="enroll-code">Code from the authenticator app</label>
 		<input id="enroll-code" autocomplete="one-time-code" inputmode="numeric" bind:value={code} required />
 		<p><button class="primary" disabled={busy}>Confirm</button></p>
@@ -91,6 +123,12 @@
 		padding: 8px 12px;
 		border-radius: var(--radius);
 		user-select: all;
+	}
+	.qr {
+		display: block;
+		width: min(240px, 100%);
+		height: auto;
+		margin: 8px 0 12px;
 	}
 	.codes {
 		columns: 2;
