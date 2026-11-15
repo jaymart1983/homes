@@ -137,3 +137,32 @@ test('a tap on a drive card opens the listing panel', async ({ page, context, ba
 	// The drive mode stays on under the panel.
 	await expect(page.getByTestId('drive-mode')).toHaveCount(1);
 });
+
+test('on a 375 px phone the drive mode does not cover the open listing panel', async ({ page, context, baseURL }) => {
+	await page.setViewportSize({ width: 375, height: 812 });
+	await setup(page, context, baseURL!);
+	await page.goto('/');
+	await waitForMap(page);
+	await page.getByTestId('drive-chip').click();
+	await expect.poll(() => cardIds(page)).toEqual([1, 2, 3, 4]);
+	await page.getByTestId('drive-card').first().click();
+	const panel = page.getByTestId('listing-panel');
+	await expect(panel).toBeVisible();
+	// The mode shows its status row only. The Stop button stays.
+	await expect(page.getByTestId('drive-card')).toHaveCount(0);
+	await expect(page.getByTestId('drive-stop')).toBeVisible();
+	// The panel ends above the drive mode, so the full panel can scroll into view.
+	await expect
+		.poll(async () => {
+			const p = await panel.boundingBox();
+			const d = await page.getByTestId('drive-mode').boundingBox();
+			return p && d ? d.y - (p.y + p.height) : -1;
+		})
+		.toBeGreaterThanOrEqual(0);
+	const box = await panel.boundingBox();
+	expect(box!.height).toBeGreaterThan(300);
+	await noHorizontalScroll(page);
+	// The cards come back when the panel closes.
+	await panel.getByRole('button', { name: 'Close' }).click();
+	await expect.poll(() => cardIds(page)).toEqual([1, 2, 3, 4]);
+});

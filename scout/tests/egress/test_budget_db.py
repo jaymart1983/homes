@@ -632,6 +632,71 @@ async def test_a_plan_renewal_raises_the_stored_balance(
         assert (await budget.read_usage(conn, PROVIDER, at=NOON)).vendor_balance == 20_000
 
 
+async def test_a_small_purchase_raises_the_stored_balance_and_the_correction_continues(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    # Review fix: a rise of PRO_MARGIN_CREDITS or less with no overlapping request is a real rise.
+    credits_mode(superuser, "0.005")
+    await settle_at(db, await reserve(db), 40)
+    # The owner buys 1000 credits. The next response shows 40 + 1000 - 1.
+    s = await settle_at(db, await reserve(db), 1_039)
+    assert (s.credits_used, s.correction) == (1, 0)
+    async with await wconn(db) as conn:
+        assert (await budget.read_usage(conn, PROVIDER, at=NOON)).vendor_balance == 1_039
+    # The vendor now charges 2 credits for each request. The counter finds each one.
+    s = await settle_at(db, await reserve(db), 1_037)
+    assert (s.credits_used, s.correction) == (2, 1)
+    s = await settle_at(db, await reserve(db), 1_035)
+    assert (s.credits_used, s.correction) == (2, 1)
+    assert month_credits(superuser) == 6
+
+
+async def test_a_small_purchase_removes_the_failed_requests_of_the_old_balance(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    credits_mode(superuser, "0.005")
+    await settle_at(db, await reserve(db), 40)
+    lost = await reserve(db)
+    async with await wconn(db) as conn:
+        await budget.abandon(conn, lost)
+    await settle_at(db, await reserve(db), 538)
+    assert one(superuser, "SELECT count(*) FROM jobs.provider_reservation") == 0
+    # The failed request of the old balance does not hide a later use of 2 credits.
+    s = await settle_at(db, await reserve(db), 536)
+    assert (s.credits_used, s.correction) == (2, 1)
+
+
+async def test_an_older_response_of_an_overlapping_request_does_not_raise_the_stored_balance(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    credits_mode(superuser, "0.005")
+    await settle_at(db, await reserve(db), 100)
+    a = await reserve(db)
+    b = await reserve(db)
+    await settle_at(db, b, 98)
+    # The response of A is older than the stored balance of B. The balance stays 98.
+    await settle_at(db, a, 99)
+    async with await wconn(db) as conn:
+        assert (await budget.read_usage(conn, PROVIDER, at=NOON)).vendor_balance == 98
+
+
+async def test_a_real_rise_during_an_overlap_is_stored_by_the_next_sequential_response(
+    db: dict[str, str], superuser: psycopg.Connection
+) -> None:
+    credits_mode(superuser, "0.005")
+    await settle_at(db, await reserve(db), 40)
+    a = await reserve(db)
+    b = await reserve(db)
+    await settle_at(db, b, 39)
+    # A purchase of 500 credits occurred before the response of A. The overlap hides it for now.
+    await settle_at(db, a, 538)
+    async with await wconn(db) as conn:
+        assert (await budget.read_usage(conn, PROVIDER, at=NOON)).vendor_balance == 39
+    await settle_at(db, await reserve(db), 537)
+    async with await wconn(db) as conn:
+        assert (await budget.read_usage(conn, PROVIDER, at=NOON)).vendor_balance == 537
+
+
 # ---------------------------------------------------------------- review fixes: billing period
 
 

@@ -908,41 +908,25 @@ async def _apply_mark(cs: ChangeSet, sub: Submission, item: P.ParsedItem) -> Non
         raise ItemRefused("rating_not_allowed")
     try:
         change = marks.MarkChange(**_mark_values(item))
-        values = marks.planned_values(etype, change)
+        # write_mark_in_change_set() applies rule 6 of core/marks.py: a hidden mark row comes back
+        # with no old mark. The caller holds a savepoint, so a refused item rolls back.
+        values = await marks.write_mark_in_change_set(
+            cs,
+            user_id=sub.author_user_id,
+            entity_type=etype,
+            entity_id=eid,
+            change=change,
+            via="scout_parser",
+        )
+    except marks.MarkTargetMissing as exc:
+        raise ItemRefused("unknown_target") from exc
     except marks.MarkError as exc:
         raise ItemRefused("mark_refused") from exc
     except ValidationError:
         raise ItemRefused("invalid_mark") from None
-    await _write_mark(cs, sub.author_user_id, etype, eid, values)
     if values.get("is_favorite") is True:
         for hook in FAVORITE_HOOKS:
             await hook(cs, sub, etype, eid)
-
-
-async def _write_mark(cs: ChangeSet, user_id: int, etype: str, eid: int, values: dict[str, Any]) -> None:
-    """Write the mark row of one person through the change set. A hidden (deleted) row comes back."""
-    cur = await cs.conn.execute(
-        "SELECT id, deleted_at FROM core.note"
-        " WHERE entity_type = %s AND entity_id = %s AND author_user_id = %s",
-        (etype, eid, user_id),
-    )
-    row = await cur.fetchone()
-    if row is None:
-        await cs.insert(
-            "core.note",
-            {
-                "entity_type": etype,
-                "entity_id": eid,
-                "author_user_id": user_id,
-                "via": "scout_parser",
-                **values,
-            },
-        )
-        return
-    key = {"id": int(row[0])}
-    if row[1] is not None:
-        await cs.unhide("core.note", key)
-    await cs.update("core.note", key, {**values, "via": "scout_parser"}, lock=False)
 
 
 async def _apply_field(cs: ChangeSet, item: P.ParsedItem) -> None:
@@ -1163,6 +1147,9 @@ async def accept_item(cs: ChangeSet, ritem: review.ReviewItem, choice: str) -> N
             row = await cur.fetchone()
             if row is None:
                 raise ItemRefused("unknown_target")
+            if int(row[0]) != _user_id(cs.actor):
+                # The new note gets the author of the old note. Only that person can approve the text.
+                raise review.ReviewInputError("Only the author of the note can accept this correction.")
             await _apply_note_correction(cs, sub, item, cands, author_id=int(row[0]))
         else:
             raise ItemRefused("not_reviewable")

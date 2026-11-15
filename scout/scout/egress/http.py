@@ -17,6 +17,8 @@ and no DNS query occurs:
 9. Only a provider of class "unblocker_api" can get a portal URL, and only in the request body.
    The client refuses a portal host name in the query string for each other class.
 10. The caller sends no Cookie header. The client stores no cookie and follows no redirect.
+11. A provider of class "relay_only" sends only through the relay Worker (relay.py). The client refuses
+    the request when the relay switch is off, or when the host is a direct host of the relay settings.
 
 The money guard: refuse_paid_without_run(). The budget layer of the worker (scout.jobs.run_budget)
 calls it for each request with no run id, because such a request gets no credit reservation.
@@ -72,6 +74,7 @@ from psycopg_pool import AsyncConnectionPool
 from scout.egress.allowlist import EgressDenied
 from scout.egress.budget import BudgetExceeded
 from scout.egress.deny import is_egress_denied_host, portal_hosts_in_text
+from scout.egress.relay import RelayTransport
 from scout.ingest.provider_state import (
     GlobalPauseOn,
     ProviderDisabled,
@@ -299,10 +302,19 @@ def path_allowed(prefixes: Sequence[str], host: str, path: str) -> bool:
     return any(path.startswith(prefix) for prefix in prefixes_for_host(prefixes, host))
 
 
-def check_rule(rule: ProviderRule, url: httpx.URL, host: str) -> None:
-    """Run the checks of the provider row (checks 6 to 9). Raise _Refusal on a refusal."""
+def check_rule(rule: ProviderRule, url: httpx.URL, host: str, *, relayed: bool = False) -> None:
+    """Run the checks of the provider row (checks 6 to 9 and 11). Raise _Refusal on a refusal.
+
+    relayed: True when the transport of the client sends a request for this host through the relay Worker.
+    The default is False, so a caller that does not know the route refuses a relay_only provider.
+    """
     if rule.egress_class not in EGRESS_CLASSES:
         raise _denied(f"The provider {rule.key} has the unknown egress class {rule.egress_class!r}.")
+    if rule.egress_class == "relay_only" and not relayed:
+        raise _denied(
+            f"The provider {rule.key} has the egress class relay_only. The request to {host} has no relay "
+            "route, because the relay switch is off or the host is a direct host. The request did not leave."
+        )
     if host not in {normalize_host(h) for h in rule.hosts}:
         raise _denied(f"The host {host} is not in the allowlist of the provider {rule.key}.")
     if not path_allowed(rule.path_prefixes, host, raw_path(url)):
@@ -444,6 +456,7 @@ async def _admit_once(
     url: httpx.URL,
     method: str,
     timeout_s: float,
+    relayed: bool = False,
 ) -> _Slot | _Wait:
     """One try: check the switches and the provider row, then take the gap slot of the host.
 
@@ -451,6 +464,7 @@ async def _admit_once(
     Return the slot when the gap has passed. The slot holds the id of the new "sent" row.
     Else return the wait. The caller sends the request at once after the commit.
     timeout_s is the timeout of the request. A held host stays held for timeout_s + gap + HOLD_MARGIN_S.
+    relayed is True when the transport sends this host through the relay Worker (check 11).
     """
     async with conn.transaction():
         if await read_global_pause(conn):
@@ -468,7 +482,7 @@ async def _admit_once(
         if rule.paused:
             reason = f"The provider {provider_key} is paused until {rule.paused_until}."
             raise _Refusal("paused", reason, ProviderPaused(provider_key, reason))
-        check_rule(rule, url, host)
+        check_rule(rule, url, host, relayed=relayed)
 
         gap = max(0, rule.min_gap_ms) / 1000.0
         hold = rule.egress_class in HOLD_CLASSES
@@ -639,7 +653,8 @@ def _outcome(status_code: int) -> str:
 class EgressHttpClient:
     """The egress client of one process. It satisfies the EgressClient protocol of scout.ingest.gate.
 
-    transport: tests give an httpx.MockTransport. Production uses the default transport.
+    transport: tests give an httpx.MockTransport. Production uses the default transport, or a
+    RelayTransport when the relay switch is on. Only a RelayTransport gives a relay route (check 11).
     """
 
     def __init__(
@@ -659,6 +674,8 @@ class EgressHttpClient:
         self._timeout_s = timeout_s
         self._max_bytes = max_bytes
         self._max_gap_wait_s = max_gap_wait_s
+        # Check 11: only a relay transport can send a request for a relay_only provider.
+        self._relay = transport if isinstance(transport, RelayTransport) else None
         self._http = httpx.AsyncClient(
             transport=transport or httpx.AsyncHTTPTransport(retries=0),
             trust_env=False,
@@ -828,6 +845,7 @@ class EgressHttpClient:
                 method=method,
                 timeout_s=timeout,
                 max_wait_s=self._max_gap_wait_s,
+                relayed=self._relay is not None and self._relay.relays_host(host),
             )
         except _Refusal as refusal:
             await _write_refusal(

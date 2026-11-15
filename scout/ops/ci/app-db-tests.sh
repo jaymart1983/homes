@@ -16,7 +16,7 @@ APP_DB_PORT="${APP_DB_PORT:-55432}"
 PG_PASSWORD="ci-only-$RANDOM$RANDOM"
 
 cleanup() {
-  docker rm -f "$PG_NAME" >/dev/null 2>&1 || true
+  docker rm -fv "$PG_NAME" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 

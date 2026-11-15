@@ -11,7 +11,7 @@
 #   2. It starts a scratch database container from the same image as db, with no network.
 #   3. It restores the roles and the dump into the empty scratch database. The plain dump goes through a pipe only.
 #   4. It counts the rows of each table and compares the counts with the counts in the manifest.
-#   5. It removes the scratch container and writes one row in ops.backup_log (kind restore_test, target scratch).
+#   5. It removes the scratch container and its data volume, and writes one row in ops.backup_log (kind restore_test, target scratch).
 # The script changes nothing in the live database, except the log row.
 set -euo pipefail
 SCRIPT_NAME="restore-test"
@@ -76,10 +76,13 @@ done < <(sed -n 's/^file=//p' "$manifest")
 image="$(docker inspect -f '{{.Config.Image}}' "$(db_ctr)")"
 scratch="scout-restore-test-$stamp-$$"
 scratch="$(tr 'A-Z' 'a-z' <<<"$scratch")"
+# The image declares a volume for the data folder. The volume holds a plain copy of the restored database.
+# The script gives the volume a name and removes it at the end, also when the test fails.
+on_exit "docker rm -fv '$scratch' >/dev/null 2>&1; docker volume rm -f '$scratch-data' >/dev/null 2>&1"
 log "Start the scratch container $scratch from $image with no network."
 docker run -d --name "$scratch" --network none --platform linux/amd64 \
+  -v "$scratch-data:/var/lib/postgresql/data" \
   -e POSTGRES_PASSWORD="scratch-$RANDOM$RANDOM" "$image" >/dev/null
-on_exit "docker rm -f '$scratch' >/dev/null 2>&1"
 
 ready=0
 for _ in $(seq 1 120); do

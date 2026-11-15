@@ -577,6 +577,30 @@ def test_query_data_rules(client: TestClient, mia: str, db) -> None:
     assert last_audit(db)[:3] == ("query_data", "refused", "timeout")
 
 
+def test_query_data_keeps_no_session_advisory_lock(client: TestClient, mia: str, db) -> None:
+    # A session advisory lock stays after a ROLLBACK. query_data must release it (review finding).
+    out = call(client, mia, "query_data", {"sql": "SELECT pg_advisory_lock(4242, 7)"})
+    assert len(out["rows"]) == 1
+    # A second session takes the same lock.
+    with db.transaction():
+        assert db.execute("SELECT pg_try_advisory_xact_lock(4242, 7)").fetchone()[0] is True
+    held = db.execute(
+        "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+        "WHERE l.locktype = 'advisory' AND a.usename = 'scout_readonly'"
+    ).fetchone()[0]
+    assert held == 0
+
+
+def test_query_data_has_a_size_limit(client: TestClient, mia: str, db) -> None:
+    # 200 rows of 2 MB each. The tool stops early and cuts each cell (review finding).
+    started = time.monotonic()
+    out = call(client, mia, "query_data", {"sql": "SELECT repeat('x', 2000000) FROM generate_series(1, 200)"})
+    assert time.monotonic() - started < 5.0
+    assert out["truncated"] is True and len(out["rows"]) == 1
+    assert len(json.dumps(out)) < 60_000
+    assert last_audit(db)[:2] == ("query_data", "ok")
+
+
 def test_query_data_output_has_no_portal_url(client: TestClient, mia: str) -> None:
     out = call(client, mia, "query_data", {"sql": "SELECT description FROM core.listing_detail"})
     text = json.dumps(out)

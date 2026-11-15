@@ -265,6 +265,13 @@ class RelayTransport(httpx.AsyncBaseTransport):
             self._direct = httpx.AsyncHTTPTransport(retries=0)
         return self._direct
 
+    def relays_host(self, host: str) -> bool:
+        """Return True when a request for the host goes through the relay Worker.
+
+        Return False for a direct host. The egress client uses this for the class relay_only.
+        """
+        return _normalize_host(host) not in self._settings.direct_hosts
+
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url = request.url
         host = _normalize_host(url.host or "")
@@ -280,7 +287,7 @@ class RelayTransport(httpx.AsyncBaseTransport):
                     f"The request to {host} sets an x-scout-relay header. The request did not leave."
                 )
 
-        if host in self._settings.direct_hosts:
+        if not self.relays_host(host):
             return await self._direct_transport().handle_async_request(request)
 
         body = await request.aread()

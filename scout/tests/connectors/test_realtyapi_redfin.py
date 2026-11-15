@@ -638,6 +638,95 @@ def test_a_schema_reject_with_no_property_id_makes_count_mismatch(areas: r.AreaI
     assert check_slco(conn, areas).reasons == (rc.REASON_COUNT_MISMATCH,)
 
 
+class NoteCtx(FakeCtx):
+    """A context whose gate records each failure note."""
+
+    def __init__(self, http: FakeHttp) -> None:
+        super().__init__(http)
+        self.notes: list[tuple[str, dict[str, Any]]] = []
+
+        async def note_failure(reason_code: str, detail: dict[str, Any]) -> None:
+            self.notes.append((reason_code, dict(detail)))
+
+        http.note_failure = note_failure  # type: ignore[attr-defined]
+
+
+def test_a_page_that_fails_the_schema_check_keeps_its_raw_rows_and_then_stops_the_run(
+    areas: r.AreaIndex,
+) -> None:
+    # 5 bad rows in 100 (5 percent, above the 2 percent limit of the page). Design section 8.3, rule 5.
+    homes = [make_home(f"99001{n:04d}") for n in range(100)]
+    for n in range(5):
+        homes[n] = bad_home(f"99001{n:04d}")
+    del homes[4]["propertyId"]
+    body = page(*homes)
+    body["searchResults"].append("not a row")
+    conn = fetch_connector(areas, parts(1, 1))
+    ctx = NoteCtx(FakeHttp([body]))
+    plan = conn.plan(None, {})
+
+    items = asyncio.run(conn.fetch(ctx, plan[0]))  # type: ignore[arg-type]
+
+    assert ctx.notes == [("schema_failure", {"part_id": 1, "page": 1})]
+    by_id = {i.external_id: i for i in items}
+    assert len(items) == 100 and len(by_id) == 100
+    # A row with a propertyId keeps the raw record id of its listing. A reprocess can read it.
+    assert by_id["redfin:990010000"].payload == homes[0] and by_id["redfin:990010000"].hash_basis is None
+    assert by_id["redfin:990010050"].payload == homes[50]
+    assert by_id["redfin:990010050"].hash_basis == r.hash_basis(r.parse_row({"homeData": homes[50]}).home)
+    # One page record keeps the envelope and each row that has no raw record of its own.
+    page_item = by_id["redfin:schema-failure:1:p1"]
+    assert page_item.payload["part_id"] == 1 and page_item.payload["page"] == 1
+    assert page_item.payload["response"]["resultCount"] == 100
+    assert page_item.payload["response"]["searchResults"] == [
+        {"defaultExtension": {}, "homeData": homes[4]},
+        "not a row",
+    ]
+    with pytest.raises(RejectRecord):
+        r.RealtyApiRedfinConnector(areas=areas).normalize(page_item)
+
+    # The run stops: no part read, no complete pull, and each later step raises the failure.
+    assert conn.stats.part_reads == {} and conn.stats.parts_done == 0 and not ctx.complete
+    with pytest.raises(r.SearchSchemaFailure):
+        asyncio.run(conn.fetch(ctx, plan[1]))  # type: ignore[arg-type]
+    assert len(ctx.http.calls) == 1  # The second part sends no request.
+    with pytest.raises(r.SearchSchemaFailure):
+        conn.normalize(by_id["redfin:990010050"])
+    with pytest.raises(r.SearchSchemaFailure):
+        asyncio.run(conn.finish(None, ctx))  # type: ignore[arg-type]
+
+
+def test_a_bad_envelope_keeps_the_response_in_one_page_record(areas: r.AreaIndex) -> None:
+    conn = fetch_connector(areas, parts(1))
+    ctx = NoteCtx(FakeHttp([{"message": "Success", "nextPage": False, "newField": {"a": 1}}]))
+    items = asyncio.run(conn.fetch(ctx, conn.plan(None, {})[0]))  # type: ignore[arg-type]
+    assert [i.external_id for i in items] == ["redfin:schema-failure:1:p1"]
+    assert items[0].payload["response"] == {"message": "Success", "nextPage": False, "newField": {"a": 1}}
+    assert "searchResults" in items[0].payload["reason"]
+    with pytest.raises(r.SearchSchemaFailure):
+        conn.normalize(items[0])
+
+
+def test_a_failure_on_page_2_keeps_the_rows_of_page_1_and_skips_a_seen_property(
+    areas: r.AreaIndex,
+) -> None:
+    first = [make_home(f"99002{n:04d}") for n in range(3)]
+    second = [bad_home("990020000"), bad_home("990020007"), make_home("990020008")]
+    conn = fetch_connector(areas, parts(1))
+    ctx = NoteCtx(FakeHttp([page(*first, next_page=True), page(*second)]))
+    items = asyncio.run(conn.fetch(ctx, conn.plan(None, {})[0]))  # type: ignore[arg-type]
+    # The run stored 990020000 from page 1. The first sighting wins.
+    assert [i.external_id for i in items] == [
+        "redfin:990020000",
+        "redfin:990020001",
+        "redfin:990020002",
+        "redfin:990020007",
+        "redfin:990020008",
+    ]
+    assert items[0].payload == first[0]
+    assert ctx.notes == [("schema_failure", {"part_id": 1, "page": 2})]
+
+
 def test_a_valid_row_replaces_an_earlier_reject_of_the_same_property(areas: r.AreaIndex) -> None:
     good = make_home("990000641")
     others = [make_home(f"99000{n:04d}") for n in range(700, 760)]

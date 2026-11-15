@@ -20,4 +20,4 @@ Rules:
 13. confidence: "high" when the summary states the fact clearly with a source, "medium" when it states it clearly with no source, "low" when it is unclear.
 14. reason: one short sentence that says why you propose the item.
 15. If the summary has nothing worth keeping beyond the summary itself, send an empty items list.
-16. Set each field that does not apply to null, or to an empty list for a list field.
+16. Set each field that does not apply to null. If the field is a text field (title, body, field_value, starts_at, ends_at, category, venue, address, url), set it to an empty string. If the field is a list field, set it to an empty list.

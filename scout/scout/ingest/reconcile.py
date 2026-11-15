@@ -60,6 +60,8 @@ from typing import TYPE_CHECKING, Any
 
 from psycopg.types.json import Jsonb
 
+from scout.ingest import merge
+
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
 
@@ -106,6 +108,7 @@ KIND_COUNT_CHANGE = "listings.count_change"
 KIND_PART_FULL = "listings.part_full"
 KIND_COUNT_MISMATCH = "listings.count_mismatch"
 KIND_ROW_REJECTS = "listings.row_rejects"
+KIND_PHOTO_URL_REJECTS = "listings.photo_url_rejects"
 
 
 # ------------------------------------------------------------------------------------------ pure rules
@@ -684,6 +687,27 @@ async def _alerts(
         )
 
 
+async def _photo_alert(conn: AsyncConnection, ctx: RunContext) -> None:
+    """Send one warning when the listing sink rejected photo URLs in this run. The text holds counts only."""
+    stats = merge.LISTING_SINK.run_stats(ctx.run_id)
+    urls = stats["rejected_photo_urls"]
+    if not urls:
+        return
+    listings = stats["rejected_photo_listings"]
+    log.warning("Run %s: the listing sink rejected %s photo URLs of %s listings.", ctx.run_id, urls, listings)
+    await _notify(
+        conn,
+        KIND_PHOTO_URL_REJECTS,
+        "warning",
+        "Photo URLs of listings failed the host check",
+        f"Run {ctx.run_id}: the listing sink rejected {urls} photo URLs of {listings} listings. "
+        "The sink accepts only a photo URL of the known photo host. It kept the stored photo rows of "
+        "these listings. If the same count comes each day, the source can have a new photo host. "
+        "Contact the lead agent with the run id.",
+        {"run_id": ctx.run_id, "provider_key": ctx.provider_key},
+    )
+
+
 async def reconcile_run(
     conn: AsyncConnection,
     ctx: RunContext,
@@ -764,5 +788,6 @@ async def reconcile_run(
             ctx.run_id,
             result.reset,
         )
+    await _photo_alert(conn, ctx)
     ctx.complete_pull = ctx.complete_pull and result.complete
     return result

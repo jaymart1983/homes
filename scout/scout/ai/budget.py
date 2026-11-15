@@ -3,8 +3,9 @@
 Rules:
 1. Each Claude API attempt writes one ops.ai_usage row. The cost comes from the price row of the model of
    that attempt. A server-side fallback attempt with another model writes a second row.
-2. An unknown model uses the Opus 5.5 price row (the highest known row). The row gets price_known = false.
-   Scout also writes one admin notice.
+2. The price lookup ignores a date suffix of the model id (for example claude-sonnet-5-5-20260915).
+   An unknown model uses the Opus 5.5 price row (the highest known row). The row gets price_known = false.
+   Scout also writes one admin notice for each unknown model and billing cycle.
 3. Each cap counts the rows of its own features from the start of the billing cycle (setting
    ai.billing_cycle_day, America/Denver). The cycle start is that day of the month at 00:00.
 4. Caps (USD list cost of each billing cycle, the second value applies while route B is active):
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -147,11 +149,20 @@ class Attempt:
 # ---------------------------------------------------------------- pure functions
 
 
+_DATE_SUFFIX = re.compile(r"-\d{8}$")
+
+
+def normalize_model(model: str) -> str:
+    """Return the model id without a date suffix (-YYYYMMDD). A response can give a dated id."""
+    return _DATE_SUFFIX.sub("", model)
+
+
 def price_for(model: str, prompt_tokens: int = 0) -> tuple[Price, bool]:
     """Return the price row of a model and True when the model is known.
 
-    An unknown model gets the Opus 5.5 row and False.
+    The lookup ignores a date suffix of the model id. An unknown model gets the Opus 5.5 row and False.
     """
+    model = normalize_model(model)
     if model == HAIKU_5_5 and prompt_tokens > HAIKU_LONG_PROMPT:
         return HAIKU_LONG, True
     row = PRICES.get(model)
@@ -327,12 +338,14 @@ async def record_usage(
 ) -> list[int]:
     """Write one ops.ai_usage row for each attempt. Return the row ids in attempt order.
 
-    An unknown model also writes one admin notice (ops.notification with no user).
+    An unknown model also writes one admin notice (ops.notification with no user). Scout writes the
+    notice one time for each model and billing cycle, not one time for each request.
     estimated=True marks an estimate from estimate_attempt(): the row gets price_known = false.
     """
     if feature not in FEATURES:
         raise ValueError(f"The AI feature {feature!r} is not known.")
     ids: list[int] = []
+    cycle_since: datetime | None = None
     for a in attempts:
         cost, known = cost_usd(a)
         if estimated:
@@ -368,13 +381,23 @@ async def record_usage(
         ids.append(int(row[0]))
         if not known:
             log.warning("The model %r has no price row. Scout used the Opus 5.5 row.", a.model)
+            if cycle_since is None:
+                start, _ = await read_cycle(conn)
+                cycle_since = datetime.combine(start, time(0), LOCAL_TZ)
+            name = normalize_model(a.model)[:80]
             await conn.execute(
-                "INSERT INTO ops.notification (user_id, kind, severity, title, body)"
-                " VALUES (NULL, 'ai.unknown_model', 'warning', %s, %s)",
+                "INSERT INTO ops.notification (user_id, kind, severity, title, body, refs)"
+                " SELECT NULL, 'ai.unknown_model', 'warning', %s, %s, jsonb_build_object('model', %s::text)"
+                " WHERE NOT EXISTS (SELECT 1 FROM ops.notification WHERE kind = 'ai.unknown_model'"
+                " AND refs->>'model' = %s AND created_at >= %s)",
                 (
                     "Unknown AI model price",
-                    f"The {feature} request used the model {a.model[:80]}. Scout has no price row for it. "
-                    "Scout counted the Opus 5.5 price. Add the price row in scout/scout/ai/budget.py.",
+                    f"A {feature} request used the model {name}. Scout has no price row for it. "
+                    "Scout counts the Opus 5.5 price for each request of this model. "
+                    "Add the price row in scout/scout/ai/budget.py.",
+                    name,
+                    name,
+                    cycle_since,
                 ),
             )
     return ids

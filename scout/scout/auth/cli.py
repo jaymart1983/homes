@@ -8,6 +8,8 @@ Usage:
 The command asks for the password two times. It does not echo the password and never prints it.
 A TOTP reset removes the TOTP secret, the recovery codes and the sessions. The user enrolls again
 at the next login.
+A password change and a TOTP reset also revoke each OAuth token of the user and remove the unused
+authorization codes. The user approves each AI connection again.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import psycopg
 from scout.api.config import ConfigError, load_settings
 from scout.api.db import conninfo
 from scout.auth import passwords
+from scout.auth.oauth_store import DELETE_USER_UNUSED_CODES_SQL, REVOKE_USER_TOKENS_SQL
 
 
 def _ask_password() -> str:
@@ -41,7 +44,9 @@ def main(argv: list[str] | None = None) -> int:
     p_create.add_argument("username")
     p_create.add_argument("display_name")
     p_create.add_argument("role", choices=["admin", "member"])
-    p_set = sub.add_parser("set-password", help="Set a new password. Each session of the user ends.")
+    p_set = sub.add_parser(
+        "set-password", help="Set a new password. Each session and each AI connection of the user ends."
+    )
     p_set.add_argument("username")
     p_reset = sub.add_parser("reset-totp", help="Remove TOTP. The user enrolls again at the next login.")
     p_reset.add_argument("username")
@@ -87,7 +92,11 @@ def main(argv: list[str] | None = None) -> int:
         conn.execute(
             "UPDATE auth.session SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL", (user_id,)
         )
+        tokens = conn.execute(REVOKE_USER_TOKENS_SQL, (user_id,)).rowcount
+        conn.execute(DELETE_USER_UNUSED_CODES_SQL, (user_id,))
     print(f"Done. Each session of {username} ended.")
+    print(f"Each AI connection of {username} ended ({tokens} OAuth tokens revoked).")
+    print("Approve each AI client again on its connect page.")
     return 0
 
 

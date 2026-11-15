@@ -292,3 +292,32 @@ def test_json_values_for_the_audit_log() -> None:
     assert m.json_value(Decimal("2.5")) == 2.5
     assert m.json_value(date(2026, 11, 1)) == "2026-11-01"
     assert m.json_value((-111.9, 40.6)) == {"lon": -111.9, "lat": 40.6}
+
+
+# ------------------------------------------------------------------------------------------ review fixes
+
+
+def test_a_reprocess_run_keeps_a_value_that_is_newer_than_the_raw_record() -> None:
+    # Merge rule 7. The reconcile wrote off_market after the last sighting of the raw record.
+    stored = _stored(status="off_market", field_source={"status": 1})
+    data = _data(status="active", sqft=1900)
+    changes = m.plan_merge(stored, data, ranks=RANKS, my_rank=50, newer_writes={"status"})
+    assert changes == {"sqft": (1801, 1900)}
+    events = m.plan_events(
+        stored, changes, old_ref="1", new_ref="1", final_price=401000, final_status="off_market"
+    )
+    assert events == []
+
+
+def test_a_newer_write_on_one_column_stops_its_group() -> None:
+    data = _data(lon=-111.9, lat=40.61, city_area_id=6)
+    changes = m.plan_merge(_stored(), data, ranks=RANKS, my_rank=50, newer_writes={"zip_area_id"})
+    assert changes == {}
+
+
+def test_a_rejected_photo_url_and_an_empty_list_are_no_proof_that_a_photo_is_gone() -> None:
+    # Only a seq beyond the end of a source list that is not empty is gone.
+    assert p.gone_seqs([0, 1, 2], 2) == [2]
+    assert p.gone_seqs([0, 1, 2], 3) == []
+    assert p.gone_seqs([0, 1, 2], 0) == []
+    assert p.gone_seqs([], 5) == []

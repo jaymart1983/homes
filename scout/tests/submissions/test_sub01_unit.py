@@ -481,16 +481,22 @@ def test_mark_item_uses_the_rules_of_core_marks_and_not_set_mark(monkeypatch: py
     from scout.core import marks
 
     monkeypatch.setattr(marks, "set_mark", _no_set_mark)
-    written: list[tuple[int, str, int, dict[str, Any]]] = []
+    written: list[tuple[int, str, int, dict[str, Any], str]] = []
 
-    async def fake_write(cs: Any, user_id: int, etype: str, eid: int, values: dict[str, Any]) -> None:
-        written.append((user_id, etype, eid, values))
+    async def fake_write(
+        cs: Any, *, user_id: int, entity_type: str, entity_id: int, change: marks.MarkChange, via: str
+    ) -> dict[str, Any]:
+        values = marks.planned_values(entity_type, change)
+        written.append((user_id, entity_type, entity_id, values, via))
+        return values
 
-    monkeypatch.setattr(H, "_write_mark", fake_write)
+    # The submission path has no own copy of the write. It uses the function with rule 6 of core/marks.py.
+    assert not hasattr(H, "_write_mark")
+    monkeypatch.setattr(marks, "write_mark_in_change_set", fake_write)
     sub = type("Sub", (), {"author_user_id": 7})()
     fav = item(action="mark", target_type="listing", target_id=3, mark="favorite", mark_value=True)
     asyncio.run(H._apply_mark(None, sub, fav))  # type: ignore[arg-type]
-    assert written == [(7, "listing", 3, {"is_favorite": True, "dismissed": False})]
+    assert written == [(7, "listing", 3, {"is_favorite": True, "dismissed": False}, "scout_parser")]
     no_value = item(action="mark", target_type="listing", target_id=3, mark="rating")
     with pytest.raises(H.ItemRefused) as exc:
         asyncio.run(H._apply_mark(None, sub, no_value))  # type: ignore[arg-type]

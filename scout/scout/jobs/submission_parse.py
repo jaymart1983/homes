@@ -15,6 +15,16 @@ If the parser cannot run (cap, no key, refusal, an error), the job still stores 
 session_summary note with a title from code. The submission then gets the state failed with an outcome code.
 A network error or a 5xx status gives the job 2 more attempts, 2 minutes apart.
 
+Pause switches (E-10): the job reads the provider switches before the cap check. If the global pause is on
+or the provider "anthropic" is paused, the job sends no request and writes no ledger row. The submission
+goes back to the state queued and the job ends. recover_submissions() queues the parse again after the pause.
+A disabled provider ends the submission with the code egress_refused.
+
+Stop and crash: if the worker cancels the job, the job writes the usage row of an open request, sets the
+state back to queued and raises the cancel again. recover_submissions() runs in each maintenance step of
+the worker. It finds each submission in the state queued or parsing that has no queue job. It queues the
+parse again. After MAX_INTERRUPTS ended jobs with no result, it ends the submission with the code interrupted.
+
 Command for the owner (runbook scout/ops/runbooks/sub01-parser.md):
     python -m scout.jobs.submission_parse live-check
 It sends one small parser request through the egress client and prints the result code and the cost.
@@ -29,6 +39,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -45,6 +56,7 @@ from scout.core import changesets, plan_notes
 from scout.core import submission_handlers as H
 from scout.core import submissions as S
 from scout.egress import claude_api
+from scout.ingest.provider_state import GlobalPauseOn, ProviderPaused, SendRefused, check_can_send
 from scout.jobs.tasks import DEPS_KEY, WorkerDeps
 
 log = logging.getLogger("scout.jobs.submission_parse")
@@ -52,6 +64,11 @@ log = logging.getLogger("scout.jobs.submission_parse")
 TASK_NAME = "submissions.parse"
 MAX_ATTEMPTS = 3
 RETRY_WAIT_S = 120
+# A stop or a crash of the worker ends a queue job with no result. After this number of such jobs,
+# recover_submissions() ends the submission. It does not queue the parse again.
+MAX_INTERRUPTS = 3
+# Queue job states that are an end with no result: a stalled job (failed), a cancel at a stop (aborted).
+INTERRUPT_STATES = ("failed", "aborted", "cancelled")
 CAP_GROUP = "parser"
 FEATURE = "parser"
 
@@ -283,6 +300,56 @@ async def record_estimate(pool: AsyncConnectionPool, user_text: str) -> int:
     return ids[0]
 
 
+@dataclass
+class _Spend:
+    """The cost state of one job: an open request, the parser result and the usage rows."""
+
+    text: str | None = None
+    request_open: bool = False
+    result: P.ParseResult | None = None
+    recorded: bool = False
+    usage_id: int | None = None
+
+
+async def _settle_usage(pool: AsyncConnectionPool, spend: _Spend) -> int | None:
+    """Write the usage rows that are not written yet. Return the id of the first row, or None.
+
+    A result with usage gives one row for each model attempt. An open request with no result gives one
+    estimated row, because Anthropic can bill it.
+    """
+    if spend.recorded:
+        return spend.usage_id
+    if spend.result is not None:
+        async with pool.connection() as conn, conn.transaction():
+            ids = await budget.record_usage(conn, FEATURE, spend.result.attempts, effort=P.EFFORT)
+        spend.usage_id = ids[0] if ids else None
+    elif spend.request_open and spend.text is not None:
+        spend.usage_id = await record_estimate(pool, spend.text)
+    spend.request_open = False
+    spend.recorded = True
+    return spend.usage_id
+
+
+async def _requeue_state(pool: AsyncConnectionPool, submission_id: int) -> None:
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE core.submission SET state = 'queued' WHERE id = %s AND state = 'parsing'",
+            (submission_id,),
+        )
+
+
+async def _on_cancel(pool: AsyncConnectionPool, submission_id: int, spend: _Spend) -> None:
+    """Keep the cost and give the submission back to the queue state. The caller shields this call."""
+    try:
+        await _settle_usage(pool, spend)
+    except Exception:  # noqa: BLE001 - the state change below is more important than the usage row.
+        log.exception("Submission %s: Scout cannot write the usage row of the cancelled job.", submission_id)
+    await _requeue_state(pool, submission_id)
+    log.warning(
+        "Submission %s: the worker cancelled the parse job. The state is queued again.", submission_id
+    )
+
+
 async def process_submission(
     pool: AsyncConnectionPool,
     submission_id: int,
@@ -291,11 +358,81 @@ async def process_submission(
     attempt: int = 1,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Parse one submission. Return a short summary. Raise TransientParseError for a retry."""
+    """Parse one submission. Return a short summary. Raise TransientParseError for a retry.
+
+    Each other end sets the state of the submission. A cancel sets the state back to queued.
+    An unexpected error ends the submission with the code internal_error.
+    """
     async with pool.connection() as conn:
         sub = await _claim(conn, submission_id)
-        if sub is None:
-            return {"submission_id": submission_id, "skipped": True}
+    if sub is None:
+        return {"submission_id": submission_id, "skipped": True}
+    spend = _Spend()
+    try:
+        return await _process_claimed(
+            pool, sub, spend, client_factory=client_factory, attempt=attempt, now=now
+        )
+    except TransientParseError:
+        raise
+    except asyncio.CancelledError:
+        # The cleanup must end although the job is cancelled. recover_submissions() is the fallback.
+        await asyncio.shield(_on_cancel(pool, submission_id, spend))
+        raise
+    except Exception:  # noqa: BLE001 - no error can leave the submission in the state parsing.
+        log.exception("Submission %s: the parse job failed with an unexpected error.", submission_id)
+        usage_id = spend.usage_id
+        try:
+            usage_id = await _settle_usage(pool, spend)
+        except Exception:  # noqa: BLE001 - the end of the state is more important than the usage row.
+            log.exception("Submission %s: Scout cannot write the usage row.", submission_id)
+        async with pool.connection() as conn:
+            return await _fail_safe(conn, sub, "internal_error", usage_id)
+
+
+async def _fail_safe(
+    conn: AsyncConnection, sub: H.Submission, code: str, usage_id: int | None = None
+) -> dict[str, Any]:
+    """Call _fail(). If the summary note or the change set fails, set only the state and the code."""
+    try:
+        return await _fail(conn, sub, code, None, usage_id)
+    except Exception:  # noqa: BLE001 - the plain update below is the last step.
+        log.exception("Submission %s: Scout cannot store the summary note of the failed job.", sub.id)
+    await conn.execute(
+        "UPDATE core.submission SET state = 'failed', outcome_code = %s, processed_at = now(),"
+        " parser_usage_id = coalesce(%s, parser_usage_id) WHERE id = %s",
+        (code, usage_id, sub.id),
+    )
+    return {"submission_id": sub.id, "state": "failed", "outcome": code, "summary_note_id": None}
+
+
+async def _process_claimed(
+    pool: AsyncConnectionPool,
+    sub: H.Submission,
+    spend: _Spend,
+    *,
+    client_factory: ClientFactory,
+    attempt: int,
+    now: datetime | None,
+) -> dict[str, Any]:
+    submission_id = sub.id
+    async with pool.connection() as conn:
+        # E-10: read the switches first. A refused job sends no request and writes no ledger row.
+        try:
+            await check_can_send(conn, claude_api.PROVIDER_KEY)
+        except (GlobalPauseOn, ProviderPaused) as exc:
+            await conn.execute(
+                "UPDATE core.submission SET state = 'queued' WHERE id = %s AND state = 'parsing'",
+                (submission_id,),
+            )
+            log.info(
+                "Submission %s: no parser request. %s The submission waits in the state queued.",
+                submission_id,
+                exc.reason,
+            )
+            return {"submission_id": submission_id, "state": "queued", "paused": True}
+        except SendRefused as exc:
+            log.warning("Submission %s: no parser request. %s", submission_id, exc.reason)
+            return await _fail(conn, sub, "egress_refused")
         try:
             await budget.require_room(conn, CAP_GROUP)
         except budget.CapReached as exc:
@@ -316,13 +453,16 @@ async def process_submission(
         created_at=sub.created_at,
     )
     text = P.build_user_message(view, cands.records, H.parser_view_notes(cands), now=when)
+    spend.text = text
     error_code: str | None = None
-    result: P.ParseResult | None = None
-    estimate_id: int | None = None
     try:
         async with client_factory(pool) as client:
-            result = await P.run(client, text)
+            # A cancel during the request keeps this flag. Then the cancel step writes an estimated row.
+            spend.request_open = True
+            spend.result = await P.run(client, text)
+            spend.request_open = False
     except claude_api.ApiKeyMissing as exc:
+        spend.request_open = False
         log.error("Submission %s: %s", submission_id, exc)
         error_code = "no_api_key"
     except Exception as exc:  # noqa: BLE001 - each API error gets a class below.
@@ -330,23 +470,25 @@ async def process_submission(
         log.warning(
             "Submission %s: the parser request failed (%s, %s).", submission_id, kind, type(exc).__name__
         )
-        if claude_api.maybe_billed(exc):
-            estimate_id = await record_estimate(pool, text)
-        if kind == "transient" and attempt < MAX_ATTEMPTS:
-            async with pool.connection() as conn:
-                await conn.execute(
-                    "UPDATE core.submission SET state = 'queued' WHERE id = %s AND state = 'parsing'",
-                    (submission_id,),
-                )
-            raise TransientParseError(f"The parser request of submission {submission_id} failed.") from exc
-        error_code = kind
+        if spend.result is None:
+            if not claude_api.maybe_billed(exc):
+                spend.request_open = False
+                spend.recorded = True
+            await _settle_usage(pool, spend)
+            if kind == "transient" and attempt < MAX_ATTEMPTS:
+                await _requeue_state(pool, submission_id)
+                raise TransientParseError(
+                    f"The parser request of submission {submission_id} failed."
+                ) from exc
+            error_code = kind
+        spend.request_open = False
 
+    result = spend.result
+    if result is None:
+        async with pool.connection() as conn:
+            return await _fail(conn, sub, error_code or "api_error", cands, spend.usage_id)
+    usage_id = await _settle_usage(pool, spend)
     async with pool.connection() as conn:
-        if result is None:
-            return await _fail(conn, sub, error_code or "api_error", cands, estimate_id)
-        async with conn.transaction():
-            ids = await budget.record_usage(conn, FEATURE, result.attempts, effort=P.EFFORT)
-        usage_id = ids[0] if ids else None
         if result.outcome != "ok":
             return await _fail(conn, sub, result.outcome, cands, usage_id)
         try:
@@ -354,6 +496,98 @@ async def process_submission(
         except Exception:  # noqa: BLE001 - the transaction rolled back. Keep the summary and end the state.
             log.exception("Submission %s: the apply step failed. The transaction rolled back.", submission_id)
             return await _fail(conn, sub, "internal_error", cands, usage_id)
+
+
+# ---------------------------------------------------------------- recovery
+
+
+@dataclass
+class SubmissionRecovery:
+    """Result of recover_submissions(): the ids that it queued again and the ids that it ended."""
+
+    queued: list[int]
+    failed: list[int]
+
+
+_ORPHAN_SQL = """
+SELECT s.id
+  FROM core.submission s
+ WHERE s.state IN ('queued', 'parsing')
+   AND NOT EXISTS (SELECT 1 FROM jobs.procrastinate_jobs j
+                    WHERE j.lock = 'submission:' || s.id AND j.status IN ('todo', 'doing'))
+ ORDER BY s.id
+"""
+
+_JOB_COUNT_SQL = """
+SELECT count(*) FILTER (WHERE status IN ('todo', 'doing')),
+       count(*) FILTER (WHERE status = ANY(%s::jobs.procrastinate_job_status[]))
+  FROM jobs.procrastinate_jobs WHERE lock = %s
+"""
+
+
+async def recover_submissions(pool: AsyncConnectionPool) -> SubmissionRecovery:
+    """Find each submission in the state queued or parsing that has no queue job. Start or end it.
+
+    Such a submission has one of these causes: the pause switches stopped the job, the worker cancelled
+    the job at a stop, or the worker process stopped with no cleanup (scout.jobs.recovery ends that job).
+    Rules:
+    1. After MAX_INTERRUPTS ended jobs with no result, end the submission with the code interrupted.
+    2. While the global pause is on or the provider is paused, a queued submission waits. No new job.
+    3. In each other condition, set the state queued and add one parse job.
+    """
+    from scout.core.submissions import defer_parse
+
+    out = SubmissionRecovery(queued=[], failed=[])
+    async with pool.connection() as conn:
+        cur = await conn.execute(_ORPHAN_SQL)
+        ids = [int(r[0]) for r in await cur.fetchall()]
+        if not ids:
+            return out
+        paused = False
+        try:
+            await check_can_send(conn, claude_api.PROVIDER_KEY)
+        except (GlobalPauseOn, ProviderPaused):
+            paused = True
+        except SendRefused:
+            # A disabled provider is not a pause. The new job ends the submission with egress_refused.
+            paused = False
+        for submission_id in ids:
+            async with conn.transaction():
+                # The row lock and the second job check make the step safe against a job that starts now.
+                sub = await H.load_submission(conn, submission_id, for_update=True)
+                if sub is None or sub.state not in ("queued", "parsing"):
+                    continue
+                cur = await conn.execute(
+                    _JOB_COUNT_SQL, (list(INTERRUPT_STATES), f"submission:{submission_id}")
+                )
+                row = await cur.fetchone()
+                assert row is not None
+                live, interrupts = int(row[0]), int(row[1])
+                if live:
+                    continue
+                if interrupts >= MAX_INTERRUPTS:
+                    await _fail_safe(conn, sub, "interrupted")
+                    out.failed.append(submission_id)
+                    log.error(
+                        "Submission %s: %s parse jobs ended with no result. "
+                        "The submission is now failed with the code interrupted.",
+                        submission_id,
+                        interrupts,
+                    )
+                    continue
+                if paused and sub.state == "queued":
+                    continue
+                await conn.execute(
+                    "UPDATE core.submission SET state = 'queued' WHERE id = %s", (submission_id,)
+                )
+                await defer_parse(conn, submission_id)
+                out.queued.append(submission_id)
+                log.warning(
+                    "Submission %s had the state %s and no queue job. Scout queued the parse again.",
+                    submission_id,
+                    sub.state,
+                )
+    return out
 
 
 async def parse_task(context: procrastinate.JobContext, *, submission_id: int) -> dict[str, Any]:

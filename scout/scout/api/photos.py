@@ -162,7 +162,16 @@ def load_proxy_config(env: Mapping[str, str] | None = None) -> ProxyConfig:
     ):
         log.error("SCOUT_IMG_PROXY_ORIGIN must be an https origin with no path, and not a portal host.")
         return ProxyConfig(key=None, origin=DEFAULT_PROXY_ORIGIN)
-    return ProxyConfig(key=key, origin=origin)
+    # The CSP (scout.web.security.IMG_SRC, PLAN.md E-7), the web app and the egress allowlist name one
+    # photo host. A signed URL on another host cannot load, so the app refuses another origin.
+    if f"https://{parts.netloc.lower()}" != DEFAULT_PROXY_ORIGIN:
+        log.error(
+            "The photo proxy is off. SCOUT_IMG_PROXY_ORIGIN must be empty or %s. "
+            "A change of the photo host needs a plan change (E-7).",
+            DEFAULT_PROXY_ORIGIN,
+        )
+        return ProxyConfig(key=None, origin=DEFAULT_PROXY_ORIGIN)
+    return ProxyConfig(key=key, origin=DEFAULT_PROXY_ORIGIN)
 
 
 def proxy_config(request: Request) -> ProxyConfig:

@@ -572,3 +572,52 @@ async def test_a_reprocess_run_does_not_reconcile(l7: dict[str, Any]) -> None:
     assert again.outcome == "ok" and again.requests_made == 0 and not mock.requests
     assert run_areas(dsn, again.run_id) == {}
     assert all(listing(dsn, pid(1, n))["miss_count"] == 0 for n in range(5))
+
+
+async def test_a_reprocess_run_keeps_off_market_and_writes_no_event(l7: dict[str, Any]) -> None:
+    # Review finding: raw.record keeps is_current = true for a listing that left the search.
+    add_parts(l7, "a")
+    dsn = l7["dsn"]
+    await run(l7, {"a": [page(*homes(1, 10))]})
+    await run(l7, {"a": [page(*homes(1, 10, skip=[9]))]})
+    await run(l7, {"a": [page(*homes(1, 10, skip=[9]))]})
+    gone = listing(dsn, pid(1, 9))
+    assert (gone["status"], gone["miss_count"]) == ("off_market", 2)
+    assert events(dsn, gone["id"]) == ["listed", "off_market"]
+
+    mock = RouteMock({})
+    async with chain(l7["worker"], mock) as (pool, budgeted):
+        again = await execute_run(pool, r.RealtyApiRedfinConnector(), reprocess=True, egress=budgeted)
+    assert again.outcome == "ok" and again.requests_made == 0 and not mock.requests
+
+    after = listing(dsn, pid(1, 9))
+    assert (after["status"], after["miss_count"]) == ("off_market", 2)
+    assert after["off_market_date"] == gone["off_market_date"] and after["updated_at"] == gone["updated_at"]
+    assert events(dsn, after["id"]) == ["listed", "off_market"]
+    assert all(listing(dsn, pid(1, n))["status"] == "active" for n in range(9))
+
+    # A second complete run without the listing writes no second off_market event.
+    await run(l7, {"a": [page(*homes(1, 10, skip=[9]))]})
+    assert events(dsn, after["id"]) == ["listed", "off_market"]
+    # A real sighting brings the listing back.
+    await run(l7, {"a": [page(*homes(1, 10))]})
+    assert listing(dsn, pid(1, 9))["status"] == "active"
+    assert events(dsn, after["id"]) == ["listed", "off_market", "relisted"]
+
+
+async def test_rejected_photo_urls_send_one_warning(l7: dict[str, Any]) -> None:
+    add_parts(l7, "a")
+    dsn = l7["dsn"]
+    rows = homes(1, 3)
+    await run(l7, {"a": [page(*rows)]})
+    assert not [n for n in notifications(dsn) if n[0] == "listings.photo_url_rejects"]
+    for home in rows[:2]:
+        home["photoUrls"] = {
+            "mediumRes": ["https://cdn.example.invalid/photo/1.jpg"],
+            "highRes": ["https://cdn.example.invalid/big/1.jpg"],
+        }
+    result, _ = await run(l7, {"a": [page(*rows)]})
+    sent = [n for n in notifications(dsn) if n[0] == "listings.photo_url_rejects"]
+    assert len(sent) == 1 and sent[0][1] == "warning"
+    assert f"Run {result.run_id}" in sent[0][2] and "4 photo URLs of 2 listings" in sent[0][2]
+    assert "example.invalid" not in sent[0][2]

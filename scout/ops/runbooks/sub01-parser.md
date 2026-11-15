@@ -18,18 +18,31 @@ The cost of each request goes to `ops.ai_usage` with the feature `parser`.
 1. In the Claude Console, create the workspace `scout` with a spend limit of 70 USD (95 USD while route B is active).
 2. Create one API key in the workspace `scout`.
 3. Write the key into the file secret. Do not paste the key in a chat, a ticket or a log.
+   The file exists already (`worker.md` section 2). Do not make a new file and do not use `install`, `cp` or `mv` on it.
+   The worker container holds a bind mount of this file. A new file gets a new inode, and the worker then keeps the old empty file.
+   Edit the file in place as root. Then set the owner and the mode again. The worker runs as uid 10001 and must own the file.
 
    ```sh
-   install -m 600 -o root -g root /dev/null /mnt/user/appdata/scout/secrets/anthropic_key
-   nano /mnt/user/appdata/scout/secrets/anthropic_key   # paste the key, save, exit
+   f=/mnt/user/appdata/scout/secrets/anthropic_key
+   test -f "$f" || echo "STOP: the file is missing. Do worker.md section 2 first."
+   nano "$f"   # paste the key, save, exit
+   chown 10001:10001 "$f"
+   chmod 400 "$f"
+   ls -ln "$f"
    ```
 
-4. Restart the worker, so that Docker mounts the new secret: `./dc.sh up -d worker`.
-5. Check that the worker sees the file. The command prints the size only, not the key:
+   The `ls -ln` output must show `-r--------` and `10001 10001`.
+
+4. Make the worker container again, so that the worker reads the key: `./dc.sh up -d --force-recreate worker`.
+   A plain `./dc.sh up -d worker` is not sufficient. It does not restart a container whose configuration did not change.
+5. Check that the worker can read the file. The second command prints the size only, not the key:
 
    ```sh
+   ./dc.sh exec -T worker test -r /run/secrets/anthropic_key && echo "ok anthropic_key" || echo "FAIL anthropic_key: do step 3 again"
    ./dc.sh exec -T worker sh -c 'wc -c < /run/secrets/anthropic_key'
    ```
+
+   The size must be more than 0. If the size is 0 or the output is `Permission denied`, do steps 3 and 4 again.
 
 ## 3. Check the settings
 

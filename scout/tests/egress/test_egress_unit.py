@@ -237,6 +237,21 @@ async def test_client_refuses_before_dns_with_no_database(monkeypatch: pytest.Mo
     assert {w["outcome"] for w in writes} == {"denied"}
 
 
+def test_relay_only_class_needs_a_relay_route() -> None:
+    # Review fix: the class relay_only refuses a request that has no relay route.
+    relay_only = rule(egress_class="relay_only")
+    url = httpx.URL("https://neutral.l3.invalid/a")
+    with pytest.raises(_Refusal, match="relay_only") as info:
+        check_rule(relay_only, url, "neutral.l3.invalid")
+    assert info.value.outcome == "denied"
+    assert isinstance(info.value.error, EgressDenied)
+    with pytest.raises(_Refusal, match="relay_only"):
+        check_rule(relay_only, url, "neutral.l3.invalid", relayed=False)
+    check_rule(relay_only, url, "neutral.l3.invalid", relayed=True)
+    # Each other class does not need the relay.
+    check_rule(rule(), url, "neutral.l3.invalid", relayed=False)
+
+
 def test_method_and_container_values() -> None:
     with pytest.raises(ValueError, match="container"):
         EgressHttpClient(None, container="other")  # type: ignore[arg-type]

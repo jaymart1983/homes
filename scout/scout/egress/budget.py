@@ -28,8 +28,10 @@ Rules:
    abandon() marks the row of a request that ended with an error after it possibly left.
    settle() uses these rows to split a vendor balance drop (split_balance_drop()):
    the credits of failed requests and overlapping requests do not count 2 times.
-   settle() never stores a higher balance than the stored balance, unless the rise is more than
-   PRO_MARGIN_CREDITS (a plan renewal or a purchase). A smaller rise comes from an older response.
+   settle() stores a higher balance than the stored balance only for a plan renewal or a purchase:
+   the rise is more than PRO_MARGIN_CREDITS, or the stored balance is older than the reservation of
+   this request. In the second case no other response arrived while this request was open, so the rise
+   is real. Each other rise comes from an older response of an overlapping request.
 
 Use a separate connection for each call, not the connection of the run transaction.
 A rollback of the run data must not remove a reservation, a ledger row or an alert.
@@ -679,7 +681,11 @@ async def settle(
       failed requests. The balance is stored.
     - A rise of more than PRO_MARGIN_CREDITS (a plan renewal or a purchase): the reservation stays as the use.
       The balance is stored.
-    - A smaller rise: an overlapping request stored a newer balance first. The reservation stays as the use.
+    - A smaller rise, and the stored balance is older than the reservation of this request: no other
+      response arrived while this request was open. The rise is a small purchase or a small renewal.
+      The reservation stays as the use. The balance is stored.
+    - A smaller rise, and the stored balance is newer than the reservation (or the reservation row is
+      missing): an overlapping request stored a newer balance first. The reservation stays as the use.
       The balance is not stored.
     """
     if credits_used is not None and credits_used < 0:
@@ -691,14 +697,17 @@ async def settle(
             raise ProviderSettingsInvalid(key, f"The provider {key} does not exist in jobs.provider.")
         settings, _ = found
         own_seen = 0
+        own_reserved_at: datetime | None = None
         if reservation.id is not None:
             cur = await conn.execute(
                 "DELETE FROM jobs.provider_reservation WHERE id = %s AND provider_key = %s"
-                " RETURNING seen_credits",
+                " RETURNING seen_credits, reserved_at",
                 (reservation.id, key),
             )
             row = await cur.fetchone()
-            own_seen = int(row[0]) if row is not None else 0
+            if row is not None:
+                own_seen = int(row[0])
+                own_reserved_at = row[1]
         actual = reservation.credits
         store_balance = False
         if credits_used is not None:
@@ -706,7 +715,7 @@ async def settle(
         elif credits_remaining is not None:
             cur = await conn.execute(
                 """
-                SELECT vendor_balance FROM jobs.provider_usage
+                SELECT vendor_balance, vendor_balance_at FROM jobs.provider_usage
                  WHERE provider_key = %s AND vendor_balance_at IS NOT NULL
                  ORDER BY vendor_balance_at DESC LIMIT 1
                 """,
@@ -714,12 +723,15 @@ async def settle(
             )
             row = await cur.fetchone()
             last = None if row is None else int(row[0])
+            # Both times are clock_timestamp() values that were written with the provider row lock held.
+            # A stored balance that is older than the reservation thus comes from an earlier response.
+            sequential = row is not None and own_reserved_at is not None and row[1] < own_reserved_at
             if last is None:
                 store_balance = True
             elif credits_remaining <= last:
                 store_balance = True
                 actual = await _split_drop(conn, key, last - credits_remaining, reservation.credits, own_seen)
-            elif credits_remaining - last > PRO_MARGIN_CREDITS:
+            elif credits_remaining - last > PRO_MARGIN_CREDITS or sequential:
                 store_balance = True
                 # A new plan cycle or a purchase. The failed requests belong to the old balance.
                 await conn.execute(

@@ -415,6 +415,25 @@ async def revoke_client_tokens(conn: AsyncConnection, user_id: int, client_row_i
     return cur.rowcount
 
 
+# A password change or a TOTP change ends the OAuth access of the user. scout.auth.cli uses the same SQL.
+REVOKE_USER_TOKENS_SQL = (
+    "UPDATE auth.oauth_token SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL"
+)
+DELETE_USER_UNUSED_CODES_SQL = "DELETE FROM auth.oauth_code WHERE user_id = %s AND used_at IS NULL"
+
+
+async def revoke_user_grants(conn: AsyncConnection, user_id: int) -> int:
+    """Revoke each active token of one user and remove the unused codes. Return the number of tokens.
+
+    Call it after a password change or a TOTP change. A person who had the old credentials can have
+    an approved client. The web session revoke does not stop that client.
+    """
+    cur = await conn.execute(REVOKE_USER_TOKENS_SQL, (user_id,))
+    count = cur.rowcount
+    await conn.execute(DELETE_USER_UNUSED_CODES_SQL, (user_id,))
+    return count
+
+
 async def refresh_grant(
     conn: AsyncConnection,
     key: bytes,

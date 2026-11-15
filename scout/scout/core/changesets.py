@@ -731,6 +731,7 @@ async def undo(
 
     The function restores each old value from the audit rows in reverse order, hides each inserted row
     and reverses each hide and unhide. Each restore writes an audit row with the action undo.
+    Each table row gets one UPDATE statement with all its restored values.
     When user_id is set, a row that belongs to the other person stops the undo with NotOwner.
     The check uses the person columns of owner_columns() and the locked current row.
     """
@@ -868,9 +869,14 @@ async def undo(
         if conflicts:
             raise UndoConflict(conflicts)
 
-        restored_count = 0
-        log_rows: list[tuple] = []
-        for meta, key, rid, writes, notes in plans:
+        # One UPDATE for each table row. A table check can tie two or more columns together
+        # (for example the status_user columns of core.place). One UPDATE for each audit row
+        # breaks such a check. The plans are in undo order, so a later plan replaces an earlier
+        # value of the same column.
+        row_writes: dict[tuple[str, str], tuple[TableMeta, dict[str, Any], dict[str, Any]]] = {}
+        for meta, key, rid, writes, _notes in plans:
+            row_writes.setdefault((meta.qname, rid), (meta, key, {}))[2].update(writes)
+        for meta, key, writes in row_writes.values():
             sets = [sql.SQL("{} = r.{}").format(sql.Identifier(c), sql.Identifier(c)) for c in writes]
             params: list[Any] = []
             if meta.has("updated_at"):
@@ -885,6 +891,9 @@ async def undo(
                 ).format(meta.ident, sql.SQL(", ").join(sets), meta.ident, where),
                 [*params, Jsonb(writes), *wparams],
             )
+        restored_count = 0
+        log_rows: list[tuple] = []
+        for meta, _key, rid, _writes, notes in plans:
             restored_count += sum(1 for f, _, _ in notes if f not in META_COLUMNS)
             for f, old, new in notes:
                 log_rows.append(

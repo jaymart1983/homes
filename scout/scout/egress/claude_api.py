@@ -116,5 +116,13 @@ def maybe_billed(exc: BaseException) -> bool:
 
 
 def parser_egress(pool: Any) -> EgressHttpClient:
-    """Return an egress client of the worker with the longer timeout of a Claude API request."""
-    return EgressHttpClient(pool, container="worker", timeout_s=REQUEST_TIMEOUT_S)
+    """Return an egress client of the worker with the longer timeout of a Claude API request.
+
+    OPT-RELAY: with SCOUT_EGRESS_RELAY=on, each request goes through the relay Worker, the same as
+    worker_egress() of http.py. A bad relay setting raises RelayConfigError and no request leaves.
+    """
+    from scout.egress.relay import relay_transport_from_env
+
+    return EgressHttpClient(
+        pool, container="worker", transport=relay_transport_from_env(), timeout_s=REQUEST_TIMEOUT_S
+    )

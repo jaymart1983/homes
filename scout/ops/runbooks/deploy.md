@@ -195,13 +195,25 @@ Do this only if the database itself must go back, for example after a migration 
    set=/mnt/user/backups/scout/predeploy/scout-<stamp>
    ```
 
-2. Stop the app:
+2. Stop each service that connects to the database. From phase 1 the worker also holds connections to `scoutguide`.
+   The command stops `worker` and `mail` only if the profile is on in `COMPOSE_PROFILES`:
 
    ```
-   /mnt/user/appdata/scout/ops/dc.sh stop app
+   cd /mnt/user/appdata/scout/ops
+   ./dc.sh stop app
+   for s in worker mail; do ./dc.sh config --services | grep -qx "$s" && ./dc.sh stop "$s"; done
    ```
 
-3. Keep the current database under a new name. Make an empty database. In each command, `<su>` is the superuser name of `host.env` (`scout` after the cutover):
+   Then check that no session uses the database. In each command, `<su>` is the superuser name of `host.env` (`scout` after the cutover):
+
+   ```
+   docker exec scoutv2-db-1 psql -X -At -U <su> -d postgres -c "SELECT pid, usename, application_name FROM pg_stat_activity WHERE datname = 'scoutguide'"
+   ```
+
+   The output must be empty. If a line shows, find the client and stop it (for example a `psql` shell or a backup that runs).
+   Do not continue while a session shows. The rename of step 3 fails with `database "scoutguide" is being accessed by other users`.
+
+3. Keep the current database under a new name. Make an empty database:
 
    ```
    docker exec scoutv2-db-1 psql -U <su> -d postgres -c "ALTER DATABASE scoutguide RENAME TO scoutguide_before_restore"
@@ -224,6 +236,8 @@ Do this only if the database itself must go back, for example after a migration 
    ```
 
 6. Start the release that belongs to the dump: `/mnt/user/appdata/scout/ops/rollback.sh <older ref>`.
+   `rollback.sh` starts the app again. It also starts the worker again if `COMPOSE_PROFILES` has `worker`.
+   If the profile `mail` is on, start mail again: `/mnt/user/appdata/scout/ops/dc.sh up -d mail`.
 7. Check the app. After 7 days with no problem, remove the old database:
 
    ```
