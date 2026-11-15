@@ -13,6 +13,7 @@ import base64
 import binascii
 import ipaddress
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -120,8 +121,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     except ValueError:
         raise ConfigError("SCOUT_DB_PORT must be a number.") from None
     origin = opt["SCOUT_PUBLIC_ORIGIN"].rstrip("/")
-    if not origin.startswith("https://"):
-        raise ConfigError("SCOUT_PUBLIC_ORIGIN must start with https://.")
+    # A local test on the Mac can use http://localhost:PORT. Browsers treat localhost as a secure context.
+    local_http = re.fullmatch(r"http://(localhost|127\.0\.0\.1)(:[0-9]{1,5})?", origin) is not None
+    if not origin.startswith("https://") and not local_http:
+        raise ConfigError(
+            "SCOUT_PUBLIC_ORIGIN must start with https://, or be http://localhost:PORT for a local test."
+        )
     try:
         proxies = tuple(
             ipaddress.ip_network(part.strip(), strict=False)
