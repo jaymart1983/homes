@@ -18,6 +18,8 @@ Rules:
 6. Connector.prepare() runs first in the data transaction of each run. It reads the state for normalize().
    The data transaction writes no raw.record row until each fetch is done. Thus the raw writes on the
    second connection never wait for a row lock of the data transaction of the same run.
+   The raw writes use ctx.seen_at, the now() of the data transaction, as the sighting time.
+   Thus a reprocess run finds the same sighting time as the pull run and moves no last_seen_at.
 7. normalize() raises SkipRecord for a valid record that the connector does not keep.
    The raw record then gets parse_status 'skipped' and the reason in parse_error.
 8. Connector.finish() runs after the last item of a pull run, in the same data transaction (L7 reconcile).
@@ -169,7 +171,9 @@ async def _store_page(
     seen = changed = 0
     async with pool.connection() as raw_conn, raw_conn.transaction():
         for item in items:
-            stored = await store_raw(raw_conn, source_id=ctx.source_id, run_id=ctx.run_id, item=item)
+            stored = await store_raw(
+                raw_conn, source_id=ctx.source_id, run_id=ctx.run_id, item=item, seen_at=ctx.seen_at
+            )
             seen += 1
             changed += int(stored.created or stored.changed)
             stored_items.append((item, stored.id))
@@ -302,6 +306,11 @@ async def _run_body(
             await check_can_send(conn, connector.provider_key)
         async with timeout:
             async with conn.transaction():
+                # The raw writes on the second connection use this time, not the later now() of their
+                # own transaction. Else a reprocess run sees a raw record that is newer than the sighting.
+                cur = await conn.execute("SELECT now()")
+                now_row = await cur.fetchone()
+                ctx.seen_at = now_row[0] if now_row else None
                 await connector.prepare(conn, ctx)
                 if reprocess:
                     await _reprocess(conn, connector, ctx)

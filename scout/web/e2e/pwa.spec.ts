@@ -154,7 +154,9 @@ test('turn on push sends the subscription with the CSRF token', async ({ page, c
 	expect(posted[0].body).toEqual({
 		endpoint: 'https://fcm.googleapis.com/fcm/send/e2e-test',
 		keys: { p256dh: 'BPx-test-p256dh', auth: 'test-auth' },
-		device_label: expect.stringContaining('Chrome')
+		device_label: expect.stringContaining('Chrome'),
+		// The tap "Turn on push" sends renew false. Only the daily sync sends renew true.
+		renew: false
 	});
 	expect(posted[0].csrf).toBeDefined();
 	await expect(page.getByTestId('push-settings')).toContainText('(this device)');
