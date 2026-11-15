@@ -295,6 +295,35 @@ def test_sql_ledger_rules(world: dict) -> None:
             await ledger.confirm("owner", "ledgerB@scoutguide.net")
             assert await ledger.state("owner", "ledgerB@scoutguide.net") == "sent"
             assert await ledger.state("owner", "ledgerNone@scoutguide.net") is None
+            # retire() and claim() are exclusive. A key in "sending" or "sent" cannot retire.
+            assert await ledger.retire(uid, "owner", "ledgerA@scoutguide.net", "eA") is False
+            assert (
+                await ledger.claim(uid, "owner", "ledgerR@scoutguide.net", "eR", 1, 5, **kw)
+            ).outcome == "new"
+            assert await ledger.retire(uid, "owner", "ledgerR@scoutguide.net", "eR") is False
+            assert await ledger.state("owner", "ledgerR@scoutguide.net") == "sending"
+            # A key with no row, a failed key and a retired key can retire. Then no claim is possible.
+            assert await ledger.retire(uid, "owner", "ledgerS@scoutguide.net", "eS") is True
+            assert await ledger.retire(uid, "owner", "ledgerS@scoutguide.net", "eS") is True
+            assert await ledger.state("owner", "ledgerS@scoutguide.net") == "retired"
+            retired = await ledger.claim(uid, "owner", "ledgerS@scoutguide.net", "eS", 1, 5, **kw)
+            assert retired.outcome == "retired"
+            assert await ledger.state("owner", "ledgerS@scoutguide.net") == "retired"
+            failed = await ledger.claim(uid, "owner", "ledgerT@scoutguide.net", "eT", 1, 5, **kw)
+            await ledger.fail(failed.id, "tooLarge")
+            assert await ledger.retire(uid, "owner", "ledgerT@scoutguide.net", "eT") is True
+            assert await ledger.retire(uid, "owner", None, "eU") is True
+            # A row of another user is a data fault. It does not retire.
+            other = next(v for k, v in world["ids"].items() if k != world["owner"])
+            assert await ledger.retire(other, "owner", "ledgerS@scoutguide.net", "eS") is False
+            # One claim and one retire at the same time: exactly one of the two gets the key.
+            for i in range(5):
+                key = f"ledgerRace{i}@scoutguide.net"
+                got, gone = await asyncio.gather(
+                    ledger.claim(uid, "owner", key, f"eX{i}", 1, 5, **kw),
+                    ledger.retire(uid, "owner", key, f"eX{i}"),
+                )
+                assert (got.outcome, gone) in (("new", False), ("retired", True))
             # The daily limit counts the rows of the user in "sending" and "sent".
             async with pool.connection() as conn:
                 cur = await conn.execute(

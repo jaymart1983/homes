@@ -2,7 +2,8 @@
 
 scout.mail.compose.ComposeService uses this ledger. The rules are in the Claim class of that module.
 Each claim runs in one transaction with an advisory lock for the user. So two requests of one user
-never decide at the same time, and the daily count is exact.
+never decide at the same time, and the daily count is exact. The retire step of a save or a delete
+uses the same lock. So a claim and a retire of one key never decide at the same time.
 """
 
 from __future__ import annotations
@@ -69,6 +70,9 @@ class PgSendLedger:
                 return Claim("busy", row["id"])
             if row is not None and row["status"] == "sent":
                 return Claim("sent", row["id"])
+            if row is not None and row["status"] == "retired":
+                # A save or a delete has the draft. It never sends.
+                return Claim("retired", row["id"])
             if row is not None and row["status"] == "sending":
                 if not row["stale"]:
                     return Claim("busy", row["id"])
@@ -103,6 +107,44 @@ class PgSendLedger:
                 (user_id, slot, key, draft_id, recipients, size),
             )
             return Claim("new", (await cur.fetchone())["id"])
+
+    async def retire(self, user_id: int, slot: str, key: str | None, draft_id: str) -> bool:
+        """Give the draft to a save or a delete. Return False when a send request has or had the key.
+
+        After True, the row has the status "retired" and each claim of the key gives "retired".
+        """
+        if key is None:
+            # A draft with no valid key cannot be sent. It needs no row.
+            return True
+        async with (
+            self.pool.connection() as conn,
+            conn.transaction(),
+            conn.cursor(row_factory=dict_row) as cur,
+        ):
+            await cur.execute("SELECT pg_advisory_xact_lock(%s, %s)", (LOCK_CLASS, user_id))
+            await cur.execute(
+                "SELECT id, user_id, status FROM ops.mail_send"
+                " WHERE account_slot = %s AND message_key = %s FOR UPDATE",
+                (slot, key),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                await cur.execute(
+                    "INSERT INTO ops.mail_send (user_id, account_slot, message_key, draft_email_id, status,"
+                    " attempts, recipient_count, message_bytes, finished_at)"
+                    " VALUES (%s, %s, %s, %s, 'retired', 0, 0, 0, now())",
+                    (user_id, slot, key, draft_id),
+                )
+                return True
+            if row["user_id"] != user_id or row["status"] in ("sending", "sent"):
+                # A row of another user is a data fault. Do not remove the draft.
+                return False
+            if row["status"] != "retired":
+                await cur.execute(
+                    "UPDATE ops.mail_send SET status = 'retired', finished_at = now() WHERE id = %s",
+                    (row["id"],),
+                )
+            return True
 
     async def finish(self, claim_id: int, submission_id: str | None) -> None:
         """Record that the mail server accepted the submission."""

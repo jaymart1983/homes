@@ -48,6 +48,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from scout.egress.mail_jmap import MAX_IMPORT_UPLOAD_BYTES
 from scout.egress.mail_smtp import ACCEPTED, PERMANENT, TEMPORARY, SmtpResult
 from scout.mail.edge_verdict import EDGE_HEADER, KEY_HEADER, Stamped, normalize_address, stamp
 from scout.mail.jmap import JmapAccount, JmapClient, JmapMethodError, ref
@@ -183,6 +184,7 @@ async def _set_state(conn: AsyncConnection, now: datetime, *, listed: int | None
            SET last_run_at = %(now)s,
                last_list_ok_at = CASE WHEN %(ok)s THEN %(now)s ELSE last_list_ok_at END,
                objects_listed = CASE WHEN %(ok)s THEN %(listed)s ELSE objects_listed END,
+               list_fail_since = CASE WHEN %(ok)s THEN NULL ELSE coalesce(list_fail_since, %(now)s) END,
                last_error = %(error)s,
                updated_at = %(now)s
         """,
@@ -429,6 +431,16 @@ async def _daily_check(run: _Run, objects: list[ObjectInfo]) -> None:
 
 # The run --------------------------------------------------------------------------------------------
 
+STALLED_KIND = "mail.ingest_stalled"
+STALLED_TITLE = "The mail ingest job cannot list R2 for more than 1 hour"
+STALLED_BODY = "New mail waits in R2. Check the global pause, the provider r2-mail-inbound and the network."
+
+
+async def notify_stalled(conn: AsyncConnection, now: datetime, title: str, body: str) -> None:
+    """Write the alert mail.ingest_stalled. Each day (America/Denver) gets one alert at most."""
+    day = now.astimezone(LOCAL_TZ).date().isoformat()
+    await _notify(conn, STALLED_KIND, title, body, {"day": day})
+
 
 async def _fail_run(run: _Run, exc: Exception) -> None:
     now = run.now()
@@ -445,16 +457,11 @@ async def _fail_run(run: _Run, exc: Exception) -> None:
             {"day": day},
         )
         return
-    rows = await _fetch(run.conn, "SELECT last_list_ok_at FROM ops.mail_ingest_state")
-    last_ok = rows[0]["last_list_ok_at"] if rows else None
-    if last_ok is not None and now - last_ok > STALLED_AFTER:
-        await _notify(
-            run.conn,
-            "mail.ingest_stalled",
-            "The mail ingest job cannot list R2 for more than 1 hour",
-            "New mail waits in R2. Check the global pause, the provider r2-mail-inbound and the network.",
-            {"day": day},
-        )
+    rows = await _fetch(run.conn, "SELECT last_list_ok_at, list_fail_since FROM ops.mail_ingest_state")
+    # A job that never read the list has no last_list_ok_at. Then the time of the first failed run counts.
+    since = (rows[0]["last_list_ok_at"] or rows[0]["list_fail_since"]) if rows else None
+    if since is not None and now - since > STALLED_AFTER:
+        await notify_stalled(run.conn, now, STALLED_TITLE, STALLED_BODY)
 
 
 async def _run_locked(run: _Run) -> None:
@@ -585,7 +592,9 @@ class JmapMailbox:
 
     PAGE = 100
     MAX_SCAN = 20000
-    HEADER_PROP = f"header:{KEY_HEADER}:asText"
+    # Each X-Scout-R2-Key header of the message, in message order. The job adds its header at the top,
+    # so the first value is the value of the job. A later header with this name cannot change the result.
+    HEADER_PROP = f"header:{KEY_HEADER}:asText:all"
 
     def __init__(self, client: JmapClient, accounts: Mapping[str, JmapAccount]) -> None:
         if FALLBACK_SLOT not in accounts:
@@ -624,8 +633,9 @@ class JmapMailbox:
                     ],
                 )
                 for item in got.get("list") or []:
-                    value = item.get(self.HEADER_PROP)
-                    if isinstance(value, str) and value.strip() == r2_key:
+                    values = item.get(self.HEADER_PROP)
+                    first = values[0] if isinstance(values, list) and values else None
+                    if isinstance(first, str) and first.strip() == r2_key:
                         return True
                 ids = query.get("ids") or []
                 if len(ids) < self.PAGE:
@@ -652,7 +662,8 @@ class JmapMailbox:
         """Import the raw message into the mailbox Held of the account. Raise when the import fails."""
         account = self._accounts.get(slot) or self._accounts[FALLBACK_SLOT]
         mailbox_id = await self._held_mailbox(account)
-        blob = await self._client.upload(account, "message/rfc822", data)
+        # A complete inbound message can have 25 MiB. The default upload limit of the transport is less.
+        blob = await self._client.upload(account, "message/rfc822", data, max_bytes=MAX_IMPORT_UPLOAD_BYTES)
         blob_id = blob.get("blobId")
         if not isinstance(blob_id, str):
             raise RuntimeError("The mail server gave no blob ID for the upload.")

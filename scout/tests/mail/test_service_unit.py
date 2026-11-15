@@ -14,9 +14,9 @@ import time
 
 import pytest
 
-from scout.egress.mail_jmap import JmapTransport
+from scout.egress.mail_jmap import JmapTransport, MailAuthFailed
 from scout.mail.accounts import MailAccess
-from scout.mail.jmap import JmapAccount, JmapClient
+from scout.mail.jmap import JmapAccount, JmapClient, JmapMethodError
 from scout.mail.service import MailBadRequest, MailNotFound, MailReadOnly, MailService, snippet_segments
 from tests.mail.fake_jmap import API_URL, FakeJmap
 
@@ -268,6 +268,119 @@ def test_thread_move_keeps_sent_copies(world: dict) -> None:
     res = run(svc.move_thread(a, "own", first["threadId"], "trash", None))
     assert res["moved"] == [first["id"]]
     assert sent["mailboxIds"] == sent_box
+
+
+def _mixed_thread(fake: FakeJmap) -> dict:
+    """Make one thread of user A with a member in Inbox, in Trash, in Junk and in Sent."""
+    trash_box = fake.mailbox_id("accA", "trash")
+    first = fake.add_email("accA", "Tour", "Tour at noon.", received_at="2026-11-14T08:00:00Z")
+    tid = first["threadId"]
+    trashed = fake.add_email(
+        "accA",
+        "Re: Tour",
+        "Old reply.",
+        mailbox_id=trash_box,
+        thread_id=tid,
+        received_at="2026-11-14T09:00:00Z",
+    )
+    junk = fake.add_email(
+        "accA", "Re: Tour", "Spam reply.", role="junk", thread_id=tid, received_at="2026-11-14T10:00:00Z"
+    )
+    sent = fake.add_email(
+        "accA", "Re: Tour", "My reply.", role="sent", thread_id=tid, received_at="2026-11-14T11:00:00Z"
+    )
+    return {"tid": tid, "inbox": first, "trash": trashed, "junk": junk, "sent": sent}
+
+
+@pytest.mark.parametrize("target", ["archive", "inbox", "folder"])
+def test_thread_move_with_no_folder_keeps_trash_and_junk_members(world: dict, target: str) -> None:
+    """A move from a search result has no folder. A member in Trash or Junk must not come back."""
+    fake, svc, a = world["fake"], world["svc"], world["a"]
+    m = _mixed_thread(fake)
+    if target == "inbox":
+        # Put the visible member in Archive first, so that the move to Inbox changes it.
+        run(svc.move_messages(a, "own", m["inbox"]["id"], "archive"))
+    before = {k: dict(m[k]["mailboxIds"]) for k in ("trash", "junk", "sent")}
+    junk_keywords = dict(m["junk"]["keywords"])
+    to = fake.add_mailbox("accA", "Houses") if target == "folder" else target
+    res = run(svc.move_thread(a, "own", m["tid"], to, None))
+    assert res["moved"] == [m["inbox"]["id"]]
+    assert m["inbox"]["mailboxIds"] == {res["mailbox_id"]: True}
+    for k in ("trash", "junk", "sent"):
+        assert m[k]["mailboxIds"] == before[k]
+    # The junk member gets no $notjunk. That keyword trains the spam classifier.
+    assert m["junk"]["keywords"] == junk_keywords
+    assert "$notjunk" not in m["junk"]["keywords"]
+
+
+def test_thread_move_to_trash_with_no_folder_takes_the_junk_member(world: dict) -> None:
+    fake, svc, a = world["fake"], world["svc"], world["a"]
+    m = _mixed_thread(fake)
+    trash_box = fake.mailbox_id("accA", "trash")
+    sent_box = dict(m["sent"]["mailboxIds"])
+    res = run(svc.move_thread(a, "own", m["tid"], "trash", None))
+    # The member that is already in Trash is not in the result.
+    assert res["moved"] == sorted([m["inbox"]["id"], m["junk"]["id"]])
+    for k in ("inbox", "junk", "trash"):
+        assert m[k]["mailboxIds"] == {trash_box: True}
+    assert m["sent"]["mailboxIds"] == sent_box
+    assert "$notjunk" not in m["junk"]["keywords"]
+
+
+def test_thread_move_to_junk_with_no_folder_keeps_the_trash_member(world: dict) -> None:
+    fake, svc, a = world["fake"], world["svc"], world["a"]
+    m = _mixed_thread(fake)
+    trash_box = fake.mailbox_id("accA", "trash")
+    res = run(svc.move_thread(a, "own", m["tid"], "junk", None))
+    assert res["moved"] == [m["inbox"]["id"]]
+    assert m["trash"]["mailboxIds"] == {trash_box: True}
+    assert m["inbox"]["keywords"].get("$junk") is True
+
+
+def test_thread_move_with_a_folder_still_moves_the_members_of_that_folder(world: dict) -> None:
+    """With from_mailbox, the user sees the folder. A move out of Junk or Trash must work."""
+    fake, svc, a = world["fake"], world["svc"], world["a"]
+    m = _mixed_thread(fake)
+    junk_box = fake.mailbox_id("accA", "junk")
+    res = run(svc.move_thread(a, "own", m["tid"], "inbox", junk_box))
+    assert res["moved"] == [m["junk"]["id"]]
+    assert m["junk"]["keywords"].get("$notjunk") is True
+
+
+def test_a_refused_alerts_key_does_not_stop_the_own_folder_list(world: dict) -> None:
+    fake, svc, a = world["fake"], world["svc"], world["a"]
+    fake.keys.pop(KEY_ALERTS)
+    errors: dict[str, Exception] = {}
+    res = run(svc.mailboxes(a, errors))
+    assert res["alerts"] is None
+    assert [m["role"] for m in res["own"]["mailboxes"]][0] == "inbox"
+    assert isinstance(errors["alerts"], MailAuthFailed)
+    assert getattr(errors["alerts"], "account_slot", "") == a.alerts.slot
+
+
+def test_an_alerts_method_error_does_not_stop_the_own_folder_list(world: dict) -> None:
+    fake, svc, a = world["fake"], world["svc"], world["a"]
+    # The alerts key now belongs to a different account. The server gives accountNotFound.
+    fake.keys[KEY_ALERTS] = "accB"
+    errors: dict[str, Exception] = {}
+    res = run(svc.mailboxes(a, errors))
+    assert res["alerts"] is None and res["own"]["mailboxes"]
+    assert isinstance(errors["alerts"], JmapMethodError)
+
+
+def test_a_refused_own_key_still_fails_the_folder_list(world: dict) -> None:
+    fake, svc, a = world["fake"], world["svc"], world["a"]
+    fake.keys.pop(KEY_A)
+    errors: dict[str, Exception] = {}
+    with pytest.raises(MailAuthFailed):
+        run(svc.mailboxes(a, errors))
+
+
+def test_the_folder_list_gives_no_error_when_both_accounts_answer(world: dict) -> None:
+    svc, a = world["svc"], world["a"]
+    errors: dict[str, Exception] = {}
+    res = run(svc.mailboxes(a, errors))
+    assert res["alerts"] is not None and errors == {}
 
 
 def test_bad_values_are_refused(world: dict) -> None:

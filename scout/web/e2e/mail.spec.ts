@@ -12,7 +12,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cspViolations, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp } from './helpers';
-import { folderRows, linkSegments, listDate, senderText } from '../src/lib/mail/text';
+import { folderRows, inboxId, linkSegments, listDate, moveCandidates, moveSource, senderText } from '../src/lib/mail/text';
+import type { Mailboxes, Message } from '../src/lib/mail/types';
 
 const BUILD = fileURLToPath(new URL('../build/', import.meta.url));
 const HOSTILE = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>';
@@ -191,6 +192,27 @@ async function mockMail(ctx: BrowserContext, over: Partial<MailMock> = {}): Prom
 				messages: [message('mj', { thread_id: 'tj', mailbox_ids: ['bJu'], mailbox_roles: ['junk'], subject: 'Win now', body_text: 'Go to https://example.org/win now.' })]
 			});
 		}
+		// One message in the Inbox and one message in the custom folder "House".
+		if (path === '/api/mail/threads/tm') {
+			return json(200, {
+				account: 'own',
+				thread_id: 'tm',
+				read_only: false,
+				messages: [
+					message('mm1', { thread_id: 'tm', unread: false, mailbox_ids: ['bHo'], mailbox_roles: [], subject: 'Mixed' }),
+					message('mm2', { thread_id: 'tm', unread: false, subject: 'Mixed' })
+				]
+			});
+		}
+		// Each message is in Sent.
+		if (path === '/api/mail/threads/ts') {
+			return json(200, {
+				account: 'own',
+				thread_id: 'ts',
+				read_only: false,
+				messages: [message('ms1', { thread_id: 'ts', unread: false, mailbox_ids: ['bSe'], mailbox_roles: ['sent'], subject: 'Sent only' })]
+			});
+		}
 		return json(404, { detail: 'The thread does not exist in this account.' });
 	});
 	return state;
@@ -287,6 +309,41 @@ test.describe('mail text rules', () => {
 		expect(held.id).toBeNull();
 		expect(held.count).toBe(0);
 		expect(folderRows(null)).toEqual([]);
+	});
+
+	test('the Inbox view moves only the Inbox messages of a thread', () => {
+		const msg = (id: string, ids: string[], roles: string[]) => message(id, { mailbox_ids: ids, mailbox_roles: roles }) as unknown as Message;
+		const own = { account: 'own' as const, box: null, q: '' };
+		expect(inboxId(mailboxes() as unknown as Mailboxes)).toBe('bIn');
+		expect(inboxId(null)).toBeNull();
+		expect(inboxId(mailboxes(OWN_BOXES.filter((b) => b.role !== 'inbox')) as unknown as Mailboxes)).toBeNull();
+		// The Inbox view gives the Inbox ID. Without the ID there is no source, thus no move.
+		expect(moveSource(own, 'bIn')).toEqual({ folder: 'bIn' });
+		expect(moveSource(own, null)).toBeNull();
+		expect(moveSource({ ...own, box: 'bHo' }, null)).toEqual({ folder: 'bHo' });
+		expect(moveSource({ ...own, box: 'bHo', q: 'roof' }, 'bIn')).toEqual({ folder: 'bHo' });
+		// Only a search of all folders has no source folder.
+		expect(moveSource({ ...own, q: 'roof' }, 'bIn')).toEqual({ folder: null });
+		expect(moveSource({ account: 'alerts', box: null, q: '' }, 'bIn')).toBeNull();
+
+		const mixed = [msg('a', ['bIn'], ['inbox']), msg('b', ['bHo'], []), msg('c', ['bAr'], ['archive']), msg('d', ['bTr'], ['trash']), msg('e', ['bSe'], ['sent'])];
+		const ids = (list: Message[]) => list.map((m) => m.id);
+		const inbox = { folder: 'bIn' };
+		for (const to of ['archive', 'trash', 'junk'] as const) expect(ids(moveCandidates(mixed, inbox, to))).toEqual(['a']);
+		expect(moveCandidates(mixed, inbox, 'inbox')).toEqual([]);
+		expect(moveCandidates(mixed, null, 'archive')).toEqual([]);
+		// A folder view: a move to the same folder changes no message.
+		expect(moveCandidates(mixed, { folder: 'bTr' }, 'trash')).toEqual([]);
+		expect(ids(moveCandidates(mixed, { folder: 'bTr' }, 'inbox'))).toEqual(['d']);
+		expect(ids(moveCandidates(mixed, { folder: 'bSe' }, 'trash'))).toEqual(['e']);
+		// A search: the rule of the backend. Sent, Drafts, Trash and Junk stay. Junk moves only to Trash.
+		const search = { folder: null };
+		const junk = msg('j', ['bJu'], ['junk']);
+		expect(ids(moveCandidates([...mixed, junk], search, 'archive'))).toEqual(['a', 'b']);
+		expect(ids(moveCandidates([...mixed, junk], search, 'trash'))).toEqual(['a', 'b', 'c', 'j']);
+		expect(ids(moveCandidates([...mixed, junk], search, 'junk'))).toEqual(['a', 'b', 'c']);
+		expect(moveCandidates([junk], search, 'inbox')).toEqual([]);
+		expect(moveCandidates([msg('e', ['bSe'], ['sent']), msg('f', ['bDr'], ['drafts'])], search, 'trash')).toEqual([]);
 	});
 
 	test('sender and date texts are plain text', () => {
@@ -622,6 +679,59 @@ test('a failed action shows the error and keeps the thread open', async ({ page,
 	await page.getByRole('button', { name: 'Archive' }).click();
 	await expect(page.getByRole('alert')).toHaveText('The mail server returned an error.');
 	await expect(page).toHaveURL(/\/mail\/t1$/);
+	await expect(page.getByRole('article')).toHaveCount(2);
+});
+
+test('a move from the Inbox view takes only the Inbox messages of the thread', async ({ page, context, baseURL }) => {
+	const { mail } = await setup(page, context, baseURL!);
+	for (const [name, to] of [
+		['Archive', 'archive'],
+		['Delete', 'trash'],
+		['Junk', 'junk']
+	]) {
+		// The page address has no folder. The thread has one Inbox message and one message in a custom folder.
+		await page.goto('/mail/tm');
+		await expect(page.getByRole('heading', { name: 'Mixed' })).toBeVisible();
+		await expect(page.getByRole('article')).toHaveCount(2);
+		mail.posts.length = 0;
+		await page.getByRole('button', { name, exact: true }).click();
+		await expect(page).toHaveURL(/\/mail$/);
+		expect(mail.posts).toHaveLength(1);
+		expect(mail.posts[0].path).toBe('/api/mail/threads/tm/move');
+		expect(mail.posts[0].body).toEqual({ to, from_mailbox: 'bIn' });
+	}
+});
+
+test('the Inbox view has no move control when the folder list does not load', async ({ page, context, baseURL }) => {
+	const { mail } = await setup(page, context, baseURL!);
+	await context.route(/\/api\/mail\/mailboxes/, (route) => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ detail: 'The mail server returned an error.' }) }));
+	await page.goto('/mail/tm');
+	await expect(page.getByRole('heading', { name: 'Mixed' })).toBeVisible();
+	await expect(page.getByRole('alert')).toHaveText('The folder list did not load.');
+	for (const name of ['Archive', 'Delete', 'Junk', 'Not junk']) await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+	expect(mail.posts).toEqual([]);
+});
+
+test('a search moves the thread with no source folder and shows an error when no message moved', async ({ page, context, baseURL }) => {
+	const { mail } = await setup(page, context, baseURL!);
+	// A thread with only Sent messages has no move control in a search.
+	await page.goto('/mail/ts?q=roof');
+	await expect(page.getByRole('heading', { name: 'Sent only' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Unread', exact: true })).toBeVisible();
+	for (const name of ['Archive', 'Delete', 'Junk', 'Not junk']) await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+	// In the Sent folder view the same thread can move to Trash.
+	await page.goto('/mail/ts?box=bSe');
+	await expect(page.getByRole('button', { name: 'Delete', exact: true })).toBeVisible();
+	// The backend moved no message. The view stays open and shows the error.
+	await context.route(/\/api\/mail\/threads\/tm\/move/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ moved: [], mailbox_id: 'bAr', role: 'archive' }) }));
+	await page.goto('/mail/tm?q=roof');
+	await expect(page.getByRole('heading', { name: 'Mixed' })).toBeVisible();
+	mail.posts.length = 0;
+	const sent = page.waitForRequest((r) => r.url().endsWith('/api/mail/threads/tm/move'));
+	await page.getByRole('button', { name: 'Archive', exact: true }).click();
+	expect((await sent).postDataJSON()).toEqual({ to: 'archive' });
+	await expect(page.getByRole('alert')).toHaveText('No message moved.');
+	await expect(page).toHaveURL(/\/mail\/tm\?q=roof$/);
 	await expect(page.getByRole('article')).toHaveCount(2);
 });
 

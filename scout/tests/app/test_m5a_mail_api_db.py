@@ -298,12 +298,40 @@ def test_a_refused_alerts_key_marks_the_alerts_account_only(mail_world: dict) ->
 
     fake.keys.pop(KEYS["alerts"])
     try:
-        assert mail_world["c"]["owner"].get("/api/mail/mailboxes").status_code == 502
+        # The own folder list still works. The alerts account is absent from the answer.
+        res = mail_world["c"]["owner"].get("/api/mail/mailboxes")
+        assert res.status_code == 200
+        assert res.json()["alerts"] is None
+        assert any(m["role"] == "inbox" for m in res.json()["own"]["mailboxes"])
         assert marks() == {"owner": False, "wife": False, "alerts": True, "scout": False}
+        # A second folder list with the same failure does not clear the mark.
+        assert mail_world["c"]["owner"].get("/api/mail/mailboxes").status_code == 200
+        assert marks()["alerts"] is True
+        # A direct read of the alerts account still reports the refused key.
+        assert mail_world["c"]["owner"].get("/api/mail/threads?account=alerts").status_code == 502
     finally:
         fake.keys[KEYS["alerts"]] = "accalerts"
-    assert mail_world["c"]["owner"].get("/api/mail/threads?account=alerts").status_code == 200
+    res = mail_world["c"]["owner"].get("/api/mail/mailboxes")
+    assert res.status_code == 200 and res.json()["alerts"] is not None
     assert marks()["alerts"] is False
+
+
+def test_an_alerts_failure_of_another_type_keeps_the_own_folder_list(mail_world: dict) -> None:
+    """The mail server refuses the alerts account. The own folder list gives 200 and sets no mark."""
+    fake = mail_world["fake"]
+    # The alerts key now belongs to a different account. The server gives accountNotFound.
+    fake.keys[KEYS["alerts"]] = "accowner"
+    try:
+        res = mail_world["c"]["wife"].get("/api/mail/mailboxes")
+        assert res.status_code == 200
+        assert res.json()["alerts"] is None and res.json()["own"]["mailboxes"]
+    finally:
+        fake.keys[KEYS["alerts"]] = "accalerts"
+    with psycopg.connect(mail_world["dsn"]) as su:
+        row = su.execute(
+            "SELECT auth_failed_at IS NOT NULL FROM ops.mail_accounts WHERE account_slot = 'alerts'"
+        ).fetchone()
+    assert row == (False,)
 
 
 def test_mail_server_down_gives_503(mail_world: dict) -> None:

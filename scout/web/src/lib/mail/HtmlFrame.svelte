@@ -3,14 +3,16 @@
      Rules:
      - The frame has no script permission, no form permission, no top navigation and an opaque origin.
      - Remote images are hidden until the person asks for them. They then load from the image proxy only.
-     - The page cannot read the frame, so the frame has a fixed height and its own scroll. -->
+     - The page cannot read the frame, so the frame has a fixed height and its own scroll.
+     - The backend removes each link address from a Junk message.
+     - When the backend has no safe HTML for the message (404), the component calls onNoHtml. -->
 <script lang="ts">
-	import { errorText } from '../api';
+	import { ApiError, errorText } from '../api';
 	import { getMessageHtml, setImagesAlways, type MessageHtml } from './htmlApi';
 	import { FRAME_SANDBOX, checkedProxy, frameDocument } from './purify';
 	import type { Scope } from './types';
 
-	let { emailId, account, canChange = true }: { emailId: string; account: Scope; canChange?: boolean } = $props();
+	let { emailId, account, canChange = true, onNoHtml }: { emailId: string; account: Scope; canChange?: boolean; onNoHtml?: () => void } = $props();
 
 	let data = $state<MessageHtml | null>(null);
 	let error = $state('');
@@ -27,7 +29,9 @@
 			const res = await getMessageHtml(account, emailId, images);
 			if (mine === run) data = res;
 		} catch (err) {
-			if (mine === run) error = errorText(err);
+			if (mine !== run) return;
+			error = errorText(err);
+			if (err instanceof ApiError && err.status === 404) onNoHtml?.();
 		}
 	}
 

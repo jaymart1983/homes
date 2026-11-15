@@ -8,15 +8,21 @@ Rules:
 - An inline "cid:" image becomes a "data:" address. Limits: raster types only, 2 MB for each image,
   5 MB and 30 images for each message.
 - A remote image gets a signed proxy URL only when the caller gives a signer.
+- A Junk message gets no proxy URL and no link address.
+- The sanitizer runs in a worker thread. A slow document does not stop the event loop.
+- dmarc_pass() reads the X-Scout-Edge header that the ingest job wrote. The ingest job removes each
+  X-Scout-Edge header of the sender, so a sender cannot write this result.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from typing import Any
 
 from scout.mail.accounts import MailAccess
+from scout.mail.edge_verdict import EDGE_HEADER
 from scout.mail.jmap import JmapAccount, is_id
 from scout.mail.sanitize import (
     MAX_HTML_CHARS,
@@ -24,6 +30,7 @@ from scout.mail.sanitize import (
     MAX_INLINE_IMAGES,
     MAX_INLINE_TOTAL_BYTES,
     RASTER_TYPES,
+    HtmlTooComplex,
     InlineImage,
     Signer,
     clean_cid,
@@ -33,6 +40,8 @@ from scout.mail.sanitize import (
 from scout.mail.service import MailBadRequest, MailNotFound, MailService
 
 PART_PROPS = ["partId", "blobId", "size", "name", "type", "charset", "disposition", "cid"]
+# Each X-Scout-Edge header of the message as text (RFC 8621 section 4.1.3).
+EDGE_PROP = f"header:{EDGE_HEADER}:asText:all"
 PART_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # The largest attachment that the content origin serves. Cloudflare accepts 25 MiB for each message.
 MAX_ATTACHMENT_BYTES = 26 * 1024 * 1024
@@ -59,6 +68,19 @@ def sender_address(email: dict[str, Any]) -> str | None:
             if re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,253}", address):
                 return address
     return None
+
+
+def dmarc_pass(email: dict[str, Any]) -> bool:
+    """Return True only when the message has exactly one X-Scout-Edge header with one "dmarc=pass" field.
+
+    A message with no header did not come through the ingest job (for example a draft or a sent
+    message). It gets False.
+    """
+    values = email.get(EDGE_PROP)
+    if not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], str):
+        return False
+    fields = [f.strip().lower() for f in values[0].split(";")]
+    return [f for f in fields if f.startswith("dmarc=")] == ["dmarc=pass"]
 
 
 def _media_type(value: Any) -> str:
@@ -107,12 +129,15 @@ class MailView:
     async def message_html(
         self, access: MailAccess, scope: str, email_id: str, *, signer: Signer | None = None
     ) -> dict[str, Any]:
-        """Return the safe HTML of one message, with the sender address and the Junk state."""
+        """Return the safe HTML of one message, with the sender address, the DMARC result and the Junk state.
+
+        Raise MailNotFound when the message has no HTML part or when the HTML is too complex to sanitize.
+        """
         account, email, roles = await self._email(
             access,
             scope,
             email_id,
-            ["id", "mailboxIds", "from", "htmlBody", "attachments", "bodyValues"],
+            ["id", "mailboxIds", "from", "htmlBody", "attachments", "bodyValues", EDGE_PROP],
             fetchHTMLBodyValues=True,
             maxBodyValueBytes=MAX_HTML_CHARS,
         )
@@ -153,8 +178,14 @@ class MailView:
             total += len(data)
             inline[cid] = InlineImage(media, data)
         in_junk = any(roles.get(i) == "junk" for i in (email.get("mailboxIds") or {}))
-        # A Junk message never gets a proxy URL.
-        result = sanitize_html(raw, inline=inline, signer=None if in_junk else signer)
+        # A Junk message never gets a proxy URL and never gets a link address.
+        # The sanitizer can need seconds for a large document, so it runs in a worker thread.
+        try:
+            result = await asyncio.to_thread(
+                sanitize_html, raw, inline=inline, signer=None if in_junk else signer, links=not in_junk
+            )
+        except HtmlTooComplex:
+            raise MailNotFound("The message has no safe HTML part.") from None
         return {
             "id": email_id,
             "html": result.html,
@@ -163,16 +194,21 @@ class MailView:
             "blocked_images": result.blocked_images,
             "proxied_images": result.proxied_images,
             "sender": sender_address(email),
+            "dmarc_pass": dmarc_pass(email),
             "junk": in_junk,
         }
 
-    async def sender(self, access: MailAccess, scope: str, email_id: str) -> str:
-        """Return the sender address of one message of the user."""
-        _, email, _ = await self._email(access, scope, email_id, ["id", "mailboxIds", "from"])
+    async def sender_info(self, access: MailAccess, scope: str, email_id: str) -> tuple[str, bool]:
+        """Return the sender address of one message of the user and its DMARC result (dmarc_pass)."""
+        _, email, _ = await self._email(access, scope, email_id, ["id", "mailboxIds", "from", EDGE_PROP])
         address = sender_address(email)
         if address is None:
             raise MailBadRequest("The message has no valid sender address.")
-        return address
+        return address, dmarc_pass(email)
+
+    async def sender(self, access: MailAccess, scope: str, email_id: str) -> str:
+        """Return the sender address of one message of the user."""
+        return (await self.sender_info(access, scope, email_id))[0]
 
     async def attachment(self, access: MailAccess, scope: str, email_id: str, part_id: str) -> AttachmentRef:
         """Return the blob of one attachment part. Raise MailNotFound when the message has no such part."""

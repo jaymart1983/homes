@@ -155,7 +155,6 @@ class SmtpDelivery:
             return SmtpResult(
                 PERMANENT, "mail", None, "The envelope address has a character that is not valid."
             )
-        self._wait_for_gap()
         smtp = smtplib.SMTP(timeout=self.timeout_s)
         try:
             return self._session(smtp, sender, recipient, data)
@@ -165,19 +164,27 @@ class SmtpDelivery:
             except OSError:
                 pass
 
-    def _wait_for_gap(self) -> None:
-        # The lock makes parallel deliveries wait in turn. Each connection starts one gap after the last one.
+    def _connect(self, smtp: smtplib.SMTP) -> tuple[int, bytes]:
+        """Open the connection one gap or more after the end of the last connect.
+
+        The lock makes parallel deliveries connect in turn. The time of the last connect is the time
+        after connect() returns or fails. Thus the server sees two connections at least one gap apart,
+        also when a thread or the connect is slow.
+        """
         with self._gap_lock:
             if self._last_connect is not None:
                 wait = self._last_connect + self.min_connect_gap_s - time.monotonic()
                 if wait > 0:
                     time.sleep(wait)
-            self._last_connect = time.monotonic()
+            try:
+                return smtp.connect(self.host, self.port)
+            finally:
+                self._last_connect = time.monotonic()
 
     def _session(self, smtp: smtplib.SMTP, sender: str, recipient: str, data: bytes) -> SmtpResult:
         stage = "connect"
         try:
-            code, text = smtp.connect(self.host, self.port)
+            code, text = self._connect(smtp)
             if code != 220:
                 # A refusal at connect is a fault of the setup, not of this message. Try again later.
                 return SmtpResult(TEMPORARY, stage, code, _clean(text))

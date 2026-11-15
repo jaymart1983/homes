@@ -27,7 +27,9 @@ class Transport(Protocol):
 
     async def session(self, key: str) -> dict[str, Any]: ...
 
-    async def upload(self, key: str, account_id: str, content_type: str, data: bytes) -> dict[str, Any]: ...
+    async def upload(
+        self, key: str, account_id: str, content_type: str, data: bytes, *, max_bytes: int = ...
+    ) -> dict[str, Any]: ...
 
     def download(
         self, key: str, account_id: str, blob_id: str, *, max_bytes: int = ...
@@ -132,10 +134,19 @@ class JmapClient:
         """Return the JMAP session object of the key."""
         return await self.transport.session(key)
 
-    async def upload(self, account: JmapAccount, content_type: str, data: bytes) -> dict[str, Any]:
-        """Upload one file into the account. Return the answer of the server (blobId, type, size)."""
+    async def upload(
+        self, account: JmapAccount, content_type: str, data: bytes, *, max_bytes: int | None = None
+    ) -> dict[str, Any]:
+        """Upload one file into the account. Return the answer of the server (blobId, type, size).
+
+        max_bytes: a size limit other than the default of the transport (work package M3, Held import).
+        """
         try:
-            return await self.transport.upload(account.key, account.account_id, content_type, data)
+            if max_bytes is None:
+                return await self.transport.upload(account.key, account.account_id, content_type, data)
+            return await self.transport.upload(
+                account.key, account.account_id, content_type, data, max_bytes=max_bytes
+            )
         except Exception as exc:
             exc.account_slot = account.slot  # type: ignore[attr-defined]
             raise

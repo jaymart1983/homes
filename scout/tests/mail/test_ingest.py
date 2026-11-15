@@ -8,17 +8,22 @@ counts the copies of each message. Each acceptance check of the M3 row has one t
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 
-from scout.mail.ingest import IngestConfig, IngestResult, run_ingest
+from scout.egress.mail_jmap import MAX_IMPORT_UPLOAD_BYTES, JmapTransport
+from scout.mail.ingest import IngestConfig, IngestResult, JmapMailbox, run_ingest
+from scout.mail.jmap import JmapAccount, JmapClient
 from scout.mail.r2 import R2Store
 from tests.jobs.fakes import worker_pool
 from tests.mail.ingest_fakes import ACCOUNT_ID, BUCKET, FakeMailServer, FakeR2, make_key, make_message
+from tests.mail.test_ingest_jmap import MiniJmap
 
 T0 = datetime(2026, 11, 14, 19, 0, 0, tzinfo=UTC)
 OWNER = "owner@scoutguide.net"
@@ -40,6 +45,8 @@ class Env:
         self.db = db
         self.r2 = FakeR2()
         self.mail = FakeMailServer()
+        # A test can give the real JmapMailbox here. The default is the fake mail server.
+        self.mailbox: Any = None
         self.clock = T0
         self.store = R2Store(
             self.r2,
@@ -55,7 +62,8 @@ class Env:
             conn.execute("DELETE FROM ops.mail_accounts")
             conn.execute(
                 "UPDATE ops.mail_ingest_state SET last_run_at = NULL, last_list_ok_at = NULL,"
-                " objects_listed = NULL, last_error = NULL, last_daily_check_on = NULL"
+                " objects_listed = NULL, last_error = NULL, last_daily_check_on = NULL,"
+                " list_fail_since = NULL"
             )
 
     def put(self, n: int, *, to: str = OWNER, mail_from: str = "pat@example.org", **kw: Any) -> str:
@@ -80,7 +88,7 @@ class Env:
             pool,
             self.store,
             self.mail,
-            self.mail,
+            self.mailbox or self.mail,
             config=IngestConfig(**cfg),
             now=lambda: self.clock,
             hook=hook,
@@ -385,6 +393,50 @@ def test_failed_held_import_keeps_the_object_and_tries_the_import_again_each_hou
     ]
 
 
+def test_25_mib_message_with_a_5xx_reply_ends_in_status_held(env: Env) -> None:
+    # Review finding: Cloudflare accepts 25 MiB. The Held import uses the real JmapMailbox and the real
+    # JmapTransport here, so the upload limit of the transport is part of the test.
+    server = MiniJmap()
+    key_of = {f"API_testkey_{slot}_0123": f"key-a-{slot}" for slot in ("owner", "wife", "alerts", "scout")}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        key = key_of[request.headers["authorization"].removeprefix("Bearer ")]
+        if request.url.path.startswith("/jmap/upload/"):
+            account = request.url.path.split("/")[3]
+            return httpx.Response(
+                200,
+                json=await server.upload(
+                    key,
+                    account,
+                    request.headers["content-type"],
+                    request.content,
+                    max_bytes=MAX_IMPORT_UPLOAD_BYTES,
+                ),
+            )
+        assert request.url.path == "/jmap/"
+        return httpx.Response(200, json=await server.post(key, json.loads(request.content)))
+
+    transport = JmapTransport("http://172.30.240.18:8080/jmap/", transport=httpx.MockTransport(handler))
+    accounts = {
+        slot: JmapAccount(account_id=f"a-{slot}", key=f"API_testkey_{slot}_0123", slot=slot)
+        for slot in ("owner", "wife", "alerts", "scout")
+    }
+    env.mailbox = JmapMailbox(JmapClient(transport), accounts)
+    size = 25 * 1024 * 1024
+    message = make_message(1, body=b"x" * (size - len(make_message(1, body=b""))))
+    assert len(message) == size
+    env.r2.put(make_key(1), message, rcpt_to=OWNER)
+    env.mail.mode = "reject"
+    result = env.run()
+    assert (result.held, result.held_failed) == (1, 0)
+    assert env.sql("SELECT status, delivery, size_bytes FROM ops.mail_ingest") == [("held", "import", size)]
+    assert env.r2.objects == {}
+    (held,) = server.emails["a-owner"]
+    assert held["data"].endswith(message) and len(held["data"]) > size
+    assert server.mailboxes["a-owner"][held["mb"]] == "Held"
+    assert env.sql("SELECT kind FROM ops.notification") == [("mail.held",)]
+
+
 def test_object_with_no_valid_recipient_goes_to_held_of_the_owner(env: Env) -> None:
     env.r2.put(make_key(1), make_message(1), rcpt_to="owner@scoutguide.net")
     data, meta = env.r2.objects[make_key(1)]
@@ -449,6 +501,26 @@ def test_r2_outage_writes_the_state_and_an_alert_after_one_hour(env: Env) -> Non
     env.r2.down = False
     assert env.run().delivered == 1
     assert env.sql("SELECT last_error, objects_listed FROM ops.mail_ingest_state") == [(None, 1)]
+
+
+def test_job_that_never_listed_r2_writes_the_stalled_alert_after_one_hour(env: Env) -> None:
+    # Review finding: last_list_ok_at is NULL for a job with a wrong host, a provider that is off or a
+    # pause. The time of the first failed run then counts.
+    env.put(1)
+    env.r2.down = True
+    assert env.run().error
+    assert env.sql("SELECT last_list_ok_at, list_fail_since FROM ops.mail_ingest_state") == [(None, T0)]
+    env.advance(3500)
+    env.run()
+    assert env.sql("SELECT count(*) FROM ops.notification") == [(0,)]
+    assert env.sql("SELECT list_fail_since FROM ops.mail_ingest_state") == [(T0,)]
+    env.advance(200)
+    env.run()
+    env.run()
+    assert env.sql("SELECT kind, severity FROM ops.notification") == [("mail.ingest_stalled", "alert")]
+    env.r2.down = False
+    assert env.run().delivered == 1
+    assert env.sql("SELECT list_fail_since, last_error FROM ops.mail_ingest_state") == [(None, None)]
 
 
 def test_refused_r2_token_writes_one_alert_each_day(env: Env) -> None:

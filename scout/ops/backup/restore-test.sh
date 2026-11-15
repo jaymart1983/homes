@@ -11,6 +11,8 @@
 #   2. It starts a scratch database container from the same image as db, with no network.
 #   3. It restores the roles and the dump into the empty scratch database. The plain dump goes through a pipe only.
 #   4. It counts the rows of each table and compares the counts with the counts in the manifest.
+#      If the set has a dump of the database stalwart (mail, work package M1), it restores this dump into a
+#      second empty scratch database. pg_restore must end with no error, and the database must have tables.
 #   5. It removes the scratch container and its data volume, and writes one row in ops.backup_log (kind restore_test, target scratch).
 # The script changes nothing in the live database, except the log row.
 set -euo pipefail
@@ -60,6 +62,7 @@ dbname="$(manifest_value "$manifest" database)"
 expected="$(manifest_value "$manifest" row_counts)"
 dump="$set_dir/scout-$stamp.dump.enc"
 globals="$set_dir/scout-$stamp.globals.sql.enc"
+mail_dump="$set_dir/scout-$stamp.stalwart.pgdump.enc"
 
 ROW="$(blog_start restore_test scratch)"
 on_exit 'blog_fail_open "$ROW" "The restore test stopped before the end. Read the script log."'
@@ -112,6 +115,32 @@ if [[ "$actual" != "$expected" ]]; then
     "The row counts of the restored database do not agree with the manifest."
   ROW=""
   die "Restore test FAILED for the set $stamp."
+fi
+
+# Mail (work package M1): the set has a dump of the database stalwart only after the mail server exists.
+# The options --no-owner and --no-privileges make the restore independent of the role stalwart.
+if [[ -f "$mail_dump" ]]; then
+  grep -q "^file=$(basename "$mail_dump") " "$manifest" || die "The manifest does not list the file $(basename "$mail_dump")."
+  log "Restore the dump of the database stalwart (mail) into the empty scratch database stalwart_restore_test."
+  docker exec "$scratch" createdb -U postgres stalwart_restore_test
+  mail_ok=1
+  decrypt_from "$mail_dump" |
+    docker exec -i "$scratch" pg_restore -U postgres -d stalwart_restore_test --no-owner --no-privileges --exit-on-error ||
+    mail_ok=0
+  mail_tables=0
+  if [[ $mail_ok -eq 1 ]]; then
+    mail_tables="$(docker exec "$scratch" psql -X -q -At -U postgres -d stalwart_restore_test \
+      -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'" | tr -d '[:space:]')"
+  fi
+  if [[ $mail_ok -ne 1 || ! "$mail_tables" =~ ^[1-9][0-9]*$ ]]; then
+    blog_finish "$ROW" error "$(basename "$mail_dump")" "$(size_of "$mail_dump")" "$(sha256_of "$mail_dump")" "$actual" \
+      "The dump of the database stalwart does not restore, or the restored database has no table."
+    ROW=""
+    die "Restore test FAILED for the set $stamp: the dump of the database stalwart does not restore."
+  fi
+  log "The dump of the database stalwart restores with no error: $mail_tables tables."
+else
+  log "The set $stamp has no dump of the database stalwart. The mail restore check does not run."
 fi
 
 blog_finish "$ROW" ok "$(basename "$dump")" "$(size_of "$dump")" "$(sha256_of "$dump")" "$actual" ""

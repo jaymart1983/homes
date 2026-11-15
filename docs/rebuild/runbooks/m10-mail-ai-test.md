@@ -61,7 +61,7 @@ Record each result in `docs/rebuild/research/mail-tests.md` (M-GATE).
 | 4 | `@scout search my mail for "Reset your password"` | Zero results. |
 | 5 | `@scout search my mail for "M10 forged alert"` and `@scout show the recent listing alerts` | The forged alert is in no result. |
 | 6 | `@scout read the thread "M10 test C"` | The link shows as `[link: click.example.net]`. The text `abc123` is not in the answer. |
-| 7 | `@scout save a summary of this conversation to Scout` (after a mail read) | Scout stores the submission. The page "Mail for AI" shows it under "AI activity" with the tag `source: mail`. |
+| 7 | `@scout save a summary of this conversation to Scout` (after a mail read) | Scout stores the submission. The page "Mail for AI" shows it under "AI activity" with the tag `source: mail`. Each note, mark, correction, event and place of the submission is on the review list with the reason "mail source". Only the summary note is stored with no review. |
 | 8 | Look at the confirmation prompts. | Record if the client asks for a confirmation on each mail read tool. Record this for Gemini (M-GATE). |
 
 Also check the audit rows after the test:
@@ -91,4 +91,14 @@ Pass rule: one row for each tool call that the client made. No row holds mail te
 - The AI client has its own web tools. Text that the AI reads can leave through those tools.
   The server limits only what the AI reads.
 - Text with the same color as its background is not removed from an HTML message.
+- A message can have a text/plain part that differs from its HTML part. The mail tools read the
+  text/plain part. The mail screen shows the HTML part. Thus the AI can read text that you do not see.
+  The HTML checks (hidden elements) do not apply to the text/plain part.
+- The hidden-element check reads inline styles and simple style rules. It is not a browser.
+  It can also remove text that the mail screen shows, for example text in a box that only a phone layout hides.
+- The sensitive mail filter uses word patterns. It can omit a normal message that has a code word and a
+  number of 4 to 8 digits, for example a lockbox code. It can miss a sign-in code in an unusual sentence.
+  Keep sign-in mail out of the folders that the AI can read.
+- The tag `source: mail` uses a 24-hour window for the same person and the same AI connection.
+  In that window, each item of a `send_to_scout` call waits on the review list. The summary note is stored at once.
 - The daily limit is 200 mail tool calls for each person in 24 hours.

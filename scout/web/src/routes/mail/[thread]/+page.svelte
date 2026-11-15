@@ -7,21 +7,24 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { errorText } from '../../../lib/api';
-	import { destroyMessage, getThread, moveThread, setFlagged, setThreadSeen } from '../../../lib/mail/api';
+	import { destroyMessage, getMailboxes, getThread, moveThread, setFlagged, setThreadSeen } from '../../../lib/mail/api';
 	import AttachmentList from '../../../lib/mail/AttachmentList.svelte';
 	import MessageFrame from '../../../lib/mail/MessageFrame.svelte';
 	import ThreadLinks from '../../../lib/mail/ThreadLinks.svelte';
-	import { addressText, fullDate, ID_RE, readView, senderText, viewQuery } from '../../../lib/mail/text';
+	import { addressText, fullDate, ID_RE, inboxId, moveCandidates, moveSource, readView, senderText, viewQuery, type MailView } from '../../../lib/mail/text';
 	import { composeQuery, type ComposeMode } from '../../../lib/mail/compose';
 	import type { Message, MoveTarget, Thread } from '../../../lib/mail/types';
 
 	const NOT_FOUND = 'The thread does not exist in this account.';
+	const NO_FOLDERS = 'The folder list did not load.';
+	const NO_MOVE = 'No message moved.';
 
 	const view = $derived(readView(page.url.searchParams));
 	const threadId = $derived(page.params.thread ?? '');
 	const query = $derived(viewQuery(view));
 
 	let thread = $state<Thread | null>(null);
+	let inbox = $state<string | null>(null);
 	let loadError = $state('');
 	let actionError = $state('');
 	let busy = $state(false);
@@ -30,11 +33,24 @@
 	const messages = $derived(thread?.messages ?? []);
 	const subject = $derived(messages[0]?.subject || '(no subject)');
 	const canChange = $derived(thread !== null && !thread.read_only && view.account === 'own');
-	const inJunk = $derived(messages.some((m) => m.mailbox_roles.includes('junk')));
 	const allTrash = $derived(messages.length > 0 && messages.every((m) => m.mailbox_roles.includes('trash')));
-	const allArchive = $derived(messages.length > 0 && messages.every((m) => m.mailbox_roles.includes('archive')));
 
-	async function load(id: string, account: 'own' | 'alerts') {
+	// The source folder of a move. In the Inbox view it is the Inbox, thus a move never takes a message
+	// from a different folder. Only a search of all folders moves the thread with no source folder.
+	const source = $derived(moveSource(view, inbox));
+	const isJunk = (m: Message) => m.mailbox_roles.includes('junk');
+	const toArchive = $derived(moveCandidates(messages, source, 'archive'));
+	const toTrash = $derived(moveCandidates(messages, source, 'trash'));
+	const toJunk = $derived(moveCandidates(messages, source, 'junk'));
+	// A control shows only when its move changes a message.
+	const showArchive = $derived(toArchive.length > 0 && !toArchive.some(isJunk));
+	// A thread that is fully in Trash gets "Delete forever" and no move to Trash.
+	const showDelete = $derived(toTrash.length > 0 && !allTrash);
+	const showNotJunk = $derived(moveCandidates(messages, source, 'inbox').some(isJunk));
+	const showJunk = $derived(!showNotJunk && toJunk.length > 0);
+
+	async function load(id: string, v: MailView) {
+		const account = v.account;
 		const mine = ++run;
 		thread = null;
 		loadError = '';
@@ -45,9 +61,15 @@
 			return;
 		}
 		try {
-			const res = await getThread(account, id);
+			// The Inbox view has no folder ID in the page address. The folder list gives the Inbox ID.
+			const needInbox = account === 'own' && !v.box && !v.q;
+			const [res, boxes] = await Promise.all([getThread(account, id), needInbox ? getMailboxes().catch(() => null) : null]);
 			if (mine !== run) return;
 			thread = res;
+			if (needInbox) {
+				inbox = inboxId(boxes);
+				if (!inbox && !res.read_only) actionError = NO_FOLDERS;
+			}
 			// A GET request changes no data. The view sets the read mark with a separate change request.
 			if (!res.read_only && account === 'own' && res.messages.some((m) => m.unread)) {
 				setThreadSeen(id, true).catch(() => {});
@@ -59,7 +81,7 @@
 	}
 
 	$effect(() => {
-		load(threadId, view.account);
+		load(threadId, view);
 		return () => {
 			run++;
 		};
@@ -81,12 +103,20 @@
 		}
 	}
 
-	// From a folder, only the messages in that folder move. From the Inbox or a search, the thread moves.
-	const move = (to: MoveTarget) => act(() => moveThread(threadId, to, view.box), true);
+	// From a folder or the Inbox, only the messages in that folder move. From a search of all folders, the thread moves.
+	const move = (to: MoveTarget) =>
+		act(async () => {
+			if (!source) throw new Error(NO_FOLDERS);
+			const res = await moveThread(threadId, to, source.folder);
+			// The view stays open when the backend moved no message.
+			if (!Array.isArray(res?.moved) || res.moved.length === 0) throw new Error(NO_MOVE);
+		}, true);
 	const unread = () => act(() => setThreadSeen(threadId, false), true);
 
 	// Only a message that is in Trash and in no other folder can be removed for all time.
 	const onlyTrash = (m: Message) => m.mailbox_roles.length === 1 && m.mailbox_roles[0] === 'trash' && m.mailbox_ids.length === 1;
+	// "Delete forever" shows for a thread that is fully in Trash, and in the Trash folder view.
+	const showForever = $derived(!showDelete && messages.some(onlyTrash) && (allTrash || messages.some((m) => onlyTrash(m) && m.mailbox_ids[0] === source?.folder)));
 
 	function destroy() {
 		const ids = messages.filter(onlyTrash).map((m) => m.id);
@@ -127,15 +157,15 @@
 		<a class="btn" href={`${resolve('/mail')}${query}`} aria-label="Back">‹ Back</a>
 		{#if canChange}
 			<div class="actions">
-				{#if !allArchive && !inJunk}<button onclick={() => move('archive')} disabled={busy}>Archive</button>{/if}
-				{#if !allTrash}
+				{#if showArchive}<button onclick={() => move('archive')} disabled={busy}>Archive</button>{/if}
+				{#if showDelete}
 					<button onclick={() => move('trash')} disabled={busy} title="Move to Trash">Delete</button>
-				{:else if messages.some(onlyTrash)}
+				{:else if showForever}
 					<button class="danger" onclick={destroy} disabled={busy} title="Remove from Trash. You cannot get the message back.">Delete forever</button>
 				{/if}
-				{#if inJunk}
+				{#if showNotJunk}
 					<button onclick={() => move('inbox')} disabled={busy} title="Move to the Inbox. The spam filter learns from this.">Not junk</button>
-				{:else}
+				{:else if showJunk}
 					<button onclick={() => move('junk')} disabled={busy} title="Move to Junk. The spam filter learns from this.">Junk</button>
 				{/if}
 				<button onclick={unread} disabled={busy} title="Mark as unread">Unread</button>

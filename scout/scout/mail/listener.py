@@ -29,8 +29,11 @@ State rules:
 
 Connection rules:
 - After each new connection the listener runs one step, so an event during a gap is not lost.
+- A connection is good only after that step completes with no error. An open stream with a step that
+  fails is a fault. The wait grows, and the health check counts the time.
 - The listener closes a stream after MAX_STREAM_AGE_S seconds and opens a new one. A revoked key thus
-  gives HTTP 401 within that time (health check of design section 8).
+  gives HTTP 401 within that time (health check of design section 8). The limit does not need a stream
+  event, so a server that sends only comment lines does not hold the stream open.
 - A fault starts a new connection after a wait of 1 s to 30 s.
 - run() never returns and never raises, so a mail fault cannot stop the worker.
 
@@ -55,7 +58,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from scout.egress.mail_events import JmapEventStream, StreamEvent
-from scout.egress.mail_jmap import JmapTransport, MailAuthFailed, MailJmapError
+from scout.egress.mail_jmap import JmapTransport, MailAuthFailed, MailJmapError, MailUnavailable
 from scout.jobs import push as push_core
 from scout.jobs.config import WorkerConfigError, _read
 from scout.mail.health import ListenerHealth
@@ -543,25 +546,44 @@ class AccountListener:
         return bool(types) and bool(WATCHED_TYPES & set(types))
 
     async def run_stream(self) -> bool:
-        """Read one stream until it ends. Return True for a planned end (the age limit)."""
+        """Read one stream until it ends. Return True for a planned end (the age limit).
+
+        The connection is good only after its first step completes with no error. An open stream with a
+        step that fails is a fault: the mail server accepts the stream, but the listener cannot read mail.
+        The age limit does not depend on stream events. It stops the wait for the next event. It never
+        stops a step.
+        """
         opened = self.clock()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.max_stream_age_s
         stream = self.stream.events(self.account.key)
+        reader = aiter(stream)
         try:
-            async for event in stream:
+            while True:
+                try:
+                    async with asyncio.timeout_at(deadline) as limit:
+                        event = await anext(reader)
+                except StopAsyncIteration:
+                    return False
+                except TimeoutError:
+                    if not limit.expired():
+                        raise
+                    if not self._was_open:
+                        raise MailUnavailable("The mail event stream did not open in time.") from None
+                    return True
                 if event.kind == "open":
+                    await self.step()
                     self._was_open = True
                     await self.health.connected(self.account.slot)
-                    await self.step()
                 elif event.kind == "state" and self._concerns(event):
                     await self.step()
-                if self.clock() - opened >= self.max_stream_age_s:
+                if self._was_open and self.clock() - opened >= self.max_stream_age_s:
                     return True
         finally:
             aclose = getattr(stream, "aclose", None)
             if aclose is not None:
                 with contextlib.suppress(Exception):
                     await aclose()
-        return False
 
     async def run(self) -> None:
         """Hold the stream of the account. This coroutine ends only when it is cancelled."""
@@ -588,7 +610,7 @@ class AccountListener:
                 wait = self.backoff_min_s
                 continue
             if self._was_open:
-                # The last connection was good. Start the wait sequence again.
+                # The first step of the last connection was good. Start the wait sequence again.
                 wait = self.backoff_min_s
             await self.sleep(wait)
             wait = min(self.backoff_max_s, wait * 2)

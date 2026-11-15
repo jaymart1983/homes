@@ -6,6 +6,9 @@
      - The draft is saved a short time after each change. Each save gives a new draft ID, so the page address
        gets the new ID. A page reload reads the draft from the mail server.
      - One save runs at a time. A save always replaces the newest saved draft.
+     - Each save answer gives the blob IDs of the stored attachments. The next save sends these IDs.
+       The mail server can remove the blob of an upload and the blobs of a removed draft.
+     - A failed save runs again after a wait time. A move to another screen waits for the save.
      - "Send" saves the draft and then sends it. A second click during this time does nothing.
        The backend also sends a draft one time only.
      - The screen stores no mail data in the browser storage.
@@ -18,12 +21,14 @@
 	import { deleteDraft, getComposeLimits, getDraft, getMailboxes, getThread, saveDraft, sendDraft, uploadFile } from './api';
 	import { composeQuery, DEFAULT_LIMITS, formatRecipients, oneLine, parseRecipients, prefill, recipientError, uploadName, uploadType, type ComposeTarget } from './compose';
 	import { sizeText, viewQuery, type MailView } from './text';
-	import type { ComposeLimits, DraftBody, ReplyRef } from './types';
+	import type { ComposeLimits, DraftAttachment, DraftBody, DraftSaved, ReplyRef } from './types';
 
 	let { target, view }: { target: ComposeTarget; view: MailView } = $props();
 
 	const SAVE_DELAY_MS = 1200;
 	const SAVE_MAX_WAIT_MS = 8000;
+	// Wait times before a failed save runs again. The last value repeats.
+	const RETRY_WAITS_MS = [5000, 15000, 30000];
 
 	interface Item {
 		key: number;
@@ -56,6 +61,8 @@
 	let fileError = $state('');
 	// The mail server does not have the draft of the page address. A save cannot replace it.
 	let lost = $state(false);
+	// The saved draft was gone, and the screen saved the text as a new draft.
+	let copied = $state(false);
 	// The draft is in the send step. It cannot change.
 	let locked = $state(false);
 	let sending = $state(false);
@@ -66,6 +73,10 @@
 	let dirty = false;
 	let inflight: Promise<boolean> | null = null;
 	let timer: ReturnType<typeof setTimeout> | null = null;
+	let retryTimer: ReturnType<typeof setTimeout> | null = null;
+	let retries = 0;
+	// A move to another screen that the screen permits with no save.
+	let passMove = false;
 	let firstDirtyAt = 0;
 	let alive = true;
 	let nextKey = 1;
@@ -156,7 +167,7 @@
 		return !to.trim() && !cc.trim() && !bcc.trim() && !subject.trim() && !body.trim() && !items.some((i) => i.blobId);
 	}
 
-	function payload(): DraftBody {
+	function payload(files: Item[]): DraftBody {
 		const p: DraftBody = {
 			// A part that is not a full address yet is not saved. The send step refuses it with a clear text.
 			to: parseRecipients(to).list,
@@ -164,7 +175,7 @@
 			bcc: parseRecipients(bcc).list,
 			subject: oneLine(subject).slice(0, limits.max_subject_chars),
 			body,
-			attachments: items.filter((i) => i.blobId && !i.error).map((i) => ({ blob_id: i.blobId as string, name: i.name, type: i.type }))
+			attachments: files.map((i) => ({ blob_id: i.blobId as string, name: i.name, type: i.type }))
 		};
 		if (draftId) p.replace_id = draftId;
 		// The backend reads the reply headers from the source message on the first save. Each later save keeps them.
@@ -183,6 +194,39 @@
 		}
 	}
 
+	/** Give each sent item the blob ID of its stored part. An item that finished an upload during the save keeps its ID. */
+	function takeStoredIds(sentKeys: number[], stored: DraftAttachment[] | undefined) {
+		// The stored list has the order of the request. If the lists do not agree, change nothing.
+		if (!Array.isArray(stored) || stored.length !== sentKeys.length) return;
+		const pairs: [Item, string][] = [];
+		for (let n = 0; n < sentKeys.length; n++) {
+			const item = items.find((i) => i.key === sentKeys[n]);
+			const part = stored[n];
+			if (!part || typeof part.blob_id !== 'string' || !part.blob_id) return;
+			if (item && typeof part.size === 'number' && item.size && part.size !== item.size) return;
+			if (item) pairs.push([item, part.blob_id]);
+		}
+		for (const [item, id] of pairs) item.blobId = id;
+	}
+
+	function stopRetry() {
+		if (retryTimer) clearTimeout(retryTimer);
+		retryTimer = null;
+	}
+
+	/** Start one more save after a wait time. A save that the mail server refused does not run again. */
+	function planRetry(err: unknown) {
+		stopRetry();
+		const status = err instanceof ApiError ? err.status : 0;
+		if (status >= 400 && status < 500 && status !== 408 && status !== 429) return;
+		const wait = RETRY_WAITS_MS[Math.min(retries, RETRY_WAITS_MS.length - 1)];
+		retries += 1;
+		retryTimer = setTimeout(() => {
+			retryTimer = null;
+			if (alive && dirty && !lost && !locked && !sent) void flush();
+		}, wait);
+	}
+
 	async function saveOnce(): Promise<boolean> {
 		if (lost || locked || sent) return false;
 		const size = new TextEncoder().encode(body).length;
@@ -191,27 +235,52 @@
 			error = `The message text is larger than ${mib(limits.max_body_bytes)}.`;
 			return false;
 		}
-		const p = payload();
+		const files = items.filter((i) => i.blobId && !i.error);
+		const sentKeys = files.map((i) => i.key);
+		const p = payload(files);
 		dirty = false;
 		firstDirtyAt = 0;
 		saveState = 'saving';
-		try {
-			const res = await saveDraft(p);
+		const done = (res: DraftSaved) => {
 			draftId = res.draft_id;
+			takeStoredIds(sentKeys, res.attachments);
 			if (!dirty) saveState = 'saved';
 			error = '';
+			retries = 0;
 			showAddress(res.draft_id);
+		};
+		try {
+			done(await saveDraft(p));
 			return true;
 		} catch (err) {
-			dirty = true;
-			saveState = 'failed';
 			if (err instanceof ApiError && err.status === 409) {
+				dirty = true;
+				saveState = 'failed';
 				locked = true;
 				error = '';
 			} else if (err instanceof ApiError && err.status === 404 && p.replace_id) {
-				lost = true;
-				error = '';
-			} else error = `The draft is not saved. ${errorText(err)}`;
+				// The saved draft is gone. The screen has the newest text, and a new draft sends no mail.
+				// So save one time as a new draft. The person then sees the note.
+				const fresh: DraftBody = { ...p };
+				delete fresh.replace_id;
+				if (reply) fresh.reply = reply;
+				try {
+					done(await saveDraft(fresh));
+					copied = true;
+					return true;
+				} catch (again) {
+					dirty = true;
+					saveState = 'failed';
+					lost = true;
+					// A refused attachment or a refused value needs an action of the person.
+					error = again instanceof ApiError && [400, 413, 422].includes(again.status) ? errorText(again) : '';
+				}
+			} else {
+				dirty = true;
+				saveState = 'failed';
+				error = `The draft is not saved. ${errorText(err)}`;
+				planRetry(err);
+			}
 			return false;
 		}
 	}
@@ -220,6 +289,7 @@
 	async function flush(): Promise<boolean> {
 		if (timer) clearTimeout(timer);
 		timer = null;
+		stopRetry();
 		for (;;) {
 			if (inflight) {
 				await inflight;
@@ -250,6 +320,7 @@
 
 	function saveAsNew() {
 		lost = false;
+		error = '';
 		draftId = null;
 		dirty = true;
 		void flush();
@@ -331,8 +402,18 @@
 		try {
 			// The draft gets its date at the save. Save immediately before the send.
 			dirty = true;
-			if (!(await flush()) || !draftId) {
-				if (lost) error = 'The draft is not saved. Select "Save as new draft", then send.';
+			const copiedBefore = copied;
+			copied = false;
+			const ok = await flush();
+			const madeCopy = copied;
+			copied = copied || copiedBefore;
+			if (!ok || !draftId) {
+				if (lost && !error) error = 'The draft is not saved. Select "Save as new draft", then send.';
+				return;
+			}
+			if (madeCopy) {
+				// The earlier draft was possibly sent in another window. Do not send a copy without a second click.
+				error = 'The saved draft was gone. It was possibly sent in another window. Select "Send" again to send this copy.';
 				return;
 			}
 			await request(draftId);
@@ -353,11 +434,26 @@
 				error = '';
 			}
 		} catch (err) {
-			if (err instanceof ApiError && err.status === 409) locked = true;
-			else if (err instanceof ApiError && [400, 404, 413, 422, 429].includes(err.status)) error = errorText(err);
-			else {
-				// The request possibly reached the mail server. A change of the draft now can make a second message.
-				// So the draft stays as it is. "Check again" asks for the result. The message leaves one time only.
+			const status = err instanceof ApiError ? err.status : 0;
+			if (status === 409) locked = true;
+			// These answers come before the send step. No message left.
+			else if ([400, 401, 403, 404, 413, 422, 429].includes(status)) error = errorText(err);
+			else if (status >= 500) {
+				// The backend answered. Its send record says if this draft is in the send step.
+				let state: string | null = 'sending';
+				try {
+					state = (await getDraft(id)).send_state;
+				} catch {
+					// The state is not known. Keep the draft as it is.
+				}
+				if (state === 'sent') sent = true;
+				else if (state === 'sending') {
+					locked = true;
+					error = `The result of the send is not known. ${errorText(err)}`;
+				} else error = `The message was not sent. ${errorText(err)}`;
+			} else {
+				// No answer came. The request possibly reached the mail server. A change of the draft now can
+				// make a second message. So the draft stays as it is. The message leaves one time only.
 				locked = true;
 				error = `The result of the send is not known. ${errorText(err)}`;
 			}
@@ -377,6 +473,7 @@
 	}
 
 	async function leave() {
+		passMove = true;
 		// The path comes from resolve(). The query names the view to go back to.
 		// eslint-disable-next-line svelte/no-navigation-without-resolve
 		await goto(back);
@@ -390,6 +487,7 @@
 		sendBusy = true;
 		if (timer) clearTimeout(timer);
 		timer = null;
+		stopRetry();
 		dirty = false;
 		Object.values(aborts).forEach((abort) => abort());
 		try {
@@ -404,6 +502,7 @@
 			else error = errorText(err);
 		} finally {
 			sendBusy = false;
+			passMove = false;
 		}
 	}
 
@@ -415,12 +514,40 @@
 
 	function onUnload(event: BeforeUnloadEvent) {
 		// The browser asks before it closes a page with a change that is not saved.
-		if ((dirty && !lost && !locked && !sent) || inflight || uploading) event.preventDefault();
+		// This includes a draft that is gone on the mail server: only the screen has its text.
+		if ((dirty && !locked && !sent) || inflight || uploading) event.preventDefault();
 	}
 
-	beforeNavigate(() => {
-		// The app stays open after a move to another screen. The save can finish.
-		if (dirty && !lost && !locked && !sent) void flush();
+	beforeNavigate((navigation) => {
+		if (passMove || locked || sent) return;
+		if (!dirty && !inflight && !uploading) return;
+		if (navigation.type === 'leave' || !navigation.to) {
+			// The page closes. The browser prompt of onUnload() covers this. Start the save.
+			if (dirty && !lost) void flush();
+			return;
+		}
+		// A move in the app removes this screen. Wait for the save first. Then make the move.
+		const to = navigation.to.url;
+		navigation.cancel();
+		void (async () => {
+			if (uploading && !window.confirm('An upload is not complete. Leave and stop the upload?')) return;
+			const ok = await flush();
+			if (!alive) return;
+			if (!ok) {
+				if (!error && !lost) error = 'The draft is not saved.';
+				// The person can leave without the save. If not, the screen stays and shows the error.
+				if (!window.confirm('The draft is not saved. Leave and lose the changes?')) return;
+				stopRetry();
+			}
+			passMove = true;
+			try {
+				// The address comes from a move that the app started.
+				// eslint-disable-next-line svelte/no-navigation-without-resolve
+				await goto(to);
+			} finally {
+				passMove = false;
+			}
+		})();
 	});
 
 	onMount(() => {
@@ -432,6 +559,7 @@
 	onDestroy(() => {
 		alive = false;
 		if (timer) clearTimeout(timer);
+		stopRetry();
 		Object.values(aborts).forEach((abort) => abort());
 		if (typeof document !== 'undefined') {
 			document.removeEventListener('visibilitychange', onHide);
@@ -459,7 +587,7 @@
 		<div class="actions">
 			<button onclick={discard} disabled={sending || locked} title="Remove this draft">Discard</button>
 			{#if locked}
-				<button class="primary" onclick={checkAgain} disabled={sending} title="Ask the mail server for the result">Check again</button>
+				<button class="primary" onclick={checkAgain} disabled={sending} title="If the message did not leave, this sends it now.">Check or send again</button>
 			{:else}
 				<button class="primary" onclick={send} disabled={sending || uploading}>Send</button>
 			{/if}
@@ -467,13 +595,15 @@
 	</div>
 	<h1>{target.mode === 'forward' ? 'Forward' : target.mode === 'new' ? (target.draft ? 'Draft' : 'New message') : 'Reply'}</h1>
 	{#if locked}
-		<p class="note" role="status">This message is in the send step. It cannot change. Select "Check again" after 2 minutes.</p>
+		<p class="note" role="status">This message is in the send step. If the message did not leave, "Check or send again" sends it now.</p>
 	{/if}
 	{#if lost}
 		<p class="note" role="alert">
 			The saved draft is gone. It was sent or deleted in another window.
 			<button onclick={saveAsNew}>Save as new draft</button>
 		</p>
+	{:else if copied}
+		<p class="note" role="note" title="The earlier saved draft was gone. It was sent or deleted in another window.">Saved as a new draft</p>
 	{/if}
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 	<div class="fields">

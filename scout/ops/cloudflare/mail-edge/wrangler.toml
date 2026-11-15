@@ -1,5 +1,5 @@
 # Email Worker scout-mail-edge (subsystem-mail.md section 5.1, PLAN.md row M2).
-# The owner deploys it with scout/ops/runbooks/mail-edge.md. An agent does not deploy it.
+# The lead agent or the owner deploys it with scout/ops/runbooks/mail-edge.md. A build agent does not deploy.
 #
 # The Worker has only an email handler. It has no HTTP route, no workers.dev URL and no preview URL.
 # Email Routing rules send mail to it (scout/ops/cloudflare/routing-rules.md).

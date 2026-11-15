@@ -1,3 +1,4 @@
+X-Scout-Edge: spf=pass; dkim=pass; dmarc=pass; alert=none
 From: Sugar House News <news@news.example.org>
 To: owner@scoutguide.net
 Subject: Weekly news

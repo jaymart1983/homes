@@ -11,8 +11,12 @@ message and checks these rules:
   spf                 The SPF result and the mailfrom domain. For the record only.
   received-addresses  Each public address in the Received headers. For the record only.
 
-The script reads only the first block of Authentication-Results headers. A receiving server adds its
-own block at the top. A sender can add a fake header lower in the message.
+The script reads only the Authentication-Results headers of the receiving server. A receiving server
+adds its headers at the top, above each header that the sender side wrote. iCloud writes one header for
+each method and puts other headers between them (X-ARC-Info, X-DMARC-Info). So the script reads each
+Authentication-Results header above the first DKIM-Signature header. If the message has no DKIM-Signature
+header, the script stops at the first From, Message-ID or Subject header. A sender can add a fake header
+only below that line, and the script ignores it.
 
 The script never prints the home address. It opens no network connection.
 
@@ -36,6 +40,8 @@ from pathlib import Path
 from typing import Union
 
 REQUIRED = ("home-ip", "dkim", "dmarc")
+# With no DKIM-Signature header, the first of these headers ends the receiver headers.
+_SENDER_HEADERS = ("from", "message-id", "subject")
 
 _V4 = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
 _V6 = re.compile(r"(?<![0-9A-Za-z:])((?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4})(?![0-9A-Za-z:])")
@@ -70,14 +76,22 @@ def _addresses(text: str) -> list[Address]:
 
 
 def _top_auth_results(msg: email.message.Message) -> list[str]:
-    """Return the first contiguous block of Authentication-Results headers, unfolded."""
-    block: list[str] = []
-    for name, value in msg.items():
-        if name.lower() == "authentication-results":
-            block.append(" ".join(str(value).split()))
-        elif block:
-            break
-    return block
+    """Return each Authentication-Results header of the receiving server, unfolded.
+
+    The receiver headers are above the first header that the sender side wrote. That header is the
+    first DKIM-Signature header. If the message has none, it is the first From, Message-ID or Subject
+    header. Other headers (X-ARC-Info, Received, Received-SPF) do not end the search.
+    """
+    names = [name.lower() for name, _ in msg.items()]
+    if "dkim-signature" in names:
+        end = names.index("dkim-signature")
+    else:
+        end = min((i for i, name in enumerate(names) if name in _SENDER_HEADERS), default=len(names))
+    return [
+        " ".join(str(value).split())
+        for name, value in msg.items()[:end]
+        if name.lower() == "authentication-results"
+    ]
 
 
 def _methods(ar_values: list[str]) -> list[tuple[str, str, dict[str, str]]]:

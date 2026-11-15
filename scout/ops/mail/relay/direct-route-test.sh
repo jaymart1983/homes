@@ -18,8 +18,14 @@
 # Use your own Gmail address for --to. The message stays in the Stalwart queue. After step 5, Stalwart
 # can send it again through the relay. So the message can arrive later. This is correct.
 #
-# Output: one line "port25_bridge=<n> port25_uplink=<n> result=<PASS|FAIL|INCONCLUSIVE>".
-# Exit code: 0 PASS, 1 FAIL (a packet left the host on port 25), 2 INCONCLUSIVE (Stalwart did not try port 25).
+# Output: one line "port25_bridge=<n> port25_uplink=<n> result=<PASS|FAIL|INCONCLUSIVE|RESTORE-FAILED>".
+# Exit code:
+#   0  PASS. Stalwart tried port 25 and no packet left the host.
+#   1  FAIL. A packet left the host on port 25. The script also uses 1 when it stops with an ERROR line
+#      and no result line (for example, a capture did not run). Then the test gives no proof.
+#   2  INCONCLUSIVE. Stalwart did not try port 25.
+#   3  RESTORE-FAILED. apply-config.sh failed at the end. The mail service can be stopped, or the remote
+#      route can still be direct-test. Run apply-config.sh again now. The packet numbers are still valid.
 # If the app container runs, the script stops it for the test and starts it again at the end.
 set -euo pipefail
 SCRIPT_NAME="mail-direct-route-test"
@@ -81,7 +87,21 @@ stop_captures() {
   docker rm -f "$CAP_BRIDGE" "$CAP_UPLINK" >/dev/null 2>&1 || true
 }
 
+captures_running() {
+  # Stop the script if a capture container does not run. $1 says when. A capture that does not run gives
+  # 0 packets, and 0 packets on the uplink would be a false proof.
+  local name state
+  for name in "$CAP_BRIDGE" "$CAP_UPLINK"; do
+    state="$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || true)"
+    if [[ "$state" != "true" ]]; then
+      docker logs --tail 5 "$name" >&2 2>&1 || true
+      die "The capture container $name does not run $1. The test gives no proof. Read the lines above."
+    fi
+  done
+}
+
 restore_done="no"
+restore_ok="yes"
 restore() {
   # Set the strategy back to the relay. Remove the test route. Then apply the full plan again.
   [[ "$restore_done" == "yes" ]] && return 0
@@ -98,8 +118,10 @@ restore() {
     docker rm -f "$CTR" >/dev/null 2>&1 || true
   fi
   log "Run apply-config.sh. It sets each mail setting back to the plan and starts the mail service."
-  bash "$HERE/../stalwart/apply-config.sh" | tail -1 >&2 ||
-    log "ERROR: apply-config.sh failed. Run it again now. Until then, remote mail can use the direct route."
+  if ! bash "$HERE/../stalwart/apply-config.sh" | tail -1 >&2; then
+    restore_ok="no"
+    log "ERROR: apply-config.sh failed. Run it again now. Until then, the mail service can be stopped or remote mail can use the direct route."
+  fi
 }
 
 app_was_running="no"
@@ -149,20 +171,24 @@ for pair in "$CAP_BRIDGE:$BRIDGE_IF" "$CAP_UPLINK:$uplink_if"; do
     "$NETSHOOT_IMAGE" tcpdump -U -n -i "${pair#*:}" -w "/cap/${pair%%:*}.pcap" 'tcp dst port 25' >/dev/null
 done
 sleep 3
+captures_running "3 seconds after its start"
 
 # ---------------------------------------------------------------- 4. send and wait
 bash "$HERE/send-test.sh" --to "$to" --subject "Scout M4 direct-route test $(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2
 log "Wait $seconds seconds. Stalwart tries direct delivery in this time."
 sleep "$seconds"
+captures_running "at the end of the wait time"
 stop_captures
 
 count() {
   # Print the number of packets in the capture file $1.
-  [[ -s "$work/$1.pcap" ]] || { printf '0\n'; return 0; }
+  # A capture that ran always writes the file, also with 0 packets. A missing or empty file is an error.
+  [[ -s "$work/$1.pcap" ]] || die "The capture file $1.pcap is missing or empty. The test gives no proof."
   docker run --rm --network none -v "$work:/cap:ro" "$NETSHOOT_IMAGE" tcpdump -n -r "/cap/$1.pcap" 2>/dev/null | wc -l | tr -d ' '
 }
 bridge_n="$(count "$CAP_BRIDGE")"
 uplink_n="$(count "$CAP_UPLINK")"
+[[ "$bridge_n" =~ ^[0-9]+$ && "$uplink_n" =~ ^[0-9]+$ ]] || die "A packet count is not a number. The test gives no proof."
 
 # ---------------------------------------------------------------- 5. restore
 restore
@@ -176,6 +202,11 @@ elif [[ "$bridge_n" -eq 0 ]]; then
 else
   result="PASS"
   code=0
+fi
+if [[ "$restore_ok" != "yes" ]]; then
+  log "ERROR: the capture result was $result. The restore failed, so the result is RESTORE-FAILED."
+  result="RESTORE-FAILED"
+  code=3
 fi
 printf 'port25_bridge=%s port25_uplink=%s result=%s\n' "$bridge_n" "$uplink_n" "$result"
 exit "$code"

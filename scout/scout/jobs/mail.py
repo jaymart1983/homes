@@ -6,7 +6,10 @@ Parts:
    so a long listing job never delays the mail.
 3. The timer: the worker queues one job each 30 seconds. The queueing lock keeps at most one waiting job.
    The task lock and the advisory lock of scout.mail.ingest keep at most one active run.
-4. Owner commands: python -m scout.jobs.mail setup | status | run-once.
+4. Owner commands: python -m scout.jobs.mail setup | status | run-once [--retry-held].
+5. The watch step (MailWatch). The maintenance loop of the worker calls it each minute. It does not use
+   the mail task. It writes the alert mail.ingest_stalled when SCOUT_MAIL_INGEST is on and the job is off
+   because of a bad setting, or when no run read the complete R2 list for more than 1 hour.
 
 The worker reads R2 through scout.egress (provider r2-mail-inbound). It reaches Stalwart on the internal
 network mail-ingest through scout.egress.mail_smtp and scout.egress.mail_jmap.
@@ -21,8 +24,9 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any
 
 import procrastinate
@@ -42,11 +46,14 @@ from scout.jobs.config import WorkerConfigError, _read, load_worker_settings
 from scout.mail.accounts import SLOTS
 from scout.mail.ingest import (
     DEFAULT_ALERTS_ADDRESS,
+    STALLED_AFTER,
     IngestConfig,
     JmapMailbox,
     Mailbox,
     Smtp,
+    notify_stalled,
     run_ingest,
+    utcnow,
 )
 from scout.mail.jmap import JmapAccount, JmapClient
 from scout.mail.r2 import PROVIDER_KEY, ObjectStore, R2ConfigError, R2Store, r2_host
@@ -103,12 +110,29 @@ class MailIngestSettings:
     alerts_address: str = DEFAULT_ALERTS_ADDRESS
 
 
+OFF_WORDS = ("off", "0", "false", "no")
+
+
+def ingest_wanted(env: Mapping[str, str] | None = None) -> bool:
+    """Return True when SCOUT_MAIL_INGEST is not off. A value that is not valid also gives True.
+
+    The watch step uses the result. True means: the owner wants the mail ingest, so a job that does not
+    run needs an alert.
+    """
+    env = os.environ if env is None else env
+    try:
+        switch = (_read(env, "SCOUT_MAIL_INGEST") or "off").lower()
+    except WorkerConfigError:
+        return True
+    return switch not in OFF_WORDS
+
+
 def load_mail_settings(env: Mapping[str, str] | None = None) -> MailIngestSettings | None:
     """Return the settings, or None when the job is off. Raise MailConfigError when a value is bad."""
     env = os.environ if env is None else env
     try:
         switch = (_read(env, "SCOUT_MAIL_INGEST") or "off").lower()
-        if switch in ("off", "0", "false", "no"):
+        if switch in OFF_WORDS:
             return None
         if switch not in ("on", "1", "true", "yes"):
             raise MailConfigError("SCOUT_MAIL_INGEST must be on or off.")
@@ -257,6 +281,55 @@ async def mail_timer(app: procrastinate.App, *, interval_s: float = INTERVAL_S) 
         await asyncio.sleep(max(0.0, next_at - time.monotonic()))
 
 
+# Watch step -----------------------------------------------------------------------------------------
+
+WATCH_OFF_TITLE = "The mail ingest job does not run"
+WATCH_OFF_BODY = (
+    "SCOUT_MAIL_INGEST is on, but a setting of the job is not valid. New mail waits in R2. "
+    "R2 deletes a message after 30 days. Read the worker log. Then correct worker.env "
+    "(scout/ops/runbooks/mail-ingest.md, section 3)."
+)
+WATCH_STALLED_TITLE = "The mail ingest job did not list R2 for more than 1 hour"
+WATCH_STALLED_BODY = (
+    "New mail waits in R2. R2 deletes a message after 30 days. Run python -m scout.jobs.mail status. "
+    "Check the global pause, the provider r2-mail-inbound and the worker log."
+)
+
+
+class MailWatch:
+    """The check that the mail ingest runs. The maintenance loop of the worker calls it each minute.
+
+    The check does not use the mail task, the mail queue or the mail timer. Thus it also finds a job
+    that never starts, a run that always stops at the advisory lock and a job that never listed R2.
+    It writes the alert mail.ingest_stalled one time each day at most (ops.notification).
+
+    config_ok: False when SCOUT_MAIL_INGEST is on and load_deps() returned None.
+    """
+
+    def __init__(self, *, config_ok: bool, now: Callable[[], datetime] = utcnow) -> None:
+        self.config_ok = config_ok
+        self._now = now
+        self.started_at = now()
+
+    async def __call__(self, pool: AsyncConnectionPool) -> bool:
+        """Run one check. Return True when the job is stalled."""
+        now = self._now()
+        async with pool.connection() as conn:
+            if not self.config_ok:
+                await notify_stalled(conn, now, WATCH_OFF_TITLE, WATCH_OFF_BODY)
+                return True
+            # A new worker gets 1 hour for the first complete list. This prevents an alert at each start.
+            if now - self.started_at <= STALLED_AFTER:
+                return False
+            cur = await conn.execute("SELECT last_list_ok_at FROM ops.mail_ingest_state")
+            row = await cur.fetchone()
+            last_ok = row[0] if row else None
+            if last_ok is not None and now - last_ok <= STALLED_AFTER:
+                return False
+            await notify_stalled(conn, now, WATCH_STALLED_TITLE, WATCH_STALLED_BODY)
+            return True
+
+
 # Owner commands -------------------------------------------------------------------------------------
 
 
@@ -315,7 +388,7 @@ async def _status(pool: AsyncConnectionPool) -> list[str]:
     return lines
 
 
-async def _command(cmd: str) -> int:
+async def _command(cmd: str, *, retry_held: bool = False) -> int:
     from scout.jobs.run_budget import budgeted_worker_egress
 
     try:
@@ -343,7 +416,11 @@ async def _command(cmd: str) -> int:
         egress = budgeted_worker_egress(pool)
         try:
             deps = build_deps(settings, egress)
-            result = await run_ingest(pool, deps.store, deps.smtp, deps.mailbox, config=deps.config)
+            config = deps.config
+            if retry_held:
+                # The owner corrected the cause of a failed Held import. Do not wait for the hourly attempt.
+                config = replace(config, held_retry_s=0.0)
+            result = await run_ingest(pool, deps.store, deps.smtp, deps.mailbox, config=config)
         finally:
             await egress.aclose()
         for name, value in result.as_dict().items():
@@ -363,10 +440,15 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("setup", help="Write the R2 host into the provider row and turn the provider on.")
     sub.add_parser("status", help="Show the state of the ingest job. The command shows no key.")
-    sub.add_parser("run-once", help="Run one ingest pass now and print the counts.")
+    once = sub.add_parser("run-once", help="Run one ingest pass now and print the counts.")
+    once.add_argument(
+        "--retry-held",
+        action="store_true",
+        help="Try the Held import of each held_failed message now. Do not wait for the hourly attempt.",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    return asyncio.run(_command(args.cmd))
+    return asyncio.run(_command(args.cmd, retry_held=getattr(args, "retry_held", False)))
 
 
 if __name__ == "__main__":

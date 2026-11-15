@@ -17,6 +17,9 @@ Rules:
   The JMAP Email ID is not the key, because a mail server can give the ID of a removed message to a
   new message. The ledger gives one claim for each key. Two fast send requests with the same draft
   give one message.
+- A save or a delete of a draft first retires its key in the ledger. The claim and the retire step use
+  the same lock, so exactly one of the two gets the key. A retired key can never send. A key in the
+  send step can never retire. So the destroy call never removes a message that left.
 - When the answer of the mail server is lost, the result of the send is not known. The claim stays in
   the state "sending". A later send request first looks for proof on the mail server (a submission of
   the draft, or the draft in Sent with no $draft keyword). With proof, it reports "sent" and sends
@@ -188,6 +191,7 @@ class Claim:
       "busy"      Another request has the claim. Do not send.
       "sent"      The draft was sent. Do not send.
       "limit"     The user reached the daily limit. No claim was made. Do not send.
+      "retired"   A save or a delete has the draft and removes it. Do not send.
     """
 
     outcome: str
@@ -211,6 +215,13 @@ class SendLedger(Protocol):
         daily_limit: int,
         stale_s: float,
     ) -> Claim: ...
+
+    async def retire(self, user_id: int, slot: str, key: str | None, draft_id: str) -> bool:
+        """Give the draft to a save or a delete. Return False when the key is in "sending" or "sent".
+
+        After True, each claim of the key gives "retired". The caller can then remove the draft.
+        """
+        ...
 
     async def finish(self, claim_id: int, submission_id: str | None) -> None: ...
 
@@ -369,6 +380,20 @@ def _attachment_total(email: dict[str, Any]) -> int:
     return total
 
 
+def _stored_attachments(email: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the attachment parts of a stored message, in the stored order, for the compose screen."""
+    return [
+        {
+            "blob_id": p.get("blobId"),
+            "name": _text(p.get("name"), MAX_FILE_NAME_CHARS),
+            "type": _text(p.get("type"), 255),
+            "size": p.get("size"),
+        }
+        for p in email.get("attachments") or []
+        if isinstance(p, dict) and is_id(p.get("blobId"))
+    ]
+
+
 def check_size(email: dict[str, Any]) -> tuple[int, int]:
     """Return (message bytes, attachment bytes). Raise ComposeTooLarge above a compose limit."""
     size = email.get("size") if isinstance(email.get("size"), int) else 0
@@ -402,6 +427,22 @@ class ComposeService:
     async def _destroy(self, account: JmapAccount, email_ids: list[str]) -> list[str]:
         (res,) = await self.client.call(account, [("Email/set", {"destroy": email_ids})])
         return [i for i in res.get("destroyed") or [] if isinstance(i, str)]
+
+    async def _refuse_in_send(
+        self, account: JmapAccount, state: str | None, email: dict[str, Any], boxes: list[dict[str, Any]]
+    ) -> None:
+        """Raise SendConflict when the ledger state shows that the draft is in the send step or was sent.
+
+        A sent message can still be in Drafts when the folder change of the send failed. Repair it here.
+        """
+        if state not in ("sending", "sent"):
+            return
+        if state == "sent":
+            await self._move_to_sent(
+                account, str(email.get("id")), _role_id(boxes, "drafts"), _role_id(boxes, "sent")
+            )
+            raise SendConflict("The message was sent. It cannot change.")
+        raise SendConflict("The draft is in the send step. It cannot change.")
 
     # -- attachments
 
@@ -465,7 +506,8 @@ class ComposeService:
         if reply is not None and reply.scope == "own":
             calls.append(("Email/get", {"ids": [reply.email_id], "properties": SOURCE_PROPS}))
         res = await self.client.call(account, calls)
-        drafts = _role_id(_box_list(res[0]), "drafts")
+        boxes = _box_list(res[0])
+        drafts = _role_id(boxes, "drafts")
         if drafts is None:
             raise MailError("The account has no Drafts folder.")
         old = None
@@ -473,8 +515,9 @@ class ComposeService:
             old = _first(res[1])
             if old is None or not _is_draft(old, drafts):
                 raise MailNotFound("The draft does not exist in this account.")
-            if await self.ledger.state(account.slot, ledger_key(old)) in ("sending", "sent"):
-                raise SendConflict("The draft is in the send step. It cannot change.")
+            await self._refuse_in_send(
+                account, await self.ledger.state(account.slot, ledger_key(old)), old, boxes
+            )
         in_reply_to: list[str] | None = None
         references: list[str] | None = None
         if reply is not None:
@@ -553,16 +596,21 @@ class ComposeService:
             await self._destroy(account, [new_id])
             raise
         if old is not None and replace_id is not None:
-            # A send request can claim the earlier draft during this save. Look again. Then keep the
-            # earlier draft, because it is the message that leaves, and remove the new draft.
-            if await self.ledger.state(account.slot, ledger_key(old)) in ("sending", "sent"):
+            # A send request can claim the earlier draft during this save. So retire its key first.
+            # The ledger refuses that when a send request has the key. Then keep the earlier draft,
+            # because it is the message that leaves, and remove the new draft.
+            if not await self.ledger.retire(access.user_id, account.slot, ledger_key(old), replace_id):
                 await self._destroy(account, [new_id])
                 raise SendConflict("The draft is in the send step. It cannot change.")
+            # After the retire step, no send request can get the key. The destroy call is safe.
             await self._destroy(account, [replace_id])
         return {
             "draft_id": new_id,
             "size": size,
             "attachments_bytes": total,
+            # The stored parts have new blob IDs. The next save must send these IDs. The mail server
+            # can remove the blob of an upload and the blobs of the removed earlier draft.
+            "attachments": _stored_attachments(stored),
             "saved_at": email["sentAt"],
         }
 
@@ -603,16 +651,6 @@ class ComposeService:
             for p in e.get("textBody") or []
             if isinstance(p, dict) and p.get("type") == "text/plain"
         ]
-        attachments = [
-            {
-                "blob_id": p.get("blobId"),
-                "name": _text(p.get("name"), MAX_FILE_NAME_CHARS),
-                "type": _text(p.get("type"), 255),
-                "size": p.get("size"),
-            }
-            for p in e.get("attachments") or []
-            if isinstance(p, dict) and is_id(p.get("blobId"))
-        ]
         return {
             "draft_id": e.get("id"),
             "to": _addresses(e.get("to")),
@@ -620,7 +658,7 @@ class ComposeService:
             "bcc": _addresses(e.get("bcc")),
             "subject": _text(e.get("subject")) or "",
             "body_text": _BODY_CONTROL_RE.sub("", "\n".join(p for p in parts if isinstance(p, str))),
-            "attachments": attachments,
+            "attachments": _stored_attachments(e),
             "attachments_bytes": _attachment_total(e),
             "size": e.get("size"),
             "in_reply_to": _message_ids(e.get("inReplyTo")),
@@ -641,9 +679,13 @@ class ComposeService:
             ],
         )
         e = _first(emails_res)
-        if e is None or not _is_draft(e, _role_id(_box_list(boxes_res), "drafts")):
+        boxes = _box_list(boxes_res)
+        if e is None or not _is_draft(e, _role_id(boxes, "drafts")):
             raise MailNotFound("The draft does not exist in this account.")
-        if await self.ledger.state(account.slot, ledger_key(e)) in ("sending", "sent"):
+        key = ledger_key(e)
+        await self._refuse_in_send(account, await self.ledger.state(account.slot, key), e, boxes)
+        # The retire step and a send claim are exclusive. After it, no send request can get the key.
+        if not await self.ledger.retire(access.user_id, account.slot, key, draft_id):
             raise SendConflict("The draft is in the send step. It cannot change.")
         return {"deleted": await self._destroy(account, [draft_id])}
 
@@ -713,6 +755,25 @@ class ComposeService:
             log.warning(
                 "A sent message is still in Drafts. The folder change failed (%s).", type(exc).__name__
             )
+
+    async def _repair_folder(
+        self, account: JmapAccount, email_id: str, drafts: str | None, sent: str | None
+    ) -> None:
+        """Look at a sent message one time. Move it to Sent when the mail server left it in Drafts.
+
+        The implicit Email/set call of onSuccessUpdateEmail can fail after a good submission. A failure
+        here changes no result, because the message is sent.
+        """
+        try:
+            (got,) = await self.client.call(
+                account, [("Email/get", {"ids": [email_id], "properties": ["id", "mailboxIds", "keywords"]})]
+            )
+        except Exception as exc:  # noqa: BLE001 - the message is sent. Only the folder is not known.
+            log.warning("The folder check of a sent message failed (%s).", type(exc).__name__)
+            return
+        stored = _first(got)
+        if stored is not None and _is_draft(stored, drafts):
+            await self._move_to_sent(account, email_id, drafts, sent)
 
     async def send(self, access: MailAccess, draft_id: str) -> dict[str, Any]:
         """Send one draft one time. Return {"status": "sent"|"sending", "duplicate": bool, "email_id": ID}.
@@ -794,6 +855,9 @@ class ComposeService:
             return done
         if claim.outcome == "busy":
             return {"status": "sending", "duplicate": True, "email_id": draft_id}
+        if claim.outcome == "retired":
+            # A save or a delete has the draft and removes it. For the caller, the draft is gone.
+            raise MailNotFound("The draft does not exist in this account.")
         if claim.outcome == "limit":
             raise SendRateLimited(
                 f"The send limit is {self.daily_limit} messages in 24 hours. The message was not sent."
@@ -841,6 +905,7 @@ class ComposeService:
         if isinstance(created, dict) and is_id(created.get("id")):
             await self.ledger.finish(claim.id, created["id"])
             log.info("The account %s sent one message to %d recipients.", slot, recipients)
+            await self._repair_folder(account, draft_id, drafts, sent)
             return {"status": "sent", "duplicate": False, "email_id": draft_id}
         refused = (res.get("notCreated") or {}).get("s")
         if not isinstance(refused, dict):

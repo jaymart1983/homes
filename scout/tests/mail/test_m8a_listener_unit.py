@@ -610,6 +610,123 @@ def test_unknown_fault_does_not_stop_the_loop() -> None:
     assert stream.opened == 2 and listener.steps == 1 and waits == [1.0, 1.0]
 
 
+def test_open_stream_with_a_step_that_fails_grows_the_wait_and_gives_the_down_alert() -> None:
+    # The mail server accepts the stream, but each JMAP call gives a method error.
+    mail, store, client = _started()
+    mail.fail = ls.JmapMethodError("Email/changes", "forbidden")
+    now = [1000.0]
+    health = ListenerHealth(store, clock=lambda: now[0], started_at="2026-11-15T00:00:00Z")
+    stream = ScriptedStream([[StreamEvent("open"), StreamEvent("ping")] for _ in range(16)])
+    waits: list[float] = []
+    alerts_at: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        now[0] += seconds
+        if store.alerts and not alerts_at:
+            alerts_at.append(sum(waits[:-1]))
+
+    listener = ls.AccountListener(ACCOUNT, USER, client, stream, store, health, sleep=sleep)
+
+    async def run() -> None:
+        task = asyncio.create_task(listener.run())
+        await asyncio.wait_for(stream.done.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert waits[:6] == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0] and set(waits[6:]) == {30.0}
+    assert listener.steps == 0 and health.is_down("owner")
+    # One alert, at the first fault after 300 s of down time.
+    assert [a[0] for a in store.alerts] == [KIND_DOWN]
+    assert 300.0 <= alerts_at[0] < 331.0
+    assert store.cleared == []
+
+
+def test_open_stream_with_a_refused_jmap_call_gives_exactly_one_key_alert() -> None:
+    # The stream gives HTTP 200, but each JMAP call gives HTTP 401.
+    mail, store, client = _started()
+    mail.fail = MailAuthFailed("The mail server refused the API key (HTTP 401).")
+    stream = ScriptedStream([[StreamEvent("open"), StreamEvent("ping")] for _ in range(8)])
+    _, waits, _ = _run_listener(stream, mail, store, client)
+    assert stream.opened == 8
+    assert [a[0] for a in store.alerts] == [KIND_KEY]
+    assert store.marked == ["owner"] and store.cleared == []
+    assert waits[:6] == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0]
+
+
+def test_stream_with_only_comment_lines_ends_at_the_age_limit() -> None:
+    # The server sends its keep-alive as an SSE comment. The stream client then yields no event.
+    mail, store, client = _started()
+    opened = 0
+    two = asyncio.Event()
+
+    class Comments(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            while True:
+                yield b": keep-alive\n\n"
+                await asyncio.sleep(0.01)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal opened
+        opened += 1
+        if opened >= 3:
+            two.set()
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Comments())
+
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    async def run() -> ls.AccountListener:
+        stream = JmapEventStream(transport=httpx.MockTransport(handler))
+        listener = ls.AccountListener(
+            ACCOUNT, USER, client, stream, store, ListenerHealth(store), sleep=sleep, max_stream_age_s=0.1
+        )
+        task = asyncio.create_task(listener.run())
+        await asyncio.wait_for(two.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return listener
+
+    listener = asyncio.run(run())
+    # Each stream ended at the age limit. That is a planned end: no wait and no alert.
+    assert listener.steps >= 2 and waits == [] and store.alerts == []
+
+
+def test_age_limit_does_not_stop_a_step() -> None:
+    mail, store, client = _started()
+    done: list[str] = []
+
+    class SlowStream:
+        opened = 0
+
+        async def events(self, key: str) -> AsyncIterator[StreamEvent]:
+            self.opened += 1
+            yield StreamEvent("open")
+            await asyncio.Event().wait()
+
+    stream = SlowStream()
+    listener = ls.AccountListener(
+        ACCOUNT, USER, client, stream, store, ListenerHealth(store), max_stream_age_s=0.05
+    )
+
+    async def slow_step() -> ls.StepResult:
+        await asyncio.sleep(0.15)
+        done.append("step")
+        return ls.StepResult()
+
+    listener.step = slow_step  # type: ignore[method-assign]
+
+    async def run() -> bool:
+        return await listener.run_stream()
+
+    assert asyncio.run(run()) is True and done == ["step"]
+
+
 # ---------------------------------------------------------------- health
 
 

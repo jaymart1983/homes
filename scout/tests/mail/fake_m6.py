@@ -14,6 +14,10 @@ from tests.mail.fake_jmap import FakeAccount, FakeJmap
 
 HOSTILE_DIR = Path(__file__).resolve().parent / "hostile"
 NEWSLETTER = Path(__file__).resolve().parent / "samples" / "newsletter.eml"
+# A message with 200,000 nested elements. The sanitizer must refuse it. It is not in the hostile set,
+# because it has no HTML view.
+NESTED_200K = Path(__file__).resolve().parent / "hostile_slow" / "43-nested-200k.eml"
+EDGE_PROP = "header:X-Scout-Edge:asText:all"
 
 
 def hostile_files() -> list[Path]:
@@ -65,6 +69,8 @@ class FakeJmapM6(FakeJmap):
         item["attachments"] = parts
         item["hasAttachment"] = any(p["disposition"] == "attachment" for p in parts)
         item["messageId"] = [str(msg.get("Message-ID", "")).strip().strip("<>")]
+        # The values of the X-Scout-Edge headers. The ingest job leaves exactly one.
+        item["_edge"] = [" " + str(v) for v in msg.get_all("X-Scout-Edge") or []]
         return item
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -89,4 +95,7 @@ class FakeJmapM6(FakeJmap):
                 html = acc.emails[item["id"]].get("_html")
                 if html and "bodyValues" in item:
                     item["bodyValues"]["2"] = {"value": html[:limit], "isTruncated": len(html) > limit}
+        if EDGE_PROP in (args.get("properties") or []):
+            for item in res["list"]:
+                item[EDGE_PROP] = list(acc.emails[item["id"]].get("_edge") or [])
         return res

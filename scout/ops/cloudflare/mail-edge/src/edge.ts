@@ -17,6 +17,8 @@ export const KEY_PREFIX = "inbound/";
 export const REJECT_REASON = "No such user";
 export const NULL_SENDER = "<>";
 export const CONTENT_TYPE = "message/rfc822";
+/** The longest wait for an aborted pipe after a failed R2 write, in milliseconds. */
+export const PIPE_STOP_WAIT_MS = 2000;
 
 /**
  * Return the address in the form for the check: lower case, no "+tag", no angle brackets.
@@ -111,6 +113,19 @@ async function deleteQuietly(bucket: R2BucketLike, key: string, deps: EdgeDeps):
   }
 }
 
+/** Wait for the promise, but not longer than the limit. Return false if the limit came first. */
+async function settledWithin(promise: Promise<unknown>, limitMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), limitMs);
+  });
+  try {
+    return await Promise.race([promise.then(() => true), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Write the raw message to R2 through a FixedLengthStream.
  * Throw if the write fails or if the stored size is not rawSize.
@@ -146,7 +161,10 @@ export async function storeMessage(
   } catch (err) {
     // Stop the pipe. A failed put can leave the pipe in a wait for a reader.
     stop.abort(err);
-    await piped;
+    // Do not let the forward step depend on the pipe. An aborted pipe can stay with no result.
+    if (!(await settledWithin(piped, deps.pipeStopWaitMs ?? PIPE_STOP_WAIT_MS))) {
+      deps.log({ level: "warn", outcome: "pipe-stop-timeout", key, rawSize: size });
+    }
     throw err;
   }
   const pipeError = await piped;

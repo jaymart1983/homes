@@ -60,6 +60,8 @@ export interface EdgeDeps {
   now(): number;
   randomBytes(count: number): Uint8Array;
   log(entry: Record<string, unknown>): void;
+  /** The longest wait for an aborted pipe, in milliseconds. The default is PIPE_STOP_WAIT_MS. */
+  pipeStopWaitMs?: number;
 }
 
 export type EdgeOutcome = "stored" | "rejected" | "forwarded";

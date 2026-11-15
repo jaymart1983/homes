@@ -362,24 +362,102 @@ def test_a_draft_with_no_single_message_id_is_not_sent(w: World) -> None:
     assert w.acc.submissions == [] and w.ledger.rows == {}
 
 
+def _send_at_retire(w: World, draft_id: str, when: str) -> list[Any]:
+    """Make a send request run immediately before or immediately after the retire step of the ledger."""
+    real_retire = w.ledger.retire
+    outs: list[Any] = []
+
+    async def send() -> None:
+        try:
+            outs.append(await w.svc.send(w.a, draft_id))
+        except Exception as exc:  # noqa: BLE001 - the test examines the error.
+            outs.append(exc)
+
+    async def retire(user_id: int, slot: str, key: str | None, email_id: str) -> bool:
+        if when == "before":
+            await send()
+        ok = await real_retire(user_id, slot, key, email_id)
+        if when == "after":
+            await send()
+        return ok
+
+    w.ledger.retire = retire  # type: ignore[method-assign]
+    return outs
+
+
 def test_a_send_during_a_save_keeps_the_sent_message(w: World) -> None:
     # The send request claims the earlier draft after the first ledger check of the save.
     res = w.save()
-    real_state = w.ledger.state
-    calls = {"n": 0}
-
-    async def state(slot: str, key: str | None) -> str | None:
-        calls["n"] += 1
-        if calls["n"] == 2:
-            await w.svc.send(w.a, res["draft_id"])
-        return await real_state(slot, key)
-
-    w.ledger.state = state  # type: ignore[method-assign]
+    outs = _send_at_retire(w, res["draft_id"], "before")
     with pytest.raises(SendConflict):
         w.save(replace_id=res["draft_id"], body="Edited during the send.")
+    assert outs == [{"status": "sent", "duplicate": False, "email_id": res["draft_id"]}]
     assert set(w.acc.emails) == {res["draft_id"]}
     assert w.acc.emails[res["draft_id"]]["mailboxIds"] == {w.box("sent"): True}
     assert len(w.acc.submissions) == 1
+
+
+def test_a_send_after_the_last_check_of_a_save_sends_nothing(w: World) -> None:
+    # The send request comes after the last ledger step of the save and before the destroy call.
+    # The save has the draft. The send gets "not found" and the new draft stays.
+    res = w.save()
+    outs = _send_at_retire(w, res["draft_id"], "after")
+    new = w.save(replace_id=res["draft_id"], body="Edited during the send.")
+    assert len(outs) == 1 and isinstance(outs[0], MailNotFound)
+    assert w.acc.submissions == []
+    assert set(w.acc.emails) == {new["draft_id"]}
+    assert w.ledger.by_draft(res["draft_id"])["status"] == "retired"
+    # The new draft has a new key. The user can send it one time.
+    w.ledger.retire = MemorySendLedger.retire.__get__(w.ledger)  # type: ignore[method-assign]
+    assert run(w.svc.send(w.a, new["draft_id"]))["duplicate"] is False
+    assert len(w.acc.submissions) == 1
+
+
+def test_a_send_during_a_delete_keeps_the_sent_message(w: World) -> None:
+    res = w.save()
+    outs = _send_at_retire(w, res["draft_id"], "before")
+    with pytest.raises(SendConflict):
+        run(w.svc.delete_draft(w.a, res["draft_id"]))
+    assert outs[0]["status"] == "sent"
+    assert w.acc.emails[res["draft_id"]]["mailboxIds"] == {w.box("sent"): True}
+    assert len(w.acc.submissions) == 1
+
+
+def test_a_send_after_the_last_check_of_a_delete_sends_nothing(w: World) -> None:
+    res = w.save()
+    outs = _send_at_retire(w, res["draft_id"], "after")
+    assert run(w.svc.delete_draft(w.a, res["draft_id"])) == {"deleted": [res["draft_id"]]}
+    assert len(outs) == 1 and isinstance(outs[0], MailNotFound)
+    assert w.acc.submissions == [] and w.acc.emails == {}
+
+
+def test_a_retired_draft_that_still_exists_can_be_removed_but_not_sent(w: World) -> None:
+    # The destroy call failed after the retire step. The draft is still in Drafts.
+    res = w.save()
+    key = compose.ledger_key(w.acc.emails[res["draft_id"]])
+    assert run(w.ledger.retire(1, "owner", key, res["draft_id"])) is True
+    with pytest.raises(MailNotFound):
+        run(w.svc.send(w.a, res["draft_id"]))
+    assert w.acc.submissions == []
+    assert run(w.svc.delete_draft(w.a, res["draft_id"])) == {"deleted": [res["draft_id"]]}
+
+
+def test_retire_is_refused_for_a_claim_and_a_claim_is_refused_after_retire(w: World) -> None:
+    kw = {"daily_limit": 50, "stale_s": 120.0}
+    claim = run(w.ledger.claim(1, "owner", "k1@scoutguide.net", "e1", 1, 10, **kw))
+    assert claim.outcome == "new"
+    assert run(w.ledger.retire(1, "owner", "k1@scoutguide.net", "e1")) is False
+    run(w.ledger.finish(claim.id, "s1"))
+    assert run(w.ledger.retire(1, "owner", "k1@scoutguide.net", "e1")) is False
+    run(w.ledger.fail(run(w.ledger.claim(1, "owner", "k2@scoutguide.net", "e2", 1, 10, **kw)).id, "tooLarge"))
+    assert run(w.ledger.retire(1, "owner", "k2@scoutguide.net", "e2")) is True
+    assert run(w.ledger.retire(1, "owner", "k2@scoutguide.net", "e2")) is True
+    assert run(w.ledger.claim(1, "owner", "k2@scoutguide.net", "e2", 1, 10, **kw)).outcome == "retired"
+    # A retired row does not count for the daily limit.
+    assert run(w.ledger.retire(1, "owner", "k3@scoutguide.net", "e3")) is True
+    assert run(w.ledger.claim(1, "owner", "k4@scoutguide.net", "e4", 1, 10, daily_limit=2, stale_s=120.0)).id
+    # A draft with no key cannot be sent, so it needs no row.
+    assert run(w.ledger.retire(1, "owner", None, "e5")) is True
 
 
 def test_a_sent_draft_cannot_be_replaced_or_deleted_as_a_draft(w: World) -> None:
@@ -444,6 +522,36 @@ def test_a_failed_folder_move_alone_still_reports_sent_once(w: World) -> None:
     again = run(w.svc.send(w.a, res["draft_id"]))
     assert again["duplicate"] is True and len(w.acc.submissions) == 1
     assert w.acc.emails[res["draft_id"]]["mailboxIds"] == {w.box("sent"): True}
+
+
+def test_a_failed_folder_move_is_repaired_in_the_same_send(w: World) -> None:
+    # The implicit Email/set of onSuccessUpdateEmail fails. The send call moves the message itself.
+    res = w.save()
+    w.fake.fail_on_success_update = True
+    out = run(w.svc.send(w.a, res["draft_id"]))
+    assert out == {"status": "sent", "duplicate": False, "email_id": res["draft_id"]}
+    mail = w.acc.emails[res["draft_id"]]
+    assert mail["mailboxIds"] == {w.box("sent"): True}
+    assert "$draft" not in mail["keywords"]
+    assert len(w.acc.submissions) == 1
+
+
+def test_a_sent_message_that_is_still_a_draft_goes_to_sent_at_a_delete_or_a_save(w: World) -> None:
+    # The repair in the send call can fail also. Then a delete or a save of the "draft" repairs the folder.
+    for action in ("delete", "save"):
+        res = w.save()
+        run(w.svc.send(w.a, res["draft_id"]))
+        mail = w.acc.emails[res["draft_id"]]
+        mail["mailboxIds"] = {w.box("drafts"): True}
+        mail["keywords"]["$draft"] = True
+        with pytest.raises(SendConflict):
+            if action == "delete":
+                run(w.svc.delete_draft(w.a, res["draft_id"]))
+            else:
+                w.save(replace_id=res["draft_id"], body="Other text.")
+        assert mail["mailboxIds"] == {w.box("sent"): True}
+        assert "$draft" not in mail["keywords"]
+    assert len(w.acc.submissions) == 2
 
 
 def test_a_lost_request_waits_and_then_sends_one_time(w: World) -> None:
@@ -545,14 +653,24 @@ def test_upload_and_attach(w: World) -> None:
     res = w.save(attachments=(AttachmentRef(up["blob_id"], "Offer letter.pdf", "application/pdf"),))
     assert res["attachments_bytes"] == 13
     got = run(w.svc.get_draft(w.a, res["draft_id"]))
+    # The stored part has its own blob ID. The save returns the same list.
+    assert got["attachments"] == res["attachments"]
     assert got["attachments"] == [
-        {"blob_id": up["blob_id"], "name": "Offer letter.pdf", "type": "application/pdf", "size": 13}
+        {
+            "blob_id": got["attachments"][0]["blob_id"],
+            "name": "Offer letter.pdf",
+            "type": "application/pdf",
+            "size": 13,
+        }
     ]
-    # A second save keeps the attachment by its blob ID.
+    assert got["attachments"][0]["blob_id"] != up["blob_id"]
+    # A second save keeps the attachment by the blob ID of the stored part.
+    stored = got["attachments"][0]["blob_id"]
     again = w.save(
-        replace_id=res["draft_id"], attachments=(AttachmentRef(up["blob_id"], "o.pdf", "application/pdf"),)
+        replace_id=res["draft_id"], attachments=(AttachmentRef(stored, "o.pdf", "application/pdf"),)
     )
-    assert w.acc.emails[again["draft_id"]]["attachments"][0]["blobId"] == up["blob_id"]
+    part = w.acc.emails[again["draft_id"]]["attachments"][0]["blobId"]
+    assert w.acc.blobs[part][0] == b"%PDF-1.7 test"
 
 
 def test_an_upload_above_the_limit_is_refused_before_any_request(w: World) -> None:

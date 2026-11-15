@@ -71,6 +71,8 @@ interface StoredDraft {
 interface Mock {
 	drafts: Map<string, StoredDraft>;
 	blobs: Map<string, { sha: string; size: number; type: string }>;
+	/** Blob IDs of the upload route that no draft has stored yet. */
+	uploadBlobs: Set<string>;
 	saves: Record<string, unknown>[];
 	sends: string[];
 	sentMessages: string[];
@@ -81,20 +83,31 @@ interface Mock {
 	saveDelay: number;
 	sendDelay: number;
 	/** Answers of the send route, in order. The default is a real send. */
-	sendPlan: (number | 'sending')[];
+	sendPlan: (number | 'sending' | '502-claimed')[];
 	failSave: number | null;
+	/** Status for a save with no replace_id. A save with replace_id is not changed. */
+	failFresh: number | null;
 	n: number;
+	parts: number;
 }
 
 function people(list: unknown): { name: string | null; email: string }[] {
 	return ((list as { email: string; name?: string | null }[]) ?? []).map((a) => ({ name: a.name ?? null, email: a.email }));
 }
 
-/** A mail API with a draft store. A save makes a new draft ID and removes the earlier draft, as the backend does. */
+/**
+ * A mail API with a draft store. A save makes a new draft ID and removes the earlier draft, as the backend does.
+ *
+ * Blob rules (RFC 8620 section 6, more strict than a real server, so each test finds an old blob ID):
+ * - A stored attachment part gets a new blob ID.
+ * - The blob of an upload is gone after the first draft stored it.
+ * - The part blobs of a removed draft are gone.
+ */
 async function mockCompose(ctx: BrowserContext, over: Partial<Mock> = {}): Promise<Mock> {
 	const m: Mock = {
 		drafts: new Map(),
 		blobs: new Map(),
+		uploadBlobs: new Set(),
 		saves: [],
 		sends: [],
 		sentMessages: [],
@@ -115,7 +128,9 @@ async function mockCompose(ctx: BrowserContext, over: Partial<Mock> = {}): Promi
 		sendDelay: 0,
 		sendPlan: [],
 		failSave: null,
+		failFresh: null,
 		n: 0,
+		parts: 0,
 		...over
 	};
 	await ctx.route(/\/api\/mail\//, async (route: Route) => {
@@ -136,6 +151,7 @@ async function mockCompose(ctx: BrowserContext, over: Partial<Mock> = {}): Promi
 			if (data.length > LIMIT) return json(413, { detail: 'The file is larger than the limit.' });
 			const id = `blob${++m.n}`;
 			m.blobs.set(id, { sha: createHash('sha256').update(data).digest('hex'), size: data.length, type });
+			m.uploadBlobs.add(id);
 			return json(200, { blob_id: id, size: data.length, type });
 		}
 		if (path === '/api/mail/drafts' && method === 'POST') {
@@ -144,21 +160,29 @@ async function mockCompose(ctx: BrowserContext, over: Partial<Mock> = {}): Promi
 			if (m.saveDelay) await new Promise((r) => setTimeout(r, m.saveDelay));
 			if (m.failSave) return json(m.failSave, { detail: 'The mail server is not available.' });
 			const replace = body.replace_id as string | undefined;
+			if (m.failFresh && !replace) return json(m.failFresh, { detail: 'The mail server is not available.' });
 			if (replace) {
 				const old = m.drafts.get(replace);
 				if (!old) return json(404, { detail: 'The draft does not exist in this account.' });
 				if (old.send_state === 'sending' || old.send_state === 'sent') return json(409, { detail: 'The draft is in the send step. It cannot change.' });
 			}
+			const sentFiles = (body.attachments as { blob_id: string; name: string; type: string }[]) ?? [];
+			if (sentFiles.some((a) => !m.blobs.has(a.blob_id))) return json(400, { detail: 'An attachment does not exist on the mail server. Upload the file again.' });
 			const attachments = [];
-			for (const a of (body.attachments as { blob_id: string; name: string; type: string }[]) ?? []) {
-				const blob = m.blobs.get(a.blob_id);
-				if (!blob) return json(400, { detail: 'An attachment does not exist on the mail server. Upload the file again.' });
-				attachments.push({ ...a, size: blob.size });
+			for (const a of sentFiles) {
+				const blob = m.blobs.get(a.blob_id)!;
+				const part = `part${++m.parts}`;
+				m.blobs.set(part, blob);
+				attachments.push({ ...a, blob_id: part, size: blob.size });
 			}
+			for (const a of sentFiles) if (m.uploadBlobs.delete(a.blob_id)) m.blobs.delete(a.blob_id);
 			const id = `d${++m.n}`;
 			m.drafts.set(id, { draft_id: id, to: people(body.to), cc: people(body.cc), bcc: people(body.bcc), subject: String(body.subject ?? ''), body_text: String(body.body ?? ''), attachments, send_state: null });
-			if (replace) m.drafts.delete(replace);
-			return json(200, { draft_id: id, size: 1000, attachments_bytes: attachments.reduce((s, a) => s + a.size, 0), saved_at: '2026-11-15T10:00:00Z' });
+			if (replace) {
+				for (const a of m.drafts.get(replace)!.attachments) m.blobs.delete(a.blob_id);
+				m.drafts.delete(replace);
+			}
+			return json(200, { draft_id: id, size: 1000, attachments_bytes: attachments.reduce((s, a) => s + a.size, 0), attachments, saved_at: '2026-11-15T10:00:00Z' });
 		}
 		const draftPath = /^\/api\/mail\/drafts\/([A-Za-z0-9_-]+)$/.exec(path);
 		if (draftPath) {
@@ -166,6 +190,7 @@ async function mockCompose(ctx: BrowserContext, over: Partial<Mock> = {}): Promi
 			if (!d) return json(404, { detail: 'The draft does not exist in this account.' });
 			if (method === 'DELETE') {
 				m.deletes.push(path);
+				for (const a of d.attachments) m.blobs.delete(a.blob_id);
 				m.drafts.delete(d.draft_id);
 				return json(200, { deleted: [d.draft_id] });
 			}
@@ -179,6 +204,11 @@ async function mockCompose(ctx: BrowserContext, over: Partial<Mock> = {}): Promi
 			if (typeof plan === 'number') return json(plan, { detail: plan === 429 ? 'The send limit is 50 messages in 24 hours. The message was not sent. The draft is saved.' : 'The mail server returned an error.' });
 			const d = m.drafts.get(id);
 			if (!d) return json(404, { detail: 'The draft does not exist in this account.' });
+			if (plan === '502-claimed') {
+				// The backend has the send claim, but the mail server gave no result.
+				d.send_state = 'sending';
+				return json(502, { detail: 'The mail server returned an error.' });
+			}
 			if (plan === 'sending') {
 				d.send_state = 'sending';
 				return json(200, { status: 'sending', duplicate: true, email_id: id });
@@ -195,7 +225,11 @@ async function mockCompose(ctx: BrowserContext, over: Partial<Mock> = {}): Promi
 			return json(200, { deleted: [msgPath[1]] });
 		}
 		if (method === 'POST') {
-			if (path.endsWith('/move')) m.moves.push({ path, body: req.postDataJSON() });
+			if (path.endsWith('/move')) {
+				m.moves.push({ path, body: req.postDataJSON() });
+				// The answer has the form of the backend. The thread view reads "moved".
+				return json(200, { moved: ['m1'], mailbox_id: 'bX', role: null });
+			}
 			return json(200, { updated: [] });
 		}
 		if (path === '/api/mail/threads') {
@@ -553,35 +587,48 @@ test('a send with no recipient or with a bad address sends no request', async ({
 });
 
 test('a send limit keeps the draft, and a send with no known result can be checked again', async ({ page, context, baseURL }) => {
-	const { mail } = await setup(page, context, baseURL!, { sendPlan: [429, 502, 'sending'] });
+	const { mail } = await setup(page, context, baseURL!, { sendPlan: [429, 403, 502, '502-claimed', 'sending'] });
 	await page.goto('/mail/compose');
 	await field(page, 'To').fill('ana@example.org');
 	await field(page, 'Message').fill('Text.');
-	const send = page.getByRole('button', { name: 'Send' });
+	const send = page.getByRole('button', { name: 'Send', exact: true });
 	await send.click();
 	await expect(page.getByRole('alert')).toContainText('The send limit is 50 messages in 24 hours.');
 	await expect(field(page, 'Message')).toBeEnabled();
-	// The second answer is a server error. The result is not known, so the draft cannot change.
+	// A refused request did not reach the send step. The draft can change.
+	await send.click();
+	await expect(page.getByRole('alert')).toHaveText('The mail server returned an error.');
+	await expect(field(page, 'Message')).toBeEnabled();
+	// A server error with no send claim: the message was not sent. The draft can change.
+	await send.click();
+	await expect(page.getByRole('alert')).toContainText('The message was not sent.');
+	await expect(field(page, 'Message')).toBeEnabled();
+	await expect(send).toBeEnabled();
+	// A server error with a send claim: the result is not known, so the draft cannot change.
 	await send.click();
 	await expect(page.getByRole('alert')).toContainText('The result of the send is not known.');
 	await expect(field(page, 'Message')).toBeDisabled();
 	await expect(field(page, 'To')).toBeDisabled();
 	await expect(page.getByRole('button', { name: 'Discard' })).toBeDisabled();
-	await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(0);
-	// The third answer says that another request has the send. The lock stays.
-	await page.getByRole('button', { name: 'Check again' }).click();
+	await expect(send).toHaveCount(0);
+	// The control says what it does: it can send the message.
+	const again = page.getByRole('button', { name: 'Check or send again' });
+	await expect(again).toHaveAttribute('title', 'If the message did not leave, this sends it now.');
+	await expect(page.getByText('If the message did not leave, "Check or send again" sends it now.')).toBeVisible();
+	// The next answer says that another request has the send. The lock stays.
+	await again.click();
 	await expect(page.getByRole('alert')).toHaveCount(0);
 	await expect(page.getByText('This message is in the send step.')).toBeVisible();
 	await expect(field(page, 'Message')).toBeDisabled();
-	expect(mail.sends).toHaveLength(3);
+	expect(mail.sends).toHaveLength(5);
 	const saves = mail.saves.length;
-	// A reload keeps the lock, because the backend gives the send state.
+	// A reload keeps the lock, because the backend gives the send state. The text shows before a click.
 	await page.reload();
-	await expect(page.getByText('This message is in the send step.')).toBeVisible();
+	await expect(page.getByText('If the message did not leave, "Check or send again" sends it now.')).toBeVisible();
 	await expect(field(page, 'Message')).toBeDisabled();
-	// "Check again" sends no save. The mock now reports the result.
+	// "Check or send again" sends no save. The mock now reports the result.
 	[...mail.drafts.values()][0].send_state = 'sent';
-	await page.getByRole('button', { name: 'Check again' }).click();
+	await page.getByRole('button', { name: 'Check or send again' }).click();
 	await expect(page.getByRole('heading', { name: 'Sent' })).toBeVisible();
 	expect(mail.saves.length).toBe(saves);
 	expect(mail.sentMessages).toEqual([]);
@@ -758,20 +805,162 @@ test('a failed save shows the error, and the next change saves again', async ({ 
 	expect([...mail.drafts.values()][0].subject).toBe('Hello again');
 });
 
-test('a draft that another window removed can be saved as a new draft', async ({ page, context, baseURL }) => {
+test('a failed save runs again after a wait time with no action of the person', async ({ page, context, baseURL }) => {
+	const { mail } = await setup(page, context, baseURL!, { failSave: 503 });
+	await page.goto('/mail/compose');
+	await field(page, 'Subject').fill('Hello');
+	await expect(status(page)).toHaveText('Not saved');
+	const tries = mail.saves.length;
+	mail.failSave = null;
+	// The first wait time is 5 seconds.
+	await expect(status(page)).toHaveText('Saved', { timeout: 9000 });
+	expect(mail.saves.length).toBe(tries + 1);
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	expect([...mail.drafts.values()][0].subject).toBe('Hello');
+	// A refused value does not run again.
+	mail.failSave = 422;
+	await field(page, 'Subject').fill('Hello 2');
+	await expect(status(page)).toHaveText('Not saved');
+	const refused = mail.saves.length;
+	await page.waitForTimeout(6000);
+	expect(mail.saves.length).toBe(refused);
+});
+
+test('"Back" waits for the save, and a failed save keeps the screen', async ({ page, context, baseURL }) => {
+	const { mail } = await setup(page, context, baseURL!, { saveDelay: 300 });
+	await page.goto('/mail/compose?box=bIn');
+	// A move immediately after a change: the draft is saved before the screen goes away.
+	await field(page, 'Subject').fill('Fast');
+	await page.getByRole('link', { name: 'Back' }).click();
+	await expect(page).toHaveURL(/\/mail\?box=bIn$/);
+	expect([...mail.drafts.values()].map((d) => d.subject)).toEqual(['Fast']);
+
+	// A failed save: the screen asks. With "Cancel", the screen stays and shows the error.
+	const id = [...mail.drafts.keys()][0];
+	await page.goto(`/mail/compose?box=bIn&draft=${id}`);
+	await expect(field(page, 'Subject')).toHaveValue('Fast');
+	mail.failSave = 503;
+	await field(page, 'Message').fill('Text that must not get lost.');
+	const asked: string[] = [];
+	page.once('dialog', (d) => {
+		asked.push(d.message());
+		void d.dismiss();
+	});
+	await page.getByRole('link', { name: 'Back' }).click();
+	await expect(page.getByRole('alert')).toHaveText('The draft is not saved. The mail server is not available.');
+	expect(asked).toEqual(['The draft is not saved. Leave and lose the changes?']);
+	await expect(page).toHaveURL(/\/mail\/compose\?/);
+	await expect(field(page, 'Message')).toHaveValue('Text that must not get lost.');
+	// The mail server is back. "Back" saves and then moves.
+	mail.failSave = null;
+	await page.getByRole('link', { name: 'Back' }).click();
+	await expect(page).toHaveURL(/\/mail\?box=bIn$/);
+	expect([...mail.drafts.values()].map((d) => d.body_text)).toEqual(['Text that must not get lost.']);
+});
+
+test('a draft that another window removed is saved as a new draft with no click', async ({ page, context, baseURL }) => {
 	const { mail } = await setup(page, context, baseURL!);
 	await page.goto('/mail/compose');
 	await field(page, 'Subject').fill('Hello');
 	await saved(page);
 	mail.drafts.clear();
 	await field(page, 'Message').fill('The text stays on the screen.');
-	await expect(page.getByText('The saved draft is gone.')).toBeVisible();
-	// No automatic copy: the message was possibly sent in the other window.
+	await expect(page.getByText('Saved as a new draft')).toBeVisible();
+	await saved(page);
+	await expect(page.getByRole('button', { name: 'Save as new draft' })).toHaveCount(0);
 	const n = mail.saves.length;
+	expect(mail.saves[n - 2].replace_id).toBeDefined();
+	expect(mail.saves[n - 1].replace_id).toBeUndefined();
+	expect([...mail.drafts.values()].map((d) => d.body_text)).toEqual(['The text stays on the screen.']);
+	// The next change replaces the new draft.
+	await field(page, 'Message').fill('More text.');
+	await expect.poll(() => [...mail.drafts.values()].map((d) => d.body_text)).toEqual(['More text.']);
+	expect(mail.saves[mail.saves.length - 1].replace_id).toBeDefined();
+});
+
+test('when the save as a new draft also fails, the screen keeps the text and asks before the page closes', async ({ page, context, baseURL }) => {
+	const { mail } = await setup(page, context, baseURL!);
+	await page.goto('/mail/compose');
+	await field(page, 'Subject').fill('Hello');
+	await saved(page);
+	mail.drafts.clear();
+	mail.failFresh = 503;
+	await field(page, 'Message').fill('The text stays on the screen.');
+	await expect(page.getByText('The saved draft is gone.')).toBeVisible();
+	await expect(status(page)).toHaveText('Not saved');
+	// The browser asks before the page closes, because only the screen has the text.
+	const prompt = () =>
+		page.evaluate(() => {
+			const e = new Event('beforeunload', { cancelable: true });
+			window.dispatchEvent(e);
+			return e.defaultPrevented;
+		});
+	expect(await prompt()).toBe(true);
+	// No more automatic save runs in this state.
+	const n = mail.saves.length;
+	await field(page, 'Message').pressSequentially(' More.');
 	await page.waitForTimeout(1500);
 	expect(mail.saves.length).toBe(n);
+	mail.failFresh = null;
 	await page.getByRole('button', { name: 'Save as new draft' }).click();
 	await saved(page);
 	expect(mail.saves[mail.saves.length - 1].replace_id).toBeUndefined();
-	expect([...mail.drafts.values()][0].body_text).toBe('The text stays on the screen.');
+	expect([...mail.drafts.values()][0].body_text).toBe('The text stays on the screen. More.');
+	expect(await prompt()).toBe(false);
+});
+
+test('"Send" does not send a copy of a removed draft without a second click', async ({ page, context, baseURL }) => {
+	const { mail } = await setup(page, context, baseURL!);
+	await page.goto('/mail/compose');
+	await field(page, 'To').fill('ana@example.org');
+	await field(page, 'Subject').fill('Hello');
+	await saved(page);
+	// Another window sent or deleted the draft.
+	mail.drafts.clear();
+	const send = page.getByRole('button', { name: 'Send', exact: true });
+	await send.click();
+	await expect(page.getByRole('alert')).toContainText('The saved draft was gone.');
+	expect(mail.sends).toEqual([]);
+	expect(mail.drafts.size).toBe(1);
+	await send.click();
+	await expect(page.getByRole('heading', { name: 'Sent' })).toBeVisible();
+	expect(mail.sentMessages).toHaveLength(1);
+});
+
+test('a draft with an attachment can be opened again, changed two times and sent', async ({ page, context, baseURL }) => {
+	const { mail } = await setup(page, context, baseURL!);
+	await page.goto('/mail/compose');
+	await field(page, 'To').fill('ana@example.org');
+	const bytes = randomBytes(4000);
+	const sha = createHash('sha256').update(bytes).digest('hex');
+	await page.getByTestId('files').setInputFiles({ name: 'plan.pdf', mimeType: 'application/pdf', buffer: bytes });
+	await saved(page);
+	await expect.poll(() => mail.drafts.size).toBe(1);
+	// The upload blob is gone. Each later save must name the stored part of the newest draft.
+	expect(mail.uploadBlobs.size).toBe(0);
+	await field(page, 'Subject').fill('One');
+	await expect.poll(() => [...mail.drafts.values()].map((d) => d.subject)).toEqual(['One']);
+	await saved(page);
+
+	await page.reload();
+	await expect(page.getByRole('region', { name: 'Attachments' }).getByRole('listitem')).toContainText('plan.pdf');
+	await field(page, 'Message').fill('Change 1.');
+	await expect.poll(() => [...mail.drafts.values()].map((d) => d.body_text)).toEqual(['Change 1.']);
+	await saved(page);
+	await field(page, 'Message').fill('Change 2.');
+	await expect.poll(() => [...mail.drafts.values()].map((d) => d.body_text)).toEqual(['Change 2.']);
+	await saved(page);
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	// A second file during the same session. The first file keeps its place.
+	await page.getByTestId('files').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') });
+	await expect.poll(() => [...mail.drafts.values()][0].attachments.map((a) => a.name)).toEqual(['plan.pdf', 'notes.txt']);
+	await saved(page);
+
+	await page.getByRole('button', { name: 'Send', exact: true }).click();
+	await expect(page.getByRole('heading', { name: 'Sent' })).toBeVisible();
+	const sentDraft = mail.drafts.get(mail.sentMessages[0])!;
+	expect(sentDraft.attachments.map((a) => a.name)).toEqual(['plan.pdf', 'notes.txt']);
+	expect(mail.blobs.get(sentDraft.attachments[0].blob_id)!.sha).toBe(sha);
+	// Only the blobs of the sent message exist. No save named a blob that was gone.
+	expect([...mail.blobs.keys()].sort()).toEqual(sentDraft.attachments.map((a) => a.blob_id).sort());
 });

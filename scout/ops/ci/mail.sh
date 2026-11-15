@@ -6,7 +6,7 @@
 #   mail.sh --static   Static checks only.
 #   mail.sh --relay    Static checks and the relay test only (work package M4).
 #
-# Relay checks (work package M4): M4-S1 to M4-S4 (static) and M4-R1 to M4-R7 (runtime, with a mock relay).
+# Relay checks (work package M4): M4-S1 to M4-S4 (static) and M4-R1 to M4-R8 (runtime, with a mock relay).
 # They are in scout/ops/tests/mail-relay-test.sh. The full run does the relay test after M-R8.
 #
 # Static checks:
@@ -30,8 +30,13 @@
 #   M-R6. X-Scout-Edge: dmarc=pass goes to Inbox. dmarc=fail and a missing header go to Junk.
 #         alert=quarantine to alerts@ goes to Quarantine.
 #   M-R7. After down and up two times, the addresses are the same and JMAP from the app address works.
-#   M-R8. backup.sh writes the stalwart dump and the mail config. A restore into an empty database plus
+#   M-R8. backup.sh writes the stalwart dump and the mail config. restore-test.sh restores the stalwart dump
+#         into its scratch database with no error. A restore into an empty database plus
 #         apply-config.sh starts Stalwart with the four accounts, the same settings and the old mail.
+#   M-R9. Key files that do not agree with the database. With an empty database stalwart and old key files,
+#         apply-config.sh makes new keys, and JMAP with the new file works. The same after a restore of a
+#         dump that is older than the key files. A second run changes nothing. A key file with no
+#         marker line keeps its keys and gets the marker lines.
 #
 # Environment:
 #   CI_TAG   Unique suffix for names. Default: m1-<process id>.
@@ -361,6 +366,13 @@ runtime_test() {
   local base="$out"
   [[ -s "$base.stalwart.pgdump.enc" && -s "$base.mail-etc.tar.enc" ]] || fail "M-R8: the set has no stalwart dump or no mail config."
   grep -q "stalwart.pgdump.enc" "$base.manifest" || fail "M-R8: the manifest does not list the stalwart dump."
+  bash "$OPS/backup/restore-test.sh" 2>"$WORK/restore-test.log" || { cat "$WORK/restore-test.log" >&2; fail "M-R8: restore-test.sh failed on the set with the stalwart dump."; }
+  grep -q 'The dump of the database stalwart restores with no error' "$WORK/restore-test.log" ||
+    { cat "$WORK/restore-test.log" >&2; fail "M-R8: restore-test.sh did not restore the stalwart dump."; }
+  # Check only the scratch container of this set. Other jobs can run restore-test.sh at the same time.
+  local scratch_prefix
+  scratch_prefix="$(tr 'A-Z' 'a-z' <<<"scout-restore-test-$(basename "$base" | sed 's/^scout-//')-")"
+  [[ -z "$(docker ps -a -q --filter "name=$scratch_prefix")" ]] || fail "M-R8: a scratch container of restore-test.sh remains."
   cp "$A/secrets"/mail_jmap_* "$WORK/"
   cleanup_project "${PROJECT}a"
 
@@ -392,6 +404,62 @@ print(n)' <<<"$snap2")"
   out="$(folders_of OWNER)"
   grep -q 'edge-pass=inbox' <<<"$out" || fail "M-R8: the restored mailbox has no old mail."
   pass "M-R8: backup and restore give the four accounts, the same settings and the old mail."
+
+  # ---- M-R9: the key files do not agree with the database.
+  # Case 1: the database stalwart is lost. The old key files stay.
+  local mailbox_req
+  mailbox_req='{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[["Mailbox/get",{"accountId":"@ACC@","properties":["name"]},"0"]]}'
+  dc_t --profile mail rm -s -f mail >/dev/null 2>&1
+  psql_t -d postgres -c "DROP DATABASE stalwart WITH (FORCE)"
+  out="$(bash "$MAILCFG/apply-config.sh" 2>"$WORK/apply4.log")" || { cat "$WORK/apply4.log" >&2; fail "M-R9: apply-config.sh with an empty database and old key files failed."; }
+  grep -qx 'settings_changed=yes' <<<"$out" || fail "M-R9: the run with an empty database reported no change."
+  grep -q 'Make new JMAP API keys for app' "$WORK/apply4.log" && grep -q 'Make new JMAP API keys for worker' "$WORK/apply4.log" ||
+    { cat "$WORK/apply4.log" >&2; fail "M-R9: apply-config.sh kept key files whose keys do not exist in Stalwart."; }
+  if cmp -s "$WORK/mail_jmap_app" "$B/secrets/mail_jmap_app" || cmp -s "$WORK/mail_jmap_worker" "$B/secrets/mail_jmap_worker"; then
+    fail "M-R9: a key file did not change."
+  fi
+  # Try GNU stat first. On Linux, "stat -f" reads the file system and exits 0 with a wrong value.
+  [[ "$(stat -c '%a' "$B/secrets/mail_jmap_app" 2>/dev/null || stat -f '%Lp' "$B/secrets/mail_jmap_app")" == "600" ]] ||
+    fail "M-R9: the new key file does not have mode 600."
+  out="$(jmap_app OWNER 172.30.240.3 <<<"${mailbox_req/@ACC@/$(acc_of app OWNER)}")"
+  grep -q 'HTTP=200' <<<"$out" && grep -q '"Mailbox/get"' <<<"$out" || fail "M-R9: JMAP with the new key file failed: $(grep HTTP= <<<"$out")"
+  [[ "$(send_as pass.eml owner@scoutguide.net 172.30.240.19)" == "sent" ]] || fail "M-R9: SMTP from the worker address failed after the new keys."
+  out="$(bash "$MAILCFG/apply-config.sh" 2>"$WORK/apply5.log")" || { cat "$WORK/apply5.log" >&2; fail "M-R9: the second run failed."; }
+  grep -qx 'settings_changed=no' <<<"$out" || { cat "$WORK/apply5.log" >&2; fail "M-R9: the second run after the new keys changed a setting."; }
+  if grep -q 'API_[A-Za-z0-9]' "$WORK/apply4.log" "$WORK/apply5.log"; then fail "M-R9: a log of apply-config.sh holds a key."; fi
+
+  # Case 2: a restore of a dump that is older than the key files. The dump has keys with the same
+  # description, but the key files hold other secrets.
+  cp "$B/secrets/mail_jmap_app" "$WORK/newer_app_keys"
+  dc_t --profile mail rm -s -f mail >/dev/null 2>&1
+  psql_t -d postgres -c "DROP DATABASE stalwart WITH (FORCE)"
+  {
+    printf '\\set stalwart_password %s\n\\set scout_db scoutguide\n' "$MAIL_DB_PASSWORD"
+    cat "$OPS/db/init/20-stalwart.sql"
+  } | psql_t -d postgres >/dev/null
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -pass "file:$WORK/passphrase" -in "$base.stalwart.pgdump.enc" |
+    docker exec -i "$SCOUT_COMPOSE_PROJECT-db-1" pg_restore -U postgres -d stalwart --no-owner --role=stalwart ||
+    fail "M-R9: pg_restore of the stalwart dump failed."
+  out="$(bash "$MAILCFG/apply-config.sh" 2>"$WORK/apply6.log")" || { cat "$WORK/apply6.log" >&2; fail "M-R9: apply-config.sh after the restore of an older dump failed."; }
+  out="$(jmap_app OWNER 172.30.240.3 <<<"${mailbox_req/@ACC@/$(acc_of app OWNER)}")"
+  grep -q 'HTTP=200' <<<"$out" && grep -q '"Mailbox/get"' <<<"$out" ||
+    { cat "$WORK/apply6.log" >&2; fail "M-R9: JMAP failed after the restore of a dump that is older than the key files: $(grep HTTP= <<<"$out")"; }
+  grep -q 'WARNING: the app has old keys' "$WORK/apply6.log" && grep -q 'WARNING: the worker has old keys' "$WORK/apply6.log" ||
+    fail "M-R9: apply-config.sh did not tell the owner to give the new keys to the app and the worker."
+  if cmp -s "$WORK/newer_app_keys" "$B/secrets/mail_jmap_app"; then fail "M-R9: the key file did not change after the restore of an older dump."; fi
+  [[ "$(send_as pass.eml owner@scoutguide.net 172.30.240.19)" == "sent" ]] || fail "M-R9: SMTP from the worker address failed after the restore of an older dump."
+  # A key file of an older script version has no marker line. The script keeps its keys and adds the markers.
+  [[ "$(grep -c '^# key ' "$B/secrets/mail_jmap_app")" == "4" ]] || fail "M-R9: the new key file does not have four marker lines."
+  grep -v '^# key ' "$B/secrets/mail_jmap_app" >"$WORK/no_marker" && cat "$WORK/no_marker" >"$B/secrets/mail_jmap_app"
+  out="$(folders_of OWNER)"
+  grep -q 'edge-pass=inbox' <<<"$out" || fail "M-R9: the restored mailbox has no old mail."
+  out="$(bash "$MAILCFG/apply-config.sh" 2>"$WORK/apply7.log")" || { cat "$WORK/apply7.log" >&2; fail "M-R9: the run after the restore of an older dump failed."; }
+  grep -qx 'settings_changed=no' <<<"$out" || { cat "$WORK/apply7.log" >&2; fail "M-R9: the second run after the restore of an older dump changed a setting."; }
+  [[ "$(grep -c '^# key ' "$B/secrets/mail_jmap_app")" == "4" ]] || fail "M-R9: the script did not add the marker lines to a key file with no marker."
+  out="$(jmap_app OWNER 172.30.240.3 <<<"${mailbox_req/@ACC@/$(acc_of app OWNER)}")"
+  grep -q 'HTTP=200' <<<"$out" || fail "M-R9: JMAP failed after the script added the marker lines."
+  if grep -q 'API_[A-Za-z0-9]' "$WORK/apply6.log" "$WORK/apply7.log"; then fail "M-R9: a log of apply-config.sh holds a key."; fi
+  pass "M-R9: apply-config.sh makes new keys when the key files do not agree with the database. JMAP works with the new files."
   relay_test
 }
 

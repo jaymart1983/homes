@@ -14,7 +14,9 @@ Rules:
 - The HTML is sanitized by scout.mail.sanitize. The web app sanitizes it again and shows it in a
   sandboxed frame.
 - Remote images are blocked by default. The app signs image proxy URLs only when the person asks
-  (images=1) or when the sender is in ops.mail_image_sender for this user. A Junk message never gets one.
+  (images=1) or when the sender is in ops.mail_image_sender for this user and the message has a DMARC
+  pass in its X-Scout-Edge header. The From address alone is not proof of the sender.
+  A Junk message never gets a proxy URL and never gets a link address.
 - The app never requests an image. The browser loads it from the image proxy on img.scoutguide.net.
 - An attachment link holds an encrypted token that is valid for 5 minutes. The token names the user,
   the account scope and the blob. The browser never gives a blob ID.
@@ -221,8 +223,13 @@ def _view(request: Request) -> MailView:
     return MailView(mail_api.get_mail_service(request))
 
 
-async def _sender_allowed(request: Request, user_id: int, sender: str | None) -> bool:
-    if not sender:
+async def _sender_allowed(request: Request, user_id: int, sender: str | None, dmarc_pass: bool) -> bool:
+    """Return True when the user approved the sender and the message passed DMARC at the edge.
+
+    A sender can forge the From address. Without a DMARC pass, the images stay blocked until the person
+    asks for them.
+    """
+    if not sender or dmarc_pass is not True:
         return False
     async with get_pools(request).app.connection() as conn:
         cur = await conn.execute(
@@ -258,8 +265,8 @@ async def message_html(
         except HTTPException as exc:
             if exc.status_code != status.HTTP_400_BAD_REQUEST:
                 raise
-            sender = {"sender": None}
-        always = await _sender_allowed(request, session.user_id, sender["sender"])
+            sender = {"sender": None, "dmarc_pass": False}
+        always = await _sender_allowed(request, session.user_id, sender["sender"], sender["dmarc_pass"])
         show = always
     out = await mail_api._run(
         request,
@@ -268,7 +275,7 @@ async def message_html(
         lambda s, a: view.message_html(a, account, email_id, signer=signer if show else None),
     )
     if images and not always:
-        always = await _sender_allowed(request, session.user_id, out["sender"])
+        always = await _sender_allowed(request, session.user_id, out["sender"], out["dmarc_pass"])
     shown = show and proxy.ready and not out["junk"]
     return {
         "id": out["id"],
@@ -287,7 +294,8 @@ async def message_html(
 
 
 async def _sender_of(view: MailView, access: Any, account: str, email_id: str) -> dict[str, Any]:
-    return {"sender": await view.sender(access, account, email_id)}
+    sender, passed = await view.sender_info(access, account, email_id)
+    return {"sender": sender, "dmarc_pass": passed}
 
 
 @mail_router.post("/messages/{email_id}/images/always")
