@@ -7,7 +7,7 @@
 #   3. Step 5: make the database scoutguide, run the up part of 0001 as the superuser, set role passwords.
 #   4. Step 6: copy the named old tables with pg_dump and pg_restore, then run legacy_schema.sql.
 #   5. Step 7: run postgis_update.sql in each database.
-#   6. Step 8: run dbmate as scout_owner. Load the area seed.
+#   6. Step 8: run dbmate as scout_owner. Load the area seed and the other seeds.
 #   7. Step 9: run import.sql, checks.sql and report.sql.
 # Then it checks the known results of the hand-made fixture rows and the refusal cases.
 #
@@ -143,11 +143,11 @@ docker create --name "dbmate-$CI_TAG" --network "$NET_NAME" \
 docker cp "$WORK_DIR/migrations/." "dbmate-$CI_TAG:/tmp/migrations" >/dev/null
 docker start -a "dbmate-$CI_TAG" >/dev/null
 docker rm -f "dbmate-$CI_TAG" >/dev/null
-# Load each seed in name order (areas.sql first). The checks in db/tests/ need all seeds.
-# runbooks/search-parts.md loads search_parts.sql on the server.
+# Load each seed in name order, as migrations.sh does: areas.sql, then search_parts.sql.
+# The checks in scout/db/tests/ at the end need each seed. scout/ops/runbooks/search-parts.md loads search_parts.sql.
 for s in "$SCOUT_DIR"/db/seeds/*.sql; do
   log "Load the seed $(basename "$s")."
-  psql_su scoutguide -o /dev/null <"$s"
+  psql_su scoutguide -o /dev/null <"$s" || fail "The seed $(basename "$s") failed."
 done
 
 # Step 7 (runbook step 9): import. ------------------------------------------------------------------

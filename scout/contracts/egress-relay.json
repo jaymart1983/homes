@@ -1,0 +1,81 @@
+{
+  "description": "Contract between scout/scout/egress/relay.py and the relay Worker scout/ops/cloudflare/scout-egress (optional part OPT-RELAY). Both test suites read this file. test_hmac_hex holds the bytes 32 to 63. It is a test value only, not a production value. The Worker secret RELAY_KEY and the worker setting SCOUT_EGRESS_RELAY_KEY hold the key as base64.",
+  "relay_origin": "https://egress.scoutguide.net",
+  "path": "/v1/fetch",
+  "methods": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+  "max_body_bytes": 10485760,
+  "max_clock_skew_s": 60,
+  "request_headers": {
+    "target": "x-scout-relay-target",
+    "time": "x-scout-relay-time",
+    "signature": "x-scout-relay-signature"
+  },
+  "response_headers": {
+    "state": "x-scout-relay",
+    "reason": "x-scout-relay-reason"
+  },
+  "response_states": {
+    "ok": "The Worker sent the request to the target. Status, headers and body are the target response.",
+    "refused": "The Worker refused the request. It sent nothing to the target.",
+    "error": "The Worker sent the request, but no response arrived from the target."
+  },
+  "reasons": [
+    "not_found",
+    "bad_method",
+    "no_key",
+    "no_allowlist",
+    "no_signature",
+    "stale_time",
+    "too_large",
+    "bad_signature",
+    "bad_target",
+    "denied_host",
+    "not_allowed",
+    "upstream_failed"
+  ],
+  "signature": {
+    "prefix": "scout-egress-relay/v1",
+    "message": "scout-egress-relay/v1\\n<METHOD>\\n<target>\\n<time>\\n<sha256 hex of the body>",
+    "algorithm": "HMAC-SHA256, all 32 bytes, base64url with no padding",
+    "notes": "METHOD is in upper case. target is the exact value of the target header. time is Unix seconds as a decimal text. An empty body has the SHA-256 of zero bytes."
+  },
+  "test_hmac_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "vectors": [
+    {
+      "name": "get_no_body",
+      "method": "GET",
+      "target": "https://api.neutral.invalid/v1/search?q=1&page=2",
+      "time": 1767225600,
+      "body_base64": "",
+      "body_sha256_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "EXJt52R41-MkgTXfePl-i4fzYrxxDzCPybpAA1xFe2M"
+    },
+    {
+      "name": "post_json",
+      "method": "POST",
+      "target": "https://api.neutral.invalid/v1/messages",
+      "time": 1767225600,
+      "body_base64": "eyJtb2RlbCI6IngiLCJtYXhfdG9rZW5zIjo1fQ==",
+      "body_sha256_hex": "75eb2b9258e0955dc1f15d3a6059bb204919ba51ed162d56725b2319c1556628",
+      "signature": "x4stgIPtnnLxU79ECBNgMOYNZPLYLESBookUeGZkQvg"
+    },
+    {
+      "name": "head_root",
+      "method": "HEAD",
+      "target": "https://data.neutral.invalid/",
+      "time": 1767225660,
+      "body_base64": "",
+      "body_sha256_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "ghGciXrdgVcnhSawucJ1BIXjXeY9UmCXcv3mNJKaFK4"
+    },
+    {
+      "name": "put_binary",
+      "method": "PUT",
+      "target": "https://r2.neutral.invalid/bucket/key%20one",
+      "time": 1767225601,
+      "body_base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==",
+      "body_sha256_hex": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880",
+      "signature": "WPIKbKkbAndo7VBVHecMlV4_DNnF0hgRIkS3cmCbzYU"
+    }
+  ]
+}
