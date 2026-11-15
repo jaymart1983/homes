@@ -62,6 +62,53 @@ export function fakeCache(clk) {
   };
 }
 
+/**
+ * A mock R2 bucket with the subset of the R2 binding API that the Worker uses: get, head and put.
+ * Each call goes to ops (in order) and to the shared log when the test gives one.
+ * fail = { get, head, put } makes that operation throw.
+ */
+export function fakeR2(sharedLog = null) {
+  const objects = new Map();
+  const ops = [];
+  const fail = { get: false, head: false, put: false };
+  const note = (op, key) => {
+    ops.push({ op, key });
+    sharedLog?.push(`r2.${op}`);
+  };
+  const meta = (key, entry) => ({
+    key,
+    size: entry.bytes.byteLength,
+    httpMetadata: { ...entry.httpMetadata },
+  });
+  return {
+    objects,
+    ops,
+    fail,
+    puts: () => ops.filter((o) => o.op === "put"),
+    async get(key) {
+      note("get", key);
+      if (fail.get) throw new Error("R2 get failed.");
+      const entry = objects.get(key);
+      if (!entry) return null;
+      const body = new Response(entry.bytes.slice(0)).body;
+      return { ...meta(key, entry), body, arrayBuffer: async () => entry.bytes.slice(0) };
+    },
+    async head(key) {
+      note("head", key);
+      if (fail.head) throw new Error("R2 head failed.");
+      const entry = objects.get(key);
+      return entry ? meta(key, entry) : null;
+    },
+    async put(key, value, options = {}) {
+      note("put", key);
+      if (fail.put) throw new Error("R2 put failed.");
+      const bytes = value instanceof ArrayBuffer ? value.slice(0) : new Uint8Array(value).buffer;
+      objects.set(key, { bytes, httpMetadata: { ...(options.httpMetadata ?? {}) } });
+      return meta(key, objects.get(key));
+    },
+  };
+}
+
 /** A mock origin. Each call is recorded. reply(url, init) returns a Response or throws. */
 export function mockOrigin(reply) {
   const calls = [];

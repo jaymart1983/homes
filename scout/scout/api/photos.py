@@ -8,6 +8,11 @@ Rules:
   The contract with the Worker is in scout/contracts/img-proxy-signing.json.
 - The server signs photo URLs only for a listing that passes the setting listings.detail_filter.
   The filter is the price band (always), plus an optional minimum of square feet, beds and baths.
+- R2 copy (row L10b): the server signs "keep" URLs only for a listing that passes the detail filter and
+  that the app keeps. The app keeps a favorite of a person (core.note), a core.candidate row that a person
+  did not mark "not for us", and a listing in the photo filter set of the setting photos.keep
+  (OWNER-DECISIONS.md, Architecture). The filter set gets the sizes in photos.keep (default: large only).
+  Each other listing gets "view" URLs. The Worker writes R2 only on a "keep" URL.
 - The app sends no request to the Worker and no request to the image host. It only signs URLs.
 - The photo Worker sends its block alert to POST /api/photo-proxy/alert. The route checks a signature
   with the same key and writes one ops.notification row for each pause.
@@ -17,6 +22,7 @@ With no key, the app signs no photo URL and the listing shows no photo.
 
 Command line (run in the app container, the key comes from the environment):
   python -m scout.api.photos sign-url --size m --source-url https://ssl.cdn-redfin.com/photo/...
+  python -m scout.api.photos sign-url --purpose keep --size l --source-url https://ssl.cdn-redfin.com/photo/...
   python -m scout.api.photos admin-url status|reset|test-alert
 """
 
@@ -38,13 +44,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from scout.api.config import ConfigError, _read
 from scout.api.output_filter import scrub
@@ -213,7 +220,7 @@ def proxy_url(
     purpose: str = "view",
 ) -> str | None:
     """Return the signed proxy URL for one source URL. Return None when the size or the URL is not valid."""
-    if size not in SIZES:
+    if size not in SIZES or purpose not in PURPOSES:
         return None
     path = source_path(source_url)
     if path is None:
@@ -286,6 +293,186 @@ async def load_detail_filter(conn: Any) -> DetailFilter | None:
         return None
 
 
+# Keep rules (row L10b) ----------------------------------------------------------------------------
+
+PURPOSES = ("view", "keep")
+KEEP_SETTING_KEY = "photos.keep"
+# Reasons in priority order. The keep job copies favorites first.
+KEEP_REASONS = ("favorite", "candidate", "filter_set")
+# Sizes that a favorite and a candidate keep. The filter set keeps the sizes of the setting.
+FULL_SIZES: tuple[str, ...] = ("m", "l")
+# Code ceiling of the photo filter set (design value). On 2026-11-14 the owner filter gave 1,953 listings.
+# A larger set is probably a wrong setting. Then the server keeps favorites and candidates only.
+MAX_FILTER_SET_LISTINGS = 4000
+# Code ceiling of the keep rate (OWNER-DECISIONS.md: 5 photo fetches each second at most).
+MAX_KEEP_RATE = 5.0
+
+_Price = Annotated[int, Field(ge=0, le=20_000_000, strict=True)]
+_Beds = Annotated[int, Field(ge=0, le=20, strict=True)]
+_Baths = Annotated[float, Field(ge=0, le=20)]
+_Sqft = Annotated[int, Field(ge=0, le=50_000, strict=True)]
+_RANGES = (
+    ("list_price", "min_price_usd", "max_price_usd"),
+    ("beds", "min_beds", "max_beds"),
+    ("baths", "min_baths", "max_baths"),
+    ("sqft", "min_sqft", "max_sqft"),
+)
+
+
+class KeepSettings(BaseModel):
+    """Value of the setting photos.keep.
+
+    filter_set turns on the R2 copy of the photo filter set. The set is each listing that passes the detail
+    filter and each limit here. A listing with no value for a set limit is outside the set.
+    rate_per_second is the highest pace of the keep job. The egress gap of img-proxy-keep also applies.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    filter_set: bool = False
+    min_price_usd: _Price | None = None
+    max_price_usd: _Price | None = None
+    min_beds: _Beds | None = None
+    max_beds: _Beds | None = None
+    min_baths: _Baths | None = None
+    max_baths: _Baths | None = None
+    min_sqft: _Sqft | None = None
+    max_sqft: _Sqft | None = None
+    filter_sizes: tuple[Literal["m", "l"], ...] = ("l",)
+    rate_per_second: Annotated[float, Field(gt=0, le=MAX_KEEP_RATE)] = 1.0
+
+    @model_validator(mode="after")
+    def _check(self) -> KeepSettings:
+        for _column, low, high in _RANGES:
+            lo, hi = getattr(self, low), getattr(self, high)
+            if lo is not None and hi is not None and lo > hi:
+                raise ValueError(f"{low} must not be larger than {high}.")
+        if not self.filter_sizes or len(set(self.filter_sizes)) != len(self.filter_sizes):
+            raise ValueError("filter_sizes must hold m, l or both, each one time.")
+        # A filter set with no limit is all listings in the band. That is a bulk copy. Refuse it.
+        limits = [getattr(self, name) for _column, *names in _RANGES for name in names]
+        if self.filter_set and all(value is None for value in limits):
+            raise ValueError("filter_set needs at least one limit of price, beds, baths or square feet.")
+        return self
+
+
+async def load_keep_settings(conn: Any) -> KeepSettings | None:
+    """Read photos.keep. Return the default (no filter set) for no row. Return None for a bad value."""
+    cur = await conn.execute("SELECT value FROM ops.setting WHERE key = %s", (KEEP_SETTING_KEY,))
+    row = await cur.fetchone()
+    if row is None:
+        return KeepSettings()
+    try:
+        return KeepSettings.model_validate(row[0])
+    except ValidationError:
+        log.error(
+            "The setting %s is not valid. The app keeps favorites and candidates only "
+            "until the owner corrects it.",
+            KEEP_SETTING_KEY,
+        )
+        return None
+
+
+async def candidate_table_exists(conn: Any) -> bool:
+    """Return True when core.candidate exists. Work package AG-1 creates it in phase 5."""
+    cur = await conn.execute("SELECT to_regclass('core.candidate') IS NOT NULL")
+    row = await cur.fetchone()
+    return bool(row and row[0])
+
+
+def detail_filter_sql(flt: DetailFilter, alias: str = "l") -> sql.Composable:
+    """Return the SQL condition of check_filter() for the listing alias. A missing value fails a minimum."""
+
+    def col(name: str) -> sql.Identifier:
+        return sql.Identifier(alias, name)
+
+    parts: list[sql.Composable] = [sql.SQL("{} AND {} IS NULL").format(col("in_band"), col("hidden_at"))]
+    for column, value in (("sqft", flt.min_sqft), ("beds", flt.min_beds), ("baths", flt.min_baths)):
+        if value is not None:
+            parts.append(sql.SQL("coalesce({} >= {}, false)").format(col(column), sql.Literal(value)))
+    return sql.SQL("({})").format(sql.SQL(" AND ").join(parts))
+
+
+def filter_set_sql(settings: KeepSettings | None, alias: str = "l") -> sql.Composable:
+    """Return the SQL condition of the photo filter set. It is false when the filter set is off."""
+    if settings is None or not settings.filter_set:
+        return sql.SQL("false")
+    parts: list[sql.Composable] = []
+    for column, low, high in _RANGES:
+        for name, op in ((low, ">="), (high, "<=")):
+            value = getattr(settings, name)
+            if value is not None:
+                parts.append(
+                    sql.SQL("coalesce({} {} {}, false)").format(
+                        sql.Identifier(alias, column), sql.SQL(op), sql.Literal(value)
+                    )
+                )
+    return sql.SQL("({})").format(sql.SQL(" AND ").join(parts))
+
+
+def keep_reason_sql(settings: KeepSettings | None, with_candidates: bool, alias: str = "l") -> sql.Composable:
+    """Return a SQL expression that gives the keep reason of the listing alias, or NULL.
+
+    The expression does not apply the detail filter. The caller adds detail_filter_sql().
+    """
+    lid = sql.Identifier(alias, "id")
+    favorite = sql.SQL(
+        "EXISTS (SELECT 1 FROM core.note n WHERE n.entity_type = 'listing' AND n.entity_id = {} "
+        "AND n.is_favorite AND n.deleted_at IS NULL)"
+    ).format(lid)
+    candidate: sql.Composable = sql.SQL("false")
+    if with_candidates:
+        candidate = sql.SQL(
+            "EXISTS (SELECT 1 FROM core.candidate c WHERE c.listing_id = {} AND c.state <> 'not_for_us')"
+        ).format(lid)
+    return sql.SQL(
+        "CASE WHEN {fav} THEN 'favorite' WHEN {cand} THEN 'candidate' WHEN {fset} THEN 'filter_set' END"
+    ).format(fav=favorite, cand=candidate, fset=filter_set_sql(settings, alias))
+
+
+async def filter_set_size(conn: Any, flt: DetailFilter, settings: KeepSettings | None) -> int:
+    """Return the number of listings in the photo filter set."""
+    if settings is None or not settings.filter_set:
+        return 0
+    query = sql.SQL("SELECT count(*) FROM core.listing l WHERE {} AND {}").format(
+        detail_filter_sql(flt), filter_set_sql(settings)
+    )
+    cur = await conn.execute(query)
+    row = await cur.fetchone()
+    return int(row[0]) if row else 0
+
+
+async def keep_reason(
+    conn: Any, listing_id: int, flt: DetailFilter, settings: KeepSettings | None
+) -> str | None:
+    """Return the keep reason of one listing, or None when the server must not sign keep URLs for it."""
+    with_candidates = await candidate_table_exists(conn)
+    query = sql.SQL("SELECT {} FROM core.listing l WHERE l.id = %s AND {}").format(
+        keep_reason_sql(settings, with_candidates), detail_filter_sql(flt)
+    )
+    cur = await conn.execute(query, (listing_id,))
+    row = await cur.fetchone()
+    reason = row[0] if row else None
+    if reason == "filter_set" and await filter_set_size(conn, flt, settings) > MAX_FILTER_SET_LISTINGS:
+        log.error(
+            "The photo filter set has more than %d listings. The app keeps favorites and candidates only. "
+            "Check the setting %s.",
+            MAX_FILTER_SET_LISTINGS,
+            KEEP_SETTING_KEY,
+        )
+        return None
+    return reason
+
+
+def keep_sizes(reason: str | None, settings: KeepSettings | None) -> tuple[str, ...]:
+    """Return the sizes that get keep URLs for a keep reason."""
+    if reason in ("favorite", "candidate"):
+        return FULL_SIZES
+    if reason == "filter_set" and settings is not None:
+        return tuple(settings.filter_sizes)
+    return ()
+
+
 async def listing_photos(conn: Any, listing_id: int, config: ProxyConfig, now: datetime) -> dict | None:
     """Return the photo answer of one visible listing. Return None when the listing does not exist."""
     async with conn.cursor(row_factory=dict_row) as cur:
@@ -307,12 +494,18 @@ async def listing_photos(conn: Any, listing_id: int, config: ProxyConfig, now: d
         },
         "proxy_ready": config.ready,
         "expires_at": None,
+        "keep": None,
         "photos": [],
         "skipped": 0,
     }
     # No URL for a listing outside the filter, and no URL with no key.
     if reason is not None or config.key is None:
         return answer
+    assert flt is not None
+    settings = await load_keep_settings(conn)
+    kept = await keep_reason(conn, listing_id, flt, settings)
+    keep = keep_sizes(kept, settings)
+    answer["keep"] = kept
     expiry = expiry_for(now)
     async with conn.cursor() as cur:
         await cur.execute(
@@ -325,11 +518,12 @@ async def listing_photos(conn: Any, listing_id: int, config: ProxyConfig, now: d
         )
         rows = await cur.fetchall()
     for seq, medium, large in rows:
-        medium_url = proxy_url(config.key, "m", medium, expiry, config.origin)
+        purpose = {size: "keep" if size in keep else "view" for size in SIZES}
+        medium_url = proxy_url(config.key, "m", medium, expiry, config.origin, purpose["m"])
         if medium_url is None:
             answer["skipped"] += 1
             continue
-        large_url = proxy_url(config.key, "l", large, expiry, config.origin) if large else None
+        large_url = proxy_url(config.key, "l", large, expiry, config.origin, purpose["l"]) if large else None
         answer["photos"].append({"seq": seq, "medium": medium_url, "large": large_url})
     if answer["skipped"]:
         log.warning("Listing %d has %d photo URLs outside the source rule.", listing_id, answer["skipped"])
@@ -446,6 +640,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sign = sub.add_parser("sign-url", help="Print a signed proxy URL for one source photo URL.")
     sign.add_argument("--size", choices=SIZES, default="m")
+    sign.add_argument("--purpose", choices=PURPOSES, default="view")
     sign.add_argument("--source-url", required=True)
     admin = sub.add_parser("admin-url", help="Print a signed admin URL. It is valid for 10 minutes.")
     admin.add_argument("action", choices=("status", "reset", "test-alert"))
@@ -456,7 +651,9 @@ def main(argv: list[str] | None = None) -> int:
         print("Set SCOUT_IMG_PROXY_KEY or SCOUT_IMG_PROXY_KEY_FILE first.", file=sys.stderr)
         return 2
     if args.command == "sign-url":
-        url = proxy_url(config.key, args.size, args.source_url, expiry_for(datetime.now(UTC)), config.origin)
+        url = proxy_url(
+            config.key, args.size, args.source_url, expiry_for(datetime.now(UTC)), config.origin, args.purpose
+        )
         if url is None:
             print("The source URL is not an https://ssl.cdn-redfin.com/photo/ URL.", file=sys.stderr)
             return 2

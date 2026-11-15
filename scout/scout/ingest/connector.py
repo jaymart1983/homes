@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
+    from psycopg import AsyncConnection
+
     from scout.ingest.context import RunContext
 
 QUEUE_DEFAULT = "default"
@@ -74,6 +76,18 @@ class RejectRecord(Exception):
         self.reason = reason
 
 
+class SkipRecord(Exception):
+    """normalize() raises this error for a valid record that the connector does not keep.
+
+    Examples: a point outside each collection area, or a new listing with a price outside the band.
+    The framework keeps the raw record with parse_status 'skipped' and the reason in parse_error.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class TransientError(Exception):
     """A temporary failure, for example a network timeout.
 
@@ -100,6 +114,13 @@ class Connector(ABC):
     run_kind: ClassVar[str] = "pull"
     #: Time limit of one run in seconds. A run over the limit ends with outcome "timeout".
     max_duration_s: ClassVar[float] = 2 * 3600.0
+
+    async def prepare(self, conn: AsyncConnection, ctx: RunContext) -> None:  # noqa: B027
+        """Read the database state that plan() and normalize() need. The default does nothing.
+
+        The framework calls this function once at the start of each run (pull and reprocess),
+        inside the data transaction and before plan(). It must send no request and write no row.
+        """
 
     def plan(self, area: AreaRef | None, params: Mapping[str, Any]) -> Sequence[Any]:
         """Return the list of requests of one run. The default is one request with the params.

@@ -118,7 +118,9 @@ describe("refusals before any origin fetch", () => {
     assert.equal((await call(handler, moved)).status, 403);
     const resized = (await signedUrl("m", PATH, exp())).replace("/r/m/", "/r/l/");
     assert.equal((await call(handler, resized)).status, 403);
-    assert.equal((await call(handler, await signedUrl("m", PATH, exp(), "keep"))).status, 403);
+    // An admin signature cannot open a photo path. test/keep.test.js checks the "keep" purpose.
+    assert.equal((await call(handler, await signedUrl("m", PATH, exp(), "admin"))).status, 403);
+    assert.equal((await call(handler, await signedUrl("m", PATH, exp(), "other"))).status, 403);
     assert.equal(origin.calls.length, 0);
   });
 
