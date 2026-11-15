@@ -369,7 +369,10 @@ runtime_test() {
   bash "$OPS/backup/restore-test.sh" 2>"$WORK/restore-test.log" || { cat "$WORK/restore-test.log" >&2; fail "M-R8: restore-test.sh failed on the set with the stalwart dump."; }
   grep -q 'The dump of the database stalwart restores with no error' "$WORK/restore-test.log" ||
     { cat "$WORK/restore-test.log" >&2; fail "M-R8: restore-test.sh did not restore the stalwart dump."; }
-  [[ -z "$(docker ps -a -q --filter name=scout-restore-test-)" ]] || fail "M-R8: a scratch container of restore-test.sh remains."
+  # Check only the scratch container of this set. Other jobs can run restore-test.sh at the same time.
+  local scratch_prefix
+  scratch_prefix="$(tr 'A-Z' 'a-z' <<<"scout-restore-test-$(basename "$base" | sed 's/^scout-//')-")"
+  [[ -z "$(docker ps -a -q --filter "name=$scratch_prefix")" ]] || fail "M-R8: a scratch container of restore-test.sh remains."
   cp "$A/secrets"/mail_jmap_* "$WORK/"
   cleanup_project "${PROJECT}a"
 

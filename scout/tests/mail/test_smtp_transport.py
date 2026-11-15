@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import smtplib
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
@@ -229,17 +231,25 @@ def test_private_hosts_and_settings() -> None:
         SmtpDelivery("172.30.240.18", ehlo_name="worker")
 
 
-def test_connections_keep_the_gap_for_the_stalwart_ip_throttle() -> None:
+def test_connections_keep_the_gap_for_the_stalwart_ip_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
     # The default inbound throttle of Stalwart accepts 5 connections each second from one address.
     # Connection 6 in the same second gets a disconnect. The transport keeps a gap between connections.
+    # The test records the connect time on the client side. A time on the server side includes the
+    # scheduling delay of the event loop, and that delay is large on a busy computer.
     starts: list[float] = []
+    accepted: list[int] = []
     server = Server()
+    real_connect = smtplib.SMTP.connect
+
+    def connect(self: smtplib.SMTP, *args: object, **kwargs: object) -> tuple[int, bytes]:
+        starts.append(time.monotonic())
+        return real_connect(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(smtplib.SMTP, "connect", connect)
 
     async def go() -> list[str]:
-        loop = asyncio.get_running_loop()
-
         async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            starts.append(loop.time())
+            accepted.append(1)
             await server.handle(reader, writer)
 
         srv = await asyncio.start_server(handle, "127.0.0.1", 0)
@@ -253,6 +263,7 @@ def test_connections_keep_the_gap_for_the_stalwart_ip_throttle() -> None:
         return [r.outcome for r in results]
 
     assert asyncio.run(go()) == [ACCEPTED] * 6
+    assert len(accepted) == 6
     gaps = [b - a for a, b in zip(starts, starts[1:], strict=False)]
     assert len(gaps) == 5
     assert min(gaps) >= 0.24, gaps

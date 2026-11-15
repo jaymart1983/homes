@@ -371,8 +371,10 @@ role_of() {
 key_marker() {
   # Print "id=<id> created=<time>" of the key scout-$2 of account $1.
   # Print nothing if the account does not have exactly one such key.
+  # Return 2 if the JMAP call fails. A failed call must not cause new keys.
   local keys objs
-  keys="$(printf '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],"methodCalls":[["x:ApiKey/get",{"accountId":"%s","properties":["description","createdAt"]},"0"]]}' "$1" | jmap || true)"
+  keys="$(printf '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],"methodCalls":[["x:ApiKey/get",{"accountId":"%s","properties":["description","createdAt"]},"0"]]}' "$1" | jmap)" || return 2
+  grep -q '"x:ApiKey/get"' <<<"$keys" || return 2
   objs="$(grep -o '{[^{}]*"description":"scout-'"$2"'"[^{}]*}' <<<"$keys" || true)"
   [[ -n "$objs" && "$(grep -c . <<<"$objs")" == "1" ]] || return 0
   printf 'id=%s created=%s\n' "$(sed -n 's/.*"id":"\([^"]*\)".*/\1/p' <<<"$objs")" \
@@ -393,7 +395,7 @@ keys_current() {
       log "The key file $file has no key for the account $name with the ID $id."
       return 1
     fi
-    marker="$(key_marker "$id" "$ctr")"
+    marker="$(key_marker "$id" "$ctr")" || die "The JMAP call x:ApiKey/get for the account $name failed. The script keeps the key file $file. Run the script again."
     if [[ -z "$marker" ]]; then
       log "Stalwart does not have exactly one key scout-$ctr for the account $name."
       return 1
@@ -448,7 +450,7 @@ make_keys() {
     # The key names use the role of the account, so that the app needs no account name.
     acc="$(role_of "$name")"
     [[ -n "$acc" ]] || continue
-    marker="$(key_marker "$id" "$ctr")"
+    marker="$(key_marker "$id" "$ctr")" || die "The JMAP call x:ApiKey/get for the account $name failed after the new key was made."
     [[ -n "$marker" ]] || die "Stalwart does not list the new key of $ctr for the account $name."
     printf 'MAIL_JMAP_KEY_%s=%s\n' "$acc" "$secret" >>"$tmp"
     # The account id is not secret. M3 and M5a need it for each JMAP call.

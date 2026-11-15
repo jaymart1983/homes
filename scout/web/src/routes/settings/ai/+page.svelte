@@ -186,6 +186,7 @@
 <main class="page">
 	<p><a href={resolve('/settings')}>Settings</a></p>
 	<h1>AI connections</h1>
+	<p><a href={resolve('/settings/ai/mail')}>Mail for AI</a></p>
 
 	<section class="card" aria-labelledby="mine-h">
 		<h2 id="mine-h">Your connected AI apps</h2>
