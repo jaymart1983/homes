@@ -194,10 +194,12 @@ def compare_metadata(spec: LayerSpec, metadata: Any) -> Outcome:
 
 # Database -------------------------------------------------------------------------------------------------
 
+# A statewide_cache layer (AI-7) is a 511 API with no ArcGIS metadata. The check skips it.
 _SELECT_SQL = """
 SELECT key, provider_key, url, geometry_type, out_fields, strip_fields, field_map, group_field, planned_state
   FROM core.gis_layer
  WHERE (%(recheck)s OR fields_checked_at IS NULL)
+   AND query_mode <> 'statewide_cache'
    AND (%(keys)s::text[] IS NULL OR key = ANY (%(keys)s::text[]))
  ORDER BY provider_key, key
 """

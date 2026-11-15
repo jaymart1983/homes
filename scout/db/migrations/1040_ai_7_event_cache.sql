@@ -10,7 +10,18 @@
 --    A test compares the copy with the code.
 -- The code (scout/scout/connectors/traffic511.py) also sends no request when the key file is empty.
 -- AI-2 owns the other layer rows. Its seed must not change or delete these two rows.
+-- 4. The AI-2 constraint gis_layer_checked_before_use permits an active statewide_cache layer.
+--    The ArcGIS metadata check (scout/scout/records/gis_layer_check.py) cannot read a 511 API.
+--    The check skips these layers. The unit test of AI-7 compares the field map with the code.
+--    The provider switch and the key file keep each feed off until the owner turns it on.
 SET LOCAL ROLE scout_owner;
+
+ALTER TABLE core.gis_layer
+  DROP CONSTRAINT gis_layer_checked_before_use,
+  ADD CONSTRAINT gis_layer_checked_before_use
+    CHECK (state = 'off' OR fields_checked_at IS NOT NULL OR query_mode = 'statewide_cache');
+COMMENT ON CONSTRAINT gis_layer_checked_before_use ON core.gis_layer IS
+  'A layer is active or stale only after the metadata check. A statewide_cache layer (AI-7) has no metadata check.';
 
 INSERT INTO jobs.provider (key, name, enabled, egress_class, hosts, path_prefixes, min_gap_ms, daily_request_budget)
 VALUES
@@ -57,6 +68,12 @@ SET LOCAL ROLE scout_owner;
 DELETE FROM core.activity_item WHERE layer_key IN ('udot_events', 'idaho511_events');
 DELETE FROM core.listing_report_layer WHERE layer_key IN ('udot_events', 'idaho511_events');
 DELETE FROM core.gis_layer WHERE key IN ('udot_events', 'idaho511_events');
+UPDATE core.gis_layer
+   SET state = 'off', fields_check_note = 'Waiting for the metadata check.'
+ WHERE fields_checked_at IS NULL AND state <> 'off';
+ALTER TABLE core.gis_layer
+  DROP CONSTRAINT gis_layer_checked_before_use,
+  ADD CONSTRAINT gis_layer_checked_before_use CHECK (state = 'off' OR fields_checked_at IS NOT NULL);
 DELETE FROM raw.record
  WHERE source_id IN (SELECT id FROM core.source WHERE slug IN ('udot-traffic', 'idaho-511'));
 DELETE FROM core.source s
