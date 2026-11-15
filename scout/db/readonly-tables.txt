@@ -25,3 +25,9 @@ core.area_metric
 
 # L1 (0012). core.listing_photo and core.listing_external_id are not listed: they hold portal URLs (E-8).
 core.listing_detail
+
+# AG-1 (0810). The agent jobs, the screen pool and the feedback notes are not listed.
+core.photo_criterion
+core.photo_finding
+core.candidate
+core.research_report

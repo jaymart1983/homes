@@ -4,8 +4,8 @@ The process runs these parts at the same time:
 1. A Procrastinate worker on the queue "interactive" with concurrency 1. This is the reserved slot.
    A long job never runs there, because long jobs use the queue "default".
 2. A Procrastinate worker on the queue "default" with DEFAULT_CONCURRENCY slots.
-3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, and one time each day
-   the removal of old finished queue jobs.
+3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, agent queue tick (AG-6),
+   and one time each day the removal of old finished queue jobs.
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
 cancels them. A cancelled run ends with outcome "error" and keeps no partial data.
@@ -29,6 +29,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from scout.ingest.connector import QUEUE_DEFAULT, QUEUE_INTERACTIVE
 from scout.ingest.gate import EgressClient
+from scout.jobs.agents_fire import agents_tick
 from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
 from scout.jobs.queue import BlueprintFactory, make_app
@@ -90,6 +91,8 @@ class WorkerRuntime:
         ]
         if self.options.run_scheduler:
             steps.append(("scheduler", partial(schedule_tick, pool, app)))
+            # AG-6: the repair rules and the fires of the agent queue.
+            steps.append(("agents", partial(agents_tick, pool, egress=self.egress)))
         if time.monotonic() - self._last_old_jobs > OLD_JOBS_EVERY_S or self._last_old_jobs == 0.0:
             steps.append(
                 (
