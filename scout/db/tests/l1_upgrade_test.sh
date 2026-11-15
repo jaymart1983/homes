@@ -36,13 +36,13 @@ psql_db() {
 dbmate_run() {
   # Run dbmate with the arguments on the migrations in $WORK_DIR/migrations.
   local ctr="dbmate-$CI_TAG" rc=0
-  docker rm -f "$ctr" >/dev/null 2>&1 || true
+  docker rm -f -v "$ctr" >/dev/null 2>&1 || true
   docker create --name "$ctr" --network "$NET_NAME" \
     -e DATABASE_URL="postgres://postgres:$PG_PASSWORD@pg:5432/$DB?sslmode=disable" \
     "$DBMATE_IMAGE" --no-dump-schema --migrations-dir /tmp/migrations "$@" >/dev/null
   docker cp "$WORK_DIR/migrations/." "$ctr:/tmp/migrations" >/dev/null
   docker start -a "$ctr" || rc=$?
-  docker rm -f "$ctr" >/dev/null 2>&1 || true
+  docker rm -f -v "$ctr" >/dev/null 2>&1 || true
   return "$rc"
 }
 
@@ -56,7 +56,7 @@ expect_one() {
 
 log "Start $PG_NAME from $POSTGIS_IMAGE (no host port)."
 docker network create "$NET_NAME" >/dev/null
-docker run -d --name "$PG_NAME" --platform linux/amd64 --network "$NET_NAME" --network-alias pg \
+docker run -d --name "$PG_NAME" --platform "${PG_PLATFORM:-linux/amd64}" --network "$NET_NAME" --network-alias pg \
   -e POSTGRES_PASSWORD="$PG_PASSWORD" "$POSTGIS_IMAGE" >/dev/null
 for i in $(seq 1 120); do
   if docker exec "$PG_NAME" pg_isready -q -h 127.0.0.1 -U postgres 2>/dev/null; then

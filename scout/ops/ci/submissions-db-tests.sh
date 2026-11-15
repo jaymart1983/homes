@@ -21,7 +21,7 @@ cleanup() {
 trap cleanup EXIT
 
 log "Start $PG_NAME from $POSTGIS_IMAGE on 127.0.0.1:$SUB_DB_PORT."
-docker run -d --name "$PG_NAME" --platform linux/amd64 -p "127.0.0.1:$SUB_DB_PORT:5432" \
+docker run -d --name "$PG_NAME" --platform "${PG_PLATFORM:-linux/amd64}" -p "127.0.0.1:$SUB_DB_PORT:5432" \
   -e POSTGRES_PASSWORD="$PG_PASSWORD" "$POSTGIS_IMAGE" >/dev/null
 ready=0
 for i in $(seq 1 120); do

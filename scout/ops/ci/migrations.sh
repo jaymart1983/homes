@@ -38,7 +38,7 @@ psql_db() {
 start_db() {
   log "Start $PG_NAME from $POSTGIS_IMAGE (no host port)."
   docker network create "$NET_NAME" >/dev/null
-  docker run -d --name "$PG_NAME" --platform linux/amd64 --network "$NET_NAME" --network-alias pg \
+  docker run -d --name "$PG_NAME" --platform "${PG_PLATFORM:-linux/amd64}" --network "$NET_NAME" --network-alias pg \
     -e POSTGRES_PASSWORD="$PG_PASSWORD" "$POSTGIS_IMAGE" >/dev/null
   local i
   for i in $(seq 1 120); do
@@ -78,14 +78,14 @@ rule_check() {
 dbmate_migrate() {
   # Apply the migration files in folder $2 to database $1 with dbmate.
   local db="$1" dir="$2" ctr="dbmate-$CI_TAG"
-  docker rm -f "$ctr" >/dev/null 2>&1 || true
+  docker rm -f -v "$ctr" >/dev/null 2>&1 || true
   docker create --name "$ctr" --network "$NET_NAME" \
     -e DATABASE_URL="postgres://postgres:$PG_PASSWORD@pg:5432/$db?sslmode=disable" \
     "$DBMATE_IMAGE" --no-dump-schema --migrations-dir /tmp/migrations migrate --strict >/dev/null
   docker cp "$dir/." "$ctr:/tmp/migrations" >/dev/null
   local rc=0
   docker start -a "$ctr" || rc=$?
-  docker rm -f "$ctr" >/dev/null 2>&1 || true
+  docker rm -f -v "$ctr" >/dev/null 2>&1 || true
   return "$rc"
 }
 
