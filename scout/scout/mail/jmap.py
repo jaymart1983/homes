@@ -12,7 +12,7 @@ Rules:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -28,6 +28,10 @@ class Transport(Protocol):
     async def session(self, key: str) -> dict[str, Any]: ...
 
     async def upload(self, key: str, account_id: str, content_type: str, data: bytes) -> dict[str, Any]: ...
+
+    def download(
+        self, key: str, account_id: str, blob_id: str, *, max_bytes: int = ...
+    ) -> AsyncIterator[bytes]: ...
 
 
 class JmapProtocolError(RuntimeError):
@@ -135,3 +139,7 @@ class JmapClient:
         except Exception as exc:
             exc.account_slot = account.slot  # type: ignore[attr-defined]
             raise
+
+    def download(self, account: JmapAccount, blob_id: str, max_bytes: int) -> AsyncIterator[bytes]:
+        """Return the bytes of one blob of the account in chunks. The read stops above max_bytes."""
+        return self.transport.download(account.key, account.account_id, blob_id, max_bytes=max_bytes)

@@ -1,14 +1,21 @@
 <!-- Thread list (design subsystem-mail.md section 9.1): sender, subject, snippet and date of each thread.
-     Each value is text. A search hit shows the snippet with the found words marked. -->
+     Each value is text. A search hit shows the snippet with the found words marked.
+     In the Drafts folder, a row opens the draft in the compose screen. -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { composeQuery } from './compose';
 	import { ID_RE, listDate, senderText, viewQuery, type MailView } from './text';
 	import type { ThreadRow } from './types';
 
-	let { threads, view }: { threads: ThreadRow[]; view: MailView } = $props();
+	let { threads, view, drafts = false }: { threads: ThreadRow[]; view: MailView; drafts?: boolean } = $props();
 
 	const rows = $derived(threads.filter((t) => t && typeof t.thread_id === 'string' && ID_RE.test(t.thread_id)));
 	const query = $derived(viewQuery(view));
+
+	function href(t: ThreadRow): string {
+		if (drafts && ID_RE.test(t.email_id)) return `${resolve('/mail/compose')}${composeQuery(view, { draft: t.email_id })}`;
+		return `${resolve('/mail/[thread]', { thread: t.thread_id })}${query}`;
+	}
 </script>
 
 <ul aria-label="Threads">
@@ -16,7 +23,7 @@
 		<li>
 			<!-- The path comes from resolve(). The query names the view to go back to. -->
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-			<a href={`${resolve('/mail/[thread]', { thread: t.thread_id })}${query}`} class:unread={t.unread}>
+			<a href={href(t)} class:unread={t.unread}>
 				<span class="top">
 					<span class="from">
 						{#if t.unread}<span class="dot" aria-hidden="true"></span><span class="sr">Unread.</span>{/if}

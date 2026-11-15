@@ -19,7 +19,18 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from scout import __version__
-from scout.api import jobs, listing_ui, listings, mail, mail_compose, photos, pwa, read
+from scout.api import (
+    content,
+    jobs,
+    listing_ui,
+    listings,
+    mail,
+    mail_compose,
+    mail_events,  # Work package M8a.
+    photos,
+    pwa,
+    read,
+)
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
@@ -101,7 +112,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = None
     app.state.pools = None
-    app.add_middleware(SecurityHeadersMiddleware)
+    # M6: the content origin serves only /content/*. The app origin never serves /content/*.
+    public_origin = settings.public_origin if settings else os.environ.get("SCOUT_PUBLIC_ORIGIN", "")
+    app.state.content = content.load_content_config(public_origin or "https://app.scoutguide.net")
+    app.add_middleware(SecurityHeadersMiddleware, content_host=app.state.content.host)
     # E-8 last guard: no /api/ response can hold a portal image URL.
     app.add_middleware(OutputGuardMiddleware)
 
@@ -122,6 +136,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(photos.alert_router)
     app.include_router(mail.router)
     app.include_router(mail_compose.router)
+    app.include_router(content.mail_router)
+    app.include_router(content.content_router)
+    app.include_router(mail_events.router)
     app.include_router(explorer_routes.router)
     app.include_router(tiles.router)
 

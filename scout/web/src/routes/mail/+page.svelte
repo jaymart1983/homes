@@ -1,4 +1,4 @@
-<!-- Mail (design subsystem-mail.md section 9.1): folder list, thread list and search.
+<!-- Mail (design subsystem-mail.md section 9.1): folder list, thread list, search and the "Write" control.
      The page address holds the view: a (own or alerts), box (mailbox ID) and q (search text).
      The page stores no mail data in the browser. -->
 <script lang="ts">
@@ -8,6 +8,7 @@
 	import { errorText } from '../../lib/api';
 	import { getMailboxes, getThreads, PAGE_SIZE } from '../../lib/mail/api';
 	import FolderList from '../../lib/mail/FolderList.svelte';
+	import { setMailBadge, watchMail } from '../../lib/mail/live';
 	import ThreadList from '../../lib/mail/ThreadList.svelte';
 	import { folderRows, readView, viewQuery, type MailView } from '../../lib/mail/text';
 	import type { Mailboxes, ThreadRow } from '../../lib/mail/types';
@@ -34,24 +35,28 @@
 		const row = rows.find((r) => r.account === view.account && (view.account === 'alerts' || (view.box ? r.id === view.box : r.role === 'inbox')));
 		return row?.label ?? 'Inbox';
 	});
+	// The Drafts folder opens each row in the compose screen.
+	const inDrafts = $derived(view.account === 'own' && !view.q && view.box !== null && rows.some((r) => r.account === 'own' && r.role === 'drafts' && r.id === view.box));
 	const more = $derived(loaded && !loading && threads.length > 0 && total !== null && threads.length < total);
 
 	async function loadBoxes() {
 		try {
 			boxes = await getMailboxes();
 			boxError = '';
+			setMailBadge(boxes?.own?.mailboxes?.find((m) => m.role === 'inbox')?.unread_threads);
 		} catch (err) {
 			boxError = errorText(err);
 		}
 	}
 
-	async function loadThreads(v: MailView, position: number) {
+	// quiet (M8a): a live event loads the first page again and keeps the old rows on the screen.
+	async function loadThreads(v: MailView, position: number, quiet = false) {
 		const mine = ++run;
 		ctl?.abort();
 		ctl = new AbortController();
 		loading = true;
 		listError = '';
-		if (position === 0) {
+		if (position === 0 && !quiet) {
 			threads = [];
 			total = null;
 			loaded = false;
@@ -91,6 +96,14 @@
 			ctl?.abort();
 		};
 	});
+
+	$effect(() =>
+		// M8a: the server tells the screen when the mailbox changed. No timer asks for new mail.
+		watchMail(() => {
+			loadBoxes();
+			if (!loading) loadThreads(readView(page.url.searchParams), 0, true);
+		})
+	);
 
 	function search(event: SubmitEvent) {
 		event.preventDefault();
@@ -135,13 +148,15 @@
 						<button type="button" aria-label="Clear search" title="Clear search" onclick={clearSearch}>✕</button>
 					{/if}
 					<button type="button" aria-label="Refresh" title="Refresh" onclick={refresh} disabled={loading}>↻</button>
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+					<a class="write" href={`${resolve('/mail/compose')}${viewQuery(view)}`} title="Write a new message">Write</a>
 				</form>
 				{#if listError}
 					<p class="error" role="alert">{listError}</p>
 				{:else if loaded && threads.length === 0}
 					<p class="muted">{view.q ? 'No mail found.' : 'No mail here.'}</p>
 				{:else if threads.length > 0}
-					<ThreadList {threads} {view} />
+					<ThreadList {threads} {view} drafts={inDrafts} />
 				{:else}
 					<p class="muted">Loading…</p>
 				{/if}
@@ -196,6 +211,18 @@
 		flex: none;
 		min-width: var(--touch);
 		padding: 0;
+	}
+	.write {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		min-height: var(--touch);
+		padding: 0 14px;
+		border-radius: var(--radius);
+		background: var(--accent);
+		color: var(--accent-text);
+		text-decoration: none;
+		font-weight: 600;
 	}
 	.more {
 		width: 100%;

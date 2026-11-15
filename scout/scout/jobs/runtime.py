@@ -41,12 +41,13 @@ from scout.jobs.key_state import KeyStateTick
 from scout.jobs.mail import INTERVAL_S as MAIL_INTERVAL_S
 from scout.jobs.mail import MAIL_DEPS_KEY, MAIL_QUEUE, MailIngestDeps, load_deps, mail_timer
 from scout.jobs.photo_keep import keep_tick
-from scout.jobs.push import PushTick
+from scout.jobs.push import PushTick, send_pending
 from scout.jobs.queue import BlueprintFactory, make_app
 from scout.jobs.recovery import STALLED_AFTER_S, recover
 from scout.jobs.run_budget import budgeted_worker_egress
 from scout.jobs.scheduler import schedule_tick
 from scout.jobs.tasks import DEPS_KEY, WorkerDeps
+from scout.mail.listener import MailListener, load_listener
 
 log = logging.getLogger("scout.worker")
 
@@ -87,6 +88,10 @@ class RuntimeOptions:
     run_mail_ingest: bool = True
     mail_ingest: MailIngestDeps | None = None
     mail_interval_s: float = MAIL_INTERVAL_S
+    # Work package M8a: the mail push listener. It runs only when SCOUT_MAIL_LISTENER is on
+    # (scout.mail.listener). Tests give mail_listener directly.
+    run_mail_listener: bool = True
+    mail_listener: MailListener | None = None
     blueprints: Sequence[BlueprintFactory] = ()
     connector_modules: Iterable[str] = field(default_factory=lambda: CONNECTOR_MODULES)
 
@@ -159,6 +164,14 @@ class WorkerRuntime:
                     "The maintenance step %r failed. The worker tries again at the next interval.", name
                 )
 
+    async def _send_push_now(self) -> None:
+        """Send the due push rows at once (M8a). A new mail notification does not wait for the loop."""
+        if self.pool is None:
+            return
+        if self._push is None:
+            self._push = PushTick.from_env()
+        await send_pending(self.pool, self.egress, self._push.vapid)
+
     async def _maintenance_loop(self) -> None:
         # A fixed time grid keeps one heartbeat in each interval. A slow step does not move the grid.
         next_at = time.monotonic()
@@ -226,6 +239,12 @@ class WorkerRuntime:
                         )
                     )
                     log.info("The mail ingest job is on: queue %s with 1 slot.", MAIL_QUEUE)
+                # Work package M8a: one task holds the JMAP event streams of the personal mail accounts.
+                listener = self.options.mail_listener
+                if listener is None and self.options.run_mail_listener:
+                    listener = await load_listener(self.pool, self._send_push_now)
+                if listener is not None:
+                    timers.append(asyncio.create_task(listener.run(), name="mail listener"))
                 log.info(
                     "The worker %s started: queue %s with %s slot, queue %s with %s slots.",
                     self.ident.instance,

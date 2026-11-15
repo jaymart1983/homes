@@ -133,6 +133,10 @@ async function mockMail(ctx: BrowserContext, over: Partial<MailMock> = {}): Prom
 		}
 		state.gets.push(path + url.search);
 		if (path === '/api/mail/mailboxes') return json(200, mailboxes(state.boxes));
+		// The HTML view of work package M6. e2e/mail-html.spec.ts has the checks of this view.
+		if (/^\/api\/mail\/messages\/[^/]+\/html$/.test(path)) {
+			return json(200, { id: 'm2', html: '<p>HTML body</p>', css: '', truncated: false, images: { shown: false, blocked: 0, proxied: 0, always: false, can_show: true, proxy_origin: null } });
+		}
 		if (path === '/api/mail/threads') {
 			const account = q.get('account') ?? 'own';
 			const text = q.get('q');
@@ -217,7 +221,7 @@ async function expectTouchTargets(page: Page) {
 
 async function expectNoScriptRun(page: Page) {
 	expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
-	expect(await page.locator('main img, main iframe, main script, main object, main embed, main form:not([role="search"])').count()).toBe(0);
+	expect(await page.locator('main img, main iframe:not([data-mail-frame][sandbox="allow-popups allow-popups-to-escape-sandbox"]), main script, main object, main embed, main form:not([role="search"])').count()).toBe(0);
 }
 
 async function openFolders(page: Page, project: string) {
@@ -544,10 +548,11 @@ test('the thread view shows each message as text and marks the thread as read', 
 	// Message 2: hostile header values are text. An HTML-only message shows a short notice.
 	const m2 = messages.nth(1);
 	await expect(m2).toContainText('<script>window.__pwned=1</script>');
-	await expect(m2.getByText('HTML message. No text part.')).toBeVisible();
+	// An HTML-only message opens the sandboxed frame of work package M6.
+	await expect(m2.locator('iframe[data-mail-frame]')).toHaveCount(1);
 	await expect(m2).toContainText('plan <b>.pdf');
 	await expect(m2).toContainText('200 KB');
-	// No attachment link exists before work package M6.
+	// An attachment opens with a button (work package M6). The page has no attachment link.
 	await expect(m2.locator('a')).toHaveCount(0);
 	await expectNoScriptRun(page);
 	// The thread had an unread message. The view marks it as read with a POST and the CSRF header.

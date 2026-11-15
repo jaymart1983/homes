@@ -17,6 +17,7 @@ check_fixture() {
 }
 
 check_fixture at-html.svelte svelte/no-at-html-tags
+check_fixture at-html-db-value.svelte svelte/no-at-html-tags
 check_fixture inner-html.ts no-restricted-properties
 check_fixture inner-html-computed.ts no-restricted-syntax
 check_fixture insert-adjacent.ts no-restricted-properties

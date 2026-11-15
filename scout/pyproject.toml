@@ -10,6 +10,8 @@ dependencies = [
     "fastapi==0.162.0",
     # L3: the HTTP client of scout.egress. Only scout/scout/egress/ imports it (CI check E-2).
     "httpx==0.28.1",
+    # M6: the HTML sanitizer of scout.mail.sanitize (Rust library ammonia). It opens no connection.
+    "nh3==0.3.7",
     # W-01: the job queue. Keep the version equal to the schema copy in db/migrations/0011_p0_03_procrastinate.sql.
     "procrastinate==3.10.0",
     "psycopg-pool==3.3.3",
