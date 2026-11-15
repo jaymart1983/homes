@@ -105,6 +105,7 @@ def consent_page(
     requested: tuple[str, ...],
     username: str = "",
     error: str | None = None,
+    pending: bool = False,
 ) -> str:
     """Return the consent page. params holds the authorization request values for the hidden fields."""
     hidden = "".join(
@@ -116,6 +117,11 @@ def consent_page(
         bind_note = (
             '<p class="muted">First use of this client: Scout stores this exact redirect URI now. '
             "After that, the client works only with this URI.</p>"
+        )
+    if pending:
+        bind_note += (
+            '<p class="muted"><strong>New app.</strong> This app registered itself. It waits for an '
+            "approval. Only a Scout admin can approve it. The approval of an admin also approves the app.</p>"
         )
     write_checked = " checked" if cfg.SCOPE_WRITE in requested else ""
     # mail:read is an option that the person selects (PLAN.md section 7.1). It is never preselected.

@@ -83,7 +83,7 @@ test('E-9: the explorer shows portal URLs as plain text, with no link and no ima
 test('admin: the tabs, the profile, the sessions and the theme button', async ({ page, context, baseURL }) => {
 	const api = await mockApi(context);
 	await context.route(/\/api\/ai\//, (route) =>
-		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ connections: [], clients: [], register_window: null }) })
+		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ connections: [], clients: [], register_window: null, on: false, open_until: null, minutes: 15, pending: [] }) })
 	);
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
@@ -126,7 +126,7 @@ test('admin: the tabs, the profile, the sessions and the theme button', async ({
 test('the profile button shows the initials and opens Profile settings and Log out', async ({ page, context, baseURL }) => {
 	const api = await mockApi(context);
 	await context.route(/\/api\/ai\//, (route) =>
-		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ connections: [], clients: [], register_window: null }) })
+		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ connections: [], clients: [], register_window: null, on: false, open_until: null, minutes: 15, pending: [] }) })
 	);
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/plan');
@@ -173,7 +173,7 @@ test('each old Admin path opens the new tab and keeps the query', async ({ page,
 test('TOTP: the status Enabled, Delete TOTP with password and code, then the setup flow', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await context.route(/\/api\/ai\//, (route) =>
-		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ connections: [], clients: [], register_window: null }) })
+		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ connections: [], clients: [], register_window: null, on: false, open_until: null, minutes: 15, pending: [] }) })
 	);
 	const sent: unknown[] = [];
 	await context.route('**/api/auth/totp/delete', (route) => {

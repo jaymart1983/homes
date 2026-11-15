@@ -2,8 +2,14 @@
 
 Rules:
 - /register is closed by default. It gives 403.
-- The admin opens a window in Settings or with "oauth_admin open-register". The window is 10 minutes or
-  less and accepts one client by default. The last permitted registration closes the window.
+- The admin turns on "Client registration" in Admin > Settings or runs "oauth_admin open-register".
+  This opens a window of 15 minutes or less that accepts one client by default. The last permitted
+  registration closes the window. With no registration, the window ends by itself.
+- A registration makes a pending client (OAUTH-UI). The answer to the app is a normal RFC 7591 answer.
+  A pending client cannot get a code or a token. The admin approves or denies it in Admin > Settings,
+  on the /authorize consent page (the approval of an admin also approves the client) or with a command.
+- Only one pending client exists at a time. A second registration gets an error.
+- Approve makes the client active. Deny deletes the pending client. Each of them closes the window.
 - Each redirect URI must pass the redirect URI rules of oauth_config. Scout stores the exact URIs.
 - The client kind comes from the redirect URIs, never from client_name.
 - Google redirect URIs give a client with no refresh rotation. Other clients rotate.
@@ -170,10 +176,74 @@ async def open_window_now(conn: AsyncConnection, lock: bool = False) -> Register
     return RegisterWindow(**row) if row else None
 
 
+async def pending_clients(conn: AsyncConnection) -> list[dict[str, Any]]:
+    """Return each client that waits for the approval of the admin (one row or none)."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            """
+            SELECT id, client_id, client_kind, client_name, redirect_uris, pending_at AS registered_at,
+                   host(registered_ip) AS registered_ip
+              FROM auth.oauth_client
+             WHERE pending_at IS NOT NULL AND deleted_at IS NULL
+             ORDER BY id
+            """
+        )
+        return await cur.fetchall()
+
+
+async def approve_pending(conn: AsyncConnection, client_row_id: int) -> bool:
+    """Make a pending client active and close each window. Return False when no such pending client."""
+    async with conn.transaction():
+        cur = await conn.execute(
+            "UPDATE auth.oauth_client SET pending_at = NULL"
+            " WHERE id = %s AND pending_at IS NOT NULL AND deleted_at IS NULL",
+            (client_row_id,),
+        )
+        if cur.rowcount != 1:
+            return False
+        await close_windows(conn)
+    return True
+
+
+async def deny_pending(conn: AsyncConnection, client_row_id: int) -> bool:
+    """Delete a pending client and close each window. Return False when no such pending client.
+
+    A pending client was never active. It has no code, no token and no audit row.
+    """
+    async with conn.transaction():
+        cur = await conn.execute(
+            "DELETE FROM auth.oauth_client WHERE id = %s AND pending_at IS NOT NULL AND deleted_at IS NULL",
+            (client_row_id,),
+        )
+        if cur.rowcount != 1:
+            return False
+        await close_windows(conn)
+    return True
+
+
+async def notify_admins(conn: AsyncConnection, client_row_id: int, name: str | None) -> None:
+    """Write one admin notification for a new pending client. The worker sends it as a push (L8)."""
+    await conn.execute(
+        """
+        INSERT INTO ops.notification (user_id, kind, severity, title, body, link, refs)
+        VALUES (NULL, 'oauth.registration', 'warning', 'An app asks to register', %s, '/admin/settings',
+                jsonb_build_object('oauth_client_id', %s::int))
+        """,
+        (f"App name: {name or 'no name'}. Approve or deny it in Admin, Settings.", client_row_id),
+    )
+
+
 async def register_client(
-    conn: AsyncConnection, box: SecretBox, window: RegisterWindow, meta: ClientMetadata
+    conn: AsyncConnection,
+    box: SecretBox,
+    window: RegisterWindow,
+    meta: ClientMetadata,
+    client_ip: str | None = None,
 ) -> dict[str, Any]:
-    """Store a new client in the locked window. Return the RFC 7591 response body."""
+    """Store a new pending client in the locked window. Return the RFC 7591 response body.
+
+    The caller checks first that no other pending client exists.
+    """
     client_id = new_dcr_client_id(meta.client_kind)
     secret = None if meta.token_auth_method == "none" else cfg.CLIENT_SECRET_PREFIX + new_token(32)  # noqa: S105
     async with conn.cursor(row_factory=dict_row) as cur:
@@ -181,9 +251,9 @@ async def register_client(
             """
             INSERT INTO auth.oauth_client
                    (client_id, client_kind, client_name, redirect_uris, token_auth_method, client_secret_enc,
-                    rotate_refresh, register_window_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING extract(epoch FROM created_at)::bigint AS issued_at
+                    rotate_refresh, register_window_id, pending_at, registered_ip)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now(), %s)
+            RETURNING id, extract(epoch FROM created_at)::bigint AS issued_at
             """,
             (
                 client_id,
@@ -194,6 +264,7 @@ async def register_client(
                 None if secret is None else box.encrypt(secret.encode(), secret_context(client_id)),
                 meta.rotate_refresh,
                 window.id,
+                client_ip,
             ),
         )
         row = await cur.fetchone()
@@ -206,6 +277,8 @@ async def register_client(
         """,
         (window.id,),
     )
+    assert row is not None
+    await notify_admins(conn, row["id"], meta.client_name)
     out: dict[str, Any] = {
         "client_id": client_id,
         "client_id_issued_at": row["issued_at"] if row else None,

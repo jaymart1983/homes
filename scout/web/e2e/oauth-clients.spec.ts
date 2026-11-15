@@ -250,3 +250,80 @@ test('a member sees no OAuth clients section', async ({ page, context, baseURL }
 	await expect(page.getByTestId('connected-apps')).toBeVisible();
 	await expect(page.getByTestId('oauth-clients')).toHaveCount(0);
 });
+
+test('client registration: the switch, the pending list, Approve and Deny (admin only)', async ({ page, context, baseURL }) => {
+	await page.setViewportSize({ width: 375, height: 800 });
+	await mockApi(context);
+	const pending = {
+		id: 9,
+		client_id: 'scout-dcr-mcp-other-000009',
+		client_kind: 'mcp_other',
+		kind_label: 'Other MCP client',
+		client_name: 'Inspector',
+		redirect_uris: ['https://inspector.example.test/oauth/callback'],
+		registered_at: '2026-11-15T10:00:00Z',
+		registered_ip: '203.0.113.9'
+	};
+	const reg = { on: false, open_until: null as string | null, minutes: 15, pending: [] as (typeof pending)[] };
+	const calls: { path: string; body: unknown; csrf: string | null }[] = [];
+	await context.route(/\/api\/ai\/registration/, (route) => {
+		const req = route.request();
+		const path = new URL(req.url()).pathname;
+		if (req.method() === 'POST') {
+			calls.push({ path, body: req.postDataJSON(), csrf: req.headers()['x-csrf-token'] ?? null });
+			if (path === '/api/ai/registration') {
+				reg.on = (req.postDataJSON() as { on: boolean }).on;
+				reg.open_until = reg.on ? '2099-01-01T00:15:00Z' : null;
+			} else {
+				reg.on = false;
+				reg.open_until = null;
+				reg.pending = [];
+			}
+		}
+		return route.fulfill({ contentType: 'application/json', body: JSON.stringify(reg) });
+	});
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/admin/settings');
+	const section = page.getByTestId('client-registration');
+	const toggle = section.getByRole('switch', { name: 'Client registration' });
+	// Off by default. The tooltip explains the switch and the 15 minute timeout.
+	await expect(toggle).not.toBeChecked();
+	await expect(section).toContainText('Off');
+	await expect(section.locator('label.switch')).toHaveAttribute('title', /turns off by itself after 15 minutes/);
+	await expect(section.getByText('Pending')).toHaveCount(0);
+
+	await toggle.check();
+	await expect(section).toContainText('On until');
+	expect(calls[0]).toMatchObject({ path: '/api/ai/registration', body: { on: true } });
+	expect(calls[0].csrf).not.toBeNull();
+
+	// An app registers. The pending client shows with its name and its redirect URI.
+	reg.pending = [pending];
+	reg.on = false;
+	reg.open_until = null;
+	await page.reload();
+	const row = section.getByTestId('pending-client');
+	await expect(section.getByRole('heading', { name: 'Pending' })).toBeVisible();
+	await expect(row).toContainText('Inspector');
+	await expect(row).toContainText('https://inspector.example.test/oauth/callback');
+	await noHorizontalScroll(page);
+	await row.getByRole('button', { name: 'Approve' }).click();
+	await expect(row).toHaveCount(0);
+	await expect(toggle).not.toBeChecked();
+	expect(calls[1]).toMatchObject({ path: '/api/ai/registration/9/approve' });
+
+	reg.pending = [pending];
+	await page.reload();
+	await row.getByRole('button', { name: 'Deny' }).click();
+	await expect(row).toHaveCount(0);
+	expect(calls[2]).toMatchObject({ path: '/api/ai/registration/9/deny' });
+	expect(calls[2].csrf).not.toBeNull();
+
+	// A member has no client registration section.
+	await context.route('**/api/auth/me', (route) =>
+		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...USER, role: 'member' }) })
+	);
+	await page.reload();
+	await expect(page.getByRole('heading', { name: 'Sessions' })).toBeVisible();
+	await expect(section).toHaveCount(0);
+});

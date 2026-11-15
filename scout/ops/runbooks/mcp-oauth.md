@@ -88,15 +88,35 @@ Each person has one authenticator app at a time.
 4. The section shows "Set up authenticator app". Type the password, scan the QR code and type one code. Save the new recovery codes.
 5. Until step 4 is done, the person cannot approve an AI app (the consent page needs a TOTP code), and the next login starts with the setup.
 
-## Step 4. Optional: the /register window
+## Step 4. Optional: client registration with an approval (work package OAUTH-UI)
 
 Use this only for an app that cannot use CIMD or a manual client, for example the MCP Inspector with automatic registration.
-The web app has no control for this window (owner decision, 2026-11-15). Use the commands in the app container.
 
-1. Run `python -m scout.auth.oauth_admin open-register --minutes 10 --clients 1`.
-2. Connect the app. It registers itself. The window closes after the first registration.
-3. Check that the new client shows in "OAuth Clients". Its info icon shows the kind from its redirect URI.
-4. If the app did not register, run `python -m scout.auth.oauth_admin close-register`.
+1. In the Scout app (admin account), open Admin. The Settings tab opens. Find "Client registration".
+2. Turn the switch on. `/register` accepts one app. The switch turns off by itself after 15 minutes if no app registers.
+3. Connect the app. It registers itself. The app gets a normal registration answer, but its client is pending.
+   Each admin gets a push message "An app asks to register" (if push is on).
+4. Approve or deny the pending client in one of two places:
+   - Admin, Settings tab, "Client registration", list "Pending": select "Approve" or "Deny".
+   - The consent page that the app opens: the page shows the app name, the redirect URI and the note "New app".
+     An admin who approves with the password and a TOTP code also approves the client.
+     A person who is no admin gets an error page.
+5. Approve makes the client active and turns the registration off. Deny deletes the pending client and turns the registration off.
+6. Only one pending client exists at a time. A second registration gets an error until the admin approves or denies the first one.
+7. The active client shows in Admin, Profile tab, "OAuth Clients".
+
+The same steps as commands in the app container:
+
+```
+python -m scout.auth.oauth_admin open-register --minutes 15 --clients 1
+python -m scout.auth.oauth_admin list        # the pending client shows the state "pending"
+python -m scout.auth.oauth_admin approve
+python -m scout.auth.oauth_admin deny
+python -m scout.auth.oauth_admin close-register
+```
+
+Each register, approve, deny and switch change writes a log line that starts with "OAuth registration audit".
+`/register` refuses an address for 15 minutes after 5 failed registrations.
 
 ## Step 5. Records
 

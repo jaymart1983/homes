@@ -13,6 +13,9 @@ Routes for the admin only:
 - DELETE /api/ai/clients/{client}: delete the client, its tokens and its codes.
 - POST /api/ai/clients/{client}/rebind, /disable, /enable.
 - POST /api/ai/register-window and /api/ai/register-window/close.
+- GET  /api/ai/registration: the state of "Client registration" and the pending clients.
+- POST /api/ai/registration: turn the registration on (15 minutes, one client) or off.
+- POST /api/ai/registration/{client}/approve and /deny: approve or deny a pending client.
 """
 
 from __future__ import annotations
@@ -54,6 +57,10 @@ class ClientBody(BaseModel):
     kind: Literal["gemini", "custom", "public"] | None = None
     redirect_uri: str | None = Field(default=None, max_length=cfg.MAX_REDIRECT_URI_LENGTH)
     bind_minutes: int = Field(default=15, ge=1, le=clients.MAX_BIND_MINUTES)
+
+
+class RegistrationBody(BaseModel):
+    on: bool
 
 
 class RenameBody(BaseModel):
@@ -296,3 +303,76 @@ async def close_register_window(
         closed = await oauth_register.close_windows(conn)
     log.info("OAuth admin: user %s closed %s registration window(s).", session.user_id, closed)
     return {"status": "closed", "closed": closed}
+
+
+@admin_router.get("/registration")
+async def registration(request: Request, response: Response) -> dict:
+    """Return the state of "Client registration" and the clients that wait for an approval."""
+    _no_store(response)
+    async with get_pools(request).app.connection() as conn:
+        return await clients.registration_state(conn)
+
+
+@admin_router.post("/registration")
+async def set_registration(
+    body: RegistrationBody,
+    request: Request,
+    response: Response,
+    session: Annotated[SessionInfo, Depends(require_admin)],
+) -> dict:
+    """Turn "Client registration" on or off. On: /register accepts one client for 15 minutes or less."""
+    _no_store(response)
+    async with get_pools(request).app.connection() as conn:
+        if body.on:
+            await oauth_register.open_window(conn, f"user:{session.user_id}", cfg.REGISTER_DEFAULT_MINUTES, 1)
+        else:
+            await oauth_register.close_windows(conn)
+        state = await clients.registration_state(conn)
+    log.info(
+        "OAuth registration audit: user %s turned the client registration %s.",
+        session.user_id,
+        "on" if body.on else "off",
+    )
+    return state
+
+
+@admin_router.post("/registration/{client_row_id}/approve")
+async def approve_registration(
+    client_row_id: int,
+    request: Request,
+    response: Response,
+    session: Annotated[SessionInfo, Depends(require_admin)],
+) -> dict:
+    """Make a pending client active. The client registration turns off at once."""
+    _no_store(response)
+    async with get_pools(request).app.connection() as conn:
+        if not await oauth_register.approve_pending(conn, client_row_id):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No pending client has this ID.")
+        state = await clients.registration_state(conn)
+    log.info(
+        "OAuth registration audit: user %s approved pending client %s. Registration is off.",
+        session.user_id,
+        client_row_id,
+    )
+    return state
+
+
+@admin_router.post("/registration/{client_row_id}/deny")
+async def deny_registration(
+    client_row_id: int,
+    request: Request,
+    response: Response,
+    session: Annotated[SessionInfo, Depends(require_admin)],
+) -> dict:
+    """Delete a pending client. The client registration turns off at once."""
+    _no_store(response)
+    async with get_pools(request).app.connection() as conn:
+        if not await oauth_register.deny_pending(conn, client_row_id):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No pending client has this ID.")
+        state = await clients.registration_state(conn)
+    log.info(
+        "OAuth registration audit: user %s denied pending client %s. Registration is off.",
+        session.user_id,
+        client_row_id,
+    )
+    return state

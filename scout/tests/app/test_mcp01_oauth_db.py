@@ -355,7 +355,7 @@ def test_register_window_and_client_kind(
     admin, admin_secret = enroll(superuser, db_settings, role="admin")
     c = session_client
     login(c, admin, admin_secret)
-    r = c.post("/api/ai/register-window", json={"minutes": 11}, headers=_csrf(c))
+    r = c.post("/api/ai/register-window", json={"minutes": 16}, headers=_csrf(c))
     assert r.status_code == 422
     r = c.post("/api/ai/register-window", json={"minutes": 10, "max_clients": 2}, headers=_csrf(c))
     assert r.status_code == 200, r.text
@@ -391,6 +391,19 @@ def test_register_window_and_client_kind(
     ).fetchone()
     assert row == ("mcp_other", "Claude", ["https://other.example/cb"], True, True)
 
+    # The new client is pending (OAUTH-UI). A second registration waits until the admin approves it.
+    r = _register(client, {"redirect_uris": [GOOGLE_URI], "client_name": "Anything"})
+    assert r.status_code == 403 and "waits for the approval" in r.json()["error_description"]
+    (pending_id,) = superuser.execute(
+        "SELECT id FROM auth.oauth_client WHERE client_id = %s AND pending_at IS NOT NULL",
+        (body["client_id"],),
+    ).fetchone()
+    assert c.post(f"/api/ai/registration/{pending_id}/approve", headers=_csrf(c)).status_code == 200
+    # The approval closed the window. The admin opens it again for the next app.
+    assert _register(client, {"redirect_uris": [GOOGLE_URI]}).status_code == 403
+    r = c.post("/api/ai/register-window", json={"minutes": 15, "max_clients": 1}, headers=_csrf(c))
+    assert r.status_code == 200, r.text
+
     # A Google redirect URI gives gemini with no rotation. The default method has a secret.
     r = _register(client, {"redirect_uris": [GOOGLE_URI], "client_name": "Anything"})
     assert r.status_code == 201, r.text
@@ -404,9 +417,14 @@ def test_register_window_and_client_kind(
     assert row[0] == "gemini" and row[1] is False
     assert body["client_secret"].encode() not in bytes(row[2])
 
-    # The window accepted 2 clients. It is closed now.
+    # The window accepted its client. It is closed now.
     r = _register(client, {"redirect_uris": ["https://third.example/cb"]})
     assert r.status_code == 403
+    (pending_id,) = superuser.execute(
+        "SELECT id FROM auth.oauth_client WHERE client_id = %s AND pending_at IS NOT NULL",
+        (body["client_id"],),
+    ).fetchone()
+    assert c.post(f"/api/ai/registration/{pending_id}/approve", headers=_csrf(c)).status_code == 200
     assert "registration_endpoint" not in client.get("/.well-known/oauth-authorization-server").json()
     assert c.get("/api/ai/clients").json()["register_window"] is None
 
@@ -431,7 +449,7 @@ def test_register_window_and_client_kind(
     oauth_admin.open_register(superuser, 2, 1)
     assert "registration_endpoint" in client.get("/.well-known/oauth-authorization-server").json()
     with pytest.raises(SystemExit):
-        oauth_admin.open_register(superuser, 11, 1)
+        oauth_admin.open_register(superuser, 16, 1)
     assert oauth_admin.close_register(superuser) == 1
 
 
@@ -478,7 +496,7 @@ def test_register_window_expires(client: TestClient, superuser) -> None:
     with pytest.raises(psycopg.errors.CheckViolation):
         superuser.execute(
             "INSERT INTO auth.oauth_register_window (opened_by, open_until)"
-            " VALUES ('cli', now() + interval '11 minutes')"
+            " VALUES ('cli', now() + interval '16 minutes')"
         )
 
 
@@ -496,6 +514,8 @@ def test_register_rate_limit(db_settings: Settings, superuser) -> None:
     with _client_at(db_settings, "203.0.113.22") as c:
         assert _register(c, {"redirect_uris": ["https://y.example/cb"]}).status_code == 201
     oauth_admin.close_register(superuser)
+    # Remove the pending client so that the next test can register.
+    oauth_admin.deny_pending(superuser)
 
 
 def test_token_rate_limit_by_client_and_address(db_settings: Settings, client: TestClient, superuser) -> None:

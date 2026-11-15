@@ -345,6 +345,7 @@ async def authorize_page(request: Request) -> Response:
             bind=req.bind,
             params=req.params,
             requested=req.requested,
+            pending=req.client.pending,
         )
     )
 
@@ -354,6 +355,7 @@ class _Login:
     user_id: int | None = None
     ok: bool = False
     blocked: bool = False
+    role: str | None = None
 
 
 async def _check_login(conn, request: Request, settings, form: dict[str, str]) -> _Login:
@@ -392,7 +394,7 @@ async def _check_login(conn, request: Request, settings, form: dict[str, str]) -
         ok = step is not None and await _use_totp_step(conn, user["id"], step)
     user_id = user["id"] if user else None
     await ratelimit.record_attempt(conn, "authorize", ok, user_id=user_id, name_hash=name_hash, client_ip=ip)
-    return _Login(user_id=user_id, ok=ok)
+    return _Login(user_id=user_id, ok=ok, role=user["role"] if user else None)
 
 
 async def _use_totp_step(conn, user_id: int, step: int) -> bool:
@@ -453,10 +455,35 @@ async def authorize_decision(request: Request) -> Response:
                     requested=req.requested,
                     username=form.get("username", "")[:64],
                     error=message,
+                    pending=req.client.pending,
                 ),
                 429 if login.blocked else 401,
             )
+        elif req.client.pending and login.role != "admin":
+            # Only an admin can approve a client that registered itself through /register.
+            log.info(
+                "OAuth approval refused: user %s is no admin and client %s is pending.",
+                login.user_id,
+                req.client.id,
+            )
+            result = _html(
+                oauth_page.error_page(
+                    "This app is new and waits for the approval of the Scout admin. Ask the admin to "
+                    "approve it. Then connect the app again."
+                ),
+                403,
+            )
+        elif req.client.pending and not await oauth_register.approve_pending(conn, req.client.id):
+            result = _html(oauth_page.error_page("This app does not wait for an approval now."), 400)
         else:
+            if req.client.pending:
+                log.info(
+                    "OAuth registration audit: admin user %s approved pending client %s (%s) on the"
+                    " consent page. Registration is off.",
+                    login.user_id,
+                    req.client.id,
+                    req.client.client_id,
+                )
             if req.bind and not await bind_redirect(conn, req.client, req.redirect_uri):
                 result = _html(oauth_page.error_page("The bind window of this app is closed."), 400)
             else:
@@ -529,7 +556,8 @@ async def _authenticate_client(conn, settings, request: Request, form: dict[str,
     secret = basic[1] if basic else form.get("client_secret")
     bad = OAuthError("invalid_client", "Client authentication failed.", 401)
     client = await get_client(conn, client_id)
-    if client is None or client.disabled:
+    # A pending client waits for the approval of the admin. It cannot get a token.
+    if client is None or client.disabled or client.pending:
         raise bad
     if client.confidential:
         box = SecretBox(settings.secret_store_key)
@@ -640,6 +668,11 @@ _REGISTER_CLOSED = {
     "error": "access_denied",
     "error_description": "Client registration is closed. Ask the Scout admin to open it in Settings.",
 }
+_REGISTER_PENDING = {
+    "error": "access_denied",
+    "error_description": "One app waits for the approval of the Scout admin. Scout accepts no second "
+    "registration until the admin approves or denies it.",
+}
 
 
 # /register uses no cookie. A browser-based client (for example the MCP Inspector) registers with fetch().
@@ -673,6 +706,7 @@ async def register(request: Request) -> JSONResponse:
     """Dynamic Client Registration (RFC 7591). It works only inside an open admin window.
 
     Claude uses CIMD and Gemini uses a manual client, so the window is for a client that needs DCR.
+    The new client is pending. The admin approves or denies it. Only one pending client at a time.
     """
     settings = get_settings(request)
     pools = get_pools(request)
@@ -685,6 +719,10 @@ async def register(request: Request) -> JSONResponse:
         if window is None:
             await ratelimit.record_attempt(conn, "register", False, client_ip=ip)
             result = JSONResponse(_REGISTER_CLOSED, status_code=403, headers=REGISTER_HEADERS)
+        elif await oauth_register.pending_clients(conn):
+            await ratelimit.record_attempt(conn, "register", False, client_ip=ip)
+            log.info("OAuth registration audit: refused a registration from %s. One client is pending.", ip)
+            result = JSONResponse(_REGISTER_PENDING, status_code=403, headers=REGISTER_HEADERS)
         else:
             try:
                 meta = oauth_register.check_metadata(await _read_json(request))
@@ -692,14 +730,17 @@ async def register(request: Request) -> JSONResponse:
                 await ratelimit.record_attempt(conn, "register", False, client_ip=ip)
                 result = _register_error(400, exc.error, exc.description)
             else:
-                body = await oauth_register.register_client(
-                    conn, SecretBox(settings.secret_store_key), window, meta
-                )
+                async with conn.transaction():
+                    body = await oauth_register.register_client(
+                        conn, SecretBox(settings.secret_store_key), window, meta, ip
+                    )
                 await ratelimit.record_attempt(conn, "register", True, client_ip=ip)
                 log.info(
-                    "OAuth registration: client %s (%s) registered in window %s.",
+                    "OAuth registration audit: client %s (%s) registered from %s in window %s."
+                    " It waits for the approval of the admin.",
                     body["client_id"],
                     meta.client_kind,
+                    ip,
                     window.id,
                 )
                 result = JSONResponse(body, status_code=201, headers=REGISTER_HEADERS)

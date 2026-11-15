@@ -145,7 +145,7 @@ async def list_clients(conn: AsyncConnection) -> list[dict[str, Any]]:
                                       GROUP BY t.user_id) n
                                JOIN auth.app_user u ON u.id = n.user_id), '[]'::json) AS users
               FROM auth.oauth_client c
-             WHERE c.deleted_at IS NULL
+             WHERE c.deleted_at IS NULL AND c.pending_at IS NULL
              ORDER BY c.disabled_at IS NOT NULL, c.id
             """
         )
@@ -155,6 +155,20 @@ async def list_clients(conn: AsyncConnection) -> list[dict[str, Any]]:
         row["kind_label"] = KIND_LABELS.get(row["client_kind"], row["client_kind"])
         row["confidential"] = row.pop("token_auth_method") != "none"
     return rows
+
+
+async def registration_state(conn: AsyncConnection) -> dict[str, Any]:
+    """Return the state of "Client registration": on or off, the end time and the pending clients."""
+    window = await oauth_register.open_window_now(conn)
+    pending = await oauth_register.pending_clients(conn)
+    for row in pending:
+        row["kind_label"] = KIND_LABELS.get(row["client_kind"], row["client_kind"])
+    return {
+        "on": window is not None,
+        "open_until": window.open_until if window else None,
+        "minutes": cfg.REGISTER_DEFAULT_MINUTES,
+        "pending": pending,
+    }
 
 
 async def register_window(conn: AsyncConnection) -> dict[str, Any] | None:

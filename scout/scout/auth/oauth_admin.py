@@ -8,8 +8,10 @@ Usage:
   python -m scout.auth.oauth_admin disable CLIENT_ID
   python -m scout.auth.oauth_admin reset-secret CLIENT_ID
   python -m scout.auth.oauth_admin delete CLIENT_ID
-  python -m scout.auth.oauth_admin open-register [--minutes 10] [--clients 1]
+  python -m scout.auth.oauth_admin open-register [--minutes 15] [--clients 1]
   python -m scout.auth.oauth_admin close-register
+  python -m scout.auth.oauth_admin approve
+  python -m scout.auth.oauth_admin deny
 
 add-gemini makes a manual client for one Gemini account. The command prints the client ID and the client
 secret one time. Type them in the Gemini form "Advanced features". The secret is stored encrypted.
@@ -24,8 +26,10 @@ client is revoked. Each app must connect again. A public client and Claude (CIMD
 delete removes a client, its tokens and its codes. The row stays hidden for the audit history.
 After a delete of Claude (CIMD), the next Claude connection makes a new client row.
 
-open-register opens /register for 10 minutes or less, for one client by default (PLAN.md section 7.1).
-Use it only when a client cannot use CIMD or a manual client. The web app has no control for this window.
+open-register opens /register for 15 minutes or less, for one client by default (PLAN.md section 7.1).
+Use it only when a client cannot use CIMD or a manual client. A registration makes a pending client.
+approve makes the pending client active. deny deletes it. Each of them closes /register at once.
+The admin can do the same steps in the web app: Admin page, Settings tab, "Client registration".
 The admin can add, rename and delete a client and reset a secret on the Admin page, Profile tab,
 "OAuth Clients".
 """
@@ -236,6 +240,36 @@ def open_register(conn: psycopg.Connection, minutes: int, clients: int) -> None:
     )
 
 
+def pending_client(conn: psycopg.Connection) -> tuple[int, str, str] | None:
+    """Return the row ID, the client ID and the name of the pending client, or None."""
+    return conn.execute(
+        "SELECT id, client_id, coalesce(client_name, '') FROM auth.oauth_client"
+        " WHERE pending_at IS NOT NULL AND deleted_at IS NULL ORDER BY id LIMIT 1"
+    ).fetchone()
+
+
+def approve_pending(conn: psycopg.Connection) -> str:
+    """Make the pending client active and close /register. Return the client ID."""
+    with conn.transaction():
+        row = pending_client(conn)
+        if row is None:
+            raise SystemExit("No client waits for an approval. Nothing changed.")
+        conn.execute("UPDATE auth.oauth_client SET pending_at = NULL WHERE id = %s", (row[0],))
+        close_register(conn)
+    return row[1]
+
+
+def deny_pending(conn: psycopg.Connection) -> str:
+    """Delete the pending client and close /register. Return the client ID."""
+    with conn.transaction():
+        row = pending_client(conn)
+        if row is None:
+            raise SystemExit("No client waits for an approval. Nothing changed.")
+        conn.execute("DELETE FROM auth.oauth_client WHERE id = %s AND pending_at IS NOT NULL", (row[0],))
+        close_register(conn)
+    return row[1]
+
+
 def close_register(conn: psycopg.Connection) -> int:
     """Close each open registration window. Return the count."""
     cur = conn.execute("UPDATE auth.oauth_register_window SET closed_at = now() WHERE closed_at IS NULL")
@@ -246,7 +280,8 @@ def list_clients(conn: psycopg.Connection) -> list[tuple]:
     cur = conn.execute(
         """
         SELECT c.client_id, c.client_kind, coalesce(c.client_name, ''), c.redirect_uris,
-               c.token_auth_method, c.rotate_refresh, c.redirect_bind_until, c.disabled_at,
+               c.token_auth_method, c.rotate_refresh, c.redirect_bind_until,
+               CASE WHEN c.pending_at IS NOT NULL THEN 'pending' ELSE c.disabled_at::text END,
                (SELECT count(*) FROM auth.oauth_token t
                  WHERE t.client_id = c.id AND t.revoked_at IS NULL AND t.expires_at > now())
           FROM auth.oauth_client c WHERE c.deleted_at IS NULL ORDER BY c.id
@@ -281,6 +316,8 @@ def main(argv: list[str] | None = None) -> int:
     p_reg.add_argument("--minutes", type=int, default=cfg.REGISTER_DEFAULT_MINUTES)
     p_reg.add_argument("--clients", type=int, default=1)
     sub.add_parser("close-register", help="Close /register now.")
+    sub.add_parser("approve", help="Make the pending client active and close /register.")
+    sub.add_parser("deny", help="Delete the pending client and close /register.")
     args = parser.parse_args(argv)
 
     try:
@@ -335,12 +372,18 @@ def main(argv: list[str] | None = None) -> int:
             open_register(conn, args.minutes, args.clients)
             print(f"/register is open for {args.minutes} minutes for {args.clients} client(s).")
             return 0
+        if args.cmd == "approve":
+            print(f"The client {approve_pending(conn)} is active now. /register is closed.")
+            return 0
+        if args.cmd == "deny":
+            print(f"The pending client {deny_pending(conn)} is deleted. /register is closed.")
+            return 0
         if args.cmd == "close-register":
             print(f"Closed {close_register(conn)} registration window(s).")
             return 0
         for row in list_clients(conn):
             client_id, kind, name, uris, method, rotate, bind_until, disabled, tokens = row
-            state = "disabled" if disabled else "active"
+            state = "pending" if disabled == "pending" else "disabled" if disabled else "active"
             bind = f" bind-until={bind_until:%Y-%m-%d %H:%M}" if bind_until else ""
             print(
                 f"{client_id}  kind={kind}  name={name!r}  method={method}  rotate={rotate}  "

@@ -54,6 +54,8 @@ class OAuthClient:
     disabled: bool
     bind_prefix: str | None
     bind_open: bool
+    # True for a client from /register that waits for the approval of the admin (OAUTH-UI).
+    pending: bool = False
 
     @property
     def confidential(self) -> bool:
@@ -114,7 +116,8 @@ def pkce_matches(verifier: str, challenge: str) -> bool:
 _CLIENT_SQL = """
 SELECT id, client_id, client_kind, client_name, redirect_uris, token_auth_method, rotate_refresh,
        disabled_at IS NOT NULL AS disabled, redirect_bind_prefix,
-       coalesce(redirect_bind_until > now(), false) AS bind_open
+       coalesce(redirect_bind_until > now(), false) AS bind_open,
+       pending_at IS NOT NULL AS pending
   FROM auth.oauth_client
 """
 
@@ -131,6 +134,7 @@ def _client(row: dict) -> OAuthClient:
         disabled=row["disabled"],
         bind_prefix=row["redirect_bind_prefix"],
         bind_open=row["bind_open"],
+        pending=row["pending"],
     )
 
 
@@ -492,7 +496,7 @@ async def verify_access_token(conn: AsyncConnection, key: bytes, token: str, res
               JOIN auth.app_user u ON u.id = t.user_id
              WHERE t.token_hash = %s AND t.kind = 'access' AND t.revoked_at IS NULL
                AND t.expires_at > now() AND t.resource = %s
-               AND c.disabled_at IS NULL AND u.disabled_at IS NULL
+               AND c.disabled_at IS NULL AND c.pending_at IS NULL AND u.disabled_at IS NULL
             """,
             (access_hash(key, token), resource),
         )

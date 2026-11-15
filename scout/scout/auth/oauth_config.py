@@ -52,8 +52,8 @@ MAX_CLIENT_NAME_LENGTH = 80
 MAX_REDIRECT_URIS = 5
 
 # Dynamic Client Registration window (PLAN.md section 7.1: "The admin opens it for 10 minutes only").
-REGISTER_MAX_MINUTES = 10
-REGISTER_DEFAULT_MINUTES = 10
+REGISTER_MAX_MINUTES = 15
+REGISTER_DEFAULT_MINUTES = 15
 
 # Rate limits of /token (MCP-01). Claude calls come from a few Anthropic addresses. Thus the main key is
 # the pair of client ID and address. The address alone has a higher limit. Both count failures in

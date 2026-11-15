@@ -1,6 +1,7 @@
-<!-- Admin > Settings: sessions, connected devices (push, MOB-01), basemap, drive in the background. -->
+<!-- Admin > Settings: sessions, connected devices (push, MOB-01), client registration (admin), basemap, drive in the background. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import ClientRegistration from '../../../lib/admin/ClientRegistration.svelte';
 	import InfoTip from '../../../lib/admin/InfoTip.svelte';
 	import { api, errorText } from '../../../lib/api';
 	import DriveBackgroundSettings from '../../../lib/drive-background/DriveBackgroundSettings.svelte';
@@ -69,6 +70,10 @@
 	</section>
 
 	<PushSettings />
+
+	{#if session.user?.role === 'admin'}
+		<ClientRegistration />
+	{/if}
 
 	<section class="card" aria-labelledby="basemap-h">
 		<h2 id="basemap-h">Basemap <InfoTip text="The change applies the next time the map opens." /></h2>
