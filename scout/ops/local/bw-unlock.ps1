@@ -3,9 +3,17 @@
 # (bw-unlock-setup.ps1 installs both). The password goes to bw-load.sh on stdin. It is not on a command line.
 param([switch]$AtLogon)
 
-$ErrorActionPreference = 'Stop'
-$Distro = 'Ubuntu-24.04'
+# Continue: PowerShell 5.1 makes each stderr line of wsl.exe an error record. With Stop, a WSL warning ends the script.
+$ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# The log holds the steps and the loader output. It never holds the password.
+$Log = Join-Path $env:LOCALAPPDATA 'Scout\bw-unlock.log'
+Start-Transcript -Path $Log -Force | Out-Null
+trap {
+    [System.Windows.Forms.MessageBox]::Show("Error: $_`n`nLog: $Log", 'Scout secrets', 'OK', 'Error') | Out-Null
+    exit 1
+}
+$Distro = 'Ubuntu-24.04'
 
 function Show-Result([string]$Text, [string]$Icon) {
     [System.Windows.Forms.MessageBox]::Show($Text, 'Scout secrets', 'OK', $Icon) | Out-Null
