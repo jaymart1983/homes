@@ -4,7 +4,7 @@
 # Each run:
 #   1. Fetch the GitHub repository into a mirror (~/ci/repo.git).
 #   2. Find the commits to test: the heads of main, rebuild/integration and each open pull request.
-#   3. Test each new commit with scout/ops/ci/local-ci.sh in a fresh clone.
+#   3. Test each new commit with scout/ops/ci/local-ci.sh in a fresh clone. SLOTS commits run at the same time.
 #   4. Send the result to GitHub as the commit status "local-ci" (free API). The pull request page shows it.
 #   5. After a pass on main, build the app image and push it to the Unraid registry (publish-image.sh).
 #
@@ -18,6 +18,8 @@ BASE="${SCOUT_CI_HOME:-$HOME/ci}"
 MIRROR="$BASE/repo.git"
 DONE="$BASE/state/done.txt"
 KEEP_LOGS=30
+# Commits tested at the same time. Each one runs CI_PARALLEL jobs (local-ci.sh, default 3).
+SLOTS="${SCOUT_CI_SLOTS:-2}"
 GH="${SCOUT_CI_GH:-gh.exe}"
 
 mkdir -p "$BASE/state" "$BASE/logs" "$BASE/work"
@@ -53,16 +55,13 @@ else
     -q '.[] | "\(.headRefOid) pr-\(.number)"')
 fi
 
-for t in "${targets[@]}"; do
-  sha="${t%% *}"
-  label="${t#* }"
-  if [[ $label != once ]] && grep -qx "$sha" "$DONE"; then
-    continue
-  fi
+# test_commit SHA LABEL SLOT: test one commit in its own clone. The slot gives its own ports (local-ci.sh).
+test_commit() {
+  local sha="$1" label="$2" slot="$3" short work logs runner start mins failed
   short="${sha:0:12}"
   work="$BASE/work/$short"
   logs="$BASE/logs/$short"
-  say "Test $short ($label)."
+  say "Test $short ($label, slot $slot)."
   rm -rf "$work"
   # A full local clone, not a worktree: gitleaks needs the .git folder inside the mounted folder.
   git clone -q --no-checkout "$MIRROR" "$work"
@@ -71,16 +70,16 @@ for t in "${targets[@]}"; do
     say "Skip $short ($label): the commit has no CI scripts (old app)."
     [[ $label == once ]] || echo "$sha" >>"$DONE"
     rm -rf "$work"
-    continue
+    return 0
   fi
   # A commit from before local-ci.sh uses the copy that ci-setup.sh installed. The job scripts come from the commit.
   runner="$work/scout/ops/ci/local-ci.sh"
-  if [[ ! -f $runner ]]; then
+  if [[ ! -f $runner ]] || ! grep -q CI_SLOT "$runner"; then
     install -m 755 "$BASE/bin/local-ci.sh" "$runner"
   fi
   set_status "$sha" pending "Local CI is running on the build machine."
   start=$SECONDS
-  if CI_LOG_DIR="$logs" "$runner" >"$logs.out" 2>&1; then
+  if CI_SLOT="$slot" CI_LOG_DIR="$logs" "$runner" >"$logs.out" 2>&1; then
     mins=$(((SECONDS - start) / 60))
     set_status "$sha" success "All local CI jobs passed ($mins min)."
     say "Pass $short ($label, $mins min)."
@@ -98,7 +97,34 @@ for t in "${targets[@]}"; do
   fi
   [[ $label == once ]] || echo "$sha" >>"$DONE"
   rm -rf "$work"
+}
+
+# Run up to SLOTS commits at the same time. Each running commit holds one slot.
+declare -A slot_pid=()
+free_slot() { # Sets FREE to a free slot. Waits for a running commit when all slots are busy.
+  local s
+  while true; do
+    for ((s = 0; s < SLOTS; s++)); do
+      if [[ -z ${slot_pid[$s]:-} ]] || ! kill -0 "${slot_pid[$s]}" 2>/dev/null; then
+        FREE=$s
+        return 0
+      fi
+    done
+    wait -n || true
+  done
+}
+
+for t in "${targets[@]}"; do
+  sha="${t%% *}"
+  label="${t#* }"
+  if [[ $label != once ]] && grep -qx "$sha" "$DONE"; then
+    continue
+  fi
+  free_slot
+  test_commit "$sha" "$label" "$FREE" &
+  slot_pid[$FREE]=$!
 done
+wait
 
 # Keep only the newest log folders.
 find "$BASE/logs" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | tail -n +$((KEEP_LOGS + 1)) |

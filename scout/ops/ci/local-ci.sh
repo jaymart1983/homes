@@ -5,7 +5,7 @@
 # The jobs run in parallel (CI_PARALLEL at a time). Each job gets its own clone of the commit, like a GitHub
 # job got its own runner, so "npm ci" and "uv sync" do not collide. Each job script has its own database port.
 # The jobs mail, ops and worker start the real compose.yml with its fixed mail subnets. They run one at a time.
-# Only one run of this script at a time: a second run of the same job would use the same port.
+# Runs of different commits can run at the same time with different CI_SLOT values.
 #
 # Usage: scout/ops/ci/local-ci.sh [--list] [JOB ...]
 #   No JOB: run all jobs. --list: show the job names.
@@ -13,6 +13,7 @@
 #   CI_LOG_DIR      Folder for the job logs. Default: ~/ci/logs/<short commit>.
 #   CI_RUN_ID       Text for each CI_TAG. Default: <short commit>.
 #   CI_JOB_TIMEOUT  Time limit for each job. Default: 45m.
+#   CI_SLOT         Slot of this run (0, 1, 2, ...). Default: 0. Two runs at the same time need different slots.
 # With CI_PARALLEL above 1, the checkout must have no changes. The job clones hold the commit only.
 # Exit code 0 means each job passed.
 set -euo pipefail
@@ -26,6 +27,21 @@ LOGS="${CI_LOG_DIR:-$HOME/ci/logs/$sha}"
 PAR="${CI_PARALLEL:-3}"
 # The scripts use CI=true for the GitHub runner settings. SCOUT_LOCAL_CI marks this computer.
 export CI=true SCOUT_LOCAL_CI=1
+# CI_SLOT lets runs of different commits run at the same time (scout/ops/local/ci-poll.sh).
+# Slot 0 uses the default ports. Slot N adds N*1000 to each database and test port, and gives
+# the mail tests their own subnets and image names. Only the compose jobs share a lock over all slots.
+SLOT="${CI_SLOT:-0}"
+if ((SLOT > 0)); then
+  while IFS='=' read -r var def; do
+    export "$var=$((def + SLOT * 1000))"
+  done < <(grep -rhoE '\$\{[A-Z_]*PORT[A-Z_]*:-[0-9]+\}' scout/ops/ci scout/db/tests 2>/dev/null |
+    sed -E 's/^\$\{([A-Z_]+):-([0-9]+)\}$/\1=\2/' | sort -u)
+  export SCOUT_E2E_PORT=$((55471 + SLOT * 1000))
+  export MAIL_API_SUBNET="10.231.$((73 + SLOT * 10))" MAIL_INGEST_SUBNET="10.231.$((74 + SLOT * 10))"
+fi
+export MAIL_API_IMAGE="scout-app:m5a-s$SLOT" MAIL_INGEST_IMAGE="scout-app:m3-s$SLOT"
+COMPOSE_LOCK="${CI_COMPOSE_LOCK:-$HOME/ci/state/compose.lock}"
+mkdir -p "$(dirname "$COMPOSE_LOCK")"
 
 # The longest jobs come first, so that the run ends sooner.
 ALL_JOBS=(app-db web-e2e mail-ingest mail-api worker ops mail python egress migrations audit web mobile
@@ -81,13 +97,13 @@ run_job() {
     ops) CI_TAG="ops-$RUN" "$C/ops.sh" ;;
     mail) CI_TAG="mail-$RUN" "$C/mail.sh" ;;
     mail-api)
-      docker build -q --target app -t scout-app:m5a scout >/dev/null &&
+      docker build -q --target app -t "$MAIL_API_IMAGE" scout >/dev/null &&
         CI_TAG="mail-api-$RUN" "$C/mail-api-live.sh"
       ;;
     mail-ingest)
       CI_TAG="m3-$RUN" "$C/mail-ingest.sh" &&
         CI_TAG="m9-$RUN" "$C/mail-alerts.sh" &&
-        docker build -q --target app -t scout-app:m3 scout >/dev/null &&
+        docker build -q --target app -t "$MAIL_INGEST_IMAGE" scout >/dev/null &&
         CI_TAG="m3-live-$RUN" "$C/mail-ingest-live.sh"
       ;;
     *) return 2 ;;
@@ -107,7 +123,7 @@ one_job() {
   (
     cd "$dir"
     lock=()
-    [[ $COMPOSE_JOBS == *" $j "* ]] && lock=(flock "$WORK_BASE/compose.lock")
+    [[ $COMPOSE_JOBS == *" $j "* ]] && lock=(flock "$COMPOSE_LOCK")
     # shellcheck disable=SC2016 # The child shell expands $1.
     "${lock[@]}" timeout --kill-after=60s "${CI_JOB_TIMEOUT:-45m}" bash -c 'set -euo pipefail; run_job "$1"' _ "$j"
   ) >"$LOGS/$j.log" 2>&1 || rc=$?
@@ -135,7 +151,7 @@ WORK_BASE="$(mktemp -d "${TMPDIR:-/tmp}/scout-ci-$sha.XXXXXX")"
 trap 'rm -rf "$WORK_BASE"' EXIT
 mkdir -p "$LOGS"
 rm -f "$LOGS"/*.result
-export C RUN PAR LOGS WORK_BASE FULL_SHA REPO_DIR COMPOSE_JOBS
+export C RUN PAR LOGS WORK_BASE FULL_SHA REPO_DIR COMPOSE_JOBS COMPOSE_LOCK
 export -f run_job one_job log fail
 
 log "Commit $sha. ${#jobs[@]} jobs, $PAR at a time. Logs: $LOGS"
