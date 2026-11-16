@@ -27,6 +27,13 @@ exec 9>"$BASE/state/lock"
 flock -n 9 || { echo "[ci-poll] Another run is active. Stop."; exit 0; }
 touch "$DONE"
 
+# No run is active now (this script holds the lock). Remove CI containers and networks that a stopped run left,
+# for example after a WSL restart. A leftover network with a fixed subnet stops the next compose job.
+# The names come from the CI_TAG of local-ci.sh: <short commit>-s<slot>, "m1t..." (mail.sh), "scoutv2-..." (ops, worker).
+CI_NAME='[0-9a-f]{12}-s[0-9]|^m1t|^scoutv2-|^net-'
+docker ps -a --format '{{.Names}}' | grep -E "$CI_NAME" | xargs -r docker rm -f -v >/dev/null 2>&1 || true
+docker network ls --format '{{.Name}}' | grep -E "$CI_NAME" | xargs -r docker network rm >/dev/null 2>&1 || true
+
 say() { printf '[ci-poll] %s %s\n' "$(date '+%F %T')" "$*"; }
 
 set_status() { # set_status SHA STATE DESCRIPTION
