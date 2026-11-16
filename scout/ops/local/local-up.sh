@@ -25,6 +25,11 @@ rnd() { openssl rand -hex 16; }
   chmod 600 "$STATE/secrets.env"
 }
 source "$STATE/secrets.env"
+# An older secrets.env has no AI key store key. Add one.
+if [[ -z ${AI_KEY:-} ]]; then
+  AI_KEY="$(openssl rand -base64 32)"
+  echo "AI_KEY=$AI_KEY" >>"$STATE/secrets.env"
+fi
 APP_ONLY=${1:-}
 
 psql_su() { local db=$1; shift; docker exec -i "$PG" psql -X -q -U scout -d "$db" -v ON_ERROR_STOP=1 "$@"; }
@@ -106,7 +111,7 @@ docker build -q --target app -t scout-app:local "$SCOUT_DIR" >/dev/null
 log "Start the app."
 # The production tunnel sends app.scoutguide.net to http://backend:8000. The alias lets this Mac serve it.
 docker run -d --name "$APP" --network "$NET" --network-alias backend -p 127.0.0.1:55480:8000 \
-  -e SCOUT_SESSION_KEY="$SESSION_KEY" -e SCOUT_SECRET_STORE_KEY="$STORE_KEY" \
+  -e SCOUT_SESSION_KEY="$SESSION_KEY" -e SCOUT_SECRET_STORE_KEY="$STORE_KEY" -e SCOUT_AI_KEY_STORE_KEY="$AI_KEY" \
   -e SCOUT_DB_APP_PASSWORD="$APP_PW" -e SCOUT_DB_EXPLORER_PASSWORD="$EXPLORER_PW" \
   -e SCOUT_DB_READONLY_PASSWORD="$READONLY_PW" -e SCOUT_DB_HOST=db \
   -e SCOUT_PUBLIC_ORIGIN="$ORIGIN" \

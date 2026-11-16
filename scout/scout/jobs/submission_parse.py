@@ -58,7 +58,7 @@ from scout.core import submission_handlers as H
 from scout.core import submissions as S
 from scout.egress import claude_api
 from scout.ingest.provider_state import GlobalPauseOn, ProviderPaused, SendRefused, check_can_send
-from scout.jobs.config import secret_box_from_env
+from scout.jobs.config import ai_key_box_from_env
 from scout.jobs.tasks import DEPS_KEY, WorkerDeps
 
 log = logging.getLogger("scout.jobs.submission_parse")
@@ -98,8 +98,8 @@ async def default_client(pool: AsyncConnectionPool) -> AsyncIterator[Any]:
 
 
 async def _stored_key(pool: AsyncConnectionPool) -> str | None:
-    """Return the Claude API key from Settings, or None. The worker needs SCOUT_SECRET_STORE_KEY for it."""
-    box = secret_box_from_env()
+    """Return the Claude API key from Settings, or None. The worker needs SCOUT_AI_KEY_STORE_KEY for it."""
+    box = ai_key_box_from_env()
     if box is None:
         return None
     try:

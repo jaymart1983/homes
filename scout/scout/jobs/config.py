@@ -95,18 +95,19 @@ def load_worker_settings(env: Mapping[str, str] | None = None) -> WorkerSettings
     )
 
 
-def secret_box_from_env(env: Mapping[str, str] | None = None) -> SecretBox | None:
-    """Return a SecretBox for the optional SCOUT_SECRET_STORE_KEY (or SCOUT_SECRET_STORE_KEY_FILE).
+def ai_key_box_from_env(env: Mapping[str, str] | None = None) -> SecretBox | None:
+    """Return a SecretBox for the optional SCOUT_AI_KEY_STORE_KEY (or SCOUT_AI_KEY_STORE_KEY_FILE).
 
     The worker needs the key only to read the Claude API key that the admin set in Settings.
+    The worker never reads SCOUT_SECRET_STORE_KEY (ops.sh check S5).
     No value or a bad value gives None. Then the worker uses the key file only. The log never shows a value.
     """
     env = os.environ if env is None else env
     try:
-        value = _read(env, "SCOUT_SECRET_STORE_KEY")
+        value = _read(env, "SCOUT_AI_KEY_STORE_KEY")
     except WorkerConfigError:
         log.warning(
-            "The worker cannot read SCOUT_SECRET_STORE_KEY_FILE. It uses the Claude API key file only."
+            "The worker cannot read SCOUT_AI_KEY_STORE_KEY_FILE. It uses the Claude API key file only."
         )
         return None
     if not value:
@@ -117,5 +118,5 @@ def secret_box_from_env(env: Mapping[str, str] | None = None) -> SecretBox | Non
         )
         return SecretBox(raw)
     except (binascii.Error, ValueError, UnicodeEncodeError):
-        log.warning("SCOUT_SECRET_STORE_KEY of the worker is not a 32-byte base64 key. It is not used.")
+        log.warning("SCOUT_AI_KEY_STORE_KEY of the worker is not a 32-byte base64 key. It is not used.")
         return None

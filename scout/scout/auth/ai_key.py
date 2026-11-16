@@ -1,8 +1,10 @@
 """The Claude API key in the database: Settings, section "AI Service" (work package OAUTH-UI).
 
 Rules:
-- The key is a row in auth.secret (key anthropic_api_key). The value is encrypted with the secret store key
-  (SecretBox, AES-256-GCM). The context text binds the ciphertext to this row.
+- The key is a row in auth.secret (key anthropic_api_key). The value is encrypted with the AI key store key
+  SCOUT_AI_KEY_STORE_KEY (SecretBox, AES-256-GCM). The context text binds the ciphertext to this row.
+- The AI key store key encrypts this row only. The app and the worker hold it. The worker does not hold
+  SCOUT_SECRET_STORE_KEY, so it cannot decrypt the OAuth, TOTP or mail secrets (ops.sh check S5).
 - The app reads and writes the row as scout_app. The worker has no right on the schema auth. It reads the
   encrypted value through ops.ai_service_key_enc() (migration 0282) and decrypts it.
 - No function returns or logs the full key. The status shows the last 4 characters only.
@@ -55,17 +57,26 @@ def _status(key: str | None, updated_at: datetime | None) -> dict[str, Any]:
     return {"set": True, "last4": last4(key), "updated_at": updated_at}
 
 
-async def status(conn: AsyncConnection, box: SecretBox) -> dict[str, Any]:
-    """Return the state of the key: set or not set, the last 4 characters and the time of the change."""
+async def status(conn: AsyncConnection, box: SecretBox | None) -> dict[str, Any]:
+    """Return the state of the key: set or not set, the last 4 characters and the time of the change.
+
+    A None box means that the app has no SCOUT_AI_KEY_STORE_KEY.
+    Then a stored row shows as set with no characters.
+    """
     cur = await conn.execute("SELECT value_enc, updated_at FROM auth.secret WHERE key = %s", (SECRET_NAME,))
     row = await cur.fetchone()
     if row is None:
         return _status(None, None)
+    if box is None:
+        return {"set": True, "last4": None, "updated_at": row[1]}
     try:
         key = box.decrypt(bytes(row[0]), CONTEXT).decode("utf-8")
     except (DecryptError, UnicodeDecodeError):
-        # The secret store key changed. Show the row as set, with no characters.
-        log.warning("The stored Claude API key cannot be decrypted with the secret store key.")
+        # The AI key store key changed, or the row is from before SCOUT_AI_KEY_STORE_KEY.
+        # Show the row as set, with no characters. The admin sets the key again.
+        log.warning(
+            "The stored Claude API key cannot be decrypted with SCOUT_AI_KEY_STORE_KEY. Set the key again."
+        )
         return {"set": True, "last4": None, "updated_at": row[1]}
     return _status(key, row[1])
 
@@ -107,7 +118,7 @@ async def worker_claude_key(conn: AsyncConnection, box: SecretBox) -> str | None
         return box.decrypt(bytes(row[0]), CONTEXT).decode("utf-8")
     except (DecryptError, UnicodeDecodeError):
         log.warning(
-            "The stored Claude API key cannot be decrypted. Check SCOUT_SECRET_STORE_KEY of the worker."
+            "The stored Claude API key cannot be decrypted. Check SCOUT_AI_KEY_STORE_KEY of the worker."
             " The worker uses the key file."
         )
         return None

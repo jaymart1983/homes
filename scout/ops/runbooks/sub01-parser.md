@@ -18,8 +18,13 @@ The cost of each request goes to `ops.ai_usage` with the feature `parser`.
 Two places can hold the key. The worker uses the first key that it finds:
 
 1. Admin, Settings tab, "AI Service", "Claude API key" (OAUTH-UI). Scout stores the key encrypted in the database.
-   The worker needs `SCOUT_SECRET_STORE_KEY` in `worker.env` with the same value as in `app.env`. Then restart the worker.
-   Without this variable, the worker ignores the key in Settings.
+   The app and the worker need `SCOUT_AI_KEY_STORE_KEY` with the same value in `app.env` and `worker.env`.
+   Make it with `openssl rand -base64 32`. It must differ from `SCOUT_SESSION_KEY` and `SCOUT_SECRET_STORE_KEY`.
+   Then restart the app and the worker.
+   Do not put `SCOUT_SECRET_STORE_KEY` in `worker.env`. ops.sh check S5 fails if you do.
+   Without `SCOUT_AI_KEY_STORE_KEY`, Settings cannot store a key and the worker ignores the key in Settings.
+   A key stored before 2026-11-16 used `SCOUT_SECRET_STORE_KEY`. Settings shows it as set with no last 4 characters.
+   Enter the key again in Settings after you add `SCOUT_AI_KEY_STORE_KEY`.
 2. The file secret `anthropic_key` (the steps below).
 
 1. In the Claude Console, create the workspace `scout` with a spend limit of 70 USD (95 USD while route B is active).
