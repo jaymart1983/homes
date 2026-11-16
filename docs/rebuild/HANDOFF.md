@@ -65,7 +65,7 @@ Ask the owner about these items. Do not decide them yourself.
    3. Agents run only the tests of their own package. GitHub CI runs the full set.
    4. Run one workflow or agent group at a time.
 2. **Held reviews.** The review of 10 phase-5 packages did not run, because of a model limit: AG-7, CH-1, AG-2, AG-3, AG-4a, AG-4b, AG-12, CH-2, JRN-01, JRN-02. With cut 2, review only AG-4a and AG-4b.
-3. **Unraid production deploy.** This moves the live app and the worker to Unraid. Before you write it, read `scout/ops/runbooks/` and section 5. The owner runs each Unraid step. Agents do not use SSH.
+3. **Unraid production deploy.** This moves the live app and the worker to Unraid. Before you write it, read `scout/ops/runbooks/` and section 5. The lead session on Windows runs the Unraid steps over SSH (see the "Unraid SSH" entry in `OWNER-DECISIONS.md`). Build agents do not use SSH.
 
 ## 4. Open work (in priority order)
 
@@ -95,7 +95,12 @@ Ask the owner about these items. Do not decide them yourself.
 6. Copy the owner memory notes (section 7).
 7. Copy `.realtyapi-samples/` from the Mac checkout to the same place in the Windows checkout. Use your own network share or a USB drive. Do not use a cloud service. The folder holds real listing data.
 8. Put the secrets of section 6 into WSL.
-9. Check the setup:
+9. Give WSL its own SSH key for Unraid:
+   1. In Ubuntu, run `ssh-keygen -t ed25519 -f ~/.ssh/unraid_key -C scout-windows`. Press Enter for no passphrase.
+   2. Add the text of `~/.ssh/unraid_key.pub` to the root user on Unraid: Users > root > SSH authorized keys.
+   3. Add a host alias `unraid` to `~/.ssh/config` with `HostName <Unraid IP>`, `User root` and `IdentityFile ~/.ssh/unraid_key`.
+   4. Check it: `ssh unraid 'uname -a'`.
+10. Check the setup:
    - `scout/ops/ci/python.sh`
    - `scout/ops/ci/web.sh`
    - `CI_TAG=win scout/ops/ci/migrations.sh`

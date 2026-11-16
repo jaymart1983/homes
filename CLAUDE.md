@@ -28,7 +28,8 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 
 ## 4. Server and repository limits
 
-- Do not use SSH. Do not contact the Unraid server. Write a runbook for the owner.
+- Build agents do not use SSH and do not contact the Unraid server. Write a runbook step for the lead.
+- Only the lead session on the Windows build machine connects to Unraid. `OWNER-DECISIONS.md` gives its limits.
 - Do not run `git commit`, `git push` or `git checkout` unless the lead agent tells you to.
 - Change only the files of your work package.
 - Before you change a shared file, read it again. Then make the smallest change.
