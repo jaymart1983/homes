@@ -63,7 +63,6 @@ for t in "${targets[@]}"; do
   work="$BASE/work/$short"
   logs="$BASE/logs/$short"
   say "Test $short ($label)."
-  set_status "$sha" pending "Local CI is running on the build machine."
   rm -rf "$work"
   # A full local clone, not a worktree: gitleaks needs the .git folder inside the mounted folder.
   git clone -q --no-checkout "$MIRROR" "$work"
@@ -79,6 +78,7 @@ for t in "${targets[@]}"; do
   if [[ ! -f $runner ]]; then
     install -m 755 "$BASE/bin/local-ci.sh" "$runner"
   fi
+  set_status "$sha" pending "Local CI is running on the build machine."
   start=$SECONDS
   if CI_LOG_DIR="$logs" "$runner" >"$logs.out" 2>&1; then
     mins=$(((SECONDS - start) / 60))
