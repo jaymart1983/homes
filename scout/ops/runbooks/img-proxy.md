@@ -35,7 +35,7 @@ Code:
 - The Cloudflare account with the zone `scoutguide.net`. Workers Paid is active (purchased 2026-11-14). The Durable Object uses SQLite storage. The Workers Free plan also permits this storage.
 - A computer with Node 26.13 or later and the repository.
 - Access to `/mnt/user/appdata/scout/env/app.env` on the Unraid host.
-- Wrangler version `4.156.0` (published 2026-10-29). Each command below uses `npx --yes wrangler@4.156.0`. Do not use a newer version without a 14-day date check.
+- Wrangler version `4.156.0` (published 2026-10-29). Each command below uses `npx --yes wrangler@4.156.0`. Do not use a newer version without a 7-day date check.
 
 ## 4. Make the key
 

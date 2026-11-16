@@ -105,6 +105,7 @@ This section replaces all earlier statements about MCP write tools, the activity
   - restoring a database over live data
   - changing Unraid settings, users, shares, disks or the array
   Build agents in workflows still do not use SSH (CLAUDE.md section 4). The Mac key from 2026-11-14 still works until the owner removes it.
+- Dependency age (owner, 2026-11-16): a new dependency version must be 7 days old or more, not 14. This replaces each "14 days" pin rule in PLAN.md, the designs and the code comments. Pins that were checked with the 14-day rule stay valid. No JFrog or other package proxy is required.
 - Android upload key: `~/.scout-guide/android/upload.jks`, alias `upload`. Its password is in the macOS Keychain, service `scout-guide-android-upload`. The Android release build reads it with `security find-generic-password -s scout-guide-android-upload -w`.
 - GitHub: a token file `github_pat_scout-guide` exists in the repository root. Git ignores it. The gh CLI is also signed in.
 

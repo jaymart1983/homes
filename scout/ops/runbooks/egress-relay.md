@@ -45,7 +45,7 @@ Code:
 - The Cloudflare account with the zone `scoutguide.net`.
 - A computer with Node 26.13 or later and the repository.
 - Access to `/mnt/user/appdata/scout/env/worker.env` on the Unraid host.
-- Wrangler version `4.156.0` (published 2026-10-29). Each command below uses `npx --yes wrangler@4.156.0`. Do not use a newer version without a 14-day date check.
+- Wrangler version `4.156.0` (published 2026-10-29). Each command below uses `npx --yes wrangler@4.156.0`. Do not use a newer version without a 7-day date check.
 - Plan: the Workers Free plan has a CPU limit of 10 ms for each request. A large RealtyAPI page (5 to 7 MB) can go above it (not tested). Workers Paid is active (purchased 2026-11-14), so the limit is higher.
 
 ## 4. Make the key

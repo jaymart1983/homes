@@ -3,7 +3,7 @@ name = "scout"
 version = "2.0.0.dev0"
 description = "Scout Guide rebuild: one Python package for the app and worker images."
 requires-python = ">=3.12,<3.13"
-# Pin each dependency to an exact version that is 14 days old or more.
+# Pin each dependency to an exact version that is 7 days old or more.
 dependencies = [
     # JRN-01 and SUB-01: the Claude API SDK of the Scout AI features. Only scout/scout/egress/ imports it.
     "anthropic==2.3.0",
@@ -54,8 +54,8 @@ build-backend = "hatchling.build"
 packages = ["scout"]
 
 [tool.uv]
-# uv refuses each file that is newer than 14 days. This enforces the pin rule for transitive packages.
-exclude-newer = "14 days"
+# uv refuses each file that is newer than 7 days. This enforces the pin rule for transitive packages.
+exclude-newer = "7 days"
 required-version = ">=0.13.6,<0.14"
 
 [tool.ruff]
