@@ -147,17 +147,23 @@ How it works:
 8. `bw-load.sh --status` shows the loaded variable names (no values). `bw-load.sh --clear` deletes the RAM files, stops the keep-alive and locks the vault.
 9. `bw` keeps an encrypted copy of the vault in `~/.config/Bitwarden CLI/data.json`. It holds no plain secret.
 
-Expected items in `AiAutomation` (variable names that the scripts use):
+Items in `AiAutomation` (loaded 2026-11-16, 29 variables). Names only. Never print a value.
 
-| Variable (`env` field) | Content | Status |
+| Variable | Content | Note |
 |---|---|---|
-| `CLOUDFLARE_API_TOKEN` | Cloudflare API token (DNS, tunnel, Workers, R2) | In the folder (2026-11-16) |
-| `REALTYAPI_KEY` | RealtyAPI key. Live pulls still need the owner yes. | To add |
-| `ANTHROPIC_API_KEY` | Claude API key of the Scout AI features | To add |
-| `ANDROID_UPLOAD` | Android upload key: attachment `upload.jks`, fields `alias` and `key_password` | To add |
-| `SCOUT_BACKUP_PASSPHRASE` | Passphrase of the encrypted backups (P0-01 step A13, `backup.sh`) | To add |
-| `TUNNEL_TOKEN` | App tunnel token. Only for a local live copy. | Optional |
-| GitHub | None. `gh auth` keeps its own login. | Not needed |
+| `CLOUDFLARE_API` | Cloudflare API token | Active (verify call, 2026-11-16). Give it to wrangler as `CLOUDFLARE_API_TOKEN`. |
+| `SCOUT_CLOUDFLARE_API_TOKEN`, `SCOUT_CLOUDFLARE_API_TOKEN_OLD` | Older Cloudflare tokens | Both fail the user-token verify call (2026-11-16). Do not use. |
+| `SCOUT_APP_TUNNEL_TOKEN`, `SCOUT_TEST_TUNNEL_TOKEN` | Cloudflare tunnel tokens | Do not run a second tunnel with the live token. |
+| `SCOUT_CLAUDE_API_KEY` | Claude API key | A live call needs the owner yes. |
+| `SCOUT_REALTYAPI_KEY`, `SCOUT_RAPIDAPI_KEY` | Listing data API keys | A live pull needs the owner yes. |
+| `SCOUT_GITHUB_PAT` | GitHub token | `gh auth` is the normal login. |
+| `SCOUT_ANDROID_UPLOAD_KEY_AND_FIREBASE` | Android upload key password. `_FILE_UPLOAD_JKS`, `_FILE_GOOGLE_SERVICES_JSON`, `_FILE_FCM_SERVICE_ACCOUNT_JSON` are RAM file paths. | |
+| `SCOUT_LOCAL_MAC_APP_SECRETS_*` | `SU_PW`, `OWNER_PW`, `APP_PW`, `EXPLORER_PW`, `READONLY_PW`, `WORKER_PW`, `SESSION_KEY`, `STORE_KEY` of the local live copy | No `AI_KEY` yet. |
+| `SCOUT_LOCAL_TEST_USER` | Test user of the local app | |
+| `SCOUT_UNRAID_ROOT` | Unraid root password | SSH uses `~/.ssh/unraid_key`. |
+| `SCOUT_UNRAID_SSH_KEY_MAC` | The Mac SSH key for Unraid (`_PRIVATE_KEY`, `_PUBLIC_KEY`) | |
+| `SCOUT_V1_SCOUT_SECRET_KEY` | Old v1 `SCOUT_SECRET_KEY` | P0-01 recorded its SHA-256. |
+| Still to add | `SCOUT_BACKUP_PASSPHRASE` (P0-01 step A13, `backup.sh`) | |
 
 ### 6.2 Old process (still works)
 
