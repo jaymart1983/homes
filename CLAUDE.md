@@ -118,10 +118,15 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
   `scout/ops/ci/lib.sh` selects it by itself. If the image is missing, run `scout/ops/ci/pg-native/build.sh`.
 - On an x86_64 computer (Windows with WSL2, Linux, GitHub CI), the pinned `postgis/postgis` image runs natively.
 - Do not add `--platform` to a test database command. Use `"$PG_PLATFORM"` from `lib.sh`.
+- On the Windows workstation, run each CI script in WSL2 (Ubuntu 24.04), in the clone `~/code/scout`.
+  The WSL clone has Docker Engine, uv and Node at the CI versions. `lib.sh` uses the pinned `postgis/postgis` image there.
+  Example: `wsl.exe -d Ubuntu-24.04 --cd /home/jason/code/scout -- bash -lc 'scout/ops/ci/ops.sh'`.
+  Do not run a CI script from a Windows clone. Git for Windows can check out CRLF line endings, and bash fails on them.
+  A Windows clone must set `core.autocrlf false`. Commit LF line endings only.
 - Remove each test container with `docker rm -f -v`, so that no volume stays.
 - Give each test container a unique name with your work package ID, for example `pg-p0-03`.
 - If you publish a host port, use a free port above 55400.
-- Remove your containers at the end. Do not stop other containers. Do not change the Colima settings.
+- Remove your containers at the end. Do not stop other containers. Do not change the Colima settings or the WSL settings.
 
 ## 11. CI
 
