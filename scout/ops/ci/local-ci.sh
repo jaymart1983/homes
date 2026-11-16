@@ -11,7 +11,7 @@
 #   No JOB: run all jobs. --list: show the job names.
 #   CI_PARALLEL     Jobs at the same time. Default: 3. Use 1 to run the jobs one after the other.
 #   CI_LOG_DIR      Folder for the job logs. Default: ~/ci/logs/<short commit>.
-#   CI_RUN_ID       Text for each CI_TAG. Default: <short commit>.
+#   CI_RUN_ID       Text for each CI_TAG. Default: <short commit>-s<slot>.
 #   CI_JOB_TIMEOUT  Time limit for each job. Default: 45m.
 #   CI_SLOT         Slot of this run (0, 1, 2, ...). Default: 0. Two runs at the same time need different slots.
 # With CI_PARALLEL above 1, the checkout must have no changes. The job clones hold the commit only.
@@ -22,7 +22,7 @@ source "$(dirname "$0")/lib.sh"
 
 cd "$REPO_DIR"
 sha="$(git rev-parse --short=12 HEAD)"
-RUN="${CI_RUN_ID:-$sha}"
+RUN="${CI_RUN_ID:-$sha-s${CI_SLOT:-0}}"
 LOGS="${CI_LOG_DIR:-$HOME/ci/logs/$sha}"
 PAR="${CI_PARALLEL:-3}"
 # The scripts use CI=true for the GitHub runner settings. SCOUT_LOCAL_CI marks this computer.
