@@ -120,6 +120,46 @@ The owner keeps the human copy of each secret in Bitwarden. Never use 1Password.
 
 On Windows, store machine-read secrets in a file with mode 600 in the WSL home folder, or use `secret-tool`. Do not commit them.
 
+### 6.1 Current state on Windows (checked 2026-11-16)
+
+- No script loads a secret on Windows yet. Keep the current process until the owner approves section 6.2.
+- The computer has drive `C:` only. There is no temp drive and no RAM drive. WSL `/tmp` and `/dev/shm` hold no secret file.
+- The only secret file in WSL is the Unraid SSH key `~/.ssh/unraid_key` (mode 600). It stays there. `bw` does not replace it.
+- `bw` and `secret-tool` are not installed.
+- The repo scripts that read a secret today:
+
+| Script | Secret | Source today |
+|---|---|---|
+| `scout/ops/local/local-up.sh` | Local DB and app keys | `~/.scout-local/secrets.env` (mode 600, permanent). The script makes it on the first run. |
+| `scout/ops/local/local-up.sh` | App tunnel token | macOS Keychain `scout-guide-app-tunnel-token`. Mac only. |
+| `scout/ops/runbooks/mail-edge.md` (wrangler deploy) | Cloudflare API token | macOS Keychain `scout-guide-cloudflare-token`. Mac only. |
+| `scout/ops/lib/common.sh`, backup and mail scripts | Backup passphrase, mail keys | Files in `SCOUT_SECRETS_DIR` on Unraid. Not on Windows. |
+
+### 6.2 Plan: Bitwarden CLI (not started, needs the owner yes)
+
+1. **Install.** In WSL, run `npm install -g --before=<date 14 days ago> @bitwarden/cli@2026.10.1`.
+   Version 2026.10.1 is from 2026-10-29. Check the age again on the install day.
+   The owner runs `bw login` one time. The owner types the master password and the 2FA code. An agent never types them.
+2. **Unlock.** At the start of a work session the owner runs `export BW_SESSION="$(bw unlock --raw)"` in the shell that runs the scripts. Then `bw sync`.
+   `BW_SESSION` stays in the memory of that shell only. Do not write it to a file or to `.bashrc`.
+3. **Read.** A new helper `scout/ops/lib/bw-env.sh` reads each secret with one `bw get` call into an environment variable:
+
+| Bitwarden item | Command | Variable |
+|---|---|---|
+| `scout-guide-cloudflare-token` | `bw get password scout-guide-cloudflare-token` | `CLOUDFLARE_API_TOKEN` |
+| `scout-guide-app-tunnel-token` | `bw get password scout-guide-app-tunnel-token` | `TUNNEL_TOKEN` (only for a local live copy) |
+| `scout-local-<NAME>` for SU_PW, OWNER_PW, APP_PW, EXPLORER_PW, READONLY_PW, WORKER_PW, SESSION_KEY, STORE_KEY, AI_KEY | `bw get password scout-local-<NAME>` | `<NAME>` |
+| RealtyAPI key | None. Scripts do not load it. The owner gives it for each live pull. | None |
+| GitHub | None. `gh auth` keeps its own login. | None |
+
+4. **Use.** Each script sources `bw-env.sh` and reads only `$NAME`. No script writes a value to a file, a log or a command line.
+   A script gives a value to a container with `docker run -e NAME` (no value in the argument). Then the value is not in the process list.
+   `local-up.sh` reads the `scout-local-*` items in place of `secrets.env`. The owner first copies each value from `secrets.env` into Bitwarden, then deletes the file.
+5. **Lock.** Each script that unlocks the vault itself runs `bw lock` and `unset BW_SESSION` in an `EXIT` trap. At the end of the work session the owner runs `bw lock`.
+6. **Vault locked.** `bw-env.sh` runs `bw status`. If the status is not `unlocked`, the script stops with exit code 3 and the message "The Bitwarden vault is locked. Run: export BW_SESSION=\"\$(bw unlock --raw)\"". It does not fall back to a file. A scheduled job logs the same message and skips the run.
+7. **Fallback while `bw` is missing.** If `command -v bw` finds nothing, the scripts use the current process of section 6.1.
+8. **Note.** `bw` keeps an encrypted copy of the vault in `~/.config/Bitwarden CLI/data.json`. It holds no plain secret.
+
 ## 7. Owner memory notes
 
 On the Mac the notes are in `~/.claude/projects/-Users-jason-Downloads-Code-scout-guide/memory/`.
