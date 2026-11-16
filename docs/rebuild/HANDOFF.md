@@ -129,26 +129,35 @@ On Windows, scripts read machine secrets from Bitwarden into RAM (section 6.1). 
 
 How it works:
 
-1. The owner runs `scout/ops/local/bw-load.sh` in a WSL terminal after each Windows restart.
+1. The owner keeps each machine secret in the Bitwarden folder `AiAutomation` (owner, 2026-11-16). The lead agent can use each item in that folder.
+   Put each new API token, password, signing key and passphrase that a script or agent needs there. Do not put it in a file or in the macOS Keychain.
+2. The owner runs `scout/ops/local/bw-load.sh` in a WSL terminal after each Windows restart.
    The script asks for the email, master password and 2FA code at the first login, and for the master password after that. An agent never types them.
-2. The script syncs the vault and reads each item in `scout/ops/local/bw-items.txt` with one `bw get password <item>` call.
-   The list holds variable names and item names only.
-3. The script writes the values to `$XDG_RUNTIME_DIR/scout-secrets.env` (`/run/user/1000`, tmpfs, mode 600). Then it locks the vault.
-   No session key is kept. A later script cannot read other vault items.
-4. WSL stops after it is idle, and then the RAM file is lost. So the script starts a hidden Windows `wsl.exe` process (`/bin/sleep 3153600000`) that keeps WSL on.
-   The RAM file stays until Windows restarts, the owner signs out of Windows, or `wsl --shutdown` runs.
-5. A script reads the values with `source scout/ops/lib/bw-env.sh || exit 3`. If no values are in RAM, it stops with exit code 3 and tells the owner to run `bw-load.sh`. It does not fall back to a file.
-6. A script gives a value to a container with `docker run -e NAME` (no value in the argument). It never writes a value to a file, a log or a command line.
-7. `bw-load.sh --status` shows the loaded variable names (no values). `bw-load.sh --clear` deletes the RAM file, stops the keep-alive and locks the vault.
-8. `bw` keeps an encrypted copy of the vault in `~/.config/Bitwarden CLI/data.json`. It holds no plain secret.
+3. The script syncs the vault and reads each item of the folder:
+   - Variable name: the custom field `env` of the item. Without that field, the item name in upper case with `_` for each other character.
+   - Value: the login password, the SSH private key or the note, in that order.
+   - Each other text or hidden custom field gives `<NAME>_<FIELD>`. Example: an Android key item with the fields `alias` and `key_password` gives `<NAME>_ALIAS` and `<NAME>_KEY_PASSWORD`.
+   - Each attachment, for example a `.jks` signing key, goes to a RAM file in `$XDG_RUNTIME_DIR/scout-secrets.d/<NAME>/`. `<NAME>_FILE` holds the path.
+4. The script writes the values to `$XDG_RUNTIME_DIR/scout-secrets.env` (`/run/user/1000`, tmpfs, mode 600). Then it locks the vault.
+   No session key is kept. A later script cannot read items outside the folder.
+5. WSL stops after it is idle, and then the RAM files are lost. So the script starts a hidden Windows `wsl.exe` process (`/bin/sleep 3153600000`) that keeps WSL on.
+   The RAM files stay until Windows restarts, the owner signs out of Windows, or `wsl --shutdown` runs.
+6. A script reads the values with `source scout/ops/lib/bw-env.sh || exit 3`. If no values are in RAM, it stops with exit code 3 and tells the owner to run `bw-load.sh`. It does not fall back to a file.
+7. A script gives a value to a container with `docker run -e NAME` (no value in the argument). It never writes a value to a file on a disk, a log or a command line.
+8. `bw-load.sh --status` shows the loaded variable names (no values). `bw-load.sh --clear` deletes the RAM files, stops the keep-alive and locks the vault.
+9. `bw` keeps an encrypted copy of the vault in `~/.config/Bitwarden CLI/data.json`. It holds no plain secret.
 
-| Variable | Bitwarden item | Use |
+Expected items in `AiAutomation` (variable names that the scripts use):
+
+| Variable (`env` field) | Content | Status |
 |---|---|---|
-| `CLOUDFLARE_API_TOKEN` | `scout-guide-cloudflare-token` | DNS and Worker deploys (loaded by default) |
-| `TUNNEL_TOKEN` | `scout-guide-app-tunnel-token` | Only for a local live copy (off by default) |
-| `SU_PW` to `AI_KEY` | `scout-local-<NAME>` | Only for a local live copy (off by default) |
-| RealtyAPI key | none | Scripts do not load it. The owner gives it for each live pull. |
-| GitHub | none | `gh auth` keeps its own login. |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token (DNS, tunnel, Workers, R2) | In the folder (2026-11-16) |
+| `REALTYAPI_KEY` | RealtyAPI key. Live pulls still need the owner yes. | To add |
+| `ANTHROPIC_API_KEY` | Claude API key of the Scout AI features | To add |
+| `ANDROID_UPLOAD` | Android upload key: attachment `upload.jks`, fields `alias` and `key_password` | To add |
+| `SCOUT_BACKUP_PASSPHRASE` | Passphrase of the encrypted backups (P0-01 step A13, `backup.sh`) | To add |
+| `TUNNEL_TOKEN` | App tunnel token. Only for a local live copy. | Optional |
+| GitHub | None. `gh auth` keeps its own login. | Not needed |
 
 ### 6.2 Old process (still works)
 
