@@ -10,13 +10,17 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $Log = Join-Path $env:LOCALAPPDATA 'Scout\bw-unlock.log'
 Start-Transcript -Path $Log -Force | Out-Null
 trap {
-    [System.Windows.Forms.MessageBox]::Show("Error: $_`n`nLog: $Log", 'Scout secrets', 'OK', 'Error') | Out-Null
+    Show-Result "Error: $_`n`nLog: $Log" 'Error'
     exit 1
 }
 $Distro = 'Ubuntu-24.04'
 
+# A hidden window that stays on top. Each message box uses it as owner, so the box shows in front of other windows.
+$top = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }
+$top.Show()
 function Show-Result([string]$Text, [string]$Icon) {
-    [System.Windows.Forms.MessageBox]::Show($Text, 'Scout secrets', 'OK', $Icon) | Out-Null
+    $top.Activate()
+    [System.Windows.Forms.MessageBox]::Show($top, $Text, 'Scout secrets', 'OK', $Icon) | Out-Null
 }
 
 # Do nothing at logon when the secrets are already in RAM.
@@ -66,8 +70,18 @@ $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $pw = $box.Text
 $box.Text = ''
 $form.Dispose()
+# Show a "Loading" window while bw-load.sh runs. The load takes about 1 to 2 minutes.
+$wait = New-Object System.Windows.Forms.Form -Property @{
+    Text = 'Scout secrets'; Size = New-Object System.Drawing.Size(300, 100); StartPosition = 'CenterScreen'
+    FormBorderStyle = 'FixedDialog'; ControlBox = $false; TopMost = $true }
+$wl = New-Object System.Windows.Forms.Label -Property @{
+    Text = 'Loading secrets. Wait 1 to 2 minutes.'; AutoSize = $true; Location = New-Object System.Drawing.Point(14, 22) }
+$wait.Controls.Add($wl)
+$wait.Show()
+$wait.Refresh()
 $out = $pw | & wsl.exe -d $Distro --exec bash -lc 'scout-bw-load --password-stdin' 2>&1 | Out-String
 $code = $LASTEXITCODE
+$wait.Close()
 $pw = $null
 
 if ($code -eq 0) {
