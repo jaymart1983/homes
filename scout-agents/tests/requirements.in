@@ -1,4 +1,4 @@
-# Test and lint dependencies. Pin each one to an exact version that is 14 days old or more.
+# Test and lint dependencies. Pin each one to an exact version that is 7 days old or more.
 # Compile tests/requirements.txt with the command in README.md.
 pillow==13.0.0
 jsonschema==4.26.0

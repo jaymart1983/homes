@@ -795,7 +795,7 @@ Features of the current app (from the code maps in `docs/rebuild/code/`). Each i
 
 1. Read this plan, the referenced design section and the files in "Inputs". Do not read `CREDENTIALS.local.txt`, `.env` files or the file `realtyapi`.
 2. Never send a request to a listing portal or a portal image host. Never run the photo Worker with a plain `wrangler dev`.
-3. Pin each dependency to an exact version that is 14 days old or more.
+3. Pin each dependency to an exact version that is 7 days old or more (owner, 2026-11-16).
 4. Write tests first for money guards, egress, merge and reconcile rules.
 5. A package is done only when each acceptance check passes in CI or in the stated manual test.
 6. Each coding package gets one review pass by an Opus agent (about 20 percent of the package tokens, estimate).

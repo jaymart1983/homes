@@ -60,10 +60,10 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 ## 6. Dependencies
 
 - Pin each dependency to an exact version.
-- Use only a version that is 14 days old or more on the day that you add it.
+- Use only a version that is 7 days old or more on the day that you add it (owner, 2026-11-16).
 - Python: add the package to `scout/pyproject.toml` with `==`. Then run `uv lock` in `scout/`.
-  The setting `exclude-newer = "14 days"` makes uv refuse newer files. The lock file `scout/uv.lock` holds a hash for each file.
-- Web: run `npm install --save-exact --before=<date 14 days ago> <package>@<version>` in `scout/web/`.
+  The setting `exclude-newer = "7 days"` makes uv refuse newer files. The lock file `scout/uv.lock` holds a hash for each file.
+- Web: run `npm install --save-exact --before=<date 7 days ago> <package>@<version>` in `scout/web/`.
 - Docker images and GitHub Actions: pin each one by digest or commit SHA. Write the version in a comment.
 - Do not change the pins in `scout/ops/ci/lib.sh` without a new date check.
 
@@ -132,4 +132,4 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 
 - GitHub Actions runs `.github/workflows/ci.yml` on each pull request and on each push to `main` and `rebuild/**`.
 - The image job runs only on a push to `main`. It uses the GitHub Actions layer cache.
-- `.github/dependabot.yml` updates `/scout`, `/scout/web`, the Docker images and the Actions. Each update waits 14 days.
+- `.github/dependabot.yml` updates `/scout`, `/scout/web`, the Docker images and the Actions. Each update waits 7 days.
