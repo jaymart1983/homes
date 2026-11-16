@@ -25,25 +25,15 @@ A new Claude Code session on the Windows computer starts from this note.
   - The app database tests passed (1,401 tests).
 - Every phase package is built: phases 1 to 6, the OAuth UI and the optional parts of PLAN.md section 13.9.
 
-### 2.2 Live app (still on the Mac)
+### 2.2 Live app (on Unraid since 2026-11-16)
 
-- `https://app.scoutguide.net` runs on the owner's Mac. It uses three containers:
-  - `scout-app-local` (port 55480)
-  - `pg-scout-local` (port 55490, database `scoutguide`)
-  - `scout-tunnel-local` (Cloudflare tunnel "scout", ID b2e80ec6-fa50-43c9-9e61-588290055491)
-- It runs `rebuild/integration`, with all 83 migrations applied (highest 1110).
-- Data:
-  - 13,459 listings.
-  - Redfin search import: 10,968 rows. Redfin detail import: 9,341 details. Both ran with 0 API requests, from saved raw files.
-- No background worker runs on the Mac. Features that need worker jobs show no data yet:
-  - property context and insurance estimates
-  - the Zillow sweep
-  - news, events and journal summaries
-  - cloud agents
-- Deploy command on the Mac (macOS only, it reads the Keychain):
-  `SCOUT_LOCAL_ORIGIN=https://app.scoutguide.net SCOUT_LOCAL_TUNNEL=on scout/ops/local/local-up.sh --app-only`
-- Database backup before the integration deploy: `~/.scout-local/backups/` on the Mac.
-- The Mac keeps the live app until the Unraid production deploy. Do not run a second tunnel with the same token on Windows.
+- `https://app.scoutguide.net` runs on Unraid, compose project `scoutv2` (`db` and `app`). The Mac app and its tunnel are stopped. The Mac will be torn down.
+- Release: `127.0.0.1:55500/scout-app@sha256:4a3995b0...` (image of `rebuild/integration` 43b3965) from the local registry `scout-registry`.
+- The data came from the Mac database (dump in `/mnt/user/backups/scout/cutover/`): 13,459 listings, 4 users, migrations up to 1110.
+- The keys and role passwords are the Mac values (Bitwarden item `Scout - Local Mac app secrets`), so sessions, OAuth clients and stored keys still work.
+- The tunnel "scout" (same token) now sends `app.scoutguide.net` to `http://localhost:8000` (cloudflared in the `app` container).
+- Ops: `/mnt/user/appdata/scout/ops/dc.sh`, `deploy.sh <ref>`, `rollback.sh`, `backup/backup.sh`. The old v1 folder is `/mnt/cache/appdata/scout-v1`.
+- Open: R2 copy of the backups (needs the R2 access key), daily backup schedule (User Scripts), worker profile, map tiles file, mail.
 
 ### 2.3 MCP and OAuth
 
