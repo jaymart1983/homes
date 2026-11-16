@@ -132,9 +132,15 @@ one_job() {
     rc=0
     (
       cd "$dir"
-      lock=()
-      [[ $COMPOSE_JOBS == *" $j "* ]] && lock=(flock "$COMPOSE_LOCK")
-      [[ $j == web-e2e ]] && lock=(flock "$E2E_LOCK")
+      # The browser tests time out when other jobs use the CPU. So web-e2e takes the lock E2E_LOCK
+      # exclusive: it waits until no job of any slot runs, and no job starts while it runs.
+      # Each other job takes the same lock shared. The compose jobs also take COMPOSE_LOCK.
+      if [[ $j == web-e2e ]]; then
+        lock=(flock -x "$E2E_LOCK")
+      else
+        lock=(flock -s "$E2E_LOCK")
+        [[ $COMPOSE_JOBS == *" $j "* ]] && lock+=(flock "$COMPOSE_LOCK")
+      fi
       # shellcheck disable=SC2016 # The child shell expands $1.
       "${lock[@]}" timeout --kill-after=60s "${CI_JOB_TIMEOUT:-45m}" bash -c 'set -euo pipefail; run_job "$1"' _ "$j"
     ) >>"$LOGS/$j.log" 2>&1 || rc=$?
