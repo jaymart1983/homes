@@ -3,19 +3,23 @@
 #
 # Usage:
 #   scout/ops/local/bw-load.sh           Log in or unlock, load each item of the folder, then lock the vault.
-#   scout/ops/local/bw-load.sh --status  Show the loaded variable names. Never show a value.
-#   scout/ops/local/bw-load.sh --clear   Delete the RAM files, stop the keep-alive and lock the vault.
+#   scout/ops/local/bw-load.sh --status     Show the loaded variable names. Never show a value.
+#   scout/ops/local/bw-load.sh --inventory  Show each item: variables, type, field and file names, notes. No values.
+#   scout/ops/local/bw-load.sh --clear      Delete the RAM files, stop the keep-alive and lock the vault.
 #
-# Each item of the folder gives one or more variables:
+# The folder holds Scout credentials and generic credentials. Each item gives one or more variables:
 #   - The variable name is the custom field "env" of the item. Without that field it is the item name in
 #     upper case, with "_" for each other character. Example: "Cloudflare API" gives CLOUDFLARE_API.
-#   - The value is the login password, the SSH private key or the note, in that order.
+#   - The value depends on the item type: login gives the password, SSH key gives the private key,
+#     secure note gives the note. On a login or SSH key item, the note is a description, not a value.
+#   - A login user name gives <NAME>_USERNAME.
 #   - Each other text or hidden custom field gives <NAME>_<FIELD>. Example: a field "alias" gives <NAME>_ALIAS.
 #   - Each attachment (for example a signing key file) goes to a RAM file. <NAME>_FILE holds its path.
 #     More attachments also give <NAME>_FILE_<FILENAME>.
 #
 # The values go to $XDG_RUNTIME_DIR/scout-secrets.env and the files to $XDG_RUNTIME_DIR/scout-secrets.d
-# (tmpfs, mode 600). No secret goes to a disk. They stay until WSL stops or Windows restarts.
+# (tmpfs, mode 600). The inventory (names and notes, no values) goes to $XDG_RUNTIME_DIR/scout-secrets.inventory.
+# No secret goes to a disk. They stay until WSL stops or Windows restarts.
 # A hidden wsl.exe keep-alive stops the WSL idle shutdown.
 # Scripts read the values with: source scout/ops/lib/bw-env.sh
 # The owner types the master password and the 2FA code. An agent never types them.
@@ -25,6 +29,7 @@ FOLDER="${SCOUT_BW_FOLDER:-AiAutomation}"
 RUN_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 OUT="$RUN_DIR/scout-secrets.env"
 FILES="$RUN_DIR/scout-secrets.d"
+INV="$RUN_DIR/scout-secrets.inventory"
 DISTRO="${WSL_DISTRO_NAME:-Ubuntu-24.04}"
 # The keep-alive is a sleep with this unique length (about 100 years). pgrep finds it by this command line.
 KEEPALIVE="/bin/sleep 3153600000"
@@ -76,20 +81,47 @@ to_var() {
   printf '%s' "$v"
 }
 
+# Ask for the master password. Show one "*" for each character. Backspace removes one character.
+# Then unlock with the password in an environment variable of the bw process only.
+unlock() {
+  local c pw=""
+  printf 'Bitwarden master password: ' >/dev/tty
+  while IFS= read -r -s -n 1 c </dev/tty; do
+    [[ -z $c ]] && break
+    if [[ $c == $'\x7f' || $c == $'\b' ]]; then
+      if [[ -n $pw ]]; then
+        pw="${pw%?}"
+        printf '\b \b' >/dev/tty
+      fi
+    else
+      pw+="$c"
+      printf '*' >/dev/tty
+    fi
+  done
+  printf '\n' >/dev/tty
+  session="$(BW_PW="$pw" bw unlock --passwordenv BW_PW --raw)" || session=""
+  pw=""
+}
+
 case "${1:-}" in
   --status)
     show_status
     exit 0
     ;;
+  --inventory)
+    [[ -s $INV ]] || die "No inventory. Run scout/ops/local/bw-load.sh in a terminal."
+    cat "$INV"
+    exit 0
+    ;;
   --clear)
-    rm -rf "$OUT" "$FILES"
+    rm -rf "$OUT" "$FILES" "$INV"
     pkill -fx "$KEEPALIVE" 2>/dev/null || true
     bw lock >/dev/null 2>&1 || true
     echo "The RAM files are deleted and the vault is locked."
     exit 0
     ;;
   "") ;;
-  *) die "Unknown option $1. Use --status or --clear." ;;
+  *) die "Unknown option $1. Use --status, --inventory or --clear." ;;
 esac
 
 command -v bw >/dev/null 2>&1 || die "The Bitwarden CLI (bw) is not installed."
@@ -105,12 +137,11 @@ case "$status" in
     session="$(bw login --raw)"
     ;;
   locked)
-    echo "Unlock Bitwarden. Type your master password."
-    session="$(bw unlock --raw)"
+    unlock
     ;;
   unlocked)
     session="${BW_SESSION:-}"
-    [[ -n $session ]] || session="$(bw unlock --raw)"
+    [[ -n $session ]] || unlock
     ;;
   *) die "Unknown Bitwarden status: $status." ;;
 esac
@@ -126,7 +157,8 @@ items="$(bw list items --folderid "$folder_id" --session "$session")"
 umask 077
 tmp="$(mktemp "$RUN_DIR/scout-secrets.XXXXXX")"
 tmp_files="$(mktemp -d "$RUN_DIR/scout-secrets-d.XXXXXX")"
-trap 'rm -rf "$tmp" "$tmp_files"; bw lock >/dev/null 2>&1 || true' EXIT
+tmp_inv="$(mktemp "$RUN_DIR/scout-secrets-inv.XXXXXX")"
+trap 'rm -rf "$tmp" "$tmp_files" "$tmp_inv"; bw lock >/dev/null 2>&1 || true' EXIT
 declare -A seen=()
 loaded=()
 skipped=()
@@ -150,16 +182,29 @@ for ((i = 0; i < count; i++)); do
     skipped+=("item \"$name\" (no usable name)")
     continue
   fi
-  value="$(jq -r '[.login.password, .sshKey.privateKey, .notes] | map(select(. != null and . != "")) | .[0] // empty' <<<"$item")"
+  # The value depends on the item type: 1 login (password), 2 secure note (note), 5 SSH key (private key).
+  # On other types the note is a description for people and agents. It is not a value.
+  type="$(jq -r '.type' <<<"$item")"
+  case "$type" in
+    1) value="$(jq -r '.login.password // empty' <<<"$item")" src=password ;;
+    2) value="$(jq -r '.notes // empty' <<<"$item")" src=note ;;
+    5) value="$(jq -r '.sshKey.privateKey // empty' <<<"$item")" src="SSH private key" ;;
+    *) value="" src=none ;;
+  esac
   [[ -n $value ]] && put "$var" "$value"
+  user="$(jq -r '.login.username // empty' <<<"$item")"
+  [[ -n $user ]] && put "${var}_USERNAME" "$user"
   # Text (0) and hidden (1) custom fields, except "env".
+  fields=()
   while IFS=$'\t' read -r fname fvalue_b64; do
     [[ -n $fname ]] || continue
     put "${var}_$(to_var "$fname")" "$(base64 -d <<<"$fvalue_b64")"
+    fields+=("${var}_$(to_var "$fname")")
   done < <(jq -r '(.fields // [])[] | select((.type == 0 or .type == 1) and .name != "env" and .value != null)
     | [.name, (.value | @base64)] | @tsv' <<<"$item")
   # Attachments go to RAM files.
   n=0
+  files=()
   item_id="$(jq -r '.id' <<<"$item")"
   while IFS=$'\t' read -r aid afile; do
     [[ -n $aid ]] || continue
@@ -170,15 +215,31 @@ for ((i = 0; i < count; i++)); do
     n=$((n + 1))
     [[ $n -eq 1 ]] && put "${var}_FILE" "$FILES/$var/$afile"
     put "${var}_FILE_$(to_var "$afile")" "$FILES/$var/$afile"
+    files+=("$afile")
   done < <(jq -r '(.attachments // [])[] | [.id, .fileName] | @tsv' <<<"$item")
-  [[ -n $value || $n -gt 0 ]] || skipped+=("item \"$name\" (no password, key, note or file)")
+  [[ -n $value || -n $user || $n -gt 0 || ${#fields[@]} -gt 0 ]] ||
+    skipped+=("item \"$name\" (no value, user name, field or file)")
+  # The inventory holds names and descriptions only. It never holds a value.
+  {
+    printf '%s\n' "$var"
+    printf '  item: %s (type %s)\n' "$name" "$type"
+    printf '  value: %s\n' "$([[ -n $value ]] && echo "$src" || echo none)"
+    [[ -n $user ]] && printf '  user name: %s_USERNAME\n' "$var"
+    ((${#fields[@]})) && printf '  fields: %s\n' "${fields[*]}"
+    ((${#files[@]})) && printf '  files: %s\n' "${files[*]}"
+    if [[ $type != 2 ]]; then
+      jq -r '.notes // empty | gsub("[\r\n]+"; " ") | if length > 400 then .[0:400] + "..." else . end
+        | select(length > 0) | "  notes: " + .' <<<"$item"
+    fi
+  } >>"$tmp_inv"
 done
-unset items item value session
+unset items item value user session
 
 rm -rf "$FILES"
 mv "$tmp_files" "$FILES"
 mv -f "$tmp" "$OUT"
-chmod 600 "$OUT"
+mv -f "$tmp_inv" "$INV"
+chmod 600 "$OUT" "$INV"
 chmod 700 "$FILES"
 trap - EXIT
 bw lock >/dev/null 2>&1 || true
