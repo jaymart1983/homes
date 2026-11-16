@@ -176,12 +176,17 @@ if compgen -G "$PENDING/*.secret" >/dev/null; then
       echo "Pending secret \"$pname\": an item with this name exists. The item is not changed."
       continue
     fi
-    PVAL="$(cat "$pf")" jq --arg n "$pname" --arg f "$folder_id" --arg d "$(date +%F)" '
+    # An optional file <item name>.user gives the user name (for example an access key ID).
+    puf="${pf%.secret}.user"
+    puser=""
+    [[ -f $puf ]] && puser="$(cat "$puf")"
+    PVAL="$(cat "$pf")" PUSER="$puser" jq --arg n "$pname" --arg f "$folder_id" --arg d "$(date +%F)" '
       .name = $n | .folderId = $f | .type = 1 | .favorite = false | .fields = [] | .collectionIds = []
       | .notes = "Saved by the lead agent on \($d)."
-      | .login = {username: null, uris: [], totp: null, password: env.PVAL}' <<<"$template" |
+      | .login = {username: (if env.PUSER == "" then null else env.PUSER end), uris: [], totp: null,
+                  password: env.PVAL}' <<<"$template" |
       bw encode | bw create item --session "$session" >/dev/null
-    rm -f "$pf"
+    rm -f -- "${pf:?}" "${puf:?}"
     echo "Saved the pending secret \"$pname\" in $FOLDER."
   done
 fi
