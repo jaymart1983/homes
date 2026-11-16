@@ -20,7 +20,7 @@ Part 1 is P0-01 (runbook `docs/rebuild/runbooks/phase0-protect.md`). Part 2 is P
 |---|---|
 | `STAMP` used | `20261116` |
 | Date and time of the start (local) | 2026-11-16 07:36 |
-| Date and time of the end (local) | 2026-11-16 07:37 (Part A to step A11). A12, A13 and Parts B to G not run yet. |
+| Date and time of the end (local) | 2026-11-16 07:37 (A1 to A11). 2026-11-16 10:13 (A12 and A13). Parts B to G not run yet. |
 | Unraid version | 7.4.0 |
 | `openssl version` on Unraid | OpenSSL 3.5.9 29 Sep 2026 |
 
@@ -140,21 +140,21 @@ Main tables:
 | `n8ndata-<STAMP>.tgz` size and SHA-256 | 451 bytes, 10 entries, `c652df359b769dd8736636c2803adb230f3e163eefae555226bb02378af54eb3` |
 | `live-tree-<STAMP>.tgz` size and SHA-256 | 97,163,633 bytes, 1,331 entries, `b8cef42f63e7fe24b41f055b2d9153e91f0896a55ce930035a447fd39b71dd4b` |
 | Folders excluded from `live-tree` (and reason) | `pgdata`, `n8ndata`, `ntfydata`, `.env*` (runbook), `.gradle-home` (1.4G build cache, no app files) |
-| Scraper image ID | not run (A12 waits for the owner yes) |
-| Containers removed: backend, scraper, caddy, n8n, ntfy, cloudflared | not run |
-| Containers of project `scout` after removal | not run |
-| `scraper` container count (must be 0) | not run |
-| Scraper image and Playwright base image gone (yes or no) | not run |
+| Scraper image ID | `sha256:ced4e6872af0b50090918c9c3bc8462d0366d1609caf5ef31e5a0b167b720e7b` (`scout-scraper:latest`) |
+| Containers removed: backend, scraper, caddy, n8n, ntfy, cloudflared | yes, all 6 (owner yes, 2026-11-16) |
+| Containers of project `scout` after removal | `scout-postgres-1` only |
+| `scraper` container count (must be 0) | 0 |
+| Scraper image and Playwright base image gone (yes or no) | yes. Scraper image deleted. The Playwright base image was not on the server. 0 images match `scraper` or `playwright`. |
 
 ### 1.9 Encrypted bundle and second device (owner action 0.3, steps A13 and B1)
 
 | Field | Value |
 |---|---|
-| Bundle file name | |
-| Bundle size (bytes) | |
-| Bundle SHA-256 | |
-| Passphrase saved in the password manager (yes or no) | |
-| Decrypt test: dump SHA-256 in the bundle equals `SHA256SUMS` (yes or no) | |
+| Bundle file name | `/mnt/user/backups/scout-v1/scout-v1-protect-20261116.tar.enc` (256 tar entries) |
+| Bundle size (bytes) | 182,210,592 |
+| Bundle SHA-256 | `69437728fc456016510014d36dae143f93d5c273bd2922dff78b667de2250834` |
+| Passphrase saved in the password manager (yes or no) | yes. Bitwarden folder `AiAutomation`, item `SCOUT_BACKUP_PASSPHRASE` |
+| Decrypt test: dump SHA-256 in the bundle equals `SHA256SUMS` (yes or no) | yes (`a4effd5b...0069d3`) |
 | Second device and folder | |
 | `shasum -a 256 -c` on the second device shows `OK` (yes or no) | |
 | Optional USB copy (yes or no) | |
@@ -163,8 +163,8 @@ Archive of plan 12.1 step 8 (P0-08b uploads the copies to R2 later):
 
 | Archive file | Path on the array | Size | SHA-256 |
 |---|---|---|---|
-| Old database dump | | | |
-| `n8ndata` tar | | | |
+| Old database dump | `/mnt/user/backups/scout-v1/work/scout-20261116.dump` | 14,197,641 | `a4effd5bf90381a689a656ac4c16c43549fdadd3189b07ae5eee6c086f0069d3` |
+| `n8ndata` tar | `/mnt/user/backups/scout-v1/work/n8ndata-20261116.tgz` | 451 | `c652df359b769dd8736636c2803adb230f3e163eefae555226bb02378af54eb3` |
 
 ### 1.10 DNS (owner action 0.4, Part C)
 
@@ -240,13 +240,13 @@ Owner action 0.8, reputation of the home IP address (do not write the address):
 
 | # | Acceptance check (PLAN 13.2, row P0-01) | Evidence in this file | Result |
 |---|---|---|---|
-| 1 | Dump verified with `pg_restore --list` | 1.6 | |
+| 1 | Dump verified with `pg_restore --list` | 1.6 | pass |
 | 2 | Dump copy on a second device | 1.9 | |
-| 3 | `secret.key` copied, SHA-256 recorded | 1.4 | |
-| 4 | Autostart off for 7 old containers | 1.3 | |
-| 5 | Old compose file renamed | 1.3 | |
-| 6 | Scraper container and image gone | 1.8 | |
-| 7 | `workflow_entity` count recorded | 1.7 | |
+| 3 | `secret.key` copied, SHA-256 recorded | 1.4 | pass (key source `env`, copied in `env.v1`) |
+| 4 | Autostart off for 7 old containers | 1.3 | pass |
+| 5 | Old compose file renamed | 1.3 | pass |
+| 6 | Scraper container and image gone | 1.8 | pass |
+| 7 | `workflow_entity` count recorded | 1.7 | pass (0 rows) |
 | 8 | Zone exports saved | 1.10, `dns-2026-11.txt` | |
 | 9 | No home-IP DNS record | 1.10 | |
 | 10 | No `scout._domainkey` | 1.10 | |
@@ -257,7 +257,7 @@ Extra checks from plan 12.1 (not in the acceptance list):
 
 | Check | Evidence | Result |
 |---|---|---|
-| Restore test count equals the live count | 1.6 | |
+| Restore test count equals the live count | 1.6 | pass |
 | Old D1 mail exported, or "not wanted" recorded (M0) | 1.11 | |
 | Live web diff saved | 1.13 | |
 | Owner actions 0.5 and 0.6 done | 1.12 | |
@@ -266,7 +266,9 @@ Extra checks from plan 12.1 (not in the acceptance list):
 
 Write each deviation from the runbook here, with the reason.
 
--
+- A13: the lead ran the step over SSH (owner yes, 2026-11-16). `openssl` read the passphrase from the environment (`-pass env:`), not from the keyboard. The passphrase came from Bitwarden in RAM. It was not printed or written to a file.
+- A13: `SHA256SUMS` has no `secret.key` line. The v1 key source is `env`, so the key is in `env.v1`.
+- A12: the Playwright base image `mcr.microsoft.com/playwright/python:v1.49.0-noble` was not on the server. `docker rmi` gave "No such image".
 
 ### Appendix A. Table counts (`table-counts-<STAMP>.txt`)
 
