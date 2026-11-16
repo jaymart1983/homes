@@ -28,19 +28,25 @@ PAR="${CI_PARALLEL:-3}"
 # The scripts use CI=true for the GitHub runner settings. SCOUT_LOCAL_CI marks this computer.
 export CI=true SCOUT_LOCAL_CI=1
 # CI_SLOT lets runs of different commits run at the same time (scout/ops/local/ci-poll.sh).
-# Slot 0 uses the default ports. Slot N adds N*1000 to each database and test port, and gives
-# the mail tests their own subnets and image names. Only the compose jobs share a lock over all slots.
+# Each slot moves each database and test port up by 5600 + slot*1000. The ports then are above 61000, outside
+# the Linux range for outgoing connections (32768 to 60999). In that range a port can be in use for a short time
+# by an outgoing connection, and "docker run" then fails with "address already in use".
+# Slot N also gives the mail tests their own subnets and image names. The compose jobs and the browser tests
+# share a lock over all slots.
 SLOT="${CI_SLOT:-0}"
+((SLOT >= 0 && SLOT <= 3)) || fail "CI_SLOT must be 0, 1, 2 or 3."
+PORT_SHIFT=$((5600 + SLOT * 1000))
+while IFS='=' read -r var def; do
+  export "$var=$((def + PORT_SHIFT))"
+done < <(grep -rhoE '\$\{[A-Z_]*PORT[A-Z_]*:-[0-9]+\}' scout/ops/ci scout/db/tests 2>/dev/null |
+  sed -E 's/^\$\{([A-Z_]+):-([0-9]+)\}$/\1=\2/' | sort -u)
+export SCOUT_E2E_PORT=$((55471 + PORT_SHIFT))
 if ((SLOT > 0)); then
-  while IFS='=' read -r var def; do
-    export "$var=$((def + SLOT * 1000))"
-  done < <(grep -rhoE '\$\{[A-Z_]*PORT[A-Z_]*:-[0-9]+\}' scout/ops/ci scout/db/tests 2>/dev/null |
-    sed -E 's/^\$\{([A-Z_]+):-([0-9]+)\}$/\1=\2/' | sort -u)
-  export SCOUT_E2E_PORT=$((55471 + SLOT * 1000))
   export MAIL_API_SUBNET="10.231.$((73 + SLOT * 10))" MAIL_INGEST_SUBNET="10.231.$((74 + SLOT * 10))"
 fi
 export MAIL_API_IMAGE="scout-app:m5a-s$SLOT" MAIL_INGEST_IMAGE="scout-app:m3-s$SLOT"
 COMPOSE_LOCK="${CI_COMPOSE_LOCK:-$HOME/ci/state/compose.lock}"
+E2E_LOCK="${CI_E2E_LOCK:-$HOME/ci/state/e2e.lock}"
 mkdir -p "$(dirname "$COMPOSE_LOCK")"
 
 # The longest jobs come first, so that the run ends sooner.
@@ -128,6 +134,7 @@ one_job() {
       cd "$dir"
       lock=()
       [[ $COMPOSE_JOBS == *" $j "* ]] && lock=(flock "$COMPOSE_LOCK")
+      [[ $j == web-e2e ]] && lock=(flock "$E2E_LOCK")
       # shellcheck disable=SC2016 # The child shell expands $1.
       "${lock[@]}" timeout --kill-after=60s "${CI_JOB_TIMEOUT:-45m}" bash -c 'set -euo pipefail; run_job "$1"' _ "$j"
     ) >>"$LOGS/$j.log" 2>&1 || rc=$?
@@ -135,6 +142,8 @@ one_job() {
     # Then "docker run" stops at once with "failed to bind". Run the job one more time.
     if ((rc != 0 && attempt == 1)) && grep -q 'failed to bind\|address already in use' "$LOGS/$j.log"; then
       echo "[ci] The job could not bind a host port. Run it again." >>"$LOGS/$j.log"
+      # Remove the containers of this run that "docker run" made but could not start.
+      docker ps -aq --filter "name=$RUN" --filter status=created | xargs -r docker rm -f -v >/dev/null 2>&1 || true
       sleep 5
       continue
     fi
@@ -164,7 +173,7 @@ WORK_BASE="$(mktemp -d "${TMPDIR:-/tmp}/scout-ci-$sha.XXXXXX")"
 trap 'rm -rf "$WORK_BASE"' EXIT
 mkdir -p "$LOGS"
 rm -f "$LOGS"/*.result
-export C RUN PAR LOGS WORK_BASE FULL_SHA REPO_DIR COMPOSE_JOBS COMPOSE_LOCK
+export C RUN PAR LOGS WORK_BASE FULL_SHA REPO_DIR COMPOSE_JOBS COMPOSE_LOCK E2E_LOCK
 export -f run_job one_job log fail
 
 log "Commit $sha. ${#jobs[@]} jobs, $PAR at a time. Logs: $LOGS"
