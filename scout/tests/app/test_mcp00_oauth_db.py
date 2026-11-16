@@ -85,6 +85,15 @@ def code_now(secret: bytes) -> str:
     return totp.code_at(secret, step)
 
 
+def forget_step(superuser, username: str, secret: bytes) -> None:
+    """Clear the used TOTP step of a user, so that the next approval needs no wait for a new 30-second step.
+
+    Use it only in a test that does many approvals and does not test the replay rule.
+    """
+    superuser.execute("UPDATE auth.app_user SET authorize_totp_step = NULL WHERE username = %s", (username,))
+    _LAST_STEP.pop(secret, None)
+
+
 def auth_params(client_id: str, redirect_uri: str, verifier: str, **extra: str) -> dict[str, str]:
     params = {
         "response_type": "code",
@@ -566,12 +575,14 @@ def test_new_redirect_uri_rules(client: TestClient, superuser, db_settings) -> N
     params = auth_params(client_id, GOOGLE_URI, new_verifier())
     assert approve(client, params, username, "wrong password", "000000").status_code == 401
     assert client_row(superuser, client_id)[0] == []
+    forget_step(superuser, username, secret)
     # The Claude callback works for a confidential client. It sets the kind claude and keeps the rotation.
     get_code(client, auth_params(client_id, CLAUDE_REDIRECT, new_verifier()), username, secret)
     assert client_row(superuser, client_id) == ([CLAUDE_REDIRECT], None, None, "claude", True)
     # The client keeps 5 URIs or fewer. The oldest URI goes out.
     uris = [GOOGLE_URI.replace("1111", f"{n}{n}{n}{n}") for n in range(2, 7)]
     for uri in uris:
+        forget_step(superuser, username, secret)
         get_code(client, auth_params(client_id, uri, new_verifier()), username, secret)
     row = client_row(superuser, client_id)
     assert row[0] == uris and len(row[0]) == cfg.MAX_REDIRECT_URIS

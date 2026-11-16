@@ -21,6 +21,8 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from tests import fast_migrations
+
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
 ROLE_PASSWORD = "ch0-role-" + secrets.token_hex(8)
 
@@ -125,10 +127,8 @@ def _up_part(text: str) -> str:
 
 
 def apply_migrations(dsn: str) -> None:
-    """Apply the up part of each migration file in order, one transaction for each file."""
-    for path in sorted(MIGRATIONS.glob("*.sql")):
-        with psycopg.connect(dsn) as conn:
-            conn.execute(_up_part(path.read_text(encoding="utf-8")))  # type: ignore[arg-type]
+    """Give the empty database all migrations. tests/fast_migrations.py copies a template database."""
+    fast_migrations.apply_migrations(dsn, MIGRATIONS, _up_part)
 
 
 @pytest.fixture(scope="session")
