@@ -105,6 +105,7 @@ This section replaces all earlier statements about MCP write tools, the activity
   - restoring a database over live data
   - changing Unraid settings, users, shares, disks or the array
   Build agents in workflows still do not use SSH (CLAUDE.md section 4). The Mac key from 2026-11-14 still works until the owner removes it.
+- CI and images (owner, 2026-11-16): GitHub stores the code and the versions only. The owner pays nothing to GitHub. No GitHub Actions jobs and no GHCR. CI runs on the Windows build machine in WSL (`scout/ops/ci/local-ci.sh`, timer `scout-ci.timer`). The result goes to GitHub as the commit status `local-ci`. The app image goes to the open-source registry `scout-registry` (CNCF Distribution) on Unraid, on `127.0.0.1:55500` only. Owner action 0.10 (GitHub read token) is not needed.
 - Android upload key: `~/.scout-guide/android/upload.jks`, alias `upload`. Its password is in the macOS Keychain, service `scout-guide-android-upload`. The Android release build reads it with `security find-generic-password -s scout-guide-android-upload -w`.
 - GitHub: a token file `github_pat_scout-guide` exists in the repository root. Git ignores it. The gh CLI is also signed in.
 

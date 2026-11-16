@@ -18,7 +18,7 @@ A new Claude Code session on the Windows computer starts from this note.
 - All built work is on the branch `rebuild/integration`. Use it as the working branch.
 - `rebuild/integration` contains every other branch: `rebuild/phase-1` to `rebuild/phase-6`, `rebuild/oauth-ui`, `rebuild/review` and `rebuild/extras`.
 - Do not continue work on the old phase branches. They are history.
-- `main` does not have the rebuild yet. A push to `main` starts the image job (GHCR). Merge to `main` only when the owner approves the Unraid production deploy.
+- `main` does not have the rebuild yet. After a push to `main`, the local CI publishes the app image to the Unraid registry (CLAUDE.md section 11). Merge to `main` only when the owner approves the Unraid production deploy.
 - GitHub CI passed on each phase branch. The last integration commits also ran local checks:
   - Python checks passed.
   - Web checks passed.
@@ -71,7 +71,7 @@ Ask the owner about these items. Do not decide them yourself.
 
 1. Help the owner test the Gemini and Claude MCP connections.
 2. Unraid production (after the owner says yes):
-   - GHCR image from `main`.
+   - App image from `main` in the Unraid registry (`127.0.0.1:55500/scout-app`).
    - Owner env files from `scout/ops/env/*.env.example`.
    - A new tunnel token.
    - The worker needs `SCOUT_SECRET_STORE_KEY` (the same value as app.env) to read the Claude key from Admin > Settings > AI Service.

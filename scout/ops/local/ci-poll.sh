@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Local CI watcher for the Windows build machine (WSL). The systemd user timer scout-ci.timer runs it.
+#
+# Each run:
+#   1. Fetch the GitHub repository into a mirror (~/ci/repo.git).
+#   2. Find the commits to test: the heads of main, rebuild/integration and each open pull request.
+#   3. Test each new commit with scout/ops/ci/local-ci.sh in a fresh clone.
+#   4. Send the result to GitHub as the commit status "local-ci" (free API). The pull request page shows it.
+#   5. After a pass on main, build the app image and push it to the Unraid registry (publish-image.sh).
+#
+# Usage: scout/ops/local/ci-poll.sh [--once SHA]
+#   --once SHA  Test this commit now, also when it was tested before. Do not publish an image.
+# The script reads no Bitwarden secret. gh.exe (the Windows GitHub CLI) gives the GitHub login.
+set -euo pipefail
+
+REPO="${SCOUT_CI_REPO:-jaymart1983/scout}"
+BASE="${SCOUT_CI_HOME:-$HOME/ci}"
+MIRROR="$BASE/repo.git"
+DONE="$BASE/state/done.txt"
+KEEP_LOGS=30
+GH="${SCOUT_CI_GH:-gh.exe}"
+
+mkdir -p "$BASE/state" "$BASE/logs" "$BASE/work"
+exec 9>"$BASE/state/lock"
+flock -n 9 || { echo "[ci-poll] Another run is active. Stop."; exit 0; }
+touch "$DONE"
+
+say() { printf '[ci-poll] %s %s\n' "$(date '+%F %T')" "$*"; }
+
+set_status() { # set_status SHA STATE DESCRIPTION
+  "$GH" api -X POST "repos/$REPO/statuses/$1" -f state="$2" -f context=local-ci \
+    -f description="$3" >/dev/null || say "Could not send the status $2 for $1."
+}
+
+if [[ -d $MIRROR ]]; then
+  git --git-dir="$MIRROR" fetch -q --prune origin '+refs/heads/*:refs/heads/*'
+else
+  git clone -q --mirror "https://github.com/$REPO.git" "$MIRROR"
+fi
+
+targets=()
+if [[ ${1:-} == --once ]]; then
+  [[ -n ${2:-} ]] || { echo "Give a commit SHA." >&2; exit 2; }
+  targets+=("$(git --git-dir="$MIRROR" rev-parse "$2^{commit}") once")
+else
+  for b in main rebuild/integration; do
+    sha="$(git --git-dir="$MIRROR" rev-parse -q --verify "refs/heads/$b" || true)"
+    [[ -n $sha ]] && targets+=("$sha $b")
+  done
+  while read -r sha label; do
+    [[ -n $sha ]] && targets+=("$sha $label")
+  done < <("$GH" pr list -R "$REPO" --state open --json number,headRefOid \
+    -q '.[] | "\(.headRefOid) pr-\(.number)"')
+fi
+
+for t in "${targets[@]}"; do
+  sha="${t%% *}"
+  label="${t#* }"
+  if [[ $label != once ]] && grep -qx "$sha" "$DONE"; then
+    continue
+  fi
+  short="${sha:0:12}"
+  work="$BASE/work/$short"
+  logs="$BASE/logs/$short"
+  say "Test $short ($label)."
+  set_status "$sha" pending "Local CI is running on the build machine."
+  rm -rf "$work"
+  # A full local clone, not a worktree: gitleaks needs the .git folder inside the mounted folder.
+  git clone -q --no-checkout "$MIRROR" "$work"
+  git -C "$work" checkout -q --detach "$sha"
+  start=$SECONDS
+  if CI_LOG_DIR="$logs" "$work/scout/ops/ci/local-ci.sh" >"$logs.out" 2>&1; then
+    mins=$(((SECONDS - start) / 60))
+    set_status "$sha" success "All local CI jobs passed ($mins min)."
+    say "Pass $short ($label, $mins min)."
+    if [[ $label == main ]]; then
+      if "$work/scout/ops/ci/publish-image.sh" >"$logs/publish.log" 2>&1; then
+        say "Published: $(grep '^Deploy with:' "$logs/publish.log" || true)"
+      else
+        say "The image publish failed. Read $logs/publish.log."
+      fi
+    fi
+  else
+    failed="$(sed -n 's/^\[ci\] .* Failed: //p' "$logs/summary.txt" 2>/dev/null | head -1)"
+    set_status "$sha" failure "Failed: ${failed:-see the log on the build machine}"
+    say "FAIL $short ($label). Failed: ${failed:-unknown}. Logs: $logs"
+  fi
+  [[ $label == once ]] || echo "$sha" >>"$DONE"
+  rm -rf "$work"
+done
+
+# Keep only the newest log folders.
+find "$BASE/logs" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | tail -n +$((KEEP_LOGS + 1)) |
+  cut -d' ' -f2- | while IFS= read -r d; do rm -rf "$d" "$d.out"; done
