@@ -137,7 +137,7 @@ How it works:
    - Variable name: the custom field `env` of the item. Without that field, the item name in upper case with `_` for each other character.
    - Value, by item type: login gives the password. SSH key gives the private key. Secure note without fields and files gives the note. Every other note is a description for people and agents. `--inventory` shows it.
    - A login user name gives `<NAME>_USERNAME`.
-   - A custom field holds one line. A key in PEM layout (`-----BEGIN ... -----`) loses its line breaks there. The script puts them back, so the field works as a key. An attachment also works.
+   - Put each key (SSH key, signing key, PEM file) in the item as an attachment (owner, 2026-11-16). Scripts use `<NAME>_FILE_<FILENAME>`. A custom field holds one line only. The script repairs a one-line PEM key in a field, but do not rely on it.
    - Each other text or hidden custom field gives `<NAME>_<FIELD>`. Example: an Android key item with the fields `alias` and `key_password` gives `<NAME>_ALIAS` and `<NAME>_KEY_PASSWORD`.
    - Each attachment, for example a `.jks` signing key, goes to a RAM file in `$XDG_RUNTIME_DIR/scout-secrets.d/<NAME>/`. `<NAME>_FILE` holds the path.
 4. The script writes the values to `$XDG_RUNTIME_DIR/scout-secrets.env` (`/run/user/1000`, tmpfs, mode 600). Then it locks the vault.
@@ -155,8 +155,8 @@ Items in `AiAutomation` (checked 2026-11-16). The folder holds Scout items (name
 |---|---|---|
 | `CLOUDFLARE_API`, `_USERNAME` | Cloudflare API token (generic) | Active (verify call HTTP 200, 2026-11-16). Give it to wrangler as `CLOUDFLARE_API_TOKEN`. |
 | `UNRAID_ROOT`, `_USERNAME` | Unraid root password and user name (generic) | SSH uses the key below, not the password. |
-| `UNRAID_SSH_KEY_FILE_UNRAID_KEY`, `_FILE_UNRAID_KEY_PUB` | SSH key of this build machine for Unraid (generic) | Same as `~/.ssh/unraid_key`. Login checked 2026-11-16. The field `UNRAID_SSH_KEY_PRIVATE_KEY` holds the same key. |
-| `SYNOLOGY_SSH_KEY_FILE_SYNOLOGY_KEY`, `_FILE_SYNOLOGY_KEY_PUB` | SSH key for the Synology NAS (generic) | Same as `~/.ssh/synology_key`. The field `SYNOLOGY_SSH_KEY_PRIVATE_KEY` holds the same key. |
+| `UNRAID_SSH_KEY_FILE_UNRAID_KEY`, `_FILE_UNRAID_KEY_PUB` | SSH key of this build machine for Unraid (generic) | Same as `~/.ssh/unraid_key`. Login checked 2026-11-16. |
+| `SYNOLOGY_SSH_KEY_FILE_SYNOLOGY_KEY`, `_FILE_SYNOLOGY_KEY_PUB` | SSH key for the Synology NAS (generic) | Same as `~/.ssh/synology_key`. |
 | `SCOUT_APP_TUNNEL_TOKEN`, `SCOUT_TEST_TUNNEL_TOKEN` | Cloudflare tunnel tokens | The test tunnel is not in use. Do not run a second tunnel with the live token. |
 | `SCOUT_CLAUDE_API_KEY` | Claude API key | A live call needs the owner yes. |
 | `SCOUT_REALTYAPI_KEY` | RealtyAPI key | A live pull needs the owner yes. |
