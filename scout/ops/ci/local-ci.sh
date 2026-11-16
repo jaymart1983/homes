@@ -120,13 +120,26 @@ one_job() {
   else
     dir="$REPO_DIR"
   fi
-  (
-    cd "$dir"
-    lock=()
-    [[ $COMPOSE_JOBS == *" $j "* ]] && lock=(flock "$COMPOSE_LOCK")
-    # shellcheck disable=SC2016 # The child shell expands $1.
-    "${lock[@]}" timeout --kill-after=60s "${CI_JOB_TIMEOUT:-45m}" bash -c 'set -euo pipefail; run_job "$1"' _ "$j"
-  ) >"$LOGS/$j.log" 2>&1 || rc=$?
+  : >"$LOGS/$j.log"
+  local attempt
+  for attempt in 1 2; do
+    rc=0
+    (
+      cd "$dir"
+      lock=()
+      [[ $COMPOSE_JOBS == *" $j "* ]] && lock=(flock "$COMPOSE_LOCK")
+      # shellcheck disable=SC2016 # The child shell expands $1.
+      "${lock[@]}" timeout --kill-after=60s "${CI_JOB_TIMEOUT:-45m}" bash -c 'set -euo pipefail; run_job "$1"' _ "$j"
+    ) >>"$LOGS/$j.log" 2>&1 || rc=$?
+    # A host port can be in use for a short time by another program (an outgoing connection).
+    # Then "docker run" stops at once with "failed to bind". Run the job one more time.
+    if ((rc != 0 && attempt == 1)) && grep -q 'failed to bind\|address already in use' "$LOGS/$j.log"; then
+      echo "[ci] The job could not bind a host port. Run it again." >>"$LOGS/$j.log"
+      sleep 5
+      continue
+    fi
+    break
+  done
   ((PAR > 1)) && rm -rf "$dir"
   local result=pass
   ((rc == 0)) || result="FAIL (exit $rc)"
