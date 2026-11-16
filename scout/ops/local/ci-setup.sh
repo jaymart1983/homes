@@ -3,9 +3,9 @@
 # Run as the normal user from the repository: scout/ops/local/ci-setup.sh
 #
 # The script:
-#   1. Installs the system packages for the Playwright test browser (one sudo call through "wsl.exe -u root").
+#   1. Installs the system packages for the Playwright test browser (as root through "wsl.exe -u root").
 #      The browser stays on this computer. No image gets a browser (E-3).
-#   2. Copies ci-poll.sh to ~/ci/bin and installs the systemd user timer scout-ci.timer (each 5 minutes).
+#   2. Copies ci-poll.sh and local-ci.sh to ~/ci/bin and installs the systemd user timer scout-ci.timer (each 5 minutes).
 #   3. Adds the Windows logon task "Scout WSL keep-alive". It keeps WSL on, so the timer runs after a restart.
 # Run it again after a change to ci-poll.sh or to the unit files.
 set -euo pipefail
@@ -24,6 +24,8 @@ fi
 echo "== 2. Timer"
 mkdir -p "$HOME/ci/bin" "$HOME/.config/systemd/user"
 install -m 755 "$HERE/ci-poll.sh" "$HOME/ci/bin/ci-poll.sh"
+# Older commits have no local-ci.sh. ci-poll.sh gives them this copy.
+install -m 755 "$HERE/../ci/local-ci.sh" "$HOME/ci/bin/local-ci.sh"
 install -m 644 "$HERE/systemd/scout-ci.service" "$HERE/systemd/scout-ci.timer" "$HOME/.config/systemd/user/"
 systemctl --user daemon-reload
 systemctl --user enable --now scout-ci.timer

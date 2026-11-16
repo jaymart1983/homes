@@ -21,13 +21,7 @@ if [[ "$have" != "Version $PW_VERSION" ]]; then
 fi
 
 if [[ -n "${CI:-}" ]]; then
-  # The local CI computer has the system packages already (scout/ops/local/ci-setup.sh runs as root).
-  # Without root, "--with-deps" would stop at a sudo password prompt.
-  if [[ -n "${SCOUT_LOCAL_CI:-}" ]]; then
-    e2e/node_modules/.bin/playwright install --only-shell chromium
-  else
-    e2e/node_modules/.bin/playwright install --with-deps --only-shell chromium
-  fi
+  e2e/node_modules/.bin/playwright install --with-deps --only-shell chromium
 fi
 
 if [[ -z "${SKIP_BUILD:-}" ]]; then

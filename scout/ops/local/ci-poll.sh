@@ -68,8 +68,19 @@ for t in "${targets[@]}"; do
   # A full local clone, not a worktree: gitleaks needs the .git folder inside the mounted folder.
   git clone -q --no-checkout "$MIRROR" "$work"
   git -C "$work" checkout -q --detach "$sha"
+  if [[ ! -f $work/scout/ops/ci/lib.sh ]]; then
+    say "Skip $short ($label): the commit has no CI scripts (old app)."
+    [[ $label == once ]] || echo "$sha" >>"$DONE"
+    rm -rf "$work"
+    continue
+  fi
+  # A commit from before local-ci.sh uses the copy that ci-setup.sh installed. The job scripts come from the commit.
+  runner="$work/scout/ops/ci/local-ci.sh"
+  if [[ ! -f $runner ]]; then
+    install -m 755 "$BASE/bin/local-ci.sh" "$runner"
+  fi
   start=$SECONDS
-  if CI_LOG_DIR="$logs" "$work/scout/ops/ci/local-ci.sh" >"$logs.out" 2>&1; then
+  if CI_LOG_DIR="$logs" "$runner" >"$logs.out" 2>&1; then
     mins=$(((SECONDS - start) / 60))
     set_status "$sha" success "All local CI jobs passed ($mins min)."
     say "Pass $short ($label, $mins min)."

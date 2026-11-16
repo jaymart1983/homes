@@ -35,7 +35,14 @@ run_job() {
     mobile) "$C/mobile.sh" ;;
     mail-edge) "$C/mail-edge.sh" ;;
     web-e2e)
-      (cd scout/web && npm ci --no-audit --no-fund) && (cd scout && uv sync --locked) && scout/web/e2e/run.sh
+      # run.sh with CI set calls "playwright install --with-deps", and that needs sudo.
+      # ci-setup.sh installed the system packages once as root. So install the browser here
+      # and run run.sh without CI.
+      pw="$(sed -n 's/^PW_VERSION="\([0-9.]*\)".*/\1/p' scout/web/e2e/run.sh)"
+      (cd scout/web && npm ci --no-audit --no-fund) && (cd scout && uv sync --locked) &&
+        (cd scout/web && npm install --prefix e2e --no-save --no-package-lock --no-audit --no-fund \
+          "@playwright/test@$pw" && e2e/node_modules/.bin/playwright install --only-shell chromium) &&
+        env -u CI scout/web/e2e/run.sh
       ;;
     app-db) CI_TAG="app-$RUN" "$C/app-db-tests.sh" ;;
     worker) CI_TAG="worker-$RUN" "$C/worker.sh" ;;
