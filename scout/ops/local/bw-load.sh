@@ -162,6 +162,29 @@ bw sync --session "$session" >/dev/null
 folder_id="$(bw list folders --search "$FOLDER" --session "$session" |
   jq -r --arg n "$FOLDER" '[.[] | select(.name == $n)] | if length == 1 then .[0].id else empty end')"
 [[ -n $folder_id ]] || die "Bitwarden has no single folder with the name $FOLDER. Nothing is loaded."
+
+# Save pending secrets. The lead agent writes each new credential that it makes to
+# $RUN_DIR/scout-pending/<item name>.secret (mode 600, RAM). After the unlock, each file becomes a login item
+# in the folder (the value is the password). Then the file is deleted. An item with the same name is not changed.
+PENDING="$RUN_DIR/scout-pending"
+if compgen -G "$PENDING/*.secret" >/dev/null; then
+  template="$(bw get template item --session "$session")"
+  for pf in "$PENDING"/*.secret; do
+    pname="$(basename "$pf" .secret)"
+    if bw list items --folderid "$folder_id" --search "$pname" --session "$session" |
+      jq -e --arg n "$pname" 'any(.[]; .name == $n)' >/dev/null; then
+      echo "Pending secret \"$pname\": an item with this name exists. The item is not changed."
+      continue
+    fi
+    PVAL="$(cat "$pf")" jq --arg n "$pname" --arg f "$folder_id" --arg d "$(date +%F)" '
+      .name = $n | .folderId = $f | .type = 1 | .favorite = false | .fields = [] | .collectionIds = []
+      | .notes = "Saved by the lead agent on \($d)."
+      | .login = {username: null, uris: [], totp: null, password: env.PVAL}' <<<"$template" |
+      bw encode | bw create item --session "$session" >/dev/null
+    rm -f "$pf"
+    echo "Saved the pending secret \"$pname\" in $FOLDER."
+  done
+fi
 items="$(bw list items --folderid "$folder_id" --session "$session")"
 
 umask 077
