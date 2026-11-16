@@ -130,6 +130,7 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
   The commits run one at a time: two runs of the same job would use the same database port.
 - The systemd user timer `scout-ci.timer` in WSL runs `scout/ops/local/ci-poll.sh` each 5 minutes.
   It tests each new head of `main`, `rebuild/integration` and each open pull request.
+  A pull request runs only the jobs for the files it changes (`select_jobs` in `ci-poll.sh`). `main` and integration run all jobs.
   It sends the result to GitHub as the commit status `local-ci`. Merge a pull request only when `local-ci` is green.
 - After a pass on `main`, `scout/ops/ci/publish-image.sh` pushes the app image to the Scout registry on Unraid
   (`127.0.0.1:55500`, CNCF Distribution, only reachable over SSH). It prints the `deploy.sh` command.

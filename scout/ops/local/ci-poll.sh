@@ -55,6 +55,40 @@ else
     -q '.[] | "\(.headRefOid) pr-\(.number)"')
 fi
 
+# select_jobs SHA RUNNER: print the jobs for a pull request commit, from the files that it changes against
+# rebuild/integration. Print "all" for a change that the rules do not cover. main and integration always run all.
+DB_JOBS="python app-db worker plan-db submissions-db chat-db egress records zillow overture-places osm-places
+  place-status parcel-points clusters events news migrations mail-ingest mail-api"
+select_jobs() {
+  local base files f jobs="secrets no-browser-source"
+  base="$(git --git-dir="$MIRROR" merge-base refs/heads/rebuild/integration "$1")" || { echo all; return; }
+  files="$(git --git-dir="$MIRROR" diff --name-only "$base" "$1")"
+  while IFS= read -r f; do
+    case "$f" in
+      "") ;;
+      docs/* | *.md | .github/*) ;;
+      scout/ops/ci/lib.sh | scout/ops/ci/local-ci.sh | scout/Dockerfile | scout/pyproject.toml | scout/uv.lock)
+        echo all; return ;;
+      scout/scout/* | scout/tests/* | scout/db/* | scout/data/* | scout/contracts/*) jobs+=" $DB_JOBS" ;;
+      scout/web/e2e/*) jobs+=" web-e2e" ;;
+      scout/web/package.json | scout/web/package-lock.json) jobs+=" web web-e2e audit" ;;
+      scout/web/*) jobs+=" web web-e2e" ;;
+      scout/mobile/*) jobs+=" mobile" ;;
+      scout/ops/cloudflare/img-proxy/*) jobs+=" img-proxy" ;;
+      scout/ops/cloudflare/scout-egress/*) jobs+=" egress-relay" ;;
+      scout/ops/cloudflare/mail-edge/*) jobs+=" mail-edge" ;;
+      scout/ops/cloudflare/*) ;;
+      scout-agents/*) jobs+=" agents-repo" ;;
+      scout/ops/ci/*) jobs+=" $(basename "$f" .sh | sed 's/-tests$//; s/^gitleaks$/secrets/; s/^mail-api-live$/mail-api/; s/^mail-ingest-live$\|^mail-alerts$/mail-ingest/')" ;;
+      scout/ops/local/* | scout/ops/registry/*) ;;
+      scout/ops/*) jobs+=" ops mail worker" ;;
+      *) echo all; return ;;
+    esac
+  done <<<"$files"
+  # Keep the known job names only, each one time.
+  tr -s ' \n' '\n' <<<"$jobs" | grep -xF -f <("$2" --list) | sort -u | tr '\n' ' '
+}
+
 # test_commit SHA LABEL SLOT: test one commit in its own clone. The slot gives its own ports (local-ci.sh).
 test_commit() {
   local sha="$1" label="$2" slot="$3" short work logs runner start mins failed
@@ -79,9 +113,16 @@ test_commit() {
   fi
   set_status "$sha" pending "Local CI is running on the build machine."
   start=$SECONDS
-  if CI_SLOT="$slot" CI_LOG_DIR="$logs" "$runner" >"$logs.out" 2>&1; then
+  # A pull request runs only the jobs for its files. main and rebuild/integration run all jobs.
+  local sel=() what="all local CI jobs"
+  if [[ $label == pr-* ]]; then
+    read -ra sel <<<"$(select_jobs "$sha" "$runner")"
+    [[ ${sel[0]:-all} == all ]] && sel=() || what="the ${#sel[@]} selected jobs"
+  fi
+  say "$short ($label): ${what}${sel[*]:+ (${sel[*]})}."
+  if CI_SLOT="$slot" CI_LOG_DIR="$logs" "$runner" "${sel[@]}" >"$logs.out" 2>&1; then
     mins=$(((SECONDS - start) / 60))
-    set_status "$sha" success "All local CI jobs passed ($mins min)."
+    set_status "$sha" success "Passed $what ($mins min)."
     say "Pass $short ($label, $mins min)."
     if [[ $label == main ]]; then
       if "$work/scout/ops/ci/publish-image.sh" >"$logs/publish.log" 2>&1; then
