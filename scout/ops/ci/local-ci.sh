@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # Run all CI jobs on this computer (owner decision 2026-11-16: no paid GitHub CI).
-# Each job calls the same scripts that .github/workflows/ci.yml called. The jobs run one after the other,
-# because some jobs run "npm ci" or "uv sync" in the same folder.
+# Each job calls the same scripts that .github/workflows/ci.yml called.
+#
+# The jobs run in parallel (CI_PARALLEL at a time). Each job gets its own clone of the commit, like a GitHub
+# job got its own runner, so "npm ci" and "uv sync" do not collide. Each job script has its own database port.
+# The jobs mail, ops and worker start the real compose.yml with its fixed mail subnets. They run one at a time.
+# Only one run of this script at a time: a second run of the same job would use the same port.
 #
 # Usage: scout/ops/ci/local-ci.sh [--list] [JOB ...]
 #   No JOB: run all jobs. --list: show the job names.
-#   CI_LOG_DIR  Folder for the job logs. Default: ~/ci/logs/<short commit>.
-#   CI_RUN_ID   Text for each CI_TAG. Default: <short commit>.
+#   CI_PARALLEL     Jobs at the same time. Default: 3. Use 1 to run the jobs one after the other.
+#   CI_LOG_DIR      Folder for the job logs. Default: ~/ci/logs/<short commit>.
+#   CI_RUN_ID       Text for each CI_TAG. Default: <short commit>.
 #   CI_JOB_TIMEOUT  Time limit for each job. Default: 45m.
+# With CI_PARALLEL above 1, the checkout must have no changes. The job clones hold the commit only.
 # Exit code 0 means each job passed.
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -17,12 +23,17 @@ cd "$REPO_DIR"
 sha="$(git rev-parse --short=12 HEAD)"
 RUN="${CI_RUN_ID:-$sha}"
 LOGS="${CI_LOG_DIR:-$HOME/ci/logs/$sha}"
+PAR="${CI_PARALLEL:-3}"
 # The scripts use CI=true for the GitHub runner settings. SCOUT_LOCAL_CI marks this computer.
 export CI=true SCOUT_LOCAL_CI=1
 
-ALL_JOBS=(python agents-repo web img-proxy egress-relay mobile mail-edge web-e2e app-db worker plan-db
-  submissions-db chat-db egress records zillow overture-places osm-places place-status parcel-points clusters
-  events news migrations secrets audit no-browser-source ops mail mail-api mail-ingest)
+# The longest jobs come first, so that the run ends sooner.
+ALL_JOBS=(app-db web-e2e mail-ingest mail-api worker ops mail python egress migrations audit web mobile
+  zillow records overture-places osm-places place-status parcel-points clusters events news plan-db
+  submissions-db chat-db secrets no-browser-source agents-repo img-proxy egress-relay mail-edge)
+# These jobs use the fixed subnets of compose.yml. They take turns with a lock.
+COMPOSE_JOBS=" mail ops worker "
+
 
 C=scout/ops/ci
 run_job() {
@@ -37,12 +48,12 @@ run_job() {
     web-e2e)
       # run.sh with CI set calls "playwright install --with-deps", and that needs sudo.
       # ci-setup.sh installed the system packages once as root. So install the browser here
-      # and run run.sh without CI.
+      # and run run.sh without CI. "--retries 1" keeps the retry that playwright.config.ts gives with CI set.
       pw="$(sed -n 's/^PW_VERSION="\([0-9.]*\)".*/\1/p' scout/web/e2e/run.sh)"
       (cd scout/web && npm ci --no-audit --no-fund) && (cd scout && uv sync --locked) &&
         (cd scout/web && npm install --prefix e2e --no-save --no-package-lock --no-audit --no-fund \
           "@playwright/test@$pw" && e2e/node_modules/.bin/playwright install --only-shell chromium) &&
-        env -u CI scout/web/e2e/run.sh
+        env -u CI scout/web/e2e/run.sh --retries 1
       ;;
     app-db) CI_TAG="app-$RUN" "$C/app-db-tests.sh" ;;
     worker) CI_TAG="worker-$RUN" "$C/worker.sh" ;;
@@ -82,8 +93,29 @@ run_job() {
     *) return 2 ;;
   esac
 }
-export C RUN
-export -f run_job log fail
+
+# one_job JOB: run one job in its own clone and write <JOB>.result with "pass" or "FAIL (exit N)".
+one_job() {
+  local j="$1" dir rc=0 start=$SECONDS
+  if ((PAR > 1)); then
+    dir="$WORK_BASE/$j"
+    rm -rf "$dir"
+    git clone -q --local --no-checkout "$REPO_DIR" "$dir" && git -C "$dir" checkout -q --detach "$FULL_SHA"
+  else
+    dir="$REPO_DIR"
+  fi
+  (
+    cd "$dir"
+    lock=()
+    [[ $COMPOSE_JOBS == *" $j "* ]] && lock=(flock "$WORK_BASE/compose.lock")
+    # shellcheck disable=SC2016 # The child shell expands $1.
+    "${lock[@]}" timeout --kill-after=60s "${CI_JOB_TIMEOUT:-45m}" bash -c 'set -euo pipefail; run_job "$1"' _ "$j"
+  ) >"$LOGS/$j.log" 2>&1 || rc=$?
+  ((PAR > 1)) && rm -rf "$dir"
+  local result=pass
+  ((rc == 0)) || result="FAIL (exit $rc)"
+  printf '%-18s %-14s %4ss\n' "$j" "$result" "$((SECONDS - start))" | tee "$LOGS/$j.result"
+}
 
 if [[ ${1:-} == --list ]]; then
   printf '%s\n' "${ALL_JOBS[@]}"
@@ -91,28 +123,41 @@ if [[ ${1:-} == --list ]]; then
 fi
 jobs=("$@")
 [[ ${#jobs[@]} -gt 0 ]] || jobs=("${ALL_JOBS[@]}")
+for j in "${jobs[@]}"; do
+  [[ " ${ALL_JOBS[*]} " == *" $j "* ]] || fail "Unknown job $j. Use --list."
+done
+if ((PAR > 1)) && [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+  fail "The checkout has changes. Commit them, or use CI_PARALLEL=1."
+fi
 
+FULL_SHA="$(git rev-parse HEAD)"
+WORK_BASE="$(mktemp -d "${TMPDIR:-/tmp}/scout-ci-$sha.XXXXXX")"
+trap 'rm -rf "$WORK_BASE"' EXIT
 mkdir -p "$LOGS"
+rm -f "$LOGS"/*.result
+export C RUN PAR LOGS WORK_BASE FULL_SHA REPO_DIR COMPOSE_JOBS
+export -f run_job one_job log fail
+
+log "Commit $sha. ${#jobs[@]} jobs, $PAR at a time. Logs: $LOGS"
+start=$SECONDS
+# shellcheck disable=SC2016 # The child shell expands $1.
+printf '%s\n' "${jobs[@]}" | xargs -P "$PAR" -I{} bash -c 'one_job "$1"' _ {} || true
+
+# The summary keeps the job order of the list.
 summary="$LOGS/summary.txt"
 : >"$summary"
 passed=0
 failed=()
-log "Commit $sha. ${#jobs[@]} jobs. Logs: $LOGS"
 for j in "${jobs[@]}"; do
-  start=$SECONDS
-  # Each job runs in a subshell with the same time limit. "set -e" stays on inside the job.
-  # shellcheck disable=SC2016 # The child shell expands $1.
-  if timeout --kill-after=60s "${CI_JOB_TIMEOUT:-45m}" bash -c 'set -euo pipefail; run_job "$1"' _ "$j" \
-    >"$LOGS/$j.log" 2>&1; then
-    result=pass
-    passed=$((passed + 1))
+  if [[ -s $LOGS/$j.result ]]; then
+    cat "$LOGS/$j.result" >>"$summary"
+    grep -q ' pass ' "$LOGS/$j.result" && passed=$((passed + 1)) || failed+=("$j")
   else
-    result="FAIL (exit $?)"
+    printf '%-18s %-14s\n' "$j" "FAIL (no result)" >>"$summary"
     failed+=("$j")
   fi
-  printf '%-18s %-14s %4ss\n' "$j" "$result" "$((SECONDS - start))" | tee -a "$summary"
 done
-
+log "Time: $(((SECONDS - start) / 60)) min." | tee -a "$summary"
 if ((${#failed[@]})); then
   log "$passed of ${#jobs[@]} jobs passed. Failed: ${failed[*]}" | tee -a "$summary"
   exit 1
