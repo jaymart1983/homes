@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Nightly encrypted backup of the Scout database (proposal-data-first.md 12.2, judge must_fix: backup).
+# Encrypted backup of the Scout database on the host (proposal-data-first.md 12.2, judge must_fix: backup).
+#
+# DB-BACKUP (2026-11-16): the scheduled backup is now the worker job ops.db_backup. The admin sets it in
+# Admin > Settings > Backups (scout/ops/runbooks/db-backup.md). Do not schedule this script in Unraid User Scripts.
+# This script stays the manual tool and the predeploy step: deploy.sh calls "backup.sh --predeploy".
 #
 # Usage:
-#   backup.sh               Dump, encrypt, verify, copy to the remote, prune. The Unraid User Scripts schedule calls this.
+#   backup.sh               Dump, encrypt, verify, copy to the remote, prune. Manual use only.
 #   backup.sh --local-only  Same, but no remote copy and no remote prune.
 #   backup.sh --predeploy   Dump into the folder predeploy/ only. Keep the newest 5. deploy.sh calls this.
 #   backup.sh --prune-only  Prune the local folder and the remote. Make no dump.

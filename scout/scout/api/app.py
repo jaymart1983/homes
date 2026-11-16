@@ -25,6 +25,7 @@ from scout.api import (
     area_demographics,
     area_report,
     area_research,
+    backup,  # Work package DB-BACKUP.
     candidates,
     changes,
     chat_cards,
@@ -238,6 +239,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(profile.router)
     # CH-5: Settings > AI cost. The caps of the AI features and their settings.
     app.include_router(settings_ai.router)
+    # DB-BACKUP: Admin > Settings > Backups. The settings and the runs of the database backup job.
+    app.include_router(backup.router)
     app.include_router(tiles.router)
     # CMP-01: compare view and market numbers. The routes read the database only.
     app.include_router(compare_api.router)
