@@ -131,7 +131,7 @@ How it works:
 
 1. The owner keeps each machine secret in the Bitwarden folder `AiAutomation` (owner, 2026-11-16). The lead agent can use each item in that folder.
    Put each new API token, password, signing key and passphrase that a script or agent needs there. Do not put it in a file or in the macOS Keychain.
-2. The owner runs `scout/ops/local/bw-load.sh` in a WSL terminal after each Windows restart.
+2. After each Windows logon, a password dialog opens (task "Scout load secrets", or the desktop shortcut "Load Scout secrets"). It sends the password to `bw-load.sh --password-stdin`. `scout/ops/local/bw-unlock-setup.ps1` installs both. In a WSL terminal, `scout-bw-load` does the same.
    The script asks for the email, master password and 2FA code at the first login, and for the master password after that. It shows a `*` for each typed character. An agent never types them.
 3. The script syncs the vault and reads each item of the folder:
    - Variable name: the custom field `env` of the item. Without that field, the item name in upper case with `_` for each other character.

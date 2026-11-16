@@ -82,26 +82,34 @@ to_var() {
 }
 
 # Ask for the master password. Show one "*" for each character. Backspace removes one character.
+# With --password-stdin, read the password as one line from stdin (the Windows dialog bw-unlock.ps1 sends it).
 # Then unlock with the password in an environment variable of the bw process only.
 unlock() {
   local c pw=""
-  printf 'Bitwarden master password: ' >/dev/tty
-  while IFS= read -r -s -n 1 c </dev/tty; do
-    [[ -z $c ]] && break
-    if [[ $c == $'\x7f' || $c == $'\b' ]]; then
-      if [[ -n $pw ]]; then
-        pw="${pw%?}"
-        printf '\b \b' >/dev/tty
+  if ((PW_STDIN)); then
+    IFS= read -r pw || true
+    pw="${pw%$'\r'}"
+  else
+    printf 'Bitwarden master password: ' >/dev/tty
+    while IFS= read -r -s -n 1 c </dev/tty; do
+      [[ -z $c ]] && break
+      if [[ $c == $'\x7f' || $c == $'\b' ]]; then
+        if [[ -n $pw ]]; then
+          pw="${pw%?}"
+          printf '\b \b' >/dev/tty
+        fi
+      else
+        pw+="$c"
+        printf '*' >/dev/tty
       fi
-    else
-      pw+="$c"
-      printf '*' >/dev/tty
-    fi
-  done
-  printf '\n' >/dev/tty
+    done
+    printf '\n' >/dev/tty
+  fi
   session="$(BW_PW="$pw" bw unlock --passwordenv BW_PW --raw)" || session=""
   pw=""
 }
+
+PW_STDIN=0
 
 case "${1:-}" in
   --status)
@@ -120,19 +128,21 @@ case "${1:-}" in
     echo "The RAM files are deleted and the vault is locked."
     exit 0
     ;;
+  --password-stdin) PW_STDIN=1 ;;
   "") ;;
-  *) die "Unknown option $1. Use --status, --inventory or --clear." ;;
+  *) die "Unknown option $1. Use --status, --inventory, --clear or --password-stdin." ;;
 esac
 
 command -v bw >/dev/null 2>&1 || die "The Bitwarden CLI (bw) is not installed."
 command -v jq >/dev/null 2>&1 || die "jq is not installed."
 [[ -d $RUN_DIR ]] || die "The RAM folder $RUN_DIR is missing."
 [[ "$(findmnt -n -o FSTYPE --target "$RUN_DIR")" == tmpfs ]] || die "$RUN_DIR is not a RAM file system (tmpfs)."
-[[ -t 0 ]] || die "Run this script in a terminal. It asks for the master password."
+((PW_STDIN)) || [[ -t 0 ]] || die "Run this script in a terminal, or use --password-stdin."
 
 status="$(bw status | jq -r '.status')"
 case "$status" in
   unauthenticated)
+    ((PW_STDIN)) && die "Bitwarden is logged out. Log in one time in a terminal: scout-bw-load"
     echo "Log in to Bitwarden. Type your email, master password and 2FA code."
     session="$(bw login --raw)"
     ;;

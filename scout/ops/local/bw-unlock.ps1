@@ -1,0 +1,72 @@
+# Ask for the Bitwarden master password in a Windows dialog. Then load the AiAutomation folder into RAM in WSL.
+# The logon task "Scout load secrets" and the desktop shortcut "Load Scout secrets" run this script
+# (bw-unlock-setup.ps1 installs both). The password goes to bw-load.sh on stdin. It is not on a command line.
+param([switch]$AtLogon)
+
+$ErrorActionPreference = 'Stop'
+$Distro = 'Ubuntu-24.04'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+
+function Show-Result([string]$Text, [string]$Icon) {
+    [System.Windows.Forms.MessageBox]::Show($Text, 'Scout secrets', 'OK', $Icon) | Out-Null
+}
+
+# Do nothing at logon when the secrets are already in RAM.
+$status = & wsl.exe -d $Distro --exec bash -lc 'scout-bw-load --status' 2>&1 | Out-String
+if ($AtLogon -and $status -match 'Loaded variables: \S') { exit 0 }
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'Scout secrets'
+$form.Size = New-Object System.Drawing.Size(360, 160)
+$form.StartPosition = 'CenterScreen'
+$form.FormBorderStyle = 'FixedDialog'
+$form.MaximizeBox = $false
+$form.MinimizeBox = $false
+$form.TopMost = $true
+
+$label = New-Object System.Windows.Forms.Label
+$label.Text = 'Bitwarden master password'
+$label.Location = New-Object System.Drawing.Point(12, 14)
+$label.AutoSize = $true
+$form.Controls.Add($label)
+
+$box = New-Object System.Windows.Forms.TextBox
+$box.UseSystemPasswordChar = $true
+$box.Location = New-Object System.Drawing.Point(12, 38)
+$box.Width = 320
+$form.Controls.Add($box)
+
+$ok = New-Object System.Windows.Forms.Button
+$ok.Text = 'Load'
+$ok.DialogResult = 'OK'
+$ok.Location = New-Object System.Drawing.Point(176, 76)
+$form.Controls.Add($ok)
+$form.AcceptButton = $ok
+
+$cancel = New-Object System.Windows.Forms.Button
+$cancel.Text = 'Cancel'
+$cancel.DialogResult = 'Cancel'
+$cancel.Location = New-Object System.Drawing.Point(257, 76)
+$form.Controls.Add($cancel)
+$form.CancelButton = $cancel
+
+$form.Add_Shown({ $form.Activate(); $box.Focus() })
+if ($form.ShowDialog() -ne 'OK' -or $box.Text.Length -eq 0) { exit 1 }
+
+# Send UTF-8 without a byte order mark, so that each character of the password arrives as typed.
+$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$pw = $box.Text
+$box.Text = ''
+$form.Dispose()
+$out = $pw | & wsl.exe -d $Distro --exec bash -lc 'scout-bw-load --password-stdin' 2>&1 | Out-String
+$code = $LASTEXITCODE
+$pw = $null
+
+if ($code -eq 0) {
+    $count = if ($out -match 'Loaded (\d+) variables') { $Matches[1] } else { '?' }
+    Show-Result "Loaded $count secrets. The vault is locked again." 'Information'
+} else {
+    $last = ($out.Trim() -split "`n" | Select-Object -Last 3) -join "`n"
+    Show-Result "The load failed.`n`n$last" 'Error'
+    exit 1
+}
