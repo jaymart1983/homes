@@ -18,131 +18,133 @@ Part 1 is P0-01 (runbook `docs/rebuild/runbooks/phase0-protect.md`). Part 2 is P
 
 | Field | Value |
 |---|---|
-| `STAMP` used | |
-| Date and time of the start (local) | |
-| Date and time of the end (local) | |
-| Unraid version | |
-| `openssl version` on Unraid | |
+| `STAMP` used | `20261116` |
+| Date and time of the start (local) | 2026-11-16 07:36 |
+| Date and time of the end (local) | 2026-11-16 07:37 (Part A to step A11). A12, A13 and Parts B to G not run yet. |
+| Unraid version | 7.4.0 |
+| `openssl version` on Unraid | OpenSSL 3.5.9 29 Sep 2026 |
+
+Part A ran over SSH from the lead session on the Windows build machine (owner yes in chat, 2026-11-16, steps A1 to A11).
 
 ### 1.2 Inventory (step A2)
 
 | Container | Image | Status before the run |
 |---|---|---|
-| `scout-postgres-1` | | |
-| `scout-backend-1` | | |
-| `scout-scraper-1` | | |
-| `scout-caddy-1` | | |
-| `scout-n8n-1` | | |
-| `scout-ntfy-1` | | |
-| `scout-cloudflared-1` | | |
+| `scout-postgres-1` | `postgis/postgis:16-3.4` | Up (healthy). Unraid had restarted 20 minutes before. |
+| `scout-backend-1` | `scout-backend` | Exited (0) 12 days ago |
+| `scout-scraper-1` | `scout-scraper` | Exited (0) 12 days ago |
+| `scout-caddy-1` | `scout-caddy` | Exited (0) 12 days ago |
+| `scout-n8n-1` | `n8nio/n8n:latest` | Exited (0) 12 days ago |
+| `scout-ntfy-1` | `binwiederhier/ntfy:latest` | Exited (2) 12 days ago |
+| `scout-cloudflared-1` | `cloudflare/cloudflared:latest` | Exited (137) 12 days ago |
 
-- Size of `/mnt/cache/appdata/scout/pgdata`:
-- Other large folders in `/mnt/cache/appdata/scout` (more than 500 MB):
+- Size of `/mnt/cache/appdata/scout/pgdata`: 287M
+- Other large folders in `/mnt/cache/appdata/scout` (more than 500 MB): `.gradle-home` (1.4G, old Android build cache)
 
 ### 1.3 Autostart and compose file (owner action 0.1, steps A3 and A4)
 
 | Check | Result |
 |---|---|
-| Restart policy `no` on all 7 containers (count of lines that end with `no`) | |
-| Unraid autostart file had Scout entries (yes or no, action) | |
-| Compose Manager autostart (yes, no or plugin absent, action) | |
-| User Scripts or `/boot/config/go` start the stack (yes or no, action) | |
-| Old compose file name, new name | |
-| Old wrapper `dc`, new name | |
-| `docker compose -p scout config` in the old folder shows `no configuration file provided` | |
+| Restart policy `no` on all 7 containers (count of lines that end with `no`) | 7 |
+| Unraid autostart file had Scout entries (yes or no, action) | no |
+| Compose Manager autostart (yes, no or plugin absent, action) | no (plugin present, no project with autostart `true`) |
+| User Scripts or `/boot/config/go` start the stack (yes or no, action) | no |
+| Old compose file name, new name | `docker-compose.yml` to `docker-compose.yml.v1-disabled-20261116` |
+| Old wrapper `dc`, new name | `dc` to `dc.v1-disabled-20261116` (`dc` is a Docker Compose binary, 64 MB) |
+| `docker compose -p scout config` in the old folder shows `no configuration file provided` | yes |
 
 ### 1.4 Secret key (owner action 0.2, step A5)
 
 | Field | Value |
 |---|---|
-| Key source (`file` `/app/secret.key`, `env` `SCOUT_SECRET_KEY`, or `none`) | |
-| `SCOUT_SECRET_KEY` set in the container environment (0 or 1) | |
-| Size of `secret.key` in bytes | |
-| SHA-256 of the key | |
-| `.env` copied to `work/env.v1` (yes or no) | |
+| Key source (`file` `/app/secret.key`, `env` `SCOUT_SECRET_KEY`, or `none`) | `env` (`docker cp` found no `/app/secret.key`) |
+| `SCOUT_SECRET_KEY` set in the container environment (0 or 1) | 1 |
+| Size of `secret.key` in bytes | n/a (no file) |
+| SHA-256 of the key | `f460249cdc77a138876f12b156420d8158109385435a46d72b7ff4fc672216e5` (value from `.env`) |
+| `.env` copied to `work/env.v1` (yes or no) | yes (mode 600) |
 
 ### 1.5 Container file copies (step A6)
 
 | Container | Changed paths (`docker diff`) |
 |---|---|
-| backend | |
-| scraper | |
-| caddy | |
-| n8n | |
-| ntfy | |
-| cloudflared | |
+| backend | 124 |
+| scraper | 6057 |
+| caddy | 0 |
+| n8n | 980 |
+| ntfy | 3 |
+| cloudflared | 0 |
 
-- `container-app-<STAMP>.tgz` entry count:
+- `container-app-<STAMP>.tgz` entry count: 230 (33,318,738 bytes, SHA-256 `257e34e7fa23bce6d07624d0fb297d2b7f879b68245d9d36f1cb01713175b700`)
 
 ### 1.6 Database checks and dumps (owner action 0.3, steps A7 to A9)
 
 | Field | Value |
 |---|---|
-| Image of `scout-postgres-1` | |
-| PostgreSQL version | |
-| PostGIS version | |
-| Database user name (`POSTGRES_USER`) | |
-| Database name (`POSTGRES_DB`) | |
-| Databases in the cluster | |
-| `listings` count in the live database | |
+| Image of `scout-postgres-1` | `postgis/postgis:16-3.4` |
+| PostgreSQL version | 16.4 |
+| PostGIS version | 3.4.3 |
+| Database user name (`POSTGRES_USER`) | `scout` |
+| Database name (`POSTGRES_DB`) | `scout` |
+| Databases in the cluster | `postgres`, `scout` |
+| `listings` count in the live database | 13132 |
 
 Dump files in `/mnt/user/backups/scout-v1/work/`:
 
 | File | Size (bytes) | SHA-256 | `pg_restore --list` exit | Entries | TABLE DATA entries |
 |---|---|---|---|---|---|
-| `scout-<STAMP>.dump` | | | | | |
-| `globals-<STAMP>.sql` | | | n/a | n/a | n/a |
+| `scout-20261116.dump` | 14197641 | `a4effd5bf90381a689a656ac4c16c43549fdadd3189b07ae5eee6c086f0069d3` | 0 | 992 | 144 |
+| `globals-20261116.sql` | 513 | `b1e39bb6317dc346dfdc2439c96b0c099742e6dbe725b72a23e045dc22b66b6a` | n/a | n/a | n/a |
 
 Restore test (step A9):
 
 | Field | Value |
 |---|---|
-| `pg_restore` exit code | |
-| Error lines other than `already exists` (count and short text) | |
-| `listings` | |
-| `listing_snapshots` | |
-| `users` | |
-| Test container removed (yes or no) | |
+| `pg_restore` exit code | 0 |
+| Error lines other than `already exists` (count and short text) | 0 |
+| `listings` | 13132 |
+| `listing_snapshots` | 626060 |
+| `users` | 2 |
+| Test container removed (yes or no) | yes |
 
 ### 1.7 Schema export, n8n and table counts (step A10)
 
 | Field | Value |
 |---|---|
-| `users-secrets-schema.sql` CREATE TABLE count | |
-| `workflow_entity` exists (yes or no) | |
-| `workflow_entity` row count | |
-| `credentials_entity` row count | |
-| Workflows exported as JSON (file name and size, or "count 0") | |
-| Number of tables in `table-counts-<STAMP>.txt` | |
+| `users-secrets-schema.sql` CREATE TABLE count | 2 |
+| `workflow_entity` exists (yes or no) | yes |
+| `workflow_entity` row count | 0 |
+| `credentials_entity` row count | 0 |
+| Workflows exported as JSON (file name and size, or "count 0") | count 0 |
+| Number of tables in `table-counts-<STAMP>.txt` | 174 (138 `public`, 34 `tiger`, 2 `topology`) |
 
 Main tables:
 
 | Table | Rows | Plan value |
 |---|---|---|
-| `listings` | | 13,132 |
-| `listing_snapshots` | | 626,060 |
-| `campgrounds` | | 3,652 |
-| `events` | | 2,586 |
-| `news_items` | | 4,414 |
-| `locations` | | 10 |
-| `users` | | 2 |
-| `api_tokens` | | 2 |
-| `secrets` | | not measured |
-| `app_settings` | | not measured |
+| `listings` | 13132 | 13,132 |
+| `listing_snapshots` | 626060 | 626,060 |
+| `campgrounds` | 3652 | 3,652 |
+| `events` | 2586 | 2,586 |
+| `news_items` | 4414 | 4,414 |
+| `locations` | 10 | 10 |
+| `users` | 2 | 2 |
+| `api_tokens` | 2 | 2 |
+| `secrets` | 9 | not measured |
+| `app_settings` | 5 | not measured |
 
 ### 1.8 Stop, archive files and removal (steps A11 and A12)
 
 | Check | Result |
 |---|---|
-| `scout-postgres-1` status and restart policy after step A11 | |
-| `n8ndata-<STAMP>.tgz` size and SHA-256 | |
-| `live-tree-<STAMP>.tgz` size and SHA-256 | |
-| Folders excluded from `live-tree` (and reason) | |
-| Scraper image ID | |
-| Containers removed: backend, scraper, caddy, n8n, ntfy, cloudflared | |
-| Containers of project `scout` after removal | |
-| `scraper` container count (must be 0) | |
-| Scraper image and Playwright base image gone (yes or no) | |
+| `scout-postgres-1` status and restart policy after step A11 | `exited no` |
+| `n8ndata-<STAMP>.tgz` size and SHA-256 | 451 bytes, 10 entries, `c652df359b769dd8736636c2803adb230f3e163eefae555226bb02378af54eb3` |
+| `live-tree-<STAMP>.tgz` size and SHA-256 | 97,163,633 bytes, 1,331 entries, `b8cef42f63e7fe24b41f055b2d9153e91f0896a55ce930035a447fd39b71dd4b` |
+| Folders excluded from `live-tree` (and reason) | `pgdata`, `n8ndata`, `ntfydata`, `.env*` (runbook), `.gradle-home` (1.4G build cache, no app files) |
+| Scraper image ID | not run (A12 waits for the owner yes) |
+| Containers removed: backend, scraper, caddy, n8n, ntfy, cloudflared | not run |
+| Containers of project `scout` after removal | not run |
+| `scraper` container count (must be 0) | not run |
+| Scraper image and Playwright base image gone (yes or no) | not run |
 
 ### 1.9 Encrypted bundle and second device (owner action 0.3, steps A13 and B1)
 
@@ -271,7 +273,180 @@ Write each deviation from the runbook here, with the reason.
 Paste the file here. It holds table names and numbers only.
 
 ```text
-
+public|agent_checkpoints|0
+public|agent_execution|0
+public|agent_execution_threads|0
+public|agent_files|0
+public|agent_history|0
+public|agent_task_definition|0
+public|agent_task_run_lock|0
+public|agent_task_snapshot|0
+public|agents|0
+public|agents_memory_entries|0
+public|agents_memory_entry_cursors|0
+public|agents_memory_entry_locks|0
+public|agents_memory_entry_sources|0
+public|agents_messages|0
+public|agents_observation_cursors|0
+public|agents_observation_locks|0
+public|agents_observations|0
+public|agents_resources|0
+public|agents_threads|0
+public|ai_builder_temporary_workflow|0
+public|annotation_tag_entity|0
+public|api_tokens|2
+public|app_settings|5
+public|auth_identity|0
+public|auth_provider_sync_history|0
+public|availability_changes|4
+public|availability_snapshots|2665
+public|binary_data|0
+public|campground_watches|1
+public|campgrounds|3652
+public|chat_hub_agent_tools|0
+public|chat_hub_agents|0
+public|chat_hub_messages|0
+public|chat_hub_session_tools|0
+public|chat_hub_sessions|0
+public|chat_hub_tools|0
+public|collection_records|0
+public|collections|0
+public|credential_dependency|0
+public|credentials_entity|0
+public|data_table|0
+public|data_table_column|0
+public|deployment_key|4
+public|dynamic_credential_entry|0
+public|dynamic_credential_resolver|0
+public|dynamic_credential_user_entry|0
+public|evaluation_collection|0
+public|evaluation_config|0
+public|event_destinations|0
+public|event_watches|8
+public|events|2586
+public|execution_annotation_tags|0
+public|execution_annotations|0
+public|execution_data|0
+public|execution_entity|0
+public|execution_metadata|0
+public|folder|0
+public|folder_tag|0
+public|insights_by_period|0
+public|insights_metadata|0
+public|insights_raw|0
+public|installed_nodes|0
+public|installed_packages|0
+public|instance_ai_checkpoints|0
+public|instance_ai_iteration_logs|0
+public|instance_ai_mcp_registry_connections|0
+public|instance_ai_messages|0
+public|instance_ai_observation_cursors|0
+public|instance_ai_observation_locks|0
+public|instance_ai_observational_memory|0
+public|instance_ai_observations|0
+public|instance_ai_pending_confirmations|0
+public|instance_ai_resources|0
+public|instance_ai_run_snapshots|0
+public|instance_ai_threads|0
+public|instance_ai_workflow_snapshots|0
+public|instance_version_history|1
+public|invalid_auth_token|0
+public|itineraries|15
+public|job_runs|1663
+public|listing_area_pulls|0
+public|listing_snapshots|626060
+public|listings|13132
+public|locations|10
+public|mcp_registry_server|74
+public|migrations|205
+public|news_items|4414
+public|notifications|893
+public|oauth_access_tokens|0
+public|oauth_authorization_codes|0
+public|oauth_clients|0
+public|oauth_refresh_tokens|0
+public|oauth_user_consents|0
+public|pages|0
+public|processed_data|0
+public|project|1
+public|project_relation|1
+public|project_secrets_provider_access|0
+public|research_events|0
+public|research_items|0
+public|role|15
+public|role_mapping_rule|0
+public|role_mapping_rule_project|0
+public|role_scope|554
+public|roles|3
+public|scope|210
+public|scrape_jobs|2
+public|scrape_queue|243
+public|scrapers|0
+public|secrets|9
+public|secrets_provider_connection|0
+public|settings|3
+public|shared_credentials|0
+public|shared_workflow|0
+public|sites|1
+public|spatial_ref_sys|8500
+public|tag_entity|0
+public|test_case_execution|0
+public|test_run|0
+public|token_exchange_jti|0
+public|trusted_key|0
+public|trusted_key_source|0
+public|us_states|52
+public|user|1
+public|user_api_keys|3
+public|user_favorites|0
+public|users|2
+public|variables|0
+public|webhook_entity|0
+public|workflow_builder_session|0
+public|workflow_dependency|0
+public|workflow_entity|0
+public|workflow_history|0
+public|workflow_publication_outbox|0
+public|workflow_publish_history|0
+public|workflow_published_version|0
+public|workflow_statistics|0
+public|workflows_tags|0
+tiger|addr|0
+tiger|addrfeat|0
+tiger|bg|0
+tiger|county|0
+tiger|county_lookup|0
+tiger|countysub_lookup|0
+tiger|cousub|0
+tiger|direction_lookup|28
+tiger|edges|0
+tiger|faces|0
+tiger|featnames|0
+tiger|geocode_settings|0
+tiger|geocode_settings_default|7
+tiger|loader_lookuptables|13
+tiger|loader_platform|2
+tiger|loader_variables|1
+tiger|pagc_gaz|835
+tiger|pagc_lex|2938
+tiger|pagc_rules|4354
+tiger|place|0
+tiger|place_lookup|0
+tiger|secondary_unit_lookup|39
+tiger|state|0
+tiger|state_lookup|59
+tiger|street_type_lookup|609
+tiger|tabblock|0
+tiger|tabblock20|0
+tiger|tract|0
+tiger|zcta5|0
+tiger|zip_lookup|0
+tiger|zip_lookup_all|0
+tiger|zip_lookup_base|0
+tiger|zip_state|0
+tiger|zip_state_loc|0
+topology|layer|0
+topology|topology|0
 ```
 
 ---
