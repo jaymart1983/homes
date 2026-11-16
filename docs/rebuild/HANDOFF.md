@@ -132,10 +132,12 @@ How it works:
 1. The owner keeps each machine secret in the Bitwarden folder `AiAutomation` (owner, 2026-11-16). The lead agent can use each item in that folder.
    Put each new API token, password, signing key and passphrase that a script or agent needs there. Do not put it in a file or in the macOS Keychain.
 2. The owner runs `scout/ops/local/bw-load.sh` in a WSL terminal after each Windows restart.
-   The script asks for the email, master password and 2FA code at the first login, and for the master password after that. An agent never types them.
+   The script asks for the email, master password and 2FA code at the first login, and for the master password after that. It shows a `*` for each typed character. An agent never types them.
 3. The script syncs the vault and reads each item of the folder:
    - Variable name: the custom field `env` of the item. Without that field, the item name in upper case with `_` for each other character.
-   - Value: the login password, the SSH private key or the note, in that order.
+   - Value, by item type: login gives the password. SSH key gives the private key. Secure note without fields and files gives the note. Every other note is a description for people and agents. `--inventory` shows it.
+   - A login user name gives `<NAME>_USERNAME`.
+   - Put a multi-line value (an SSH key, a PEM file) in an attachment, not in a custom field. A custom field holds one line only.
    - Each other text or hidden custom field gives `<NAME>_<FIELD>`. Example: an Android key item with the fields `alias` and `key_password` gives `<NAME>_ALIAS` and `<NAME>_KEY_PASSWORD`.
    - Each attachment, for example a `.jks` signing key, goes to a RAM file in `$XDG_RUNTIME_DIR/scout-secrets.d/<NAME>/`. `<NAME>_FILE` holds the path.
 4. The script writes the values to `$XDG_RUNTIME_DIR/scout-secrets.env` (`/run/user/1000`, tmpfs, mode 600). Then it locks the vault.
@@ -147,21 +149,23 @@ How it works:
 8. `bw-load.sh --status` shows the loaded variable names (no values). `bw-load.sh --clear` deletes the RAM files, stops the keep-alive and locks the vault.
 9. `bw` keeps an encrypted copy of the vault in `~/.config/Bitwarden CLI/data.json`. It holds no plain secret.
 
-Items in `AiAutomation` (2026-11-16). The two failed Cloudflare tokens are in the Bitwarden trash. Names only. Never print a value.
+Items in `AiAutomation` (checked 2026-11-16). The folder holds Scout items (name starts with `Scout - `) and generic items (Unraid, Synology, Cloudflare). `bw-load.sh --inventory` shows each item with its notes and no values. Never print a value.
 
 | Variable | Content | Note |
 |---|---|---|
-| `CLOUDFLARE_API` | Cloudflare API token | Active (verify call, 2026-11-16). Give it to wrangler as `CLOUDFLARE_API_TOKEN`. |
-| `SCOUT_APP_TUNNEL_TOKEN`, `SCOUT_TEST_TUNNEL_TOKEN` | Cloudflare tunnel tokens | Do not run a second tunnel with the live token. |
+| `CLOUDFLARE_API`, `_USERNAME` | Cloudflare API token (generic) | Active (verify call HTTP 200, 2026-11-16). Give it to wrangler as `CLOUDFLARE_API_TOKEN`. |
+| `UNRAID_ROOT`, `_USERNAME` | Unraid root password and user name (generic) | SSH uses the key below, not the password. |
+| `UNRAID_SSH_KEY_FILE_UNRAID_KEY`, `_FILE_UNRAID_KEY_PUB` | SSH key of this build machine for Unraid (generic) | Same as `~/.ssh/unraid_key`. Login checked 2026-11-16. Use the file, not the field `UNRAID_SSH_KEY_PRIVATE_KEY` (a one-line field loses the line breaks). |
+| `SYNOLOGY_SSH_KEY_FILE_SYNOLOGY_KEY`, `_FILE_SYNOLOGY_KEY_PUB` | SSH key for the Synology NAS (generic) | Same as `~/.ssh/synology_key`. Use the file, not the field `SYNOLOGY_SSH_KEY_PRIVATE_KEY`. |
+| `SCOUT_APP_TUNNEL_TOKEN`, `SCOUT_TEST_TUNNEL_TOKEN` | Cloudflare tunnel tokens | The test tunnel is not in use. Do not run a second tunnel with the live token. |
 | `SCOUT_CLAUDE_API_KEY` | Claude API key | A live call needs the owner yes. |
-| `SCOUT_REALTYAPI_KEY`, `SCOUT_RAPIDAPI_KEY` | Listing data API keys | A live pull needs the owner yes. |
-| `SCOUT_GITHUB_PAT` | GitHub token | `gh auth` is the normal login. |
-| `SCOUT_ANDROID_UPLOAD_KEY_AND_FIREBASE` | Android upload key password. `_FILE_UPLOAD_JKS`, `_FILE_GOOGLE_SERVICES_JSON`, `_FILE_FCM_SERVICE_ACCOUNT_JSON` are RAM file paths. | |
+| `SCOUT_REALTYAPI_KEY` | RealtyAPI key | A live pull needs the owner yes. |
+| `SCOUT_RAPIDAPI_KEY` | RapidAPI key | Probably old. Not used. |
+| `SCOUT_GITHUB_PAT` | GitHub token for the scout repo | Reads the repo (HTTP 200, 2026-11-16). `gh auth` is the normal login. |
+| `SCOUT_ANDROID_UPLOAD_KEY_AND_FIREBASE`, `_USERNAME` | Android upload key password. `_FILE_UPLOAD_JKS`, `_FILE_GOOGLE_SERVICES_JSON`, `_FILE_FCM_SERVICE_ACCOUNT_JSON` are RAM file paths. | Key alias `upload`. Firebase project `scout-guide-85dba`. |
 | `SCOUT_LOCAL_MAC_APP_SECRETS_*` | `SU_PW`, `OWNER_PW`, `APP_PW`, `EXPLORER_PW`, `READONLY_PW`, `WORKER_PW`, `SESSION_KEY`, `STORE_KEY` of the local live copy | No `AI_KEY` (the AI key store key, `SCOUT_AI_KEY_STORE_KEY`). `local-up.sh` makes it on the next run. It is not the Claude API key. |
-| `SCOUT_LOCAL_TEST_USER` | Test user of the local app | |
-| `SCOUT_UNRAID_ROOT` | Unraid root password | SSH uses `~/.ssh/unraid_key`. |
-| `SCOUT_UNRAID_SSH_KEY_MAC` | The Mac SSH key for Unraid (`_PRIVATE_KEY`, `_PUBLIC_KEY`) | |
-| `SCOUT_V1_SCOUT_SECRET_KEY` | Old v1 `SCOUT_SECRET_KEY` | P0-01 recorded its SHA-256. |
+| `SCOUT_LOCAL_TEST_USER` | Password of the local test user | |
+| `SCOUT_V1_SCOUT_SECRET_KEY` | Old v1 `SCOUT_SECRET_KEY` (Fernet) | P0-01 recorded its SHA-256. |
 | `SCOUT_BACKUP_PASSPHRASE` | Passphrase of the encrypted backup bundles (P0-01 step A13, `backup.sh`) | Generated by `bw generate` (6 words). Lose it and the bundles cannot be read. |
 
 ### 6.2 Old process (still works)

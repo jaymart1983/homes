@@ -11,7 +11,7 @@
 #   - The variable name is the custom field "env" of the item. Without that field it is the item name in
 #     upper case, with "_" for each other character. Example: "Cloudflare API" gives CLOUDFLARE_API.
 #   - The value depends on the item type: login gives the password, SSH key gives the private key,
-#     secure note gives the note. On a login or SSH key item, the note is a description, not a value.
+#     secure note without fields and files gives the note. Other notes are descriptions, not values.
 #   - A login user name gives <NAME>_USERNAME.
 #   - Each other text or hidden custom field gives <NAME>_<FIELD>. Example: a field "alias" gives <NAME>_ALIAS.
 #   - Each attachment (for example a signing key file) goes to a RAM file. <NAME>_FILE holds its path.
@@ -187,7 +187,15 @@ for ((i = 0; i < count; i++)); do
   type="$(jq -r '.type' <<<"$item")"
   case "$type" in
     1) value="$(jq -r '.login.password // empty' <<<"$item")" src=password ;;
-    2) value="$(jq -r '.notes // empty' <<<"$item")" src=note ;;
+    2)
+      # A secure note with custom fields or attachments keeps its values there. Its note is a description.
+      if jq -e '((.fields // []) | map(select(.name != "env")) | length) + ((.attachments // []) | length) > 0' \
+        <<<"$item" >/dev/null; then
+        value="" src=none
+      else
+        value="$(jq -r '.notes // empty' <<<"$item")" src=note
+      fi
+      ;;
     5) value="$(jq -r '.sshKey.privateKey // empty' <<<"$item")" src="SSH private key" ;;
     *) value="" src=none ;;
   esac
@@ -227,7 +235,7 @@ for ((i = 0; i < count; i++)); do
     [[ -n $user ]] && printf '  user name: %s_USERNAME\n' "$var"
     ((${#fields[@]})) && printf '  fields: %s\n' "${fields[*]}"
     ((${#files[@]})) && printf '  files: %s\n' "${files[*]}"
-    if [[ $type != 2 ]]; then
+    if [[ $src != note ]]; then
       jq -r '.notes // empty | gsub("[\r\n]+"; " ") | if length > 400 then .[0:400] + "..." else . end
         | select(length > 0) | "  notes: " + .' <<<"$item"
     fi
