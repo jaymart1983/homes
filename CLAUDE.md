@@ -126,7 +126,8 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 ## 11. CI
 
 - CI runs on the Windows build machine, not on GitHub (owner, 2026-11-16). GitHub stores the code only.
-- `scout/ops/ci/local-ci.sh` runs all 31 jobs one after the other. Each job calls a script in `scout/ops/ci/`.
+- `scout/ops/ci/local-ci.sh` runs all 31 jobs, 3 at a time (`CI_PARALLEL`), each in its own clone. Each job calls a script in `scout/ops/ci/`.
+  The commits run one at a time: two runs of the same job would use the same database port.
 - The systemd user timer `scout-ci.timer` in WSL runs `scout/ops/local/ci-poll.sh` each 5 minutes.
   It tests each new head of `main`, `rebuild/integration` and each open pull request.
   It sends the result to GitHub as the commit status `local-ci`. Merge a pull request only when `local-ci` is green.
