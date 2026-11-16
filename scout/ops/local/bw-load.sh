@@ -163,6 +163,20 @@ declare -A seen=()
 loaded=()
 skipped=()
 
+# A Bitwarden text field holds one line. A key in PEM layout (SSH or TLS key) loses its line breaks there.
+# Put them back: the BEGIN line, the body in lines of 70 characters (64 for other PEM types), the END line.
+# Any other value comes back with no change.
+fix_pem() {
+  local v="$1" head foot body width=64
+  if [[ $v != *$'\n'* && $v =~ ^(-----BEGIN\ [A-Z0-9\ ]+-----)\ *(.+[^\ ])\ *(-----END\ [A-Z0-9\ ]+-----)$ ]]; then
+    head="${BASH_REMATCH[1]}" body="${BASH_REMATCH[2]// /}" foot="${BASH_REMATCH[3]}"
+    [[ $head == *OPENSSH* ]] && width=70
+    printf '%s\n%s\n%s\n' "$head" "$(fold -w "$width" <<<"$body")" "$foot"
+  else
+    printf '%s' "$v"
+  fi
+}
+
 put() { # put NAME VALUE
   if [[ -n ${seen[$1]:-} ]]; then
     skipped+=("$1 (the name is used two times)")
@@ -206,7 +220,7 @@ for ((i = 0; i < count; i++)); do
   fields=()
   while IFS=$'\t' read -r fname fvalue_b64; do
     [[ -n $fname ]] || continue
-    put "${var}_$(to_var "$fname")" "$(base64 -d <<<"$fvalue_b64")"
+    put "${var}_$(to_var "$fname")" "$(fix_pem "$(base64 -d <<<"$fvalue_b64")")"
     fields+=("${var}_$(to_var "$fname")")
   done < <(jq -r '(.fields // [])[] | select((.type == 0 or .type == 1) and .name != "env" and .value != null)
     | [.name, (.value | @base64)] | @tsv' <<<"$item")
