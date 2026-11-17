@@ -130,7 +130,6 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 
 ## 11. CI
 
-<<<<<<< HEAD
 - CI runs on the Windows build machine, not on GitHub (owner, 2026-11-16). GitHub stores the code only.
 - `scout/ops/ci/local-ci.sh` runs all 31 jobs, 3 at a time (`CI_PARALLEL`), each in its own clone. Each job calls a script in `scout/ops/ci/`.
   The commits run one at a time: two runs of the same job would use the same database port.
@@ -142,8 +141,3 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
   (`127.0.0.1:55500`, CNCF Distribution, only reachable over SSH). It prints the `deploy.sh` command.
 - `.github/workflows/ci.yml` is history. Do not add GitHub Actions jobs. Do not use GHCR.
 - `.github/dependabot.yml` updates `/scout`, `/scout/web` and the Docker images. Each update waits 7 days.
-=======
-- GitHub Actions runs `.github/workflows/ci.yml` on each pull request and on each push to `main` and `rebuild/**`.
-- The image job runs only on a push to `main`. It uses the GitHub Actions layer cache.
-- `.github/dependabot.yml` updates `/scout`, `/scout/web`, the Docker images and the Actions. Each update waits 7 days.
->>>>>>> origin/rebuild/integration
