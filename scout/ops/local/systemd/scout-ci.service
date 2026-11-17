@@ -1,0 +1,11 @@
+[Unit]
+Description=Scout local CI: test new commits and publish the main image
+Documentation=file:///mnt/c/Users/jason/Downloads/Code/scout/docs/rebuild/HANDOFF.md
+
+[Service]
+Type=oneshot
+# A login shell gives the PATH of uv and node.
+ExecStart=/bin/bash -lc '"$HOME/ci/bin/ci-poll.sh"'
+Environment="SCOUT_CI_GH=/mnt/c/Program Files/GitHub CLI/gh.exe"
+TimeoutStartSec=6h
+Nice=5
