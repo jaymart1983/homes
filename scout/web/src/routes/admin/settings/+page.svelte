@@ -1,11 +1,12 @@
 <!--
 	Admin > Settings: sessions, connected devices (push, MOB-01), car app (AA-01), AI agents (AG-9), OAuth clients,
-	client registration and AI service (admin only), basemap, drive in the background.
+	client registration, AI service and backups (admin only), basemap, drive in the background.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import AiService from '../../../lib/admin/AiService.svelte';
+	import Backups from '../../../lib/admin/Backups.svelte';
 	import ClientRegistration from '../../../lib/admin/ClientRegistration.svelte';
 	import InfoTip from '../../../lib/admin/InfoTip.svelte';
 	import OAuthClients from '../../../lib/admin/OAuthClients.svelte';
@@ -96,6 +97,8 @@
 		<OAuthClients />
 		<ClientRegistration />
 		<AiService />
+		<!-- DB-BACKUP: the database backup job of the worker. -->
+		<Backups />
 	{/if}
 
 	<section class="card" aria-labelledby="basemap-h">

@@ -103,6 +103,7 @@ CONNECTOR_MODULES: tuple[str, ...] = (
     "scout.jobs.cluster_recompute",  # AI-11a
     "scout.connectors.realtyapi_floodinfo",  # PC-7
     "scout.jobs.insurance_estimate",  # PC-7
+    "scout.jobs.db_backup",  # DB-BACKUP: the database backup (off until the admin turns it on).
 )
 
 
