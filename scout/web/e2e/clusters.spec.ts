@@ -429,7 +429,8 @@ test('a stored rule that does not exist becomes a custom rule', async ({ page, c
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
 	await expect.poll(() => rec.queries.length).toBe(1);
-	expect(rec.queries[0].body).toEqual(mine);
+	// An older stored choice has no require_groups. The app adds the empty list.
+	expect(rec.queries[0].body).toEqual({ ...mine, require_groups: [] });
 	await expect.poll(async () => (await storedChoice(page)).active).toBe('custom');
 	expect(await storedChoice(page)).toMatchObject({ params: mine, intent: 'avoid' });
 	await openClusters(page);
