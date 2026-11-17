@@ -21,7 +21,8 @@ const YOUR_RULE = {
 	min_units_acre: 3,
 	include_unknown: false,
 	exclude_chains: false,
-	region: null
+	region: null,
+	require_groups: [] as string[][]
 };
 const SUGGESTED = { ...YOUR_RULE, categories: ['restaurant', 'coffee', 'wine_bar', 'winery', 'brewery'], min_count: 4, res_mode: 'density', exclude_chains: true };
 
@@ -429,8 +430,7 @@ test('a stored rule that does not exist becomes a custom rule', async ({ page, c
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
 	await expect.poll(() => rec.queries.length).toBe(1);
-	// An older stored choice has no require_groups. The app adds the empty list.
-	expect(rec.queries[0].body).toEqual({ ...mine, require_groups: [] });
+	expect(rec.queries[0].body).toEqual(mine);
 	await expect.poll(async () => (await storedChoice(page)).active).toBe('custom');
 	expect(await storedChoice(page)).toMatchObject({ params: mine, intent: 'avoid' });
 	await openClusters(page);
