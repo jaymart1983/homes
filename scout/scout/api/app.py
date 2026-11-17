@@ -35,6 +35,7 @@ from scout.api import (
     criteria,
     deeplinks,
     events,
+    extensions,
     heat,
     jobs,
     listing_ui,
@@ -148,6 +149,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             # CH-3: stop the event listener and end each event stream before the pools close.
             await events.shutdown(app)
+            # AIR-PLAN 3.1: the shutdown of the optional extension routers.
+            await extensions.shutdown_extensions(app)
             await pools.close()
             app.state.pools = None
 
@@ -259,6 +262,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(near.router)
     # AG-5: the run manifest of the cloud agents. The manifest token is its only credential.
     app.include_router(agent_manifest.router)
+
+    # AIR-PLAN 3.1: the optional routers (saved areas, files, notifications, AiR). Before the web app mount.
+    extensions.include_extensions(app)
 
     web_dir = Path(settings.web_dir if settings else os.environ.get("SCOUT_WEB_DIR", "/opt/scout/web"))
     if web_dir.is_dir() and (web_dir / "index.html").is_file():

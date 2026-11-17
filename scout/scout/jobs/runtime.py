@@ -43,6 +43,7 @@ from scout.jobs.agents_fire import agents_tick
 from scout.jobs.alerts import AlertTick
 from scout.jobs.build_reminder import BuildReminderTick
 from scout.jobs.config import WorkerConfigError, load_worker_settings
+from scout.jobs.extensions import extension_ticks
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
 from scout.jobs.journal import journal_tick
 from scout.jobs.key_state import KeyStateTick
@@ -190,6 +191,10 @@ class WorkerRuntime:
             steps.append(("chat job cards", partial(cards_tick, pool)))
             # JRN-01: queue the Scouting journal from 21:30 local time.
             steps.append(("journal", partial(journal_tick, pool, app)))
+        if self.options.run_scheduler and not initial:
+            # AIR-PLAN 3.1: the maintenance ticks of the optional extension modules (notify, AiR).
+            for tick_name, tick in extension_ticks():
+                steps.append((tick_name, partial(tick, pool, app, self.egress)))
         if self.options.run_key_state:
             steps.append(("key state", partial(self._key_state, pool)))
         if self.options.run_build_reminder:

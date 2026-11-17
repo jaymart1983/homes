@@ -136,6 +136,10 @@ def build_blueprint() -> procrastinate.Blueprint:
     from scout.records.house_permits import install as install_house_permits
 
     install_house_permits()
+    # AIR-PLAN 3.1: the tasks of the optional extension modules (notify, AiR).
+    from scout.jobs.extensions import register_extension_tasks
+
+    register_extension_tasks(bp)
     return bp
 
 
