@@ -230,7 +230,7 @@ _FN = f"""(
             WHERE NOT EXISTS (
                     SELECT 1 FROM core.place pg
                      WHERE pg.id = ANY (c0.place_ids)
-                       AND pg.category IN (SELECT jsonb_array_elements_text(g.grp)))))"""
+                       AND pg.category IN (SELECT jsonb_array_elements_text(g.grp)))))"""  # noqa: S608 - the text has no outside value.
 
 
 def group_counts(

@@ -77,7 +77,8 @@ def test_params_from_a_rule_row_read_the_groups() -> None:
     }
     assert cl.ClusterParams.from_rule(row).require_groups == (("restaurant",), ("coffee",))
     # A row of an old version has no column. A JSON text also works.
-    assert cl.ClusterParams.from_rule({k: v for k, v in row.items() if k != "require_groups"}).require_groups == ()
+    old_row = {k: v for k, v in row.items() if k != "require_groups"}
+    assert cl.ClusterParams.from_rule(old_row).require_groups == ()
     row["require_groups"] = '[["coffee"]]'
     assert cl.ClusterParams.from_rule(row).require_groups == (("coffee",),)
 

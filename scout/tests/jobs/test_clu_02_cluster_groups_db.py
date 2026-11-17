@@ -63,7 +63,7 @@ def find(params: cl.ClusterParams, dsn: str) -> list[cl.Cluster]:
 # ------------------------------------------------------------------------------------- group filter
 
 
-def test_coffee_and_bar_one_block_apart_form_a_cluster(db: dict[str, str], su: psycopg.Connection) -> None:
+def test_coffee_and_bar_one_block_apart_form_a_cluster(db: dict[str, str], su: psycopg.Connection) -> None:  # noqa: F811
     # The block distance of the Salt Lake City rule area is 240 m. The two places are 200 m apart.
     coffee = add_place(su, SLC, 0, 0, category="coffee")
     bar = add_place(su, SLC, 200, 0, category="bar")
@@ -79,7 +79,7 @@ def test_coffee_and_bar_one_block_apart_form_a_cluster(db: dict[str, str], su: p
     assert sorted(r.counts["bar"] for r in plain) == [1, 2]
 
 
-def test_two_coffee_shops_do_not_pass_coffee_and_drinks(db: dict[str, str], su: psycopg.Connection) -> None:
+def test_two_coffee_shops_do_not_pass_coffee_and_drinks(db: dict[str, str], su: psycopg.Connection) -> None:  # noqa: F811
     add_place(su, SLC, 0, 0, category="coffee")
     add_place(su, SLC, 100, 0, category="coffee")
     assert find(COFFEE_DRINKS, app_dsn(db)) == []
@@ -89,7 +89,7 @@ def test_two_coffee_shops_do_not_pass_coffee_and_drinks(db: dict[str, str], su: 
     assert len(rows) == 1 and rows[0].n_places == 3
 
 
-def test_food_and_coffee_needs_both_groups(db: dict[str, str], su: psycopg.Connection) -> None:
+def test_food_and_coffee_needs_both_groups(db: dict[str, str], su: psycopg.Connection) -> None:  # noqa: F811
     for i in range(3):
         add_place(su, SLC, 60.0 * i, 0, category="restaurant")
     assert find(FOOD_COFFEE, app_dsn(db)) == []
@@ -100,7 +100,7 @@ def test_food_and_coffee_needs_both_groups(db: dict[str, str], su: psycopg.Conne
     assert "bar" not in rows[0].counts
 
 
-def test_live_query_and_measure_apply_the_groups(db: dict[str, str], su: psycopg.Connection) -> None:
+def test_live_query_and_measure_apply_the_groups(db: dict[str, str], su: psycopg.Connection) -> None:  # noqa: F811
     add_place(su, SLC, 0, 0, category="coffee")
     add_place(su, SLC, 200, 0, category="wine_bar")
     add_place(su, UNION, 0, 0, category="bar")
@@ -113,7 +113,7 @@ def test_live_query_and_measure_apply_the_groups(db: dict[str, str], su: psycopg
     assert (result.n_clusters, result.n_places) == (1, 2)
 
 
-def test_stored_clusters_of_a_rule_with_groups(db: dict[str, str], su: psycopg.Connection) -> None:
+def test_stored_clusters_of_a_rule_with_groups(db: dict[str, str], su: psycopg.Connection) -> None:  # noqa: F811
     pair = sorted([add_place(su, SLC, 0, 0, category="coffee"), add_place(su, SLC, 200, 0, category="bar")])
     add_place(su, UNION, 0, 0, category="bar")
     add_place(su, UNION, 100, 0, category="bar")
@@ -130,7 +130,14 @@ def test_stored_clusters_of_a_rule_with_groups(db: dict[str, str], su: psycopg.C
     assert result is not None and (result.n_clusters, result.n_places) == (1, 2)
     rows = stored(su, rule)
     assert [r["place_ids"] for r in rows] == [pair]
-    assert rows[0]["counts"] == {"restaurant": 0, "fast_food": 0, "coffee": 1, "wine": 0, "brewery": 0, "bar": 1}
+    assert rows[0]["counts"] == {
+        "restaurant": 0,
+        "fast_food": 0,
+        "coffee": 1,
+        "wine": 0,
+        "brewery": 0,
+        "bar": 1,
+    }
     # A change of the groups changes the input hash.
     before = state(su, rule)["input_hash"]  # type: ignore[index]
     su.execute("UPDATE core.cluster_rule SET require_groups = '[]' WHERE id = %s", (rule,))
@@ -138,7 +145,7 @@ def test_stored_clusters_of_a_rule_with_groups(db: dict[str, str], su: psycopg.C
     assert result is not None and result.n_clusters == 2 and result.input_hash != before
 
 
-def test_a_rule_edit_keeps_the_groups(db: dict[str, str], su: psycopg.Connection) -> None:
+def test_a_rule_edit_keeps_the_groups(db: dict[str, str], su: psycopg.Connection) -> None:  # noqa: F811
     body = {
         **cv.params_view(COFFEE_DRINKS),
         "name": "Edit test",
