@@ -460,3 +460,53 @@ test('Feed > New shows the new, active and removed counts and the lists', async 
 	await expect(page).toHaveURL(/\/\?listing=7$/);
 	await expect(page.getByTestId('listing-panel')).toContainText('$700,000');
 });
+
+test('photos: show fewer, and a photo opens the photo roll in a new tab', async ({ page, context, baseURL }) => {
+	await recordCsp(page);
+	await mockApi(context);
+	const net = await guardNetwork(context, baseURL!, 'mock');
+	await mockListingApi(context);
+	await page.goto('/?listing=1');
+	const gallery = page.getByTestId('listing-panel').getByTestId('gallery');
+	await expect(gallery.getByTestId('gallery-photo')).toHaveAttribute('href', '/listing/1/photos?i=0');
+
+	// "Show fewer photos" goes back to the cover photo.
+	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
+	await expect(gallery.locator('img')).toHaveCount(3);
+	await gallery.getByRole('button', { name: 'Show fewer photos' }).click();
+	await expect(gallery.locator('img')).toHaveCount(1);
+	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
+	const links = gallery.getByTestId('gallery-photo');
+	await expect(links).toHaveCount(3);
+	for (const a of await links.all()) {
+		await expect(a).toHaveAttribute('target', '_blank');
+		await expect(a).toHaveAttribute('rel', 'noopener');
+	}
+
+	// A tap on the second photo opens the roll at index 1 in a new tab.
+	const [roll] = await Promise.all([context.waitForEvent('page'), links.nth(1).click()]);
+	await expect(roll).toHaveURL(/\/listing\/1\/photos\?i=1$/);
+	await expect(roll).toHaveTitle(/1 Test St, Salt Lake City, UT 84101/);
+	const photo = roll.getByTestId('roll-photo');
+	await expect(photo).toHaveAttribute('src', `${PROXY}/r/l/photo/48/a_1.jpg?e=1&s=x`);
+	await expect(photo).toHaveAttribute('referrerpolicy', 'no-referrer');
+	await expect(roll.getByTestId('roll-address')).toHaveText('1 Test St, Salt Lake City, UT 84101');
+	await expect(roll.getByTestId('roll-thumbs').locator('button[aria-current="true"]')).toHaveAttribute('data-i', '1');
+
+	// The arrow keys and the arrow buttons move the roll. The roll wraps at the two ends.
+	await roll.keyboard.press('ArrowRight');
+	await expect(photo).toHaveAttribute('src', `${PROXY}/r/l/photo/48/a_2.jpg?e=1&s=x`);
+	await expect(roll).toHaveURL(/\?i=2$/);
+	await roll.getByRole('button', { name: 'Next photo' }).click();
+	await expect(photo).toHaveAttribute('src', `${PROXY}/r/l/photo/48/a_0.jpg?e=1&s=x`);
+	await roll.keyboard.press('ArrowLeft');
+	await expect(roll.getByTestId('roll-pos')).toHaveText('3 / 3');
+	await roll.getByTestId('roll-thumbs').getByRole('button', { name: 'Photo 2' }).click();
+	await expect(roll).toHaveURL(/\?i=1$/);
+
+	// A reload shows the same photo.
+	await roll.reload();
+	await expect(roll.getByTestId('roll-photo')).toHaveAttribute('src', `${PROXY}/r/l/photo/48/a_1.jpg?e=1&s=x`);
+	expect([...net.hosts].filter((h) => PORTAL_HOSTS.test(h))).toEqual([]);
+	await noHorizontalScroll(roll);
+});
