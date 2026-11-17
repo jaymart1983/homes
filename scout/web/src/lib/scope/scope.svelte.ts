@@ -61,7 +61,8 @@ export const mapScope = {
 
 export type MapCommand = { kind: 'flyTo'; camera: CameraRequest } | { kind: 'selectListing'; id: number };
 
-const listeners = new Set<(cmd: MapCommand) => void>();
+// The listeners are not reactive state. A plain array is enough.
+let listeners: ((cmd: MapCommand) => void)[] = [];
 
 function emit(cmd: MapCommand): void {
 	for (const fn of listeners) fn(cmd);
@@ -76,7 +77,9 @@ export const mapCommands = {
 	},
 	/** Listen to the commands. Returns the function that stops listening. */
 	on(fn: (cmd: MapCommand) => void): () => void {
-		listeners.add(fn);
-		return () => listeners.delete(fn);
+		listeners = [...listeners, fn];
+		return () => {
+			listeners = listeners.filter((l) => l !== fn);
+		};
 	}
 };
