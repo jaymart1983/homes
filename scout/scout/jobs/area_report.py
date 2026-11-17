@@ -893,7 +893,7 @@ async def run_report(
 
 _RECOVER_RUNNING_SQL = """
 UPDATE core.listing_report r
-   SET state = 'error', finished_at = greatest(now(), started_at), summary = %(summary)s
+   SET state = 'error', finished_at = greatest(now(), r.started_at), summary = %(summary)s
   FROM jobs.run u
  WHERE r.state = 'running' AND u.id = r.run_id AND u.finished_at IS NOT NULL
 RETURNING r.id, r.listing_id
@@ -903,7 +903,7 @@ RETURNING r.id, r.listing_id
 # queue yet (defer_area_report() in a second transaction).
 _RECOVER_QUEUED_SQL = """
 UPDATE core.listing_report r
-   SET state = 'error', finished_at = greatest(now(), started_at), summary = %(summary)s
+   SET state = 'error', finished_at = greatest(now(), r.started_at), summary = %(summary)s
  WHERE r.state IN ('queued', 'queued_next_day')
    AND r.requested_at < now() - %(age_s)s * interval '1 second'
    AND NOT EXISTS (SELECT 1 FROM jobs.procrastinate_jobs j
