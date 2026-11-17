@@ -611,3 +611,18 @@ def test_fetch_with_no_old_release_stops(release_files: dict[str, Path]) -> None
     bucket.add_release("2026-11-18.0", release_files)
     with pytest.raises(op.OvertureFormatError, match="no release"):
         _fetch(bucket, {"today": TODAY})
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("https://example.org/a", "https://example.org/a"),
+        ("HTTP://Example.org/A", "http://Example.org/A"),
+        ("Https://example.org", "https://example.org"),
+        ("www.example.org", None),
+        (None, None),
+    ],
+)
+def test_clean_website_scheme_is_lower_case(value: str | None, expected: str | None) -> None:
+    # core.place.website has the case-sensitive check '^https?://'. Run 47 failed on an upper case scheme.
+    assert op.clean_website(value) == expected
