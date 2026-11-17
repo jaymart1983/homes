@@ -56,6 +56,7 @@
 		<div class="strip">
 			{#each photos as p, i (p.seq)}
 				<!-- The path comes from resolve(). The query names the photo to show. -->
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
 				<a href={`${resolve('/listing/[id]/photos', { id: String(listingId) })}${rollQuery(i)}`} target="_blank" rel="noopener noreferrer" data-testid="gallery-photo">
 					<img src={proxyImage(p.medium)} alt={`Listing view ${p.seq + 1}`} loading="lazy" referrerpolicy="no-referrer" />
 				</a>
@@ -63,6 +64,8 @@
 		</div>
 		<button class="fewer" onclick={() => (photos = null)}>Show fewer photos</button>
 	{:else}
+		<!-- The path comes from resolve(). The query names the photo to show. -->
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
 		<a href={`${resolve('/listing/[id]/photos', { id: String(listingId) })}${rollQuery(0)}`} target="_blank" rel="noopener noreferrer" data-testid="gallery-photo">
 			<img class="cover" src={cover} alt="Front of the listing" loading="lazy" referrerpolicy="no-referrer" />
 		</a>
