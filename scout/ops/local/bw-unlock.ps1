@@ -7,7 +7,7 @@ param([switch]$AtLogon)
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 # The log holds the steps and the loader output. It never holds the password.
-$Log = Join-Path $env:LOCALAPPDATA 'Scout\bw-unlock.log'
+$Log = Join-Path $PSScriptRoot 'bw-unlock.log'
 Start-Transcript -Path $Log -Force | Out-Null
 trap {
     Show-Result "Error: $_`n`nLog: $Log" 'Error'
