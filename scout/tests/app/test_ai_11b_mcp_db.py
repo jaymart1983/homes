@@ -202,7 +202,7 @@ def test_get_clusters_location_rule_and_values(client: TestClient, mia: str, db:
     assert bad["isError"] is True and "Your rule" in bad["content"][0]["text"]
     assert last_audit(db)[:3] == ("get_clusters", "refused", "unknown_rule")
     # A call writes no rule and no stored cluster.
-    assert db.execute("SELECT count(*) FROM core.cluster_rule").fetchone() == (2,)
+    assert db.execute("SELECT count(*) FROM core.cluster_rule").fetchone() == (4,)
     assert db.execute("SELECT count(*) FROM core.amenity_cluster").fetchone() == (0,)
 
 
@@ -305,6 +305,6 @@ def test_search_listings_filters_by_cluster(
 
 
 def test_get_clusters_refuses_bad_arguments(client: TestClient, mia: str) -> None:
-    for args in ({"min_count": 11}, {"categories": ["bar"]}, {"distance_m": 20}, {"preset": "mine"}):
+    for args in ({"min_count": 11}, {"categories": ["museum"]}, {"distance_m": 20}, {"preset": "mine"}):
         assert call_raw(client, mia, "get_clusters", args)["isError"] is True
     assert tool.MAX_PLACES_PER_CLUSTER == 10

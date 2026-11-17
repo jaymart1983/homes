@@ -32,6 +32,7 @@ def test_preset_views_have_the_values_of_design_section_7_6() -> None:
         "include_unknown": False,
         "exclude_chains": False,
         "region": None,
+        "require_groups": [],
     }
     assert suggested["categories"] == ["restaurant", "coffee", "wine_bar", "winery", "brewery"]
     assert (suggested["min_count"], suggested["exclude_chains"], suggested["res_mode"]) == (
@@ -49,17 +50,25 @@ def test_category_groups_are_the_five_check_boxes() -> None:
         "Wine bar",
         "Brewery",
         "Fast food",
+        "Bar",
     ]
     keys = [k for g in cv.CATEGORY_GROUPS for k in g["categories"]]
-    assert sorted(keys) == sorted(cv.ALLOWED_CATEGORIES) == sorted(cl.YOUR_RULE.categories)
+    assert sorted(keys) == sorted(cv.ALLOWED_CATEGORIES)
+    assert set(cl.YOUR_RULE.categories) | {"bar"} == set(cv.ALLOWED_CATEGORIES)
 
 
 @pytest.mark.parametrize(
     "bad",
     [
         {"categories": []},
-        {"categories": ["bar"]},
+        {"categories": ["museum"]},
         {"categories": ["coffee", "coffee"]},
+        {"categories": ["coffee"], "require_groups": [[]]},
+        {"categories": ["coffee"], "require_groups": [["bar"]]},
+        {"categories": ["coffee"], "require_groups": [["museum"]]},
+        {"categories": ["coffee"], "require_groups": [["coffee", "coffee"]]},
+        {"categories": ["coffee"], "require_groups": [["coffee"]] * 6},
+        {"categories": ["coffee"], "require_groups": "coffee"},
         {"min_count": 1},
         {"min_count": 11},
         {"min_count": 3.5},
@@ -78,6 +87,27 @@ def test_category_groups_are_the_five_check_boxes() -> None:
 def test_params_refuse_a_bad_value(bad: dict) -> None:
     with pytest.raises(ValidationError):
         cv.ParamsIn(**bad)
+
+
+def test_required_groups_round_trip() -> None:
+    body = {
+        "categories": ["coffee", "bar", "brewery", "wine_bar"],
+        "min_count": 2,
+        "res_mode": "off",
+        "require_groups": [["coffee"], ["bar", "brewery", "wine_bar"]],
+    }
+    params = cv.ParamsIn(**body).to_params()
+    assert params.require_groups == (("coffee",), ("bar", "brewery", "wine_bar"))
+    view = cv.params_view(params)
+    assert view["require_groups"] == body["require_groups"]
+    # The view of a rule goes back into the input model with no change.
+    assert cv.ParamsIn(**view).to_params() == params
+    rule = cv.RuleIn(**body, name="Coffee + drinks", intent="live_near", color="#6A1B9A")
+    cols = rule.columns()
+    assert "require_groups" in cv.RULE_COLUMNS
+    assert cols["require_groups"].obj == body["require_groups"]
+    # No groups: the default is empty.
+    assert cv.ParamsIn().require_groups == () and cv.params_view(cl.YOUR_RULE)["require_groups"] == []
 
 
 def test_rule_input_checks_name_intent_and_color() -> None:

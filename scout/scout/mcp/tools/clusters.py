@@ -10,6 +10,7 @@ read_tools.py adds TOOLS of this module to the tool list of /mcp.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
@@ -54,7 +55,7 @@ GET_CLUSTERS_DESCRIPTION = (
 MAX_PLACES_PER_CLUSTER = 10
 QUERY_TIMEOUT_MS = 15_000
 
-Category = Literal["restaurant", "fast_food", "coffee", "wine_bar", "winery", "brewery"]
+Category = Literal["restaurant", "fast_food", "coffee", "wine_bar", "winery", "brewery", "bar"]
 
 
 def _cluster_item(row: dict[str, Any], origin: str) -> dict[str, Any]:
@@ -85,7 +86,7 @@ async def get_clusters(
         Field(description="A preset when no rule_id is given. Default: your_rule."),
     ] = None,
     categories: Annotated[
-        list[Category] | None, Field(min_length=1, max_length=6, description="Place categories that count.")
+        list[Category] | None, Field(min_length=1, max_length=7, description="Place categories that count.")
     ] = None,
     min_count: Annotated[
         int | None, Field(ge=2, le=10, description="Minimum places within the distance, the place included.")
@@ -154,6 +155,10 @@ async def get_clusters(
             "region": region,
         }
         changes = {k: v for k, v in changes.items() if v is not None}
+        if "categories" in changes and params.require_groups:
+            # A required group keeps only the categories of this call. A group with no category is removed.
+            kept = (tuple(c for c in g if c in changes["categories"]) for g in params.require_groups)
+            params = dataclasses.replace(params, require_groups=tuple(g for g in kept if g))
         try:
             params = params.replace(**changes)
         except ValueError as exc:

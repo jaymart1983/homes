@@ -15,7 +15,11 @@ This module gives:
 No function of this module sends a request.
 
 Stored count keys (core.amenity_cluster.counts): restaurant, fast_food, coffee, wine, brewery.
-The key "other" is present only when the rule has a category outside the five rule groups.
+The key "bar" is present only when the rule has the category bar.
+The key "other" is present only when the rule has a category outside these groups.
+
+Required groups (work package CLU-02): a rule can require one place of each of some category groups.
+The SQL text _FN applies this filter around the function. _FN also adds the bar count n_bar.
 """
 
 from __future__ import annotations
@@ -42,7 +46,9 @@ MIN_COUNT_RANGE = (2, 10)
 EPS_RANGE_M = (50.0, 400.0)
 RES_DIST_MAX_M = 1000.0
 #: Part of the input hash. Change it when the function text changes, so each rule gets new clusters.
-FUNCTION_VERSION = "ai-11a-1"
+FUNCTION_VERSION = "clu-02-1"
+#: Maximum count of required category groups of one rule.
+MAX_REQUIRE_GROUPS = 5
 #: Listings within this distance of a stored cluster show in core.listing_cluster (design value).
 LISTING_DISTANCE_M = 800.0
 
@@ -64,6 +70,9 @@ class ClusterParams:
     include_unknown: bool = False
     exclude_chains: bool = False
     region: str | None = None
+    #: Required category groups. A cluster passes only when it has a place of each group.
+    #: Empty: no requirement.
+    require_groups: tuple[tuple[str, ...], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "categories", tuple(self.categories))
@@ -92,6 +101,7 @@ class ClusterParams:
                 raise ValueError(f"The {label} must be 0 or more.")
         if self.region is not None and self.region not in REGIONS:
             raise ValueError("The region must be utah, boise or empty.")
+        object.__setattr__(self, "require_groups", check_groups(self.require_groups, self.categories))
 
     def replace(self, **changes: Any) -> ClusterParams:
         """Return a copy with other values. The copy is checked."""
@@ -111,6 +121,7 @@ class ClusterParams:
             include_unknown=bool(row["include_unknown"]),
             exclude_chains=bool(row["exclude_chains"]),
             region=row["region"],
+            require_groups=_groups_value(row.get("require_groups")),
         )
 
     def sql_args(self) -> dict[str, Any]:
@@ -125,7 +136,14 @@ class ClusterParams:
             "include_unknown": self.include_unknown,
             "exclude_chains": self.exclude_chains,
             "region": self.region,
+            # JSON text. The SQL text casts it to jsonb. The input hash reads the same text.
+            "require_groups": json.dumps([list(g) for g in self.require_groups]),
         }
+
+    @property
+    def has_bar(self) -> bool:
+        """True when the rule has the category bar. Then the counts have the key "bar"."""
+        return "bar" in self.categories
 
     def passes(self, res_units: float, units_per_acre: float | None) -> bool:
         """Return true if a cluster with these home values passes the residential test of the rule."""
@@ -134,6 +152,35 @@ class ClusterParams:
         if self.res_mode == "density":
             return units_per_acre is not None and units_per_acre >= self.min_units_acre
         return True
+
+
+def _groups_value(value: Any) -> tuple[tuple[str, ...], ...]:
+    """Read the stored require_groups value. psycopg gives a list. A JSON text is also accepted."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        value = json.loads(value)
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("The required groups must be a list of lists.")
+    return tuple(tuple(g) if isinstance(g, (list, tuple)) else g for g in value)
+
+
+def check_groups(groups: Any, categories: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
+    """Check the required groups and return them as tuples."""
+    if not isinstance(groups, (list, tuple)):
+        raise ValueError("The required groups must be a list of lists.")
+    if len(groups) > MAX_REQUIRE_GROUPS:
+        raise ValueError(f"A cluster rule can have {MAX_REQUIRE_GROUPS} required groups at most.")
+    out: list[tuple[str, ...]] = []
+    for group in groups:
+        if not isinstance(group, (list, tuple)) or not group:
+            raise ValueError("Each required group must have one or more category keys.")
+        if any(not isinstance(c, str) for c in group) or len(set(group)) != len(group):
+            raise ValueError("Each category key of a required group must occur one time only.")
+        if not set(group) <= set(categories):
+            raise ValueError("Each category key of a required group must be a category of the rule.")
+        out.append(tuple(group))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -161,7 +208,7 @@ PRESETS: tuple[Preset, ...] = (
 )
 
 # The function call with named arguments. The casts give NULL a type.
-_FN = """core.amenity_clusters(
+_CALL = """core.amenity_clusters(
     p_categories => %(categories)s::text[], p_min_count => %(min_count)s::int,
     p_eps_m => %(eps_m)s::double precision, p_res_mode => %(res_mode)s::text,
     p_res_dist_m => %(res_dist_m)s::double precision,
@@ -170,11 +217,35 @@ _FN = """core.amenity_clusters(
     p_include_unknown => %(include_unknown)s::boolean,
     p_exclude_chains => %(exclude_chains)s::boolean, p_region => %(region)s::text)"""
 
+# The function rows with the required groups filter and the bar count (CLU-02). Use it as "FROM {_FN} c".
+# A row passes when each required group has one or more places of the cluster.
+# The function returns only places of the rule categories. Thus n_bar is 0 for a rule with no bar category.
+_FN = f"""(
+  SELECT c0.*,
+         (SELECT count(*)::int FROM core.place pb
+           WHERE pb.id = ANY (c0.place_ids) AND pb.category = 'bar') AS n_bar
+    FROM {_CALL} c0
+   WHERE NOT EXISTS (
+           SELECT 1 FROM jsonb_array_elements(%(require_groups)s::jsonb) g(grp)
+            WHERE NOT EXISTS (
+                    SELECT 1 FROM core.place pg
+                     WHERE pg.id = ANY (c0.place_ids)
+                       AND pg.category IN (SELECT jsonb_array_elements_text(g.grp)))))"""
+
 
 def group_counts(
-    n_places: int, n_restaurant: int, n_fast_food: int, n_coffee: int, n_wine: int, n_brewery: int
+    n_places: int,
+    n_restaurant: int,
+    n_fast_food: int,
+    n_coffee: int,
+    n_wine: int,
+    n_brewery: int,
+    n_bar: int | None = None,
 ) -> dict[str, int]:
-    """Return the stored count object of one cluster. The SQL of recompute_rule() builds the same object."""
+    """Return the stored count object of one cluster. The SQL of recompute_rule() builds the same object.
+
+    n_bar is None when the rule has no bar category. Then the object has no key "bar".
+    """
     counts = {
         "restaurant": n_restaurant,
         "fast_food": n_fast_food,
@@ -182,6 +253,8 @@ def group_counts(
         "wine": n_wine,
         "brewery": n_brewery,
     }
+    if n_bar is not None:
+        counts["bar"] = n_bar
     other = n_places - sum(counts.values())
     if other > 0:
         counts["other"] = other
@@ -212,10 +285,11 @@ async def find_clusters(conn: AsyncConnection, params: ClusterParams) -> list[Cl
     await cur.execute(
         f"""
         SELECT c.part_key, c.cluster_no, c.n_places, c.n_restaurant, c.n_fast_food, c.n_coffee, c.n_wine,
-               c.n_brewery, c.res_units, c.buffer_acres, c.units_per_acre, c.place_ids,
+               c.n_brewery, c.n_bar, c.res_units, c.buffer_acres, c.units_per_acre, c.place_ids,
                ST_Length(ST_LongestLine(c.shape_m, c.shape_m)) AS length_m,
                ST_AsGeoJSON(c.shape, 6) AS geojson
           FROM {_FN} c
+         ORDER BY c.n_places DESC, c.part_key, c.cluster_no
         """,  # noqa: S608 - the text has no outside value.
         params.sql_args(),
     )
@@ -225,7 +299,13 @@ async def find_clusters(conn: AsyncConnection, params: ClusterParams) -> list[Cl
             cluster_no=r["cluster_no"],
             n_places=r["n_places"],
             counts=group_counts(
-                r["n_places"], r["n_restaurant"], r["n_fast_food"], r["n_coffee"], r["n_wine"], r["n_brewery"]
+                r["n_places"],
+                r["n_restaurant"],
+                r["n_fast_food"],
+                r["n_coffee"],
+                r["n_wine"],
+                r["n_brewery"],
+                r["n_bar"] if params.has_bar else None,
             ),
             res_units=float(r["res_units"]),
             buffer_acres=float(r["buffer_acres"]),
@@ -284,9 +364,12 @@ ins AS (
   SELECT %(rule_id)s, f.part_key, f.cluster_no, %(now)s, f.n_places,
          jsonb_build_object('restaurant', f.n_restaurant, 'fast_food', f.n_fast_food, 'coffee', f.n_coffee,
                             'wine', f.n_wine, 'brewery', f.n_brewery)
+         || CASE WHEN 'bar' = ANY (%(categories)s::text[])
+                 THEN jsonb_build_object('bar', f.n_bar) ELSE '{{}}'::jsonb END
          || CASE WHEN f.n_places > f.n_restaurant + f.n_fast_food + f.n_coffee + f.n_wine + f.n_brewery
+                                   + f.n_bar
                  THEN jsonb_build_object('other', f.n_places - f.n_restaurant - f.n_fast_food - f.n_coffee
-                                                  - f.n_wine - f.n_brewery)
+                                                  - f.n_wine - f.n_brewery - f.n_bar)
                  ELSE '{{}}'::jsonb END,
          f.res_units, f.units_per_acre, f.shape_m, f.shape::geography
     FROM f

@@ -26,6 +26,7 @@
 		['coffee', 'Coffee shops'],
 		['wine', 'Wine bars'],
 		['brewery', 'Breweries'],
+		['bar', 'Bars'],
 		['fast_food', 'Fast food'],
 		['other', 'Other']
 	];

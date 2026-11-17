@@ -184,6 +184,7 @@ def test_controls_show_your_rule_first_with_the_design_values(member: tuple[Test
         "Wine bar",
         "Brewery",
         "Fast food",
+        "Bar",
     ]
     blocks = sorted((a["region"], a["block_m"]) for a in data["areas"])
     assert blocks == [("boise", 120), ("utah", 150), ("utah", 150), ("utah", 240)]
