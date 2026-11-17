@@ -70,7 +70,7 @@ Run `./ci.sh`. It needs `uv`. It installs `tests/requirements.txt` with hashes, 
 
 ## Dependencies
 
-Pin each dependency to an exact version that is 14 days old or more. After a change to a `requirements.in` file, compile the hashes again. Replace `<date>` with the date 14 days before today:
+Pin each dependency to an exact version that is 7 days old or more. After a change to a `requirements.in` file, compile the hashes again. Replace `<date>` with the date 14 days before today:
 
 ```bash
 uv pip compile --universal --python-version 3.11 --exclude-newer <date> --generate-hashes --no-header \

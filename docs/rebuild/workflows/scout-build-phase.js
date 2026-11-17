@@ -58,7 +58,7 @@ RULES
 7. Do not run git commit, git push, git checkout or git merge. The lead agent commits and merges.
 8. Change only the files of your package. Before you change a shared file (scout/pyproject.toml, scout/uv.lock, scout/web/package.json, scout/web/package-lock.json, .github/workflows/ci.yml, scout/Dockerfile, scout/scout/api/app.py, scout/db/readonly-tables.txt, scout/web/src/routes/+layout.svelte), read it again immediately before the edit and make the smallest change. Other agents change files at the same time.
 9. Migrations: use only the version numbers ${RANGES[id] || 'none'}. Name each file NNNN_<package>_<topic>.sql. Follow CLAUDE.md section 7.
-10. Pin each new dependency to an exact version that is 14 days old or more on 2026-11-14.
+10. Pin each new dependency to an exact version that is 7 days old or more on the day that you add it.
 11. Write code comments, log messages and error messages in Simplified Technical English: short sentences, active voice, no semicolons.
 12. Tools: Python through uv in scout/ (Python 3.12), Node 26.13 with npm 11, Docker (Colima). Use postgis/postgis:16-3.6 with "--platform linux/amd64" for test databases. Give each container a unique name with your package ID in lower case. Use only host ports ${PORTS[id] || String(A.portBase + 90) + ' to ' + String(A.portBase + 99)}. The CI scripts take CI_TAG and port variables, so set them. Remove your containers at the end. Do not stop other containers. Do not change the Colima settings.
 13. Run the CI scripts of CLAUDE.md section 10 that apply to your files, from ${WT}. Do not wait for GitHub CI.

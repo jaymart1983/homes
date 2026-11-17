@@ -238,9 +238,13 @@ Do this only if the database itself must go back, for example after a migration 
    docker exec scoutv2-db-1 psql -U <su> -d postgres -c "DROP DATABASE scoutguide_before_restore"
    ```
 
-## 7. Nightly backup
+## 7. Nightly backup (replaced, DB-BACKUP)
 
-`backup/backup.sh` does these steps:
+The scheduled backup is now the worker job `ops.db_backup`. Follow `db-backup.md`.
+If the User Scripts entry `scout-backup` exists, delete it (`db-backup.md`, step 6).
+`backup/backup.sh` stays the manual tool and the predeploy step of `deploy.sh`.
+
+Old text, for reference only. `backup/backup.sh` does these steps:
 
 1. It runs `pg_dump` and `pg_dumpall --globals-only` inside `db`, as the superuser. The worker holds no credential for this.
 2. It counts the rows of each table in the same snapshot as the dump.
@@ -250,7 +254,7 @@ Do this only if the database itself must go back, for example after a migration 
 6. It keeps 7 daily, 4 weekly and 6 monthly sets, in `/mnt/user/backups/scout/daily/` and in R2.
 7. It writes one row in `ops.backup_log` for each step.
 
-Set the schedule:
+Old schedule steps. Do not do them now:
 
 1. Open Settings, then User Scripts. Select "Add new script". Type the name `scout-backup`.
 2. Edit the script. Write these two lines:

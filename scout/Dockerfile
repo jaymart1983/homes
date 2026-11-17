@@ -32,11 +32,30 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY scout/ ./scout/
 RUN uv sync --locked --no-dev --no-editable
 
+# DB-BACKUP: the signing key of the PostgreSQL apt repository (PGDG). The Debian package postgresql-common
+# holds the key file. Only this stage installs that package. The app stage copies the key file only.
+FROM ${PYTHON_IMAGE} AS pgdg-key
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-common \
+    && cp /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc /pgdg.asc
+
 # Stage 3: the app image. A non-root user runs it.
 FROM ${PYTHON_IMAGE} AS app
 ENV PATH=/opt/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN groupadd --system --gid 10001 scout \
     && useradd --system --uid 10001 --gid scout --no-create-home --shell /usr/sbin/nologin scout
+# DB-BACKUP: pg_dump and pg_restore 16 for the worker job ops.db_backup (scout/ops/runbooks/db-backup.md).
+# The client major version is the server major version (postgis/postgis:16-3.6). Debian bookworm has 15 only.
+# Exact pins: postgresql-client-16 16.15 and libpq5 18.6 (both from August 2026, the versions of the db image).
+# PGDG keeps some older versions in its pool. When a pin is gone, choose the newest version that is 7 days old.
+COPY --from=pgdg-key /pgdg.asc /usr/share/keyrings/pgdg.asc
+RUN echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
+        >/etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        postgresql-client-16=16.15-1.pgdg12+2 libpq5=18.6-1.pgdg12+2 postgresql-client-common=294.pgdg12+2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && /usr/lib/postgresql/16/bin/pg_dump --version
 COPY --from=python-deps /opt/venv /opt/venv
 COPY --from=web /src/web/build /opt/scout/web
 # P0-08a: static binaries for the Tunnel and the migrate step, the migrations, and the host ops files.

@@ -1,5 +1,5 @@
 # Dependabot for the Scout Guide rebuild (PLAN.md P0-02).
-# Each update waits 14 days after a release (the pin rule). Old folders under archive/ get no updates.
+# Each update waits 7 days after a release (the pin rule). Old folders under archive/ get no updates.
 version: 2
 updates:
   - package-ecosystem: "uv"
@@ -7,7 +7,7 @@ updates:
     schedule:
       interval: "weekly"
     cooldown:
-      default-days: 14
+      default-days: 7
     open-pull-requests-limit: 5
 
   - package-ecosystem: "npm"
@@ -15,7 +15,7 @@ updates:
     schedule:
       interval: "weekly"
     cooldown:
-      default-days: 14
+      default-days: 7
     open-pull-requests-limit: 5
 
   - package-ecosystem: "npm"
@@ -23,7 +23,7 @@ updates:
     schedule:
       interval: "weekly"
     cooldown:
-      default-days: 14
+      default-days: 7
     open-pull-requests-limit: 3
 
   - package-ecosystem: "docker"
@@ -31,11 +31,11 @@ updates:
     schedule:
       interval: "weekly"
     cooldown:
-      default-days: 14
+      default-days: 7
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     cooldown:
-      default-days: 14
+      default-days: 7

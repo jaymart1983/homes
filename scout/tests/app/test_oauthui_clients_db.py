@@ -31,6 +31,7 @@ from tests.app.test_mcp00_oauth_db import (
     call_overview,
     claude_tokens,
     enroll,
+    forget_step,
     get_code,
     mcp_call,
     new_verifier,
@@ -464,6 +465,7 @@ def test_cli_reset_secret(client: TestClient, superuser, db_settings) -> None:
     assert new.startswith(cfg.CLIENT_SECRET_PREFIX) and new != old
     assert mcp_call(client, tok["access_token"], "tools/list").status_code == 401
     assert _refresh(client, client_id, old, tok["refresh_token"]).status_code == 401
+    forget_step(superuser, username, totp_secret)
     tok = _tokens(client, client_id, new, username, totp_secret)
     assert mcp_call(client, tok["access_token"], "tools/list").status_code == 200
 
@@ -473,6 +475,7 @@ def test_cli_reset_secret(client: TestClient, superuser, db_settings) -> None:
         oauth_admin.reset_secret(superuser, box, public_id)
     with pytest.raises(SystemExit, match="No client"):
         oauth_admin.reset_secret(superuser, box, "scout-no-such-client")
+    forget_step(superuser, username, totp_secret)
     claude_tokens(client, username, totp_secret)
     with pytest.raises(SystemExit, match="published identity"):
         oauth_admin.reset_secret(superuser, box, CLAUDE_ID)
@@ -503,9 +506,11 @@ def test_cli_delete(client: TestClient, superuser, db_settings) -> None:
         oauth_admin.reset_secret(superuser, box, client_id)
     assert oauth_admin.disable(superuser, client_id) is False
     # A delete of Claude hides the old row. The next Claude connection makes a new row.
+    forget_step(superuser, username, totp_secret)
     tok = claude_tokens(client, username, totp_secret)
     assert oauth_admin.delete_client(superuser, CLAUDE_ID) >= 2
     assert CLAUDE_ID not in [row[0] for row in oauth_admin.list_clients(superuser)]
     assert mcp_call(client, tok["access_token"], "tools/list").status_code == 401
+    forget_step(superuser, username, totp_secret)
     tok = claude_tokens(client, username, totp_secret)
     assert mcp_call(client, tok["access_token"], "tools/list").status_code == 200

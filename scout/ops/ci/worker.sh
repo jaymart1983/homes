@@ -4,6 +4,7 @@
 #      global pause (E-10), block pause after a restart (E-12), interrupted runs, heartbeat, reprocess.
 #   2. Compose test: the profile "worker" starts the worker from the app image. The worker becomes healthy,
 #      writes heartbeat rows, resolves each portal name to 0.0.0.0 (E-4) and stops in the grace time.
+#      DB-BACKUP (C5): the backup job writes a set that decrypts with backup-lib.sh and restores.
 #
 # Usage:
 #   worker.sh            Both parts.
@@ -43,8 +44,9 @@ run_tests() {
   (
     cd "$SCOUT_DIR"
     uv sync --locked
+    # DB-BACKUP: the backup tests run pg_dump and pg_restore of the server image in this container.
     SCOUT_TEST_PG_URL="postgresql://postgres:$pw@127.0.0.1:$WORKER_DB_PORT/postgres" SCOUT_TEST_REQUIRE_DB=1 \
-      uv run --locked pytest tests/jobs -q
+      SCOUT_TEST_PG_CONTAINER="$name" uv run --locked pytest tests/jobs -q
   ) || rc=$?
   docker rm -fv "$name" >/dev/null 2>&1 || true
   trap - EXIT
@@ -53,7 +55,7 @@ run_tests() {
 }
 
 run_compose() {
-  local work img pw_super pw_owner pw_worker id n status
+  local work img pw_super pw_owner pw_worker pw_backup id n status set_dir manifest dump
   # Docker on a Mac (Colima) shares the home folder, not the system temporary folder.
   work="${OPS_TEST_WORK_BASE:-$HOME/.cache/scout-ops-tests}/$CI_TAG"
   rm -rf "$work"
@@ -66,29 +68,36 @@ run_compose() {
     docker build -q --target app -t "$img" "$SCOUT_DIR" >/dev/null
   fi
 
-  mkdir -p "$work/env" "$work/secrets" "$work/state" "$work/tiles"
+  mkdir -p "$work/env" "$work/secrets" "$work/state" "$work/tiles" "$work/backups"
+  # DB-BACKUP: the worker (uid 10001) writes the backup sets here. The test cannot chown, so the folder is open.
+  chmod 777 "$work/backups"
   pw_super="t$(openssl rand -hex 12)"
   pw_owner="t$(openssl rand -hex 12)"
   pw_worker="t$(openssl rand -hex 12)"
+  pw_backup="t$(openssl rand -hex 12)"
   printf 'POSTGRES_PASSWORD=%s\nPOSTGRES_DB=scoutguide\n' "$pw_super" >"$work/env/db.env"
   printf 'DATABASE_URL=postgres://scout_owner:%s@db:5432/scoutguide?sslmode=disable\n' "$pw_owner" >"$work/env/migrate.env"
-  printf 'SCOUT_DB_WORKER_PASSWORD=%s\n' "$pw_worker" >"$work/env/worker.env"
+  printf 'SCOUT_DB_WORKER_PASSWORD=%s\nSCOUT_DB_BACKUP_PASSWORD=%s\n' "$pw_worker" "$pw_backup" >"$work/env/worker.env"
   : >"$work/env/app.env"
   : >"$work/env/mail.env"
   : >"$work/secrets/realtyapi_key"
   : >"$work/secrets/anthropic_key"
+  openssl rand -base64 48 >"$work/secrets/backup_passphrase"
 
   export SCOUT_HOST_ENV="$work/none.env"
   export SCOUT_COMPOSE_PROJECT="scoutv2-$CI_TAG"
   export SCOUT_COMPOSE_OVERRIDE="$OPS/tests/compose.test.yml"
   export SCOUT_ENV_DIR="$work/env" SCOUT_STATE_DIR="$work/state" SCOUT_SECRETS_DIR="$work/secrets"
   export SCOUT_TILES_DIR="$work/tiles" SCOUT_APP_IMAGE="$img" SCOUT_BRIDGE_PREFIX="w${CI_TAG: -6}"
+  export SCOUT_DB_BACKUP_DIR="$work/backups"
   # shellcheck source=../lib/common.sh
   source "$OPS/lib/common.sh"
   load_host_env
   # shellcheck disable=SC2064
   on_exit "dc --profile worker --profile tools down -v --remove-orphans >/dev/null 2>&1; rm -rf '$work'"
   [[ -z "${WORKER_TEST_IMAGE:-}" ]] && on_exit "docker rmi -f '$img' >/dev/null 2>&1"
+  # The backup files belong to uid 10001. Remove them as root in a container before the folder goes.
+  on_exit "docker run --rm --user 0 --entrypoint rm -v '$work/backups:/b' '$img' -rf /b/daily >/dev/null 2>&1"
 
   log "C1: without a profile, compose has no worker. With COMPOSE_PROFILES=worker, it has the worker."
   [[ "$(dc config --services | sort | tr '\n' ' ')" == "app db " ]] || fail "C1: the default services are not db and app."
@@ -106,6 +115,12 @@ run_compose() {
   sql <"$SCOUT_DIR/db/migrations/0001_p0_03_roles.sql" >/dev/null
   sql -c "ALTER ROLE scout_owner LOGIN PASSWORD '$pw_owner'; ALTER ROLE scout_worker LOGIN PASSWORD '$pw_worker';" >/dev/null
   dc --profile tools run --rm --no-deps migrate >/dev/null || fail "C2: the migrations failed."
+  # DB-BACKUP: scout_owner cannot make the role scout_backup. The owner runs this file as the superuser
+  # (scout/ops/runbooks/db-backup.md, step 3). The test does the same step.
+  [[ "$(sql -c "SELECT count(*) FROM pg_roles WHERE rolname = 'scout_backup'")" == "0" ]] ||
+    fail "C2: the migrations as scout_owner made the role scout_backup. Only a superuser can make it."
+  sql <"$SCOUT_DIR/db/migrations/1120_db_backup_role.sql" >/dev/null
+  sql -c "ALTER ROLE scout_backup LOGIN PASSWORD '$pw_backup';" >/dev/null
   # deploy.sh calls the same function before it starts the worker. The token files do not exist here.
   ensure_agent_trigger_files >/dev/null
   COMPOSE_PROFILES=worker dc up -d --no-deps worker >/dev/null
@@ -128,7 +143,7 @@ run_compose() {
   id="$(dc ps -q worker)"
   [[ "$(docker inspect -f '{{.Config.User}}' "$id")" == "scout:scout" ]] || fail "C3: the worker does not run as the user scout."
   [[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$id")" == "true" ]] || fail "C3: the root file system is not read-only."
-  for f in realtyapi_key anthropic_key; do
+  for f in realtyapi_key anthropic_key backup_passphrase; do
     dc exec -T worker test -r "/run/secrets/$f" || fail "C3: the worker cannot read the secret file $f."
   done
   # The three token files are empty placeholders. The mount must exist. The owner sets the read permission.
@@ -137,6 +152,37 @@ run_compose() {
     dc exec -T worker test -e "/run/secrets/$f" || fail "C3: the worker has no mount for the token file $f."
   done
   log "PASS: C3: $n heartbeat row(s), 2 queue workers, providers disabled, global pause on, 0 ledger rows, E-4, secrets readable."
+
+  log "C5 (DB-BACKUP): the backup job runs in the worker image. The set decrypts with backup-lib.sh and restores."
+  dc exec -T worker python -m scout.jobs.db_backup run >/dev/null 2>"$work/backup.err" ||
+    { cat "$work/backup.err" >&2; fail "C5: the backup command failed."; }
+  [[ "$(sql -c "SELECT outcome FROM ops.backup_log WHERE kind = 'dump' AND target = 'worker' ORDER BY id DESC LIMIT 1")" == "ok" ]] ||
+    fail "C5: ops.backup_log has no ok row of the worker."
+  set_dir="$work/b-check"
+  mkdir -p "$set_dir"
+  # The set belongs to uid 10001 with mode 600. Copy it as root for the checks of this script.
+  docker run --rm --user 0 --entrypoint sh -v "$work/backups:/b:ro" -v "$set_dir:/o" "$img" \
+    -c "cp /b/daily/scout-*.dump.enc /b/daily/scout-*.manifest /o/ && chmod 644 /o/*" ||
+    fail "C5: the backup folder has no set."
+  manifest="$(find "$set_dir" -name 'scout-*.manifest' | head -1)"
+  dump="${manifest%.manifest}.dump.enc"
+  [[ -f "$manifest" && -f "$dump" ]] || fail "C5: the set is not complete."
+  grep -q "^file=$(basename "$dump") $(openssl dgst -sha256 -r "$dump" | cut -d' ' -f1) " "$manifest" ||
+    fail "C5: the SHA-256 in the manifest does not agree with the dump."
+  # shellcheck source=../backup/backup-lib.sh
+  source "$OPS/backup/backup-lib.sh"
+  # Keep the full list first. With pipefail, "grep -q" can stop early and cause SIGPIPE.
+  local listing
+  listing="$(SCOUT_BACKUP_PASSPHRASE_FILE="$work/secrets/backup_passphrase" decrypt_from "$dump" |
+    docker exec -i "$(dc ps -q db)" pg_restore --list)" || fail "C5: the dump does not decrypt with backup-lib.sh."
+  grep -q "TABLE auth app_user" <<<"$listing" || fail "C5: the dump has no auth table."
+  sql -c "CREATE DATABASE c5_restore" >/dev/null
+  SCOUT_BACKUP_PASSPHRASE_FILE="$work/secrets/backup_passphrase" decrypt_from "$dump" |
+    docker exec -i "$(dc ps -q db)" pg_restore -U postgres -d c5_restore --exit-on-error ||
+    fail "C5: the dump does not restore into an empty database."
+  [[ "$(docker exec "$(dc ps -q db)" psql -X -At -U postgres -d c5_restore -c "SELECT count(*) FROM public.schema_migrations")" -ge 1 ]] ||
+    fail "C5: the restored database has no migration rows."
+  log "PASS: C5: an encrypted, checked set in the backup folder. It decrypts with backup-lib.sh and restores."
 
   log "C4: a graceful stop ends the worker in the grace time and unregisters the queue workers."
   dc stop worker >/dev/null

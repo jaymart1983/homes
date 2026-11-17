@@ -60,10 +60,10 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 ## 6. Dependencies
 
 - Pin each dependency to an exact version.
-- Use only a version that is 14 days old or more on the day that you add it.
+- Use only a version that is 7 days old or more on the day that you add it (owner, 2026-11-16).
 - Python: add the package to `scout/pyproject.toml` with `==`. Then run `uv lock` in `scout/`.
-  The setting `exclude-newer = "14 days"` makes uv refuse newer files. The lock file `scout/uv.lock` holds a hash for each file.
-- Web: run `npm install --save-exact --before=<date 14 days ago> <package>@<version>` in `scout/web/`.
+  The setting `exclude-newer = "7 days"` makes uv refuse newer files. The lock file `scout/uv.lock` holds a hash for each file.
+- Web: run `npm install --save-exact --before=<date 7 days ago> <package>@<version>` in `scout/web/`.
 - Docker images and GitHub Actions: pin each one by digest or commit SHA. Write the version in a comment.
 - Do not change the pins in `scout/ops/ci/lib.sh` without a new date check.
 
@@ -118,13 +118,19 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
   `scout/ops/ci/lib.sh` selects it by itself. If the image is missing, run `scout/ops/ci/pg-native/build.sh`.
 - On an x86_64 computer (Windows with WSL2, Linux, GitHub CI), the pinned `postgis/postgis` image runs natively.
 - Do not add `--platform` to a test database command. Use `"$PG_PLATFORM"` from `lib.sh`.
+- On the Windows workstation, run each CI script in WSL2 (Ubuntu 24.04), in the clone `~/code/scout`.
+  The WSL clone has Docker Engine, uv and Node at the CI versions. `lib.sh` uses the pinned `postgis/postgis` image there.
+  Example: `wsl.exe -d Ubuntu-24.04 --cd /home/jason/code/scout -- bash -lc 'scout/ops/ci/ops.sh'`.
+  Do not run a CI script from a Windows clone. Git for Windows can check out CRLF line endings, and bash fails on them.
+  A Windows clone must set `core.autocrlf false`. Commit LF line endings only.
 - Remove each test container with `docker rm -f -v`, so that no volume stays.
 - Give each test container a unique name with your work package ID, for example `pg-p0-03`.
 - If you publish a host port, use a free port above 55400.
-- Remove your containers at the end. Do not stop other containers. Do not change the Colima settings.
+- Remove your containers at the end. Do not stop other containers. Do not change the Colima settings or the WSL settings.
 
 ## 11. CI
 
+<<<<<<< HEAD
 - CI runs on the Windows build machine, not on GitHub (owner, 2026-11-16). GitHub stores the code only.
 - `scout/ops/ci/local-ci.sh` runs all 31 jobs, 3 at a time (`CI_PARALLEL`), each in its own clone. Each job calls a script in `scout/ops/ci/`.
   The commits run one at a time: two runs of the same job would use the same database port.
@@ -136,3 +142,8 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
   (`127.0.0.1:55500`, CNCF Distribution, only reachable over SSH). It prints the `deploy.sh` command.
 - `.github/workflows/ci.yml` is history. Do not add GitHub Actions jobs. Do not use GHCR.
 - `.github/dependabot.yml` updates `/scout`, `/scout/web` and the Docker images. Each update waits 7 days.
+=======
+- GitHub Actions runs `.github/workflows/ci.yml` on each pull request and on each push to `main` and `rebuild/**`.
+- The image job runs only on a push to `main`. It uses the GitHub Actions layer cache.
+- `.github/dependabot.yml` updates `/scout`, `/scout/web`, the Docker images and the Actions. Each update waits 7 days.
+>>>>>>> origin/rebuild/integration
