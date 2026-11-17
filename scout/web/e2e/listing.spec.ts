@@ -480,7 +480,7 @@ test('photos: show fewer, and a photo opens the photo roll in a new tab', async 
 	await expect(links).toHaveCount(3);
 	for (const a of await links.all()) {
 		await expect(a).toHaveAttribute('target', '_blank');
-		await expect(a).toHaveAttribute('rel', 'noopener');
+		await expect(a).toHaveAttribute('rel', 'noopener noreferrer');
 	}
 
 	// A tap on the second photo opens the roll at index 1 in a new tab.

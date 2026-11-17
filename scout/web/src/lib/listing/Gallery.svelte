@@ -30,7 +30,6 @@
 	let busy = $state(false);
 	let error = $state('');
 	let cover = $derived(proxyImage(summary?.cover?.medium));
-	let roll = $derived(resolve('/listing/[id]/photos', { id: String(listingId) }));
 
 	async function showAll() {
 		busy = true;
@@ -57,14 +56,14 @@
 		<div class="strip">
 			{#each photos as p, i (p.seq)}
 				<!-- The path comes from resolve(). The query names the photo to show. -->
-				<a href={`${roll}${rollQuery(i)}`} target="_blank" rel="noopener" data-testid="gallery-photo">
+				<a href={`${resolve('/listing/[id]/photos', { id: String(listingId) })}${rollQuery(i)}`} target="_blank" rel="noopener noreferrer" data-testid="gallery-photo">
 					<img src={proxyImage(p.medium)} alt={`Listing view ${p.seq + 1}`} loading="lazy" referrerpolicy="no-referrer" />
 				</a>
 			{/each}
 		</div>
 		<button class="fewer" onclick={() => (photos = null)}>Show fewer photos</button>
 	{:else}
-		<a href={`${roll}${rollQuery(0)}`} target="_blank" rel="noopener" data-testid="gallery-photo">
+		<a href={`${resolve('/listing/[id]/photos', { id: String(listingId) })}${rollQuery(0)}`} target="_blank" rel="noopener noreferrer" data-testid="gallery-photo">
 			<img class="cover" src={cover} alt="Front of the listing" loading="lazy" referrerpolicy="no-referrer" />
 		</a>
 		{#if summary.count > 1}

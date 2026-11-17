@@ -76,6 +76,7 @@
 		if (!photos || !photos.length || id === null) return;
 		index = stepIndex(i, 0, photos.length);
 		// The path comes from resolve(). The query names the photo to show.
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
 		void Promise.resolve(replaceState(`${resolve('/listing/[id]/photos', { id: String(id) })}${rollQuery(index)}`, {})).catch(() => {});
 	}
 
