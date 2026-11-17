@@ -15,26 +15,27 @@ A new Claude Code session on the Windows computer starts from this note.
 
 ### 2.1 Code
 
-- All built work is on the branch `rebuild/integration`. Use it as the working branch.
-- `rebuild/integration` contains every other branch: `rebuild/phase-1` to `rebuild/phase-6`, `rebuild/oauth-ui`, `rebuild/review` and `rebuild/extras`.
-- Do not continue work on the old phase branches. They are history.
-- `main` does not have the rebuild yet. A push to `main` starts the image job (GHCR). Merge to `main` only when the owner approves the Unraid production deploy.
-- GitHub CI passed on each phase branch. The last integration commits also ran local checks:
-  - Python checks passed.
-  - Web checks passed.
-  - The app database tests passed (1,401 tests).
-- Every phase package is built: phases 1 to 6, the OAuth UI and the optional parts of PLAN.md section 13.9.
+- The working branch is `rebuild/integration`. Each feature goes in a branch and a pull request to it.
+- `main` does not have the rebuild yet. Merge `rebuild/integration` to `main` when the owner says yes.
+- CI runs on the Windows build machine (`scout/ops/ci/local-ci.sh`, WSL timer `scout-ci.timer`). It posts the commit status `local-ci`. Merge a pull request only when `local-ci` is green. GitHub Actions CI is off.
+- Images: `scout/ops/ci/publish-image.sh` builds from a clean checkout and pushes to `scout-registry` on Unraid (`127.0.0.1:55500`, reached over an SSH tunnel). It prints the `deploy.sh` command.
 
 ### 2.2 Live app (on Unraid since 2026-11-16)
 
-- `https://app.scoutguide.net` runs on Unraid, compose project `scoutv2` (`db` and `app`). The Mac app and its tunnel are stopped. The Mac will be torn down.
-- Release: `127.0.0.1:55500/scout-app@sha256:4a3995b0...` (image of `rebuild/integration` 43b3965) from the local registry `scout-registry`.
-- The data came from the Mac database (dump in `/mnt/user/backups/scout/cutover/`): 13,459 listings, 4 users, migrations up to 1110.
-- The keys and role passwords are the Mac values (Bitwarden item `Scout - Local Mac app secrets`), so sessions, OAuth clients and stored keys still work.
-- The tunnel "scout" (same token) now sends `app.scoutguide.net` to `http://localhost:8000` (cloudflared in the `app` container).
-- Ops: `/mnt/user/appdata/scout/ops/dc.sh`, `deploy.sh <ref>`, `rollback.sh`, `backup/backup.sh`. The old v1 folder is `/mnt/cache/appdata/scout-v1`.
-- Open: R2 copy of the backups (needs the R2 access key), daily backup schedule (User Scripts), worker profile, map tiles file, mail.
-
+- `https://app.scoutguide.net` runs on Unraid, compose project `scoutv2`: `db`, `app`, `worker` and `mail`. The Mac is torn down.
+- Release (2026-11-16): `127.0.0.1:55500/scout-app@sha256:e0c4dcc9...` (image of `rebuild/integration` 2de1f20).
+- Data: the Mac dump (13,459 listings, 4 users). The keys and role passwords are the Mac values (Bitwarden `Scout - Local Mac app secrets`).
+- Tunnel "scout" (same token) sends `app.scoutguide.net` to `http://localhost:8000`.
+- Ops: `/mnt/user/appdata/scout/ops/dc.sh`, `deploy.sh <ref>`, `rollback.sh`, `backup/backup.sh`. The worker has a fixed IP, so `dc.sh run worker` fails. Use `docker exec scoutv2-worker-1`.
+- Map tiles: `/mnt/user/appdata/scout/tiles/ut_id.pmtiles`. Photo Worker: `img.scoutguide.net`.
+- Database backup: the worker job `ops.db_backup` (runbook `db-backup.md`). Sets go to `/mnt/main/scout-backups` (4 TB pool). Role `scout_backup`, password in Bitwarden `Scout - DB backup role`. The first set and its restore test passed on 2026-11-16. The daily schedule is off until the owner turns it on in Admin > Settings > Backups. The backup has the app database only, not the Stalwart mail database.
+- Listings: RealtyAPI PRO (49 USD for 20,000 credits each month, 0.004 USD for each extra credit). Budgets: `realtyapi-redfin` 8,000 (stop at 7,000), 300 each day; `realtyapi-zillow` 3,500 (stop at 2,500), 120 each day. The caps keep this month inside the credits that are left (about 10,000 on 2026-11-16). Raise Redfin to 16,500 at the next credit reset (about 2026-12-14).
+- Places: the loaders `places.overture` (Overture S3) and `places.osm` (Overpass) are on since 2026-11-16. They cost no money.
+- Mail:
+  - Mailboxes `jason@` and `emily@scoutguide.net` in Stalwart (`mail` container). Emily's app login is in Bitwarden `Scout - Emily app login`.
+  - Inbound: catch-all → Email Worker `scout-mail-edge` → R2 bucket `scout-mail-inbound` (30-day life) → the worker pulls it (`SCOUT_MAIL_INGEST=on`). R2 token `scout-mail-ingest` reads that bucket only. The old Worker `scout-mail` stays deployed with no route.
+  - Outbound: Stalwart → `smtp.mx.cloudflare.net:465` with the token `scout-mail-relay` (Email Sending only, Bitwarden `Scout mail relay token`). `scoutguide.net` is onboarded in Email Sending (return path `cf-bounce.scoutguide.net`). The T4 header test is open.
+  - Firewall rules `mail-out` drop port 25.
 ### 2.3 MCP and OAuth
 
 - MCP endpoint: `https://app.scoutguide.net/mcp`.
@@ -55,25 +56,15 @@ Ask the owner about these items. Do not decide them yourself.
    3. Agents run only the tests of their own package. GitHub CI runs the full set.
    4. Run one workflow or agent group at a time.
 2. **Held reviews.** The review of 10 phase-5 packages did not run, because of a model limit: AG-7, CH-1, AG-2, AG-3, AG-4a, AG-4b, AG-12, CH-2, JRN-01, JRN-02. With cut 2, review only AG-4a and AG-4b.
-3. **Unraid production deploy.** This moves the live app and the worker to Unraid. Before you write it, read `scout/ops/runbooks/` and section 5. The lead session on Windows runs the Unraid steps over SSH (see the "Unraid SSH" entry in `OWNER-DECISIONS.md`). Build agents do not use SSH.
 
 ## 4. Open work (in priority order)
 
-1. Help the owner test the Gemini and Claude MCP connections.
-2. Unraid production (after the owner says yes):
-   - GHCR image from `main`.
-   - Owner env files from `scout/ops/env/*.env.example`.
-   - A new tunnel token.
-   - The worker needs `SCOUT_SECRET_STORE_KEY` (the same value as app.env) to read the Claude key from Admin > Settings > AI Service.
-3. Photo Worker `img.scoutguide.net` deploy, then the R2 photo copy: 1,953 houses, 60,326 photos.
-4. Zillow import: run the Z-01 reprocess import of the saved Zillow raw files (0 requests). The raw files are in `.realtyapi-samples/zillow-2026-11-14/` (not in git, see section 6).
-5. Review follow-ups that are not done:
-   - Reset the read-only pool with `pg_advisory_unlock_all`.
-   - Add a migration that revokes `pg_advisory_lock` from PUBLIC.
-   - Fix the lint in the sub01 test.
-   - Egress relay: APNs push has no HTTP/2 path through the relay. This matters only when the relay is on.
-6. Work through `docs/rebuild/records/followups-2026-11-15.md`. Many items are design questions for the owner.
-7. Phone apps (low priority). The iPhone build needs a Mac with Xcode and an Apple account.
+1. Amenity cluster rules "Coffee + drinks" (2 places in 1 block) and "Food + coffee" (3 places in 1 block): branch `rebuild/cluster-groups`.
+2. Outbound mail T4 header test (runbook `mail-relay.md` section 6).
+3. Phone apps: TestFlight needs a Mac with Xcode. The Android build can run in WSL. Then add the `apns_key` and `fcm_service_account` secrets to the worker.
+4. Merge `rebuild/integration` to `main` (owner yes).
+5. Optional: the mail database in the backup, the R2 photo copy, the Census, AirNow and Google Places keys.
+6. Work through `docs/rebuild/records/followups-2026-11-15.md`.
 
 ## 5. Windows setup (owner steps)
 
@@ -98,17 +89,10 @@ Ask the owner about these items. Do not decide them yourself.
 
 ## 6. Secrets
 
-The owner keeps the human copy of each secret in Bitwarden. Never use 1Password. Agents never print a secret.
-
-| Secret | Mac location | Needed on Windows for |
-|---|---|---|
-| Cloudflare API token (DNS edit, tunnel read) | Keychain `scout-guide-cloudflare-token` | DNS and Worker deploys |
-| App tunnel token | Keychain `scout-guide-app-tunnel-token` | Not needed (the live app stays on the Mac) |
-| Local DB and app keys (SU_PW, OWNER_PW, APP_PW, EXPLORER_PW, READONLY_PW, WORKER_PW, SESSION_KEY, STORE_KEY) | `~/.scout-local/secrets.env` | Only for a local copy of the live app |
-| RealtyAPI key | owner file, do not read | Live API pulls only. Ask the owner. |
-| GitHub | `gh auth` | Push and CI |
-
-On Windows, store machine-read secrets in a file with mode 600 in the WSL home folder, or use `secret-tool`. Do not commit them.
+- People and machines use the Bitwarden folder `AiAutomation`. Never 1Password. Agents never print a secret.
+- The Windows dialog "Load Scout secrets" (`%USERPROFILE%/.scout/bw-unlock.ps1`) unlocks the vault and loads the folder into RAM in WSL (`scout-bw-load`). Scripts read it with `source scout/ops/lib/bw-env.sh`. The values stay until a reboot.
+- The lead starts the task "Scout show unlock" to show the dialog. A new secret goes to `$XDG_RUNTIME_DIR/scout-pending/<item>.secret`. The next unlock saves it in Bitwarden.
+- Key files are Bitwarden attachments. The loader gives their paths as `*_FILE_*` variables.
 
 ## 7. Owner memory notes
 

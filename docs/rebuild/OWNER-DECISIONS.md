@@ -116,3 +116,12 @@ This section replaces all earlier statements about MCP write tools, the activity
 
 - "Drive with me" (Window Shop): nearby listings while the couple drives.
 - Campgrounds and events as map layers. News as a feed.
+
+## Decisions of 2026-11-16 (production move)
+
+- Production runs on Unraid. The Mac is torn down. The tunnel token stayed the same.
+- Secrets: the Bitwarden folder `AiAutomation` holds app and machine secrets. The lead saves each new secret that it needs without a question. The owner only unlocks the vault. Key files are attachments.
+- Backups: the app database only (the code is in GitHub). The worker job writes to the 4 TB pool `/mnt/main/scout-backups`. Admin > Settings > Backups controls it. No Unraid User Script. The schedule is off until the owner turns it on.
+- Mail: mailboxes `jason@` and `emily@`. Inbound mail waits in Cloudflare R2 (30 days) while the server is down. No Gmail copy.
+- Listings: the global pause is off. RealtyAPI PRO plan. The lead reads plan facts (credits, extra credit price) from the provider, not from the owner.
+- Amenity clusters for research areas: "Coffee + drinks" = 2 or more places in 1 block with a coffee shop and a bar, brewery or wine bar. "Food + coffee" = 3 or more places in 1 block with a restaurant and a coffee shop.
