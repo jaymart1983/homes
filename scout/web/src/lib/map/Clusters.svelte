@@ -1,25 +1,35 @@
 <!--
 	Cluster controls (work package AI-11b, subsystem-area-intel.md section 7.6).
 	Presets in this order: "Your rule", "Suggested", each saved rule. Then the values of the rule:
-	categories, minimum count, distance, open status, chains, homes nearby and intent. "Save as rule" stores the values.
+	categories, required rows ("Must include"), minimum count, distance, open status, chains, homes nearby and intent.
+	"Save as rule" stores the values.
 	Each change goes to the page at once. The page sends one query 300 ms after the last change.
 	A person edits a rule here only. The MCP server has no rule write tool (PLAN.md section 13.5).
 -->
 <script lang="ts">
+	import InfoTip from '../admin/InfoTip.svelte';
 	import { errorText } from '../api';
 	import { createRule, deleteRule, storedPreset, updateRule, type Controls, type SavedRule } from '../cluster/api';
 	import {
+		addReq,
 		distanceLabel,
 		EPS_MAX,
 		EPS_MIN,
 		groupOn,
 		INTENT_COLOR,
 		INTENT_LABEL,
+		MAX_REQUIRE_GROUPS,
+		removeReq,
+		reqOn,
+		ruleGroups,
 		sameParams,
 		toggleGroup,
+		toggleReq,
 		type ClusterParams,
 		type Intent
 	} from '../cluster/rules';
+
+	const REQUIRE_TIP = 'A cluster must have a place from each row. Example: a coffee shop and a bar.';
 
 	export interface ClusterChoice {
 		active: string;
@@ -47,6 +57,8 @@
 	let error = $state('');
 
 	let p = $derived(choice.params);
+	let reqGroups = $derived(p.require_groups ?? []);
+	let reqChoices = $derived(ruleGroups(p, controls?.groups ?? []));
 	let color = $derived(choice.color ?? INTENT_COLOR[choice.intent]);
 	let activeRule = $derived(controls?.rules.find((r) => `rule:${r.id}` === choice.active) ?? null);
 	/** The seeded rules "Your rule" and "Suggested" show as the two preset buttons. */
@@ -155,6 +167,21 @@
 				<label class="check"><input type="checkbox" checked={groupOn(p, g)} onchange={() => setParams(toggleGroup(p, g))} />{g.label}</label>
 			{/each}
 		</div>
+	</fieldset>
+
+	<fieldset data-testid="cluster-require">
+		<legend>Must include <InfoTip text={REQUIRE_TIP} /></legend>
+		{#each reqGroups as grp, i (i)}
+			<div class="row req" role="group" aria-label={`Must include ${i + 1}`}>
+				{#each reqChoices as g (g.key)}
+					<button type="button" class="chip small" class:on={reqOn(grp, g)} aria-pressed={reqOn(grp, g)} onclick={() => setParams(toggleReq(p, i, g))}>{g.label}</button>
+				{/each}
+				<button type="button" class="chip small" aria-label="Remove row" title="Remove row" onclick={() => setParams(removeReq(p, i))}>×</button>
+			</div>
+		{/each}
+		{#if reqGroups.length < MAX_REQUIRE_GROUPS}
+			<button type="button" class="chip small" onclick={() => setParams(addReq(p, controls?.groups ?? []))} data-testid="cluster-require-add">+ Row</button>
+		{/if}
 	</fieldset>
 
 	<div class="grid2">
@@ -290,6 +317,10 @@
 		border-color: var(--accent);
 		color: var(--accent);
 		font-weight: 600;
+	}
+	.req {
+		margin: 4px 0;
+		gap: 4px 6px;
 	}
 	.dot {
 		width: 10px;

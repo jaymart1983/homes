@@ -199,8 +199,14 @@ def test_encrypt_and_decrypt_round_trip(tmp_path: Path, size: int) -> None:
     path.write_bytes(_encrypt(data))
     assert path.read_bytes().startswith(b"Salted__")
     assert b"".join(job.decrypt_chunks(path, PASS)) == data
-    with pytest.raises(job.BackupError, match="does not decrypt"):
-        b"".join(job.decrypt_chunks(path, b"wrong passphrase"))
+    # A wrong passphrase gives a valid PKCS7 pad in about 1 of 256 runs (the salt is random).
+    # Then the output is noise, and the pg_restore --list check of the job finds the problem.
+    try:
+        wrong = b"".join(job.decrypt_chunks(path, b"wrong passphrase"))
+    except job.BackupError as exc:
+        assert "does not decrypt" in str(exc)
+    else:
+        assert size == 0 or wrong != data
 
 
 def test_decrypt_refuses_a_plain_file(tmp_path: Path) -> None:

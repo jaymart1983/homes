@@ -184,6 +184,7 @@ def test_controls_show_your_rule_first_with_the_design_values(member: tuple[Test
         "Wine bar",
         "Brewery",
         "Fast food",
+        "Bar",
     ]
     blocks = sorted((a["region"], a["block_m"]) for a in data["areas"])
     assert blocks == [("boise", 120), ("utah", 150), ("utah", 150), ("utah", 240)]
@@ -239,7 +240,7 @@ def test_live_query_follows_the_values(
 
 
 @pytest.mark.parametrize(
-    "body", [{"min_count": 11}, {"categories": ["bar"]}, {"eps_m": 20}, {"name": "x"}, {"res_mode": "sum"}]
+    "body", [{"min_count": 11}, {"categories": ["museum"]}, {"eps_m": 20}, {"name": "x"}, {"res_mode": "sum"}]
 )
 def test_live_query_refuses_a_bad_value(member: tuple[TestClient, int], body: dict[str, Any]) -> None:
     c, _ = member

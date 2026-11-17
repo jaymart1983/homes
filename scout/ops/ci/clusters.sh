@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Amenity clusters (work package AI-11a). Database tests of scout/tests/jobs/test_ai_11a_clusters_db.py
+# Amenity clusters (work packages AI-11a and CLU-02). Database tests of scout/tests/jobs/test_ai_11a_clusters_db.py
+# and scout/tests/jobs/test_clu_02_cluster_groups_db.py
 # on an empty postgis:16-3.6 server: the function core.amenity_clusters(), the stored clusters,
 # the recompute job and the view core.listing_cluster. The job sends no request.
 #
@@ -36,7 +37,7 @@ log "The database is ready after about $i seconds."
   cd "$SCOUT_DIR"
   uv sync --locked
   SCOUT_TEST_PG_URL="postgresql://postgres:$pw@127.0.0.1:$CLUSTERS_DB_PORT/postgres" SCOUT_TEST_REQUIRE_DB=1 \
-    uv run --locked pytest tests/jobs/test_ai_11a_clusters_db.py -q
+    uv run --locked pytest tests/jobs/test_ai_11a_clusters_db.py tests/jobs/test_clu_02_cluster_groups_db.py -q
 ) || rc=$?
 docker rm -f -v "$name" >/dev/null 2>&1 || true
 trap - EXIT

@@ -25,20 +25,29 @@ from typing import Annotated, Any, Literal
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from scout.core import clusters as cl
 from scout.core.place_status import status_reason, user_actor
 
-Category = Literal["restaurant", "fast_food", "coffee", "wine_bar", "winery", "brewery"]
-ALLOWED_CATEGORIES: tuple[str, ...] = ("restaurant", "fast_food", "coffee", "wine_bar", "winery", "brewery")
-#: The five check boxes of design section 7.6, in the order of the design.
+Category = Literal["restaurant", "fast_food", "coffee", "wine_bar", "winery", "brewery", "bar"]
+ALLOWED_CATEGORIES: tuple[str, ...] = (
+    "restaurant",
+    "fast_food",
+    "coffee",
+    "wine_bar",
+    "winery",
+    "brewery",
+    "bar",
+)
+#: The five check boxes of design section 7.6, in the order of the design, and "Bar" (CLU-02).
 CATEGORY_GROUPS: tuple[dict[str, Any], ...] = (
     {"key": "restaurant", "label": "Restaurant", "categories": ["restaurant"]},
     {"key": "coffee", "label": "Coffee shop", "categories": ["coffee"]},
     {"key": "wine", "label": "Wine bar", "categories": ["wine_bar", "winery"]},
     {"key": "brewery", "label": "Brewery", "categories": ["brewery"]},
     {"key": "fast_food", "label": "Fast food", "categories": ["fast_food"]},
+    {"key": "bar", "label": "Bar", "categories": ["bar"]},
 )
 #: created_by of the two seeded rules "Your rule" and "Suggested" (migration 0500_ai_11a_clusters.sql).
 PRESET_ACTOR = "migration:ai-11a"
@@ -65,6 +74,7 @@ RULE_COLUMNS: tuple[str, ...] = (
     "include_unknown",
     "exclude_chains",
     "region",
+    "require_groups",
 )
 
 
@@ -105,6 +115,10 @@ class ParamsIn(BaseModel):
     include_unknown: StrictBool = False
     exclude_chains: StrictBool = False
     region: Literal["utah", "boise"] | None = None
+    #: Required category groups (CLU-02). A cluster needs a place of each group. Empty: no requirement.
+    require_groups: tuple[
+        Annotated[tuple[Category, ...], Field(min_length=1, max_length=len(ALLOWED_CATEGORIES))], ...
+    ] = Field(default=(), max_length=cl.MAX_REQUIRE_GROUPS)
 
     @field_validator("categories")
     @classmethod
@@ -112,6 +126,11 @@ class ParamsIn(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError("Each category must occur one time only.")
         return value
+
+    @model_validator(mode="after")
+    def _groups(self) -> ParamsIn:
+        cl.check_groups(self.require_groups, tuple(self.categories))
+        return self
 
     def to_params(self) -> cl.ClusterParams:
         return cl.ClusterParams(**{k: getattr(self, k) for k in type(self).param_names()})
@@ -145,6 +164,7 @@ class RuleIn(ParamsIn):
         """Return the column values of core.cluster_rule."""
         values = self.model_dump()
         values["categories"] = list(self.categories)
+        values["require_groups"] = Jsonb([list(g) for g in self.require_groups])
         return {c: values[c] for c in RULE_COLUMNS}
 
 
@@ -170,6 +190,7 @@ def params_view(params: cl.ClusterParams) -> dict[str, Any]:
         "include_unknown": params.include_unknown,
         "exclude_chains": params.exclude_chains,
         "region": params.region,
+        "require_groups": [list(g) for g in params.require_groups],
     }
 
 
@@ -273,7 +294,7 @@ _FN = cl._FN  # noqa: SLF001
 
 _ROWS_SQL = """
 SELECT c.part_key, c.cluster_no, c.n_places, c.n_restaurant, c.n_fast_food, c.n_coffee, c.n_wine, c.n_brewery,
-       c.res_units, c.buffer_acres, c.units_per_acre, c.place_ids,
+       c.n_bar, c.res_units, c.buffer_acres, c.units_per_acre, c.place_ids,
        ST_Length(ST_LongestLine(c.shape_m, c.shape_m)) AS length_m,
        ST_AsGeoJSON(c.shape, 6) AS geojson,
        ST_Y(ct.pt) AS lat, ST_X(ct.pt) AS lon,
@@ -331,6 +352,7 @@ async def cluster_rows(
                     r["n_coffee"],
                     r["n_wine"],
                     r["n_brewery"],
+                    r["n_bar"] if params.has_bar else None,
                 ),
                 "homes": round(float(r["res_units"]), 1),
                 "acres": round(float(r["buffer_acres"]), 2),
