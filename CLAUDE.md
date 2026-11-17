@@ -60,10 +60,10 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 ## 6. Dependencies
 
 - Pin each dependency to an exact version.
-- Use only a version that is 14 days old or more on the day that you add it.
+- Use only a version that is 7 days old or more on the day that you add it (owner, 2026-11-16).
 - Python: add the package to `scout/pyproject.toml` with `==`. Then run `uv lock` in `scout/`.
-  The setting `exclude-newer = "14 days"` makes uv refuse newer files. The lock file `scout/uv.lock` holds a hash for each file.
-- Web: run `npm install --save-exact --before=<date 14 days ago> <package>@<version>` in `scout/web/`.
+  The setting `exclude-newer = "7 days"` makes uv refuse newer files. The lock file `scout/uv.lock` holds a hash for each file.
+- Web: run `npm install --save-exact --before=<date 7 days ago> <package>@<version>` in `scout/web/`.
 - Docker images and GitHub Actions: pin each one by digest or commit SHA. Write the version in a comment.
 - Do not change the pins in `scout/ops/ci/lib.sh` without a new date check.
 
@@ -130,6 +130,14 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 
 ## 11. CI
 
-- GitHub Actions runs `.github/workflows/ci.yml` on each pull request and on each push to `main` and `rebuild/**`.
-- The image job runs only on a push to `main`. It uses the GitHub Actions layer cache.
-- `.github/dependabot.yml` updates `/scout`, `/scout/web`, the Docker images and the Actions. Each update waits 14 days.
+- CI runs on the Windows build machine, not on GitHub (owner, 2026-11-16). GitHub stores the code only.
+- `scout/ops/ci/local-ci.sh` runs all 31 jobs, 3 at a time (`CI_PARALLEL`), each in its own clone. Each job calls a script in `scout/ops/ci/`.
+  The commits run one at a time: two runs of the same job would use the same database port.
+- The systemd user timer `scout-ci.timer` in WSL runs `scout/ops/local/ci-poll.sh` each 5 minutes.
+  It tests each new head of `main`, `rebuild/integration` and each open pull request.
+  A pull request runs only the jobs for the files it changes (`select_jobs` in `ci-poll.sh`). `main` and integration run all jobs.
+  It sends the result to GitHub as the commit status `local-ci`. Merge a pull request only when `local-ci` is green.
+- After a pass on `main`, `scout/ops/ci/publish-image.sh` pushes the app image to the Scout registry on Unraid
+  (`127.0.0.1:55500`, CNCF Distribution, only reachable over SSH). It prints the `deploy.sh` command.
+- `.github/workflows/ci.yml` is history. Do not add GitHub Actions jobs. Do not use GHCR.
+- `.github/dependabot.yml` updates `/scout`, `/scout/web` and the Docker images. Each update waits 7 days.

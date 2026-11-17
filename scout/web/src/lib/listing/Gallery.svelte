@@ -3,11 +3,15 @@
 	- Photos show only for a listing that passes listings.detail_filter. The server signs no URL for other listings.
 	- Each image comes from the signed proxy host img.scoutguide.net only (E-7). The page checks the host again.
 	- The panel shows the cover photo. The person taps "Show all photos" to load the other signed URLs.
+	  "Show fewer photos" goes back to the cover photo.
+	- A tap on a photo opens the photo roll page /listing/<id>/photos?i=<index> in a new tab.
 	- Images use loading="lazy" and referrerpolicy="no-referrer".
 -->
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { api, errorText } from '../api';
 	import { proxyImage } from './links';
+	import { rollQuery } from './photoRoll';
 	import type { PhotoSummary } from './types';
 
 	interface Photo {
@@ -50,16 +54,21 @@
 		<p class="muted small">The photo proxy is not set up yet. {summary.count} photos wait.</p>
 	{:else if photos}
 		<div class="strip">
-			{#each photos as p (p.seq)}
-				<!-- The signed proxy URL is on img.scoutguide.net, not an app route. -->
+			{#each photos as p, i (p.seq)}
+				<!-- The path comes from resolve(). The query names the photo to show. -->
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-				<a href={proxyImage(p.large) ?? proxyImage(p.medium)} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-sveltekit-preload-data="off" data-sveltekit-reload>
+				<a href={`${resolve('/listing/[id]/photos', { id: String(listingId) })}${rollQuery(i)}`} target="_blank" rel="noopener noreferrer" data-testid="gallery-photo">
 					<img src={proxyImage(p.medium)} alt={`Listing view ${p.seq + 1}`} loading="lazy" referrerpolicy="no-referrer" />
 				</a>
 			{/each}
 		</div>
+		<button class="fewer" onclick={() => (photos = null)}>Show fewer photos</button>
 	{:else}
-		<img class="cover" src={cover} alt="Front of the listing" loading="lazy" referrerpolicy="no-referrer" />
+		<!-- The path comes from resolve(). The query names the photo to show. -->
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+		<a href={`${resolve('/listing/[id]/photos', { id: String(listingId) })}${rollQuery(0)}`} target="_blank" rel="noopener noreferrer" data-testid="gallery-photo">
+			<img class="cover" src={cover} alt="Front of the listing" loading="lazy" referrerpolicy="no-referrer" />
+		</a>
 		{#if summary.count > 1}
 			<button onclick={showAll} disabled={busy}>Show all {summary.count} photos</button>
 		{/if}
@@ -92,6 +101,9 @@
 		object-fit: cover;
 		border-radius: 6px;
 		background: var(--surface-2);
+	}
+	.fewer {
+		margin-top: 8px;
 	}
 	.small {
 		font-size: 0.9rem;

@@ -287,6 +287,8 @@ def test_bad_records_are_rejected() -> None:
     [
         ("https://example.org/a", "https://example.org/a"),
         ("http://example.org", "http://example.org"),
+        ("HTTP://Example.org/A", "http://Example.org/A"),
+        ("Https://example.org", "https://example.org"),
         ("www.example.org", None),
         ("javascript:alert(1)", None),
         ("https://www.zillow.com/homedetails/1", None),

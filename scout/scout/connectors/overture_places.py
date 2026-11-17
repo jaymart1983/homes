@@ -649,7 +649,9 @@ def clean_website(value: Any) -> str | None:
     text = _text(value, 500)
     if text is None or not re.match(r"^https?://[^\s/]+", text, re.I):
         return None
-    return text
+    # The column check of core.place.website is case sensitive. Write the scheme in lower case.
+    scheme, rest = text.split(":", 1)
+    return scheme.lower() + ":" + rest
 
 
 def external_datasets(sources: Sequence[Mapping[str, Any]]) -> list[str]:

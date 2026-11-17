@@ -3,7 +3,9 @@
 #
 # Usage:
 #   restore-test.sh                   Test the newest complete set in the local folder daily/.
-#   restore-test.sh --set <manifest>  Test the set of this manifest file.
+#   restore-test.sh --set <manifest>  Test the set of this manifest file. A set of the worker backup job
+#                                     (DB-BACKUP, scout/ops/runbooks/db-backup.md) has no globals file.
+#                                     For such a set the script makes the Scout roles with no login.
 #   restore-test.sh --from-remote     Download the newest set from the rclone remote and test it.
 #
 # What the script does:
@@ -74,7 +76,11 @@ while read -r name sum size; do
   [[ "$(sha256_of "$f")" == "$sum" ]] || die "The SHA-256 of $name does not agree with the manifest."
   [[ "$(size_of "$f")" == "$size" ]] || die "The size of $name does not agree with the manifest."
 done < <(sed -n 's/^file=//p' "$manifest")
-[[ -f "$dump" && -f "$globals" ]] || die "The set $stamp has no dump file or no globals file."
+[[ -f "$dump" ]] || die "The set $stamp has no dump file."
+# A set of the worker job (DB-BACKUP, mode=worker) has no globals file. Only a set of backup.sh has one.
+if [[ ! -f "$globals" && "$(manifest_value "$manifest" mode)" != "worker" ]]; then
+  die "The set $stamp has no globals file."
+fi
 
 image="$(docker inspect -f '{{.Config.Image}}' "$(db_ctr)")"
 scratch="scout-restore-test-$stamp-$$"
@@ -98,8 +104,23 @@ for _ in $(seq 1 120); do
 done
 [[ $ready -eq 1 ]] || die "The scratch database did not start in 120 seconds."
 
-log "Restore the roles. Errors for roles that exist in the scratch database are normal."
-decrypt_from "$globals" | docker exec -i "$scratch" psql -X -q -U postgres -d postgres >/dev/null 2>&1 || true
+if [[ -f "$globals" ]]; then
+  log "Restore the roles. Errors for roles that exist in the scratch database are normal."
+  decrypt_from "$globals" | docker exec -i "$scratch" psql -X -q -U postgres -d postgres >/dev/null 2>&1 || true
+else
+  log "The set has no globals file. Make the Scout roles with no login. The grants of the dump need them."
+  docker exec -i "$scratch" psql -X -q -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+DO $$
+DECLARE r text;
+BEGIN
+  FOREACH r IN ARRAY ARRAY['scout_owner', 'scout_app', 'scout_worker', 'scout_explorer', 'scout_readonly', 'scout_backup'] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+      EXECUTE format('CREATE ROLE %I NOLOGIN', r);
+    END IF;
+  END LOOP;
+END $$;
+SQL
+fi
 
 log "Restore the dump into the empty database $dbname."
 docker exec "$scratch" createdb -U postgres "$dbname"

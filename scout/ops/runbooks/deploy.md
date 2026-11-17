@@ -11,10 +11,10 @@ Do not paste a password, a token or a key in a chat. Type secret values only on 
 | Docker Compose 2.24 or later on Unraid | Unraid plugin "Docker Compose Manager" | `docker compose version` |
 | rclone and the User Scripts plugin | Owner action 0.9 | `rclone version` |
 | R2 bucket `scout-backups` and one scoped token | Owner action 0.9 | Cloudflare dashboard, R2 |
-| Read token for the GitHub image registry (read packages only) | Owner action 0.10 | GitHub, Settings, Developer settings |
+| Scout image registry on Unraid (`scout-registry`, `127.0.0.1:55500`) | `scout/ops/registry/registry.sh` (replaces owner action 0.10, no GitHub token) | `curl -fsS http://127.0.0.1:55500/v2/` |
 | New Tunnel token | Owner action 0.14, `scout/ops/cloudflare/tunnel.md` | Zero Trust, Tunnels |
 | One env file for each container | Owner action 0.15, section 2 of this runbook | `ls -l /mnt/user/appdata/scout/env/` |
-| A green CI run on `main` with the image job | GitHub Actions | The job summary shows a deploy command |
+| A green local CI run on `main` with a published image | Local CI on the build machine (CLAUDE.md section 11) | `~/ci/logs/<commit>/publish.log` in WSL shows a deploy command |
 | The PMTiles file | Owner action 0.16 | `ls /mnt/user/appdata/scout/tiles/` |
 
 The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) uses the files of this runbook. Do sections 1 and 2 before the cutover.
@@ -40,21 +40,15 @@ The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) us
 
 ## 2. One-time setup
 
-1. Log in to the GitHub image registry. Type your GitHub user name. At the password prompt, paste the read token (owner action 0.10):
+1. Find the newest published image. On the build machine, the file `publish.log` of the newest `main` run in `~/ci/logs/` (WSL) shows a line like this:
 
    ```
-   docker login ghcr.io -u <github user name>
+   Deploy with: /mnt/user/appdata/scout/ops/deploy.sh 127.0.0.1:55500/scout-app@sha256:<64 hex digits>
    ```
 
-2. Open the newest green CI run on `main`. Open the job "Image build, no-browser image check (E-3), publish to GHCR". The summary shows a line like this:
+   In this runbook, `<ref>` means the text `127.0.0.1:55500/scout-app@sha256:<64 hex digits>` from that line. Unraid pulls it from its own registry. No login is needed.
 
-   ```
-   /mnt/user/appdata/scout/ops/deploy.sh ghcr.io/<owner>/scout-app@sha256:<64 hex digits>
-   ```
-
-   In this runbook, `<ref>` means the text `ghcr.io/<owner>/scout-app@sha256:<64 hex digits>` from that line.
-
-3. Copy the ops files of that release from the image to the server:
+2. Copy the ops files of that release from the image to the server:
 
    ```
    docker pull <ref>
@@ -64,7 +58,7 @@ The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) us
 
    The list shows `compose.yml`, `deploy.sh`, `rollback.sh`, `dc.sh`, `capture.sh`, `app-entry.sh`, `backup/`, `env/`, `lib/` and `runbooks/`.
 
-4. Make each env file from its template. Do these steps for `app`, `db`, `migrate`, `worker`, `mail` and `host`:
+3. Make each env file from its template. Do these steps for `app`, `db`, `migrate`, `worker`, `mail` and `host`:
 
    ```
    cp /mnt/user/appdata/scout/ops/env/app.env.example /mnt/user/appdata/scout/env/app.env
@@ -80,7 +74,7 @@ The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) us
    - `host.env`: set `SCOUT_DB_SUPERUSER=scout` after the cutover of the old data folder. Set `SCOUT_BACKUP_REMOTE=r2:scout-backups/scout`.
    - `worker.env` and `mail.env`: leave the values empty in phase 0.
 
-5. Make the backup passphrase:
+4. Make the backup passphrase:
 
    ```
    openssl rand -base64 48 > /mnt/user/appdata/scout/secrets/backup_passphrase
@@ -89,7 +83,7 @@ The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) us
 
    Copy the passphrase into the password manager. Without it, nobody can read a backup. A server loss then also loses the backups in R2.
 
-6. Make the rclone remote `r2` (owner action 0.9). Run `rclone config` and use these values:
+5. Make the rclone remote `r2` (owner action 0.9). Run `rclone config` and use these values:
 
    | Setting | Value |
    |---|---|
@@ -104,7 +98,7 @@ The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) us
 
 ## 3. Deploy a release
 
-1. Run the deploy with the `<ref>` of the newest green CI run on `main`:
+1. Run the deploy with the `<ref>` of the newest published image (section 2 step 1):
 
    ```
    /mnt/user/appdata/scout/ops/deploy.sh <ref>
@@ -244,9 +238,13 @@ Do this only if the database itself must go back, for example after a migration 
    docker exec scoutv2-db-1 psql -U <su> -d postgres -c "DROP DATABASE scoutguide_before_restore"
    ```
 
-## 7. Nightly backup
+## 7. Nightly backup (replaced, DB-BACKUP)
 
-`backup/backup.sh` does these steps:
+The scheduled backup is now the worker job `ops.db_backup`. Follow `db-backup.md`.
+If the User Scripts entry `scout-backup` exists, delete it (`db-backup.md`, step 6).
+`backup/backup.sh` stays the manual tool and the predeploy step of `deploy.sh`.
+
+Old text, for reference only. `backup/backup.sh` does these steps:
 
 1. It runs `pg_dump` and `pg_dumpall --globals-only` inside `db`, as the superuser. The worker holds no credential for this.
 2. It counts the rows of each table in the same snapshot as the dump.
@@ -256,7 +254,7 @@ Do this only if the database itself must go back, for example after a migration 
 6. It keeps 7 daily, 4 weekly and 6 monthly sets, in `/mnt/user/backups/scout/daily/` and in R2.
 7. It writes one row in `ops.backup_log` for each step.
 
-Set the schedule:
+Old schedule steps. Do not do them now:
 
 1. Open Settings, then User Scripts. Select "Add new script". Type the name `scout-backup`.
 2. Edit the script. Write these two lines:
@@ -310,8 +308,8 @@ Each command starts a scratch database with no network, restores the newest set 
 | Message | Cause | Action |
 |---|---|---|
 | `Another ops script runs now` | A deploy, rollback or backup runs, or one stopped hard. | Wait. If no script runs, remove the folder named in the message. |
-| `pull access denied` or `unauthorized` | The registry login is missing or the token expired. | Do section 2 step 1 again. |
-| `The passphrase file ... is missing` | Section 2 step 5 is not done. | Do section 2 step 5. |
+| `pull access denied`, `manifest unknown` or `connection refused` | The registry `scout-registry` is not running, or the image was not published. | Run `scout/ops/registry/registry.sh` on Unraid. Check `publish.log` on the build machine. |
+| `The passphrase file ... is missing` | Section 2 step 4 is not done. | Do section 2 step 4. |
 | `Set SCOUT_APP_IMAGE` | You ran `docker compose` with the file directly. | Use `dc.sh`, `deploy.sh` or `rollback.sh`. |
 | `E-4 FAILED` | The compose file lost a portal name entry. | Stop. Do not use the release. Tell the agent. |
 | `TUNNEL_TOKEN is empty` | `app.env` has no Tunnel token. | Do `scout/ops/cloudflare/tunnel.md` section 3. |
