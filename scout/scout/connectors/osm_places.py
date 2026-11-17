@@ -289,7 +289,9 @@ def clean_website(value: str | None) -> str | None:
         return None
     if not host or is_denied_host(host):
         return None
-    return text
+    # The column check of core.place.website is case sensitive. Write the scheme in lower case.
+    scheme, rest = text.split(":", 1)
+    return scheme.lower() + ":" + rest
 
 
 def _cuisine(value: str | None) -> list[str]:
