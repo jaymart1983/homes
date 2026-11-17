@@ -55,8 +55,18 @@ export const EPS_MAX = 400;
 /** Wait this long after the last change of a control before the query goes out (design section 7.6). */
 export const QUERY_DELAY_MS = 300;
 
+/** The params as JSON with sorted keys and sorted category lists. The key order of the source does not matter. */
+function canonical(p: ClusterParams): string {
+	const v: Record<string, unknown> = {
+		...p,
+		categories: [...p.categories].sort(),
+		require_groups: (p.require_groups ?? []).map((g) => [...g].sort())
+	};
+	return JSON.stringify(Object.keys(v).sort().map((k) => [k, v[k]]));
+}
+
 export function sameParams(a: ClusterParams, b: ClusterParams): boolean {
-	return JSON.stringify({ ...a, categories: [...a.categories].sort() }) === JSON.stringify({ ...b, categories: [...b.categories].sort() });
+	return canonical(a) === canonical(b);
 }
 
 /** True when each category of the group is in the rule. */

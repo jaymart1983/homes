@@ -1,7 +1,7 @@
 // Unit tests of the required groups of a cluster rule (CLU-02). The tests send no request.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { addReq, normalizeParams, pruneGroups, removeReq, reqOn, ruleGroups, toggleGroup, toggleReq, YOUR_RULE, type CategoryGroup } from '../../src/lib/cluster/rules.ts';
+import { addReq, normalizeParams, sameParams, pruneGroups, removeReq, reqOn, ruleGroups, toggleGroup, toggleReq, YOUR_RULE, type CategoryGroup } from '../../src/lib/cluster/rules.ts';
 
 const GROUPS: CategoryGroup[] = [
 	{ key: 'restaurant', label: 'Restaurant', categories: ['restaurant'] },
@@ -49,5 +49,14 @@ describe('required groups', () => {
 		// The last category of a row stays on.
 		assert.equal(toggleReq(DRINKS, 0, GROUPS[1]), DRINKS);
 		assert.deepEqual(removeReq(wine, 2).require_groups, DRINKS.require_groups);
+	});
+});
+
+describe('sameParams', () => {
+	it('ignores the key order and the category order', () => {
+		const a = normalizeParams({ ...YOUR_RULE, require_groups: [['coffee'], ['wine_bar', 'brewery']] });
+		const b = { region: a.region, require_groups: [['coffee'], ['brewery', 'wine_bar']], ...a, categories: [...a.categories].reverse() };
+		assert.equal(sameParams(a, b), true);
+		assert.equal(sameParams(a, { ...a, require_groups: [] }), false);
 	});
 });
