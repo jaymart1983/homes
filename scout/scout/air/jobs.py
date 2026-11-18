@@ -34,7 +34,7 @@ import procrastinate
 from psycopg.conninfo import make_conninfo
 from psycopg_pool import AsyncConnectionPool
 
-from scout.air import events, research, spend, turn
+from scout.air import cloud, events, research, spend, turn
 
 log = logging.getLogger("scout.air.jobs")
 
@@ -114,18 +114,24 @@ def register_tasks(bp: procrastinate.Blueprint) -> None:
 
 async def tick(pool: AsyncConnectionPool, app: Any = None, egress: Any = None) -> dict[str, int]:
     """Maintenance of AiR. Each step logs its failure and the next step still runs."""
-    out = {"stale_runs": 0, "released": 0, "pruned": 0}
+    out = {"stale_runs": 0, "released": 0, "pruned": 0, "cloud_failed": 0}
     try:
         out["stale_runs"] = len(await research.fail_stale(pool))
     except Exception:  # noqa: BLE001 - the other steps still run.
         log.exception("The AiR tick could not check the stale runs.")
+    try:
+        # Cloud runs (scout.air.cloud): end a run whose agent job failed, cancel the job of a stopped run.
+        async with pool.connection() as conn, conn.transaction():
+            out["cloud_failed"] = (await cloud.sync(conn))["runs_failed"]
+    except Exception:  # noqa: BLE001 - the other steps still run.
+        log.exception("The AiR tick could not check the cloud runs.")
     try:
         async with pool.connection() as conn:
             out["released"] = await spend.release_stale(conn)
             out["pruned"] = await events.prune(conn)
     except Exception:  # noqa: BLE001 - the next tick tries again.
         log.exception("The AiR tick could not release reservations or prune events.")
-    if out["stale_runs"] or out["released"]:
+    if out["stale_runs"] or out["released"] or out["cloud_failed"]:
         log.info("AiR tick: %s", out)
     return out
 

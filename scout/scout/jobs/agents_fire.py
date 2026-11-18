@@ -427,16 +427,24 @@ async def queue_agent_job(
     now = now or utcnow()
     if not_before is None:
         not_before = now + FAVORITE_DELAY if origin == "favorite" else now
+    # The two unique indexes of migration 1291: agent_job_air_open_ux for an AiR run, agent_job_open_ux
+    # for each other kind. The conflict target must repeat the index predicate.
+    if kind == KIND_AIR:
+        target = "(air_run_id) WHERE state IN ('queued', 'fired', 'claimed') AND kind = 'air_research'"
+    else:
+        target = (
+            "(kind, coalesce(listing_id, 0)) WHERE state IN ('queued', 'fired', 'claimed')"
+            " AND kind <> 'air_research'"
+        )
     cur = await conn.execute(
-        """
+        f"""
         INSERT INTO jobs.agent_job (kind, listing_id, air_run_id, requested_by, origin, params, not_before,
                                     created_at)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (kind, coalesce(listing_id, 0), coalesce(air_run_id, 0))
-           WHERE state IN ('queued', 'fired', 'claimed')
+        ON CONFLICT {target}
         DO NOTHING
         RETURNING id
-        """,
+        """,  # noqa: S608 - target is one of two constant texts.
         (kind, listing_id, air_run_id, requested_by, origin, Jsonb(dict(params or {})), not_before, now),
     )
     row = await cur.fetchone()

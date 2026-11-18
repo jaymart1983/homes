@@ -13,7 +13,7 @@ import scout_common as sc
 
 AGENTS = REPO / ".claude" / "agents"
 SETTINGS = REPO / ".claude" / "settings.json"
-PROMPTS = [REPO / "prompts" / "candidates.md", REPO / "prompts" / "favorite.md"]
+PROMPTS = [REPO / "prompts" / "candidates.md", REPO / "prompts" / "favorite.md", REPO / "prompts" / "air.md"]
 MODEL_RE = re.compile(r"^(claude-(haiku|sonnet|opus)-[0-9]+(-[0-9]+)*|haiku|sonnet|opus)$")
 EXPECTED = {
     "photo-screener": ("Read", "haiku"),

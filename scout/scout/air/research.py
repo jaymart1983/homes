@@ -675,11 +675,15 @@ async def _run(pool: AsyncConnectionPool, run_id: int, deps: ResearchDeps) -> di
     async with pool.connection() as conn:
         rows = await events.fetch(
             conn,
-            f"SELECT {events.RUN_COLUMNS}, scope, listing_ids FROM core.air_run WHERE id = %s",  # noqa: S608
+            f"SELECT {events.RUN_COLUMNS}, scope, listing_ids, backend"  # noqa: S608
+            " FROM core.air_run WHERE id = %s",
             (run_id,),
         )  # noqa: S608
         if not rows or rows[0]["state"] not in ("queued", "running"):
             return {"run_id": run_id, "skipped": "not_open"}
+        if rows[0].get("backend") == "cloud":
+            # A cloud session runs this research (scout.air.cloud). The worker sends no API request.
+            return {"run_id": run_id, "skipped": "cloud"}
         run = rows[0]
         await conn.execute(
             "UPDATE core.air_run SET state = 'running', started_at = coalesce(started_at, now()), "
@@ -738,7 +742,8 @@ async def fail_stale(pool: AsyncConnectionPool, minutes: int = STALE_MINUTES) ->
         rows = await events.fetch(
             conn,
             "SELECT id FROM core.air_run WHERE state IN ('queued', 'running')"
-            " AND updated_at < now() - make_interval(mins => %s)",
+            # A cloud run has its own repair rules (scout.air.cloud.sync and the agent queue).
+            " AND backend = 'api' AND updated_at < now() - make_interval(mins => %s)",
             (minutes,),
         )
     ids = [int(r["id"]) for r in rows]

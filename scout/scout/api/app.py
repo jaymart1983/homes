@@ -21,6 +21,7 @@ from starlette.types import Scope
 
 from scout import __version__
 from scout.api import (
+    agent_air_photos,
     agent_manifest,
     area_demographics,
     area_report,
@@ -224,6 +225,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(near.router)
     # AG-5: the run manifest of the cloud agents. The manifest token is its only credential.
     app.include_router(agent_manifest.router)
+    # AiR cloud research: the photo lists of an air claim. The manifest token is its only credential.
+    app.include_router(agent_air_photos.router)
 
     # AIR-PLAN 3.1: the optional routers (saved areas, files, notifications, AiR). Before the web app mount.
     extensions.include_extensions(app)
