@@ -149,9 +149,12 @@ test('the drawer shows the tiles, a tile opens the File and Back returns', async
 	await expect(view).toBeVisible();
 	await expect(page.getByTestId('file-title')).toHaveValue('Boise house');
 	await expect(view.getByTestId('rich')).toContainText('Big yard.');
-	// The File covers the full height of the screen.
-	const box = (await view.boundingBox())!;
-	expect(Math.round(box.height)).toBe(page.viewportSize()!.height);
+	// The File covers the full height of the map area.
+	const heights = await view.evaluate((el) => [
+		Math.round(el.getBoundingClientRect().height),
+		Math.round((el as HTMLElement).offsetParent!.getBoundingClientRect().height)
+	]);
+	expect(heights[0]).toBe(heights[1]);
 	await page.getByTestId('file-back').click();
 	await expect(view).toHaveCount(0);
 	await expect(tiles).toHaveCount(2);
