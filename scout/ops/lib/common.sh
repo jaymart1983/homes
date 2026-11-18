@@ -86,9 +86,11 @@ worker_profile_on() {
   [[ ",${profiles// /}," == *",worker,"* ]]
 }
 
-# Token files of the cloud tasks and of the email sender (AIR-PLAN S4, cf_email_token).
+# Token files of the cloud tasks, of the email sender (AIR-PLAN S4, cf_email_token) and of the Google Places key
+# (google_places_key, runbook google-places.md).
 # compose.yml mounts each one in the worker as a file secret.
-AGENT_TRIGGER_FILES=(agent_trigger_favorite agent_trigger_candidates agent_trigger_area agent_trigger_air cf_email_token)
+AGENT_TRIGGER_FILES=(agent_trigger_favorite agent_trigger_candidates agent_trigger_area agent_trigger_air cf_email_token
+  google_places_key)
 # The worker runs as this uid and gid (user scout of the image, scout/ops/runbooks/worker.md).
 WORKER_UID_GID="10001:10001"
 

@@ -2,10 +2,12 @@
 	Place card (PLAN.md section 9.4, work package UI-02): category, open status with its reason,
 	"Mark closed" and "Mark open" (the vote of this person, with an audit row on the server),
 	"Open in Google Maps", contact data, the source attribution.
-	No rating and no photo (owner decision). Text only. Each outside link opens only on a tap.
+	No rating (owner decision). Google photos with their attributions load only when the card opens
+	(./PlacePhotos.svelte, owner 2026-11-18). Each outside link opens only on a tap.
 -->
 <script lang="ts">
 	import AddToFiles from '../files/AddToFiles.svelte';
+	import PlacePhotos from './PlacePhotos.svelte';
 	import { errorText } from '../api';
 	import { LEGACY_NOTE } from '../map/config';
 	import { loadStatus, sendVote } from './api';
@@ -83,6 +85,7 @@
 	<p class="kind">{categoryLabel}</p>
 	<h2>{text(properties.name) || categoryLabel}</h2>
 	{#if address}<p>{address}</p>{/if}
+	<PlacePhotos {placeId} />
 	<AddToFiles link={{ place_id: placeId }} title={text(properties.name) || categoryLabel} kind="note" />
 
 	<div class="status">

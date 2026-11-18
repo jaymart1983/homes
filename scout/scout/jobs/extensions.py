@@ -17,6 +17,7 @@ from typing import Any
 TASK_MODULES: tuple[str, ...] = (
     "scout.notify.jobs",
     "scout.air.jobs",
+    "scout.jobs.place_photos",
 )
 
 
