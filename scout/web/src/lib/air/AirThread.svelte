@@ -126,6 +126,9 @@
 					else if (open && !fileId) filesStore.open(id, aif);
 					else newFile = { id, title };
 				},
+				area(id) {
+					mapCommands.areaSaved(id);
+				},
 				spend(s) {
 					spend = s;
 					if (!s.paused) capHit = false;

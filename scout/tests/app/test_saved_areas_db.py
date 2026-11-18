@@ -235,3 +235,36 @@ def test_the_worker_role_can_call_the_core_functions(database: dict) -> None:
     assert boise is not None and boise["name"] == "Boise"
     assert 1 in ids and 7 not in ids
     assert all("geometry" in a for a in areas)
+
+
+def test_the_worker_saves_an_ai_area_and_replaces_only_its_own(one: TestClient, database: dict) -> None:
+    """Round 4: AiR and AiF save an area from research. A person's area with the same name stays."""
+    name = _name("Daybreak")
+    ring = [[BOX[0], BOX[1]], [BOX[2], BOX[1]], [BOX[2], BOX[3]], [BOX[0], BOX[3]]]
+    person = _create(one, name=_name("Mine"), bounds=BOX)
+
+    async def run() -> tuple[dict, bool, dict, bool]:
+        async with await psycopg.AsyncConnection.connect(database["dsn"], autocommit=True) as conn:
+            await conn.execute("SET ROLE scout_worker")
+            first, new1 = await sa.save_ai_area(
+                conn, name=name, actor="aif", note="Box from a city map", bounds=BOX
+            )
+            second, new2 = await sa.save_ai_area(
+                conn,
+                name=name.upper(),
+                actor="aif",
+                note="County GIS polygon",
+                geometry={"type": "Polygon", "coordinates": [ring]},
+            )
+            with pytest.raises(sa.DuplicateName):
+                await sa.save_ai_area(conn, name=person["name"], actor="air", note="x", bounds=BOX)
+            with pytest.raises(sa.BadShape):
+                await sa.save_ai_area(conn, name=_name("Bad"), actor="air", note="x", bounds=[1, 2, 3])
+            return first, new1, second, new2
+
+    first, new1, second, new2 = asyncio.run(run())
+    assert new1 is True and new2 is False and first["id"] == second["id"]
+    assert second["source"] == "aif" and second["note"] == "County GIS polygon" and second["name"] == name
+    assert second["listing_count"] == len(BOX_IDS)
+    areas = {a["name"]: a for a in one.get("/api/saved-areas").json()["areas"]}
+    assert areas[name]["source"] == "aif" and areas[person["name"]]["source"] == "bounds"

@@ -638,16 +638,64 @@ def _module(name: str) -> Any:
         return None
 
 
-async def list_saved_areas(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
+def area_actor(ctx: ToolCtx) -> str:
+    """Return the source of an area that this assistant saves: aif in a File thread, else air."""
+    return "aif" if ctx.mode == "chat" or ctx.file_id else "air"
+
+
+def _ring(value: Any) -> list[list[float]] | None:
+    """Return the polygon points [[lon, lat], ...] of the tool input, or None for an empty list."""
+    if not value:
+        return None
+    if not isinstance(value, list) or not all(
+        isinstance(p, list)
+        and len(p) == 2
+        and all(isinstance(v, int | float) and not isinstance(v, bool) for v in p)
+        for p in value
+    ):
+        raise ToolRefused("bad_shape", "polygon must be a list of [longitude, latitude] points.")
+    return [[float(p[0]), float(p[1])] for p in value]
+
+
+async def saved_areas_tool(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
     module = _module(SAVED_AREAS_MODULE)
     if module is None:
         raise ToolRefused("not_available", "Saved Areas are not available yet.")
-    areas = await module.list_areas(conn)
+    if a.get("action") != "save":
+        areas = await module.list_areas(conn)
+        return {
+            "areas": [
+                {k: area.get(k) for k in ("id", "name", "bounds", "listing_count", "source")}
+                for area in areas
+            ],
+            "selected": ctx.snapshot.get("saved_area_id"),
+        }
+    ring = _ring(a.get("polygon"))
+    bbox = a.get("bbox") or None
+    note = " ".join(str(a.get("note") or "").split())
+    if ring is None and bbox is None:
+        raise ToolRefused("bad_shape", "Give polygon (the real boundary) or bbox (a careful box).")
+    if not note:
+        raise ToolRefused("no_note", "Give note: how you found the boundary, with the source URL.")
+    try:
+        area, created = await module.save_ai_area(
+            conn,
+            name=str(a.get("name") or ""),
+            actor=area_actor(ctx),
+            note=note,
+            bounds=bbox,
+            geometry={"type": "Polygon", "coordinates": [ring]} if ring else None,
+        )
+    except module.SavedAreaError as exc:
+        raise ToolRefused("bad_area", str(exc)) from None
+    await events.emit(conn, ctx.thread_id, "area", {"area_id": area["id"], "name": area["name"]})
     return {
-        "areas": [
-            {k: area.get(k) for k in ("id", "name", "bounds", "listing_count", "source")} for area in areas
-        ],
-        "selected": ctx.snapshot.get("saved_area_id"),
+        "area_id": area["id"],
+        "name": area["name"],
+        "created": created,
+        "shape": "polygon" if ring else "bbox",
+        "bounds": area["bounds"],
+        "listing_count": area["listing_count"],
     }
 
 
@@ -1389,10 +1437,33 @@ TOOLS: tuple[AirTool, ...] = (
         get_clusters,
     ),
     AirTool(
-        "list_saved_areas",
-        "List the Saved Areas of the users with their listing counts, and the selected one.",
-        _obj({}),
-        list_saved_areas,
+        "saved_areas",
+        'action "list": list the Saved Areas with their listing counts and the selected one. action "save": '
+        "save a place from research as a Saved Area. The map dropdown shows it at once. Send the real "
+        "boundary as polygon when you found one (an official or GIS boundary, a published map). Send bbox "
+        "only when no boundary exists. A new save with the same name replaces an area of AiR or AiF.",
+        _obj(
+            {
+                "action": _enum(("list", "save"), "list or save."),
+                "name": _text('Short area name, 60 characters or fewer, for example "Daybreak". "": list.'),
+                "polygon": {
+                    "type": "array",
+                    "items": {"type": "array", "items": {"type": "number"}},
+                    "description": "The boundary as [longitude, latitude] points, 500 or fewer, in order "
+                    "around the area. []: no polygon.",
+                },
+                "bbox": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "A box [west, south, east, north] when no polygon exists. []: no box.",
+                },
+                "note": _text(
+                    'How you found the boundary, with the source URL, for example "South Jordan GIS '
+                    'boundary, https://...". "": list.'
+                ),
+            }
+        ),
+        saved_areas_tool,
     ),
     AirTool(
         "list_files",

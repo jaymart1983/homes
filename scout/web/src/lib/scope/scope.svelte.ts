@@ -59,7 +59,10 @@ export const mapScope = {
 	}
 };
 
-export type MapCommand = { kind: 'flyTo'; camera: CameraRequest } | { kind: 'selectListing'; id: number };
+export type MapCommand =
+	| { kind: 'flyTo'; camera: CameraRequest }
+	| { kind: 'selectListing'; id: number }
+	| { kind: 'areaSaved'; id: number };
 
 // The listeners are not reactive state. A plain array is enough.
 let listeners: ((cmd: MapCommand) => void)[] = [];
@@ -74,6 +77,10 @@ export const mapCommands = {
 	},
 	selectListing(id: number): void {
 		emit({ kind: 'selectListing', id });
+	},
+	/** AiR or AiF saved a Saved Area. The map loads the areas again and shows the new one. */
+	areaSaved(id: number): void {
+		emit({ kind: 'areaSaved', id });
 	},
 	/** Listen to the commands. Returns the function that stops listening. */
 	on(fn: (cmd: MapCommand) => void): () => void {

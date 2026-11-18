@@ -33,7 +33,7 @@
 	import { CHIP_LABELS, getOptionalPrefs, loadOptionalLayers, setOptionalPrefs, type OptionalInfo, type OptionalLayer } from '../lib/map/optional';
 	import SavedAreas from '../lib/map/SavedAreas.svelte';
 	import AreaCard from '../lib/map/AreaCard.svelte';
-	import { cameraFor, loadAreas, outline, readSelected, writeSelected, type Bounds, type PolygonGeometry, type SavedArea } from '../lib/map/savedAreas';
+	import { cameraFor, loadAreas, outline, readSelected, sameAreas, writeSelected, type Bounds, type PolygonGeometry, type SavedArea } from '../lib/map/savedAreas';
 	import type { CameraRequest, Selection } from '../lib/map/types';
 	import { parseLayers, parseSel } from '../lib/links/deeplink';
 	import { getBasemapPref, getLayerPrefs, setLayerPrefs } from '../lib/prefs';
@@ -197,11 +197,17 @@
 		// AiR and the Files drawer move the map with these commands.
 		const off = mapCommands.on((cmd) => {
 			if (cmd.kind === 'flyTo') camera = { ...cmd.camera, nonce: Date.now() };
+			else if (cmd.kind === 'areaSaved') void reloadAreas(cmd.id);
 			else showListing(cmd.id);
 		});
+		// AiR or AiF can save an area in a thread that is not open. A slow poll shows it with no reload.
+		const areaPoll = setInterval(() => {
+			if (document.visibilityState === 'visible') void reloadAreas(null);
+		}, AREA_POLL_MS);
 		return () => {
 			ctrl.abort();
 			off();
+			clearInterval(areaPoll);
 			if (viewTimer) clearTimeout(viewTimer);
 		};
 	});
@@ -278,6 +284,20 @@
 	}
 
 	// S5: Saved Areas.
+	const AREA_POLL_MS = 60_000;
+
+	/** Load the Saved Areas again. show: the id of a new area of AiR or AiF. The map selects it and fits it. */
+	async function reloadAreas(show: number | null): Promise<void> {
+		try {
+			const list = await loadAreas();
+			if (!sameAreas(list, savedAreas)) savedAreas = list;
+			const area = show === null ? null : list.find((a) => a.id === show);
+			if (area) selectArea(area);
+		} catch {
+			// The dropdown keeps the old list. The next poll tries again.
+		}
+	}
+
 	function selectArea(a: SavedArea | null, fly = true) {
 		savedAreaId = a?.id ?? null;
 		writeSelected(savedAreaId);

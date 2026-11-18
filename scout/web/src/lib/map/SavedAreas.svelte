@@ -13,6 +13,7 @@
 		createArea,
 		deleteArea,
 		NAME_MAX,
+		areaTitle,
 		nameTaken,
 		renameArea,
 		type Bounds,
@@ -174,8 +175,9 @@
 							<button class="danger" disabled={busy} onclick={() => remove(a.id)}>Delete</button>
 							<button onclick={() => (confirmId = null)}>Keep</button>
 						{:else}
-							<button class="row" class:current={selectedId === a.id} onclick={() => pick(a)} title={`${num.format(a.listing_count)} listings`}>
+							<button class="row" class:current={selectedId === a.id} onclick={() => pick(a)} title={areaTitle(a, num.format(a.listing_count))}>
 								<span class="name-text">{a.name}</span>
+								{#if a.source === 'air' || a.source === 'aif'}<span class="ai" aria-label={a.source === 'air' ? 'by AiR' : 'by AiF'} data-testid="area-ai">✦</span>{/if}
 								<span class="count">{num.format(a.listing_count)}</span>
 							</button>
 							<button class="icon" aria-label={`Rename ${a.name}`} title="Rename" onclick={() => startForm({ kind: 'rename', id: a.id }, a.name)}>✎</button>
@@ -207,6 +209,11 @@
 </div>
 
 <style>
+	.ai {
+		color: var(--accent);
+		font-size: 0.8rem;
+		flex: none;
+	}
 	.areas {
 		position: relative;
 		/* The search box shrinks first. A long area name ends with an ellipsis. */

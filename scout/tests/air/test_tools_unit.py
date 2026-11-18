@@ -483,3 +483,97 @@ def test_offer_full_review_sets_the_buttons() -> None:
         "Quick summary",
         "Start a File with a full review",
     ]
+
+
+# ---------------------------------------------------------------- Saved Areas of AiR and AiF
+
+
+class _FakeAreas:
+    """A stand-in for scout.core.saved_areas. It records the save call."""
+
+    class SavedAreaError(Exception):
+        pass
+
+    def __init__(self) -> None:
+        self.saved: dict[str, Any] = {}
+
+    async def list_areas(self, conn: Any) -> list[dict[str, Any]]:
+        return [{"id": 1, "name": "Utah", "bounds": [0, 0, 1, 1], "listing_count": 3, "source": "seed"}]
+
+    async def save_ai_area(self, conn: Any, **kw: Any) -> tuple[dict[str, Any], bool]:
+        if kw["name"] == "Taken":
+            raise self.SavedAreaError("An area of a person has the name.")
+        self.saved = kw
+        return {"id": 9, "name": kw["name"], "bounds": [-112.0, 40.5, -111.9, 40.6], "listing_count": 4}, True
+
+
+def _area_ctx(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> tuple[tools.ToolCtx, _FakeAreas, list[Any]]:
+    fake = _FakeAreas()
+    emitted: list[Any] = []
+
+    async def emit(conn: Any, thread_id: int, kind: str, payload: dict[str, Any]) -> int:
+        emitted.append((thread_id, kind, payload))
+        return 1
+
+    monkeypatch.setattr(tools, "_module", lambda name: fake)
+    monkeypatch.setattr(tools.events, "emit", emit)
+    return _ctx(**kw), fake, emitted
+
+
+def _save(**kw: Any) -> dict[str, Any]:
+    return {"action": "save", "name": "Daybreak", "polygon": [], "bbox": [], "note": "", **kw}
+
+
+RING = [[-112.0, 40.5], [-111.9, 40.5], [-111.9, 40.6], [-112.0, 40.6]]
+
+
+def test_saved_areas_tool_is_in_each_mode_and_lists() -> None:
+    for mode in tools.MODES:
+        names = {t.name for t in tools.tools_for(mode)}
+        assert "saved_areas" in names and "list_saved_areas" not in names
+    assert "saved_areas" not in tools.STRICT_TOOLS
+
+
+def test_saved_areas_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, _, emitted = _area_ctx(monkeypatch)
+    out = asyncio.run(tools.saved_areas_tool(ctx, None, {"action": "list"}))  # type: ignore[arg-type]
+    assert out["areas"][0]["name"] == "Utah" and not emitted
+
+
+def test_aif_saves_a_polygon_area_and_the_map_gets_an_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, fake, emitted = _area_ctx(monkeypatch, mode="chat", file_id=5)
+    out = asyncio.run(
+        tools.saved_areas_tool(ctx, None, _save(polygon=RING, note="South Jordan GIS, https://x.test"))  # type: ignore[arg-type]
+    )
+    assert out["area_id"] == 9 and out["shape"] == "polygon" and out["created"] is True
+    assert fake.saved["actor"] == "aif" and fake.saved["bounds"] is None
+    assert fake.saved["geometry"] == {"type": "Polygon", "coordinates": [RING]}
+    assert emitted == [(1, "area", {"area_id": 9, "name": "Daybreak"})]
+
+
+def test_air_saves_a_bbox_area(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, fake, _ = _area_ctx(monkeypatch, mode="main")
+    out = asyncio.run(
+        tools.saved_areas_tool(
+            ctx, None, _save(bbox=[-112.0, 40.5, -111.9, 40.6], note="Box from the city map")
+        )  # type: ignore[arg-type]
+    )
+    assert out["shape"] == "bbox" and fake.saved["actor"] == "air" and fake.saved["geometry"] is None
+
+
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [
+        (_save(note="x"), "bad_shape"),
+        (_save(polygon=RING), "no_note"),
+        (_save(polygon=[[1, 2, 3]], note="x"), "bad_shape"),
+        (_save(name="Taken", polygon=RING, note="x"), "bad_area"),
+    ],
+)
+def test_saved_areas_save_refuses_bad_input(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Any], code: str
+) -> None:
+    ctx, _, emitted = _area_ctx(monkeypatch, mode="chat")
+    with pytest.raises(tools.ToolRefused) as exc:
+        asyncio.run(tools.saved_areas_tool(ctx, None, args))  # type: ignore[arg-type]
+    assert exc.value.code == code and not emitted

@@ -21,7 +21,10 @@ export interface SavedArea {
 	/** West, south, east, north. */
 	bounds: Bounds;
 	geometry: PolygonGeometry;
-	source: 'bounds' | 'drawn' | 'seed';
+	/** air or aif: AiR or AiF saved the area from research. */
+	source: 'bounds' | 'drawn' | 'seed' | 'air' | 'aif';
+	/** How AiR or AiF found the boundary. Null for an area of a person. */
+	note?: string | null;
 	listing_count: number;
 	created_by: number | null;
 }
@@ -47,6 +50,22 @@ export function renameArea(id: number, name: string): Promise<SavedArea> {
 
 export async function deleteArea(id: number): Promise<void> {
 	await api<unknown>(`/api/saved-areas/${id}`, { method: 'DELETE' });
+}
+
+/** Return the tooltip of an area row: the listing count, and for an AI area its author and boundary note. */
+export function areaTitle(a: SavedArea, count: string): string {
+	if (a.source !== 'air' && a.source !== 'aif') return `${count} listings`;
+	const who = a.source === 'air' ? 'AiR' : 'AiF';
+	return `${count} listings · Saved by ${who}${a.note ? ` · ${a.note}` : ''}`;
+}
+
+/** Return true when two area lists show the same rows. The map poll then keeps the old list. */
+export function sameAreas(a: SavedArea[], b: SavedArea[]): boolean {
+	if (a.length !== b.length) return false;
+	return a.every((x, i) => {
+		const y = b[i];
+		return x.id === y.id && x.name === y.name && x.listing_count === y.listing_count && x.bounds.join() === y.bounds.join();
+	});
 }
 
 /** Return the clean name, or null when the name is empty or too long. */

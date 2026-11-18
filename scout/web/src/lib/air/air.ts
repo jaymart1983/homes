@@ -103,6 +103,8 @@ export interface Handlers {
 	/** open: the thread opens the File at once. aif: it also opens the AiF thread of the File. */
 	file(fileId: number, title: string, open: boolean, aif: boolean): void;
 	spend(spend: Spend): void;
+	/** AiR or AiF saved a Saved Area. */
+	area?(areaId: number, name: string): void;
 	/** The highest message id that the view has. The poll fallback asks for later messages. */
 	lastId(): number;
 }
@@ -162,6 +164,10 @@ export function connect(threadId: number, h: Handlers): () => void {
 		es.addEventListener('file', (e) => {
 			const d = parse(e as MessageEvent);
 			if (d) h.file(Number(d.file_id), String(d.title ?? ''), d.open === true, d.aif === true);
+		});
+		es.addEventListener('area', (e) => {
+			const d = parse(e as MessageEvent);
+			if (d && Number(d.area_id) > 0) h.area?.(Number(d.area_id), String(d.name ?? ''));
 		});
 		es.addEventListener('spend', (e) => {
 			const d = parse(e as MessageEvent);
