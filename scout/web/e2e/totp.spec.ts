@@ -11,7 +11,7 @@ test('the enroll password field fills one time and stays empty after the user cl
 		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ next: 'enroll', csrf_token: 'c1' }) })
 	);
 	await page.goto('/');
-	await page.getByLabel('User name').fill('owner');
+	await page.getByLabel('Email').fill('owner');
 	await page.getByLabel('Password').fill('test-password-1');
 	await page.getByRole('button', { name: 'Log in' }).click();
 	const field = page.locator('#enroll-password');

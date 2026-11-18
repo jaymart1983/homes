@@ -45,25 +45,6 @@ const EVENT = {
 	ai_added: true
 };
 
-const SUBMISSION = {
-	id: 6,
-	client: 'gemini',
-	state: 'partly_applied',
-	outcome_code: null,
-	kind_hint: 'periodic',
-	created_at: '2026-11-14T10:00:00Z',
-	processed_at: '2026-11-14T10:01:00Z',
-	author_user_id: 2,
-	author_name: 'Anna',
-	untrusted_summary: '<img src=x onerror=alert(1)> We like the school.',
-	source_count: 1,
-	items: [
-		{ seq: 0, action: 'note', decision: 'auto', result: 'applied', target_type: null, target_id: null, review_item_id: null, review_state: null },
-		{ seq: 1, action: 'field_correction', decision: 'review', result: 'review', target_type: 'listing', target_id: 1, review_item_id: 9, review_state: 'open' }
-	],
-	notes: [{ id: 77, kind: 'session_summary', title: 'School visit' }]
-};
-
 /** Answer the deep link routes and the areas. mockApi answers each other /api/ path. */
 async function mockLinks(ctx: BrowserContext) {
 	const paths: string[] = [];
@@ -75,7 +56,6 @@ async function mockLinks(ctx: BrowserContext) {
 		const place = /^\/api\/links\/place\/(\d+)$/.exec(path);
 		if (place && PLACES[Number(place[1])]) return json(200, { place: PLACES[Number(place[1])] });
 		if (path === '/api/links/event/4') return json(200, { event: EVENT });
-		if (path === '/api/links/submission/6') return json(200, { submission: SUBMISSION });
 		return json(404, { detail: 'The record does not exist.' });
 	});
 	return paths;
@@ -97,7 +77,7 @@ test('a login keeps the target of a listing link', async ({ page, context, baseU
 	await page.goto('/l/1');
 	await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible();
 	await expect(page).toHaveURL(/\/l\/1$/);
-	await page.getByLabel('User name').fill('owner');
+	await page.getByLabel('Email').fill('owner');
 	await page.getByLabel('Password').fill('a test password');
 	await page.getByRole('button', { name: 'Log in' }).click();
 	await page.getByLabel('Code from the authenticator app').fill('123456');
@@ -117,6 +97,15 @@ test('/l/<id> opens the listing panel and the Back button skips the link page', 
 	await expect(page.getByTestId('listing-panel')).toContainText('1 Test St');
 	await page.goBack();
 	await expect(page).toHaveURL(/\/feed$/);
+});
+
+test('the old Plan, note and submission links are gone', async ({ page, context, baseURL }) => {
+	await setup(context, baseURL!);
+	for (const path of ['/n/313', '/s/6']) {
+		await page.goto(path);
+		await expect(page.getByTestId('submission-view')).toHaveCount(0);
+		await expect(page).not.toHaveURL(/\/plan/);
+	}
 });
 
 test('/map with sel=listing opens the map at the point with the listing panel', async ({ page, context, baseURL }) => {
@@ -155,7 +144,7 @@ test('/e/<id> opens the event page', async ({ page, context, baseURL }) => {
 	await expect(page.getByTestId('event-title')).toHaveText('Farmers market');
 	await expect(page.getByTestId('event-when')).toContainText('November 21, 2026');
 	await expect(page.getByTestId('event-ai-added')).toHaveText('AI added, not reviewed');
-	await expect(page.getByRole('link', { name: 'Add note' })).toHaveAttribute('href', '/plan?add=event:4');
+	await expect(page.getByRole('link', { name: 'Add note' })).toHaveCount(0);
 	expect(await page.locator('img').count()).toBe(0);
 });
 
@@ -175,31 +164,7 @@ test('/a/<slug> fits the map to the area', async ({ page, context, baseURL }) =>
 		.toEqual([40.69, -111.85]);
 });
 
-test('/n/<id> opens the Plan page with the note', async ({ page, context, baseURL }) => {
-	await setup(context, baseURL!);
-	await page.goto('/n/313');
-	await expect(page).toHaveURL(/\/plan\?note=313$/);
-	await expect(page.getByRole('heading', { name: 'Scouting plan' })).toBeVisible();
-});
-
-test('/s/<id> opens the submission page with the text as plain text', async ({ page, context, baseURL }) => {
-	await setup(context, baseURL!);
-	await page.goto('/s/6');
-	const view = page.getByTestId('submission-view');
-	await expect(page.getByTestId('submission-state')).toContainText('Partly applied');
-	await expect(view).toContainText('From Anna through Gemini');
-	await expect(page.getByTestId('submission-items')).toContainText('field correction: review');
-	await expect(page.getByTestId('submission-notes').getByRole('link', { name: 'School visit' })).toHaveAttribute('href', '/n/77');
-	await expect(view.getByRole('link', { name: 'Open the Review list' })).toBeVisible();
-	await view.getByText('Text from the AI app').click();
-	await expect(page.getByTestId('submission-text')).toHaveText('<img src=x onerror=alert(1)> We like the school.');
-	expect(await page.locator('img').count()).toBe(0);
-	// The note link of the submission page opens the Plan page.
-	await page.getByTestId('submission-notes').getByRole('link', { name: 'School visit' }).click();
-	await expect(page).toHaveURL(/\/plan\?note=77$/);
-});
-
-for (const path of ['/l/abc', '/l/0', '/a/Bad_Slug', '/n/-4']) {
+for (const path of ['/l/abc', '/l/0', '/a/Bad_Slug', '/p/-4']) {
 	test(`a bad link ${path} shows a message`, async ({ page, context, baseURL }) => {
 		await setup(context, baseURL!);
 		await page.goto(path);
