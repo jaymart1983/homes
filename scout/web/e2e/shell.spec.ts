@@ -288,17 +288,13 @@ test('each old Admin path opens the new tab and keeps the query', async ({ page,
 	}
 });
 
-test('the old Mail path opens the map, and Plan and Compare are gone', async ({ page, context, baseURL }) => {
+test('Mail, Plan and Compare are gone', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
-	for (const from of ['/mail', '/mail/compose', '/mail/abc?account=own']) {
-		await page.goto(from);
-		await expect(page).toHaveURL(/\/$/);
-		await expect(page.getByTestId('profile-button')).toBeVisible();
-	}
-	for (const from of ['/plan', '/plan/threads', '/compare']) {
+	for (const from of ['/mail', '/mail/compose', '/plan', '/plan/threads', '/compare']) {
 		await page.goto(from);
 		await expect(page.getByTestId('page-frame')).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Mail' })).toHaveCount(0);
 		await expect(page.getByRole('heading', { name: 'Scouting plan' })).toHaveCount(0);
 		await expect(page.getByRole('heading', { name: 'Compare' })).toHaveCount(0);
 		await page.getByTestId('frame-cancel').click();

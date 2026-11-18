@@ -10,7 +10,7 @@
 // The link pages replace the history entry, so the Back button does not open the link page again.
 
 export type SelKind = 'listing' | 'place' | 'event' | 'area' | 'note' | 'news_item';
-export type LayerKey = 'listings' | 'campgrounds' | 'planNotes';
+export type LayerKey = 'listings' | 'campgrounds';
 
 export interface MapSel {
 	kind: SelKind;
@@ -26,9 +26,7 @@ const SEL_RE = /^(listing|place|event|area|note|news_item):([a-z0-9][a-z0-9-]{0,
 const LAYER_NAMES: Record<string, LayerKey> = {
 	listings: 'listings',
 	campgrounds: 'campgrounds',
-	places: 'campgrounds',
-	notes: 'planNotes',
-	plan_notes: 'planNotes'
+	places: 'campgrounds'
 };
 
 /** Return the record id of a path part, or null when it is not a positive integer. */

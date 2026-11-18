@@ -136,10 +136,6 @@ export async function mockApi(ctx: BrowserContext, opts: ApiOptions = {}) {
 		if (path === '/api/notifications') return json(200, { items: [], unread_count: 0 });
 		if (path === '/api/notifications/read') return json(200, { unread_count: 0 });
 		if (path === '/api/air/spend') return json(200, SPEND);
-		// The map of S5 still reads the Plan notes layer. S5 removes the layer.
-		if (path === '/api/plan/notes.geojson') return json(200, { type: 'FeatureCollection', features: [] });
-		if (path === '/api/plan/context')
-			return json(200, { subject: null, you_are: 'Owner', other_person: null, notes_from_other_person: [], notes_from_you: [], household_criteria: [], disagreements: [], notes_matched: 0 });
 		if (path === '/api/listings/1') return json(200, LISTING_DETAIL);
 		if (path === '/api/explorer/catalog') return json(200, CATALOG);
 		if (path === '/api/explorer/tables/core/listing') return json(200, TABLE);
