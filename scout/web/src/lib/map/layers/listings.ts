@@ -1,9 +1,13 @@
 // Listing layer of the map (AIR-PLAN section 4, "S5 Map", markers). Zillow-style markers (owner, 2026-11-17).
 //
-// - No clusters. Each listing is a small dot at each zoom. The dot gets smaller when the map zooms out.
-// - From PRICE_ZOOM, a price pill ("$725K") shows above the dot, with a small pointer to the dot.
-//   Pills do not overlap. A pill that collides with another pill does not show. Its dot stays.
-//   Favorites come first in the collision order.
+// - No clusters. Below PRICE_ZOOM each listing is a small dark red dot with a white edge.
+//   The dot gets smaller when the map zooms out. A viewed listing has a pink dot.
+//   A new listing and a favorite get a tiny icon in the dot (sparkle, heart).
+// - From PRICE_ZOOM each listing shows a price pill ("750K", "1.05M"), with a pointer to its point.
+//   All pills show. Pills can overlap. New listings and favorites draw on top.
+//   A new listing shows "New" above the price. A favorite shows a heart before the price.
+// - The app draws each pill image on a canvas when the map asks for it (styleimagemissing).
+//   The image id holds the style and the text, so equal pills share one image.
 // - Stacks: listings at the same point (condo buildings, legacy rows with one shared point) draw one dot.
 //   From PRICE_ZOOM the stack shows a count badge. A tap opens the list of the stack.
 // - No layer draws a photo.
@@ -13,27 +17,41 @@ import type { GeoJSONSource, Map as MapLibreMap } from 'maplibre-gl';
 export const LISTINGS = 'listings';
 
 /** Price pills and stack badges show from this zoom. */
-export const PRICE_ZOOM = 12.5;
+export const PRICE_ZOOM = 11.5;
+/** The tiny icons in the dots show from this zoom. */
+export const DOT_ICON_ZOOM = 9.5;
 /** Dot radius in pixels at each zoom stop: [zoom, radius]. */
 export const DOT_RADIUS_STOPS: [number, number][] = [
-	[6, 1.5],
-	[9, 3],
-	[12, 5],
-	[15, 7]
+	[6, 2],
+	[9, 4],
+	[11, 6.5],
+	[13, 8]
 ];
+/** A listing is new for this many days after its list date. */
+export const NEW_DAYS = 7;
 /** Two listings closer than this (in degrees, about 1 m) share one stack. */
 const STACK_DECIMALS = 5;
 
-export const LISTING_LAYERS = ['listings-dots', 'listings-stacks', 'listings-stack-count', 'listings-price'];
+export const LISTING_LAYERS = ['listings-dots', 'listings-dot-icons', 'listings-stacks', 'listings-stack-count', 'listings-price'];
 /** Layers that take a tap, top layer first. */
 export const LISTING_CLICK_LAYERS = ['listings-price', 'listings-stacks', 'listings-dots'];
 
-/** Text colors of the price pill. A gold pill needs dark text. */
-export const PILL_TEXT = '#ffffff';
-export const PILL_TEXT_FAVORITE = '#1b1b1b';
+/** The marker colors. They do not change with the theme (the Zillow look). */
+export const MARKER = {
+	red: '#a50e0e',
+	pink: '#f8c9ce',
+	pinkText: '#8a1212',
+	legacy: '#8a6f5c',
+	edge: '#ffffff'
+} as const;
 
-/** Image ids of the price pill, one for each marker color. */
-export const PILL_IMAGES = { listing: 'listing-pill', legacy: 'listing-pill-legacy', favorite: 'listing-pill-favorite' } as const;
+/** Pill styles: r red, p pink (viewed), l legacy. */
+export type PillStyle = 'r' | 'p' | 'l';
+
+/** Prefix of the pill image ids: "lp|<style>|<flags>|<label>". flags: n new, f favorite. */
+export const PILL_PREFIX = 'lp|';
+/** Prefix of the dot icon image ids: "ld|<n or f>|<style>". */
+export const DOT_ICON_PREFIX = 'ld|';
 
 export interface Feature {
 	type: 'Feature';
@@ -60,12 +78,35 @@ export interface ListingColors {
 	labelText: string;
 }
 
-/** Short price text for a map pill: $450K, $1.15M. An unknown price gives an empty text. */
+/** Short price text for a map pill: 450K, 1.15M, 1M. No dollar sign. An unknown price gives an empty text. */
 export function priceLabel(v: unknown): string {
 	if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return '';
 	// 999,500 and more round to 1,000K. Show them as millions.
-	if (v >= 999_500) return `$${(v / 1_000_000).toFixed(v >= 10_000_000 ? 1 : 2).replace(/\.?0+$/, '')}M`;
-	return `$${Math.round(v / 1000)}K`;
+	if (v >= 999_500) return `${(v / 1_000_000).toFixed(v >= 10_000_000 ? 1 : 2).replace(/\.?0+$/, '')}M`;
+	return `${Math.round(v / 1000)}K`;
+}
+
+/** True when the list date (YYYY-MM-DD...) is at most NEW_DAYS before today. */
+export function isNewListing(listDate: unknown, today: Date = new Date()): boolean {
+	if (typeof listDate !== 'string' || listDate.length < 10) return false;
+	const t = Date.parse(listDate.slice(0, 10) + 'T00:00:00Z');
+	if (!Number.isFinite(t)) return false;
+	const day = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+	const age = (day - t) / 86_400_000;
+	return age >= 0 && age <= NEW_DAYS;
+}
+
+/** The image id of a pill. */
+export function pillId(style: PillStyle, isNew: boolean, fav: boolean, label: string): string {
+	return `${PILL_PREFIX}${style}|${isNew ? 'n' : ''}${fav ? 'f' : ''}|${label}`;
+}
+
+/** Read a pill image id. Returns null for another id. */
+export function parsePillId(id: string): { style: PillStyle; isNew: boolean; fav: boolean; label: string } | null {
+	if (!id.startsWith(PILL_PREFIX)) return null;
+	const [style, flags, ...rest] = id.slice(PILL_PREFIX.length).split('|');
+	if (style !== 'r' && style !== 'p' && style !== 'l') return null;
+	return { style, isNew: flags.includes('n'), fav: flags.includes('f'), label: rest.join('|') };
 }
 
 /** Return the stack key of a point feature, or null for a feature with no point. */
@@ -80,12 +121,18 @@ export function featureId(f: Feature): number {
 }
 
 /**
- * Add the map properties to each listing: stack_key, stack_n, stack_rank, price_label, fav and rank.
+ * Add the map properties to each listing: stack_key, stack_n, stack_rank, price_label, fav, viewed, is_new,
+ * style, pill, dot_icon and rank.
  * The first listing of a stack (stack_rank 0) carries the stack dot. The others draw nothing alone.
- * A favorite in a stack is the first listing of the stack, so that the stack dot is gold.
- * rank is the collision order of the price pills: favorites first, then by price (high first).
+ * A favorite in a stack is the first listing of the stack.
+ * rank is the draw order of the pills: plain first, then new, then favorites on top.
  */
-export function prepareListings(fc: FeatureCollection, favorites: ReadonlySet<number>): FeatureCollection {
+export function prepareListings(
+	fc: FeatureCollection,
+	favorites: ReadonlySet<number>,
+	viewed: ReadonlySet<number> = new Set(),
+	today: Date = new Date()
+): FeatureCollection {
 	const groups = new Map<string, { n: number; fav: boolean }>();
 	for (const f of fc.features) {
 		const key = stackKey(f);
@@ -105,7 +152,11 @@ export function prepareListings(fc: FeatureCollection, favorites: ReadonlySet<nu
 		head.set(key, r + 1);
 		const id = featureId(f);
 		const fav = favorites.has(id);
+		const seen = viewed.has(id);
+		const isNew = isNewListing(f.properties?.list_date, today);
 		const price = typeof f.properties?.list_price === 'number' ? (f.properties.list_price as number) : 0;
+		const label = priceLabel(f.properties?.list_price);
+		const style: PillStyle = seen ? 'p' : f.properties?.legacy === true ? 'l' : 'r';
 		features.push({
 			type: 'Feature',
 			id,
@@ -116,19 +167,24 @@ export function prepareListings(fc: FeatureCollection, favorites: ReadonlySet<nu
 				stack_key: key,
 				stack_n: groups.get(key)?.n ?? 1,
 				stack_rank: r,
-				price_label: priceLabel(f.properties?.list_price),
+				price_label: label,
 				fav,
-				rank: pillRank(fav, price)
+				viewed: seen,
+				is_new: isNew,
+				style,
+				pill: label ? pillId(style, isNew, fav, label) : '',
+				dot_icon: fav ? `${DOT_ICON_PREFIX}f|${style}` : isNew ? `${DOT_ICON_PREFIX}n|${style}` : '',
+				rank: pillRank(fav, price, isNew)
 			}
 		});
 	}
 	return { type: 'FeatureCollection', features };
 }
 
-/** Collision order of a price pill. A lower value places first: favorites, then the higher prices. */
-export function pillRank(fav: boolean, price: number): number {
+/** Draw order of a price pill. A higher value draws later, so on top: favorites, then new, then the lower prices. */
+export function pillRank(fav: boolean, price: number, isNew = false): number {
 	const p = Number.isFinite(price) && price > 0 ? Math.min(price, 99_999_999) : 0;
-	return (fav ? 0 : 100_000_000) + (99_999_999 - p);
+	return (fav ? 200_000_000 : isNew ? 100_000_000 : 0) + (99_999_999 - p);
 }
 
 /** Return the ids of the listings in one stack. A favorite comes first. */
@@ -144,12 +200,15 @@ export function listingSource(data: FeatureCollection) {
 const STACK_HEAD = ['==', ['get', 'stack_rank'], 0];
 const IS_STACK = ['>', ['get', 'stack_n'], 1];
 const SINGLE = ['==', ['get', 'stack_n'], 1];
-const FAV = ['==', ['get', 'fav'], true];
-const LEGACY = ['==', ['get', 'legacy'], true];
+const HAS_PILL = ['!=', ['get', 'pill'], ''];
+const STYLE_COLOR = ['match', ['get', 'style'], 'p', MARKER.pink, 'l', MARKER.legacy, MARKER.red];
 
 function zoomStops(stops: [number, number][]): unknown[] {
 	return ['interpolate', ['linear'], ['zoom'], ...stops.flat()];
 }
+
+/** 1 below PRICE_ZOOM. From PRICE_ZOOM: 0 for a single listing with a pill (the pill marks the point). */
+const DOT_OPACITY = ['step', ['zoom'], 1, PRICE_ZOOM, ['case', ['all', SINGLE, HAS_PILL], 0, 1]];
 
 /** The layer specs of the listings, bottom layer first. */
 export function listingLayerSpecs(visible: boolean, colors: ListingColors): Record<string, unknown>[] {
@@ -162,14 +221,34 @@ export function listingLayerSpecs(visible: boolean, colors: ListingColors): Reco
 			filter: STACK_HEAD,
 			layout: { visibility },
 			paint: {
-				'circle-color': ['case', FAV, colors.favorite, LEGACY, colors.legacy, colors.listing],
+				'circle-color': STYLE_COLOR,
 				'circle-radius': zoomStops(DOT_RADIUS_STOPS),
-				'circle-stroke-color': colors.halo,
+				'circle-stroke-color': MARKER.edge,
 				'circle-stroke-width': zoomStops([
-					[6, 0.5],
-					[10, 1],
-					[13, 1.5]
-				])
+					[6, 0.75],
+					[10, 1.25],
+					[13, 1.75]
+				]),
+				'circle-opacity': DOT_OPACITY,
+				'circle-stroke-opacity': DOT_OPACITY
+			}
+		},
+		{
+			id: 'listings-dot-icons',
+			type: 'symbol',
+			source: LISTINGS,
+			minzoom: DOT_ICON_ZOOM,
+			maxzoom: PRICE_ZOOM,
+			filter: ['all', STACK_HEAD, ['!=', ['get', 'dot_icon'], '']],
+			layout: {
+				visibility,
+				'icon-image': ['get', 'dot_icon'],
+				'icon-size': zoomStops([
+					[DOT_ICON_ZOOM, 0.7],
+					[PRICE_ZOOM, 1]
+				]),
+				'icon-allow-overlap': true,
+				'icon-ignore-placement': true
 			}
 		},
 		{
@@ -180,9 +259,9 @@ export function listingLayerSpecs(visible: boolean, colors: ListingColors): Reco
 			filter: ['all', STACK_HEAD, IS_STACK],
 			layout: { visibility },
 			paint: {
-				'circle-color': ['case', FAV, colors.favorite, colors.cluster],
+				'circle-color': STYLE_COLOR,
 				'circle-radius': ['step', ['get', 'stack_n'], 11, 10, 13, 50, 15],
-				'circle-stroke-color': colors.halo,
+				'circle-stroke-color': MARKER.edge,
 				'circle-stroke-width': 2
 			}
 		},
@@ -199,112 +278,169 @@ export function listingLayerSpecs(visible: boolean, colors: ListingColors): Reco
 				'text-size': 12,
 				'text-allow-overlap': true
 			},
-			paint: { 'text-color': colors.text }
+			paint: { 'text-color': ['match', ['get', 'style'], 'p', MARKER.pinkText, colors.text] }
 		},
 		{
 			id: 'listings-price',
 			type: 'symbol',
 			source: LISTINGS,
 			minzoom: PRICE_ZOOM,
-			filter: ['all', STACK_HEAD, SINGLE, ['!=', ['get', 'price_label'], '']],
+			filter: ['all', STACK_HEAD, SINGLE, HAS_PILL],
 			layout: {
 				visibility,
+				// Each pill shows. A higher rank draws on top.
 				'symbol-sort-key': ['get', 'rank'],
-				'text-field': ['get', 'price_label'],
-				'text-font': ['Noto Sans Regular'],
-				'text-size': 12,
-				'text-anchor': 'bottom',
-				// The pointer tip of the pill stops just above the dot.
-				'text-offset': [0, -1.25],
-				'text-padding': 2,
-				'text-allow-overlap': false,
-				'icon-image': ['case', FAV, PILL_IMAGES.favorite, LEGACY, PILL_IMAGES.legacy, PILL_IMAGES.listing],
-				'icon-text-fit': 'both',
-				'icon-text-fit-padding': [2, 6, 1, 6],
+				'icon-image': ['get', 'pill'],
+				// The pointer tip of the pill is the point of the listing.
 				'icon-anchor': 'bottom',
-				'icon-allow-overlap': false
-			},
-			paint: { 'text-color': ['case', FAV, PILL_TEXT_FAVORITE, PILL_TEXT] }
+				'icon-allow-overlap': true,
+				'icon-ignore-placement': true
+			}
 		}
 	];
 }
 
-// --------------------------------------------------------------------------------------- pill images
+// --------------------------------------------------------------------------------------- marker images
 
-/** Pill size in CSS pixels. The body is a rounded box. The pointer is a small triangle under its middle. */
-const PILL = { w: 34, body: 20, pointer: 5, radius: 10, pointerHalf: 4 } as const;
 const RATIO = 2;
+const FONT = '700 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const FONT_NEW = '700 11.5px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+/** Pill size in CSS pixels. */
+export const PILL = { line: 22, twoLine: 36, padX: 9, pointer: 5, pointerHalf: 5, icon: 11, gap: 3, radius: 11 } as const;
 
-/** Stretch zones and content box of the pill image, in image pixels (CSS pixels times RATIO). */
-export function pillMetrics() {
-	const { w, body, radius, pointerHalf } = PILL;
-	const mid = w / 2;
-	return {
-		width: w * RATIO,
-		height: (body + PILL.pointer) * RATIO,
-		// Two zones: the pointer in the middle keeps its width.
-		stretchX: [
-			[radius * RATIO, (mid - pointerHalf - 1) * RATIO],
-			[(mid + pointerHalf + 1) * RATIO, (w - radius) * RATIO]
-		] as [number, number][],
-		stretchY: [[(body / 2 - 1) * RATIO, (body / 2 + 1) * RATIO]] as [number, number][],
-		content: [radius * RATIO, 3 * RATIO, (w - radius) * RATIO, (body - 3) * RATIO] as [number, number, number, number]
-	};
+const HEART = 'M8 14.2s-5.6-3.4-5.6-7.3C2.4 4.6 4 3.2 5.7 3.2c1 0 1.8.5 2.3 1.3.5-.8 1.3-1.3 2.3-1.3 1.7 0 3.3 1.4 3.3 3.7 0 3.9-5.6 7.3-5.6 7.3z';
+const SPARKLE = 'M6.5 2l1.3 3.7L11.5 7 7.8 8.3 6.5 12 5.2 8.3 1.5 7l3.7-1.3zM12 9.5l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z';
+
+/** Width and height of a pill in CSS pixels. measure gives the text width. */
+export function pillSize(label: string, isNew: boolean, fav: boolean, measure: (text: string, font: string) => number): { w: number; h: number; body: number } {
+	const icons = (fav ? PILL.icon + PILL.gap : 0) + (isNew ? PILL.icon + PILL.gap : 0);
+	const priceW = measure(label, FONT) + icons;
+	const newW = isNew ? measure('New', FONT_NEW) : 0;
+	const w = Math.ceil(Math.max(priceW, newW) + 2 * PILL.padX);
+	const body = isNew ? PILL.twoLine : PILL.line;
+	return { w: Math.max(w, 2 * PILL.radius + 2 * PILL.pointerHalf), h: body + PILL.pointer, body };
 }
 
-/** Draw one pill image: a rounded box with a white edge and a pointer. Returns null when no canvas exists. */
-function pillImage(fill: string, edge: string): ImageData | null {
+function canvas2d(w: number, h: number): CanvasRenderingContext2D | null {
 	if (typeof document === 'undefined') return null;
-	const m = pillMetrics();
-	const canvas = document.createElement('canvas');
-	canvas.width = m.width;
-	canvas.height = m.height;
-	const ctx = canvas.getContext('2d');
+	const c = document.createElement('canvas');
+	c.width = Math.ceil(w * RATIO);
+	c.height = Math.ceil(h * RATIO);
+	const ctx = c.getContext('2d');
 	if (!ctx) return null;
 	ctx.scale(RATIO, RATIO);
-	const { w, body, pointer, radius, pointerHalf } = PILL;
+	return ctx;
+}
+
+function drawIcon(ctx: CanvasRenderingContext2D, path: string, x: number, y: number, size: number, color: string): void {
+	ctx.save();
+	ctx.translate(x, y);
+	ctx.scale(size / 16, size / 16);
+	ctx.fillStyle = color;
+	ctx.fill(new Path2D(path));
+	ctx.restore();
+}
+
+/** Draw one pill: a rounded body with a white edge, a pointer at the bottom middle, the icons and the text. */
+export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label: string): { data: ImageData; w: number; h: number } | null {
+	const probe = canvas2d(1, 1);
+	if (!probe) return null;
+	const measure = (t: string, font: string) => {
+		probe.font = font;
+		return probe.measureText(t).width;
+	};
+	const { w, h, body } = pillSize(label, isNew, fav, measure);
+	const ctx = canvas2d(w, h);
+	if (!ctx) return null;
+	const fill = style === 'p' ? MARKER.pink : style === 'l' ? MARKER.legacy : MARKER.red;
+	const ink = style === 'p' ? MARKER.pinkText : '#ffffff';
 	const inset = 1;
+	const r = Math.min(PILL.radius, body / 2) - inset;
 	const mid = w / 2;
-	const r = radius - inset;
+	const bottom = body - inset;
 	ctx.beginPath();
 	ctx.moveTo(inset + r, inset);
 	ctx.lineTo(w - inset - r, inset);
-	ctx.arc(w - inset - r, inset + r, r, -Math.PI / 2, Math.PI / 2);
-	ctx.lineTo(mid + pointerHalf, body - inset);
-	ctx.lineTo(mid, body + pointer - inset);
-	ctx.lineTo(mid - pointerHalf, body - inset);
-	ctx.lineTo(inset + r, body - inset);
-	ctx.arc(inset + r, inset + r, r, Math.PI / 2, (3 * Math.PI) / 2);
+	ctx.arcTo(w - inset, inset, w - inset, inset + r, r);
+	ctx.lineTo(w - inset, bottom - r);
+	ctx.arcTo(w - inset, bottom, w - inset - r, bottom, r);
+	ctx.lineTo(mid + PILL.pointerHalf, bottom);
+	ctx.lineTo(mid, h - inset);
+	ctx.lineTo(mid - PILL.pointerHalf, bottom);
+	ctx.lineTo(inset + r, bottom);
+	ctx.arcTo(inset, bottom, inset, bottom - r, r);
+	ctx.lineTo(inset, inset + r);
+	ctx.arcTo(inset, inset, inset + r, inset, r);
 	ctx.closePath();
 	ctx.fillStyle = fill;
 	ctx.fill();
 	ctx.lineWidth = 1.5;
-	ctx.strokeStyle = edge;
+	ctx.strokeStyle = MARKER.edge;
 	ctx.stroke();
-	return ctx.getImageData(0, 0, m.width, m.height);
-}
 
-/** Add (or replace) the three pill images. A theme change gives new colors. */
-export function addPillImages(map: MapLibreMap, colors: ListingColors): void {
-	const m = pillMetrics();
-	const opts = { pixelRatio: RATIO, stretchX: m.stretchX, stretchY: m.stretchY, content: m.content };
-	const fills: [string, string][] = [
-		[PILL_IMAGES.listing, colors.listing],
-		[PILL_IMAGES.legacy, colors.legacy],
-		[PILL_IMAGES.favorite, colors.favorite]
-	];
-	for (const [id, fill] of fills) {
-		const img = pillImage(fill, colors.halo);
-		if (!img) continue;
-		if (map.hasImage(id)) map.removeImage(id);
-		map.addImage(id, img, opts);
+	ctx.fillStyle = ink;
+	ctx.textBaseline = 'middle';
+	const icons = (fav ? PILL.icon + PILL.gap : 0) + (isNew ? PILL.icon + PILL.gap : 0);
+	ctx.font = FONT;
+	const priceW = ctx.measureText(label).width + icons;
+	const lineY = isNew ? body - PILL.line / 2 - 2 : body / 2;
+	if (isNew) {
+		ctx.font = FONT_NEW;
+		ctx.textAlign = 'center';
+		ctx.fillText('New', mid, 11);
 	}
+	let x = mid - priceW / 2;
+	if (fav) {
+		drawIcon(ctx, HEART, x, lineY - PILL.icon / 2, PILL.icon, ink);
+		x += PILL.icon + PILL.gap;
+	}
+	if (isNew) {
+		drawIcon(ctx, SPARKLE, x, lineY - PILL.icon / 2, PILL.icon, ink);
+		x += PILL.icon + PILL.gap;
+	}
+	ctx.font = FONT;
+	ctx.textAlign = 'left';
+	ctx.fillText(label, x, lineY + 0.5);
+	return { data: ctx.getImageData(0, 0, Math.ceil(w * RATIO), Math.ceil(h * RATIO)), w, h };
 }
 
-/** Add the listing source, the pill images and the layers. Call this after each style load, because setStyle removes them. */
+/** Draw the tiny icon of a dot: a heart (f) or a sparkle (n). White on red, dark red on pink. */
+export function dotIconImage(kind: 'n' | 'f', style: PillStyle): ImageData | null {
+	const size = 9;
+	const ctx = canvas2d(size, size);
+	if (!ctx) return null;
+	drawIcon(ctx, kind === 'f' ? HEART : SPARKLE, 0, 0, size, style === 'p' ? MARKER.pinkText : '#ffffff');
+	return ctx.getImageData(0, 0, size * RATIO, size * RATIO);
+}
+
+const withImages = new WeakSet<MapLibreMap>();
+
+/** Draw a marker image when the map asks for it. One listener for each map. */
+export function watchMarkerImages(map: MapLibreMap): void {
+	if (withImages.has(map)) return;
+	withImages.add(map);
+	map.on('styleimagemissing', (e: { id: string }) => {
+		if (map.hasImage(e.id)) return;
+		const pill = parsePillId(e.id);
+		if (pill) {
+			const img = pillImage(pill.style, pill.isNew, pill.fav, pill.label);
+			if (img) map.addImage(e.id, img.data, { pixelRatio: RATIO });
+			return;
+		}
+		if (e.id.startsWith(DOT_ICON_PREFIX)) {
+			const [kind, style] = e.id.slice(DOT_ICON_PREFIX.length).split('|');
+			if ((kind === 'n' || kind === 'f') && (style === 'r' || style === 'p' || style === 'l')) {
+				const img = dotIconImage(kind, style);
+				if (img) map.addImage(e.id, img, { pixelRatio: RATIO });
+			}
+		}
+	});
+}
+
+/** Add the listing source, the image listener and the layers. Call this after each style load, because setStyle removes them. */
 export function addListingLayers(map: MapLibreMap, data: FeatureCollection, visible: boolean, colors: ListingColors): void {
 	if (!map.getSource(LISTINGS)) map.addSource(LISTINGS, listingSource(data));
-	addPillImages(map, colors);
+	watchMarkerImages(map);
 	if (map.getLayer('listings-dots')) return;
 	for (const spec of listingLayerSpecs(visible, colors)) map.addLayer(spec as never);
 }
