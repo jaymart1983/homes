@@ -3,39 +3,45 @@
 Sources: research/photo-strategy.md 8.1 with fix 1, OWNER-DECISIONS.md (Architecture, photo filter set).
 
 What the job does:
-1. The maintenance loop of the worker calls keep_tick() each minute.
-2. The tick finds the photos that the app keeps and that have no R2 copy yet (table ops.photo_keep).
-   The app keeps a favorite, a core.candidate row and the photo filter set of the setting photos.keep.
-   The rules are in scout.api.photos (keep_reason_sql). Favorites go first, then candidates, then the set.
-3. For each photo the tick sends one HEAD request with a signed "keep" URL to img.scoutguide.net.
+1. The worker runs keep_loop() as its own task "photo keep", beside the queues and the maintenance loop.
+   The loop runs one pass (keep_tick()) after the other. It waits IDLE_S seconds when no photo is due.
+2. A pass reads the next BATCH_LIMIT photos that the app keeps and that have no R2 copy yet
+   (table ops.photo_keep). The app keeps a favorite (a thumb up), a core.candidate row and the photo
+   filter set of the setting photos.keep. The rules are in scout.api.photos (keep_reason_sql).
+   Favorites go first, then candidates, then the set.
+3. For each photo the pass sends one HEAD request with a signed "keep" URL to img.scoutguide.net.
    The request goes through scout.egress with the provider img-proxy-keep (class photo).
    The Worker reads R2, then its cache, then the image host, and writes the image to R2.
    The home IP address thus contacts Cloudflare only. It never contacts the image host.
    HEAD gives no image body, so the home line downloads no photo.
-4. The answer header X-Scout-Kept tells the result. The tick writes one ops.photo_keep row for each photo.
-   A new tick starts from the first photo with no row. Thus a stop or a restart resumes at the last photo.
+4. The answer header X-Scout-Kept tells the result. The pass writes one ops.photo_keep row for each photo.
+   A new pass starts from the first photo with no row. Thus a stop or a restart resumes at the next photo.
 
 Pace and stops:
-- One request at a time. The pace is the rate of photos.keep (default 1 each second, ceiling 5 each
-  second), with a random extra wait of up to 25 percent. The egress gap of img-proxy-keep also applies
-  (1000 ms after install).
-- Each 403 or 429 halves the rate. After 50 good answers in sequence the rate doubles again, up to
-  the setting.
-- A 503 with X-Scout-Origin "paused" means that the block breaker of the Worker is open. The job stops
-  for the Retry-After time (1 hour at most). Then it resumes at the next photo.
+- photos.keep "concurrency" workers (default 3, ceiling 6) send requests at the same time. One Worker
+  answer takes 1 to 3 s, because the Worker downloads the image and writes R2.
+- One pacer is shared by all workers. Its rate is the total: photos.keep "rate_per_second" (default 2
+  each second, ceiling 5 each second), with a random extra wait of up to 25 percent. The egress gap of
+  img-proxy-keep (min_gap_ms) also applies between request starts.
+- Each 403 or 429 halves the shared rate. After 50 good answers in sequence the rate doubles again, up
+  to the setting.
+- A 503 with X-Scout-Origin "paused" means that the block breaker of the Worker is open. Each worker
+  stops. Requests in flight end. The job stops for the Retry-After time (1 hour at most). Then it
+  resumes at the next photo.
 - The job sends nothing when the global pause is on or the provider img-proxy-keep is off or paused.
   The provider is off after install. The owner turns it on with scout/ops/runbooks/photo-keep.md.
-- A 403 with no X-Scout-Cache header is a refusal of the Worker (wrong key or bad URL). The tick stops.
-
-Each tick ends after TICK_BUDGET_S seconds, so that the next maintenance step starts on time.
+- A 403 with no X-Scout-Cache header is a refusal of the Worker (wrong key or bad URL). The job stops
+  for 1 hour.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -53,10 +59,13 @@ from scout.ingest.provider_state import SendRefused, check_can_send
 log = logging.getLogger("scout.photo_keep")
 
 PROVIDER_KEY = "img-proxy-keep"
-# A tick ends after this time. The maintenance loop runs each 60 s.
-TICK_BUDGET_S = 40.0
-# Photos that one tick reads from the database. At 5 each second, 40 s give 200 photos.
+# Name of the task of the keep loop in the worker process.
+TASK_NAME = "photo keep"
+# Photos that one pass reads from the database. At 2 each second, one pass takes about 2 minutes.
+# A new favorite thus goes first after 2 minutes at most.
 BATCH_LIMIT = 250
+# Wait of the loop when no photo is due, a switch is off or a pass failed.
+IDLE_S = 60.0
 # Random extra wait of up to 25 percent of the interval.
 JITTER = 0.25
 # Slowest pace after many halvings: 1 request each 60 s.
@@ -81,28 +90,50 @@ def utcnow() -> datetime:
 
 @dataclass
 class Pacer:
-    """The pace of the keep requests. Each 403 or 429 halves the rate."""
+    """The shared pace of the keep requests of all workers. Each 403 or 429 halves the rate.
 
-    max_rate: float = 1.0
-    rate: float = 1.0
+    rate is the total rate. Each worker calls reserve() before a request. reserve() gives the start time
+    of the request and moves the next free start time one interval later. The workers thus start one
+    request each interval together, not one each interval each.
+    """
+
+    max_rate: float = photos.DEFAULT_KEEP_RATE
+    rate: float = photos.DEFAULT_KEEP_RATE
     good: int = 0
+    # True after a halving, until the rate is at the setting again.
+    slowed: bool = False
+    # Next free start time (clock seconds). None: the next request can start at once.
+    next_at: float | None = None
 
     def interval(self) -> float:
         return 1.0 / self.rate
 
     def set_max(self, max_rate: float) -> None:
+        """Apply the setting. A pacer that is not slowed down goes to the new rate at once."""
         self.max_rate = min(max(max_rate, MIN_RATE), photos.MAX_KEEP_RATE)
-        self.rate = min(self.rate, self.max_rate)
+        self.rate = min(self.rate, self.max_rate) if self.slowed else self.max_rate
 
-    def slow_down(self) -> None:
+    def reserve(self, now: float, rand: float) -> float:
+        """Reserve the start time of one request. rand (0 to 1) gives the random extra wait."""
+        start = now if self.next_at is None else max(now, self.next_at)
+        self.next_at = start + self.interval() * (1.0 + JITTER * rand)
+        return start
+
+    def slow_down(self, now: float | None = None) -> None:
         self.rate = max(MIN_RATE, self.rate / 2.0)
         self.good = 0
+        self.slowed = True
+        if now is not None:
+            # The next start of each worker waits at least the new interval.
+            self.next_at = max(self.next_at or now, now + self.interval())
 
     def success(self) -> None:
         self.good += 1
         if self.good >= RECOVER_AFTER and self.rate < self.max_rate:
             self.rate = min(self.max_rate, self.rate * 2.0)
             self.good = 0
+        if self.rate >= self.max_rate:
+            self.slowed = False
 
 
 @dataclass
@@ -292,12 +323,15 @@ async def record(conn: AsyncConnection, item: KeepItem, state: str, status: int 
     )
 
 
-# Tick -----------------------------------------------------------------------------------------------
+# Pass -----------------------------------------------------------------------------------------------
 
 
 @dataclass
 class TickReport:
-    """Result of one keep tick."""
+    """Result of one keep pass.
+
+    batch_full is True when the pass read BATCH_LIMIT photos. More photos are then probably due.
+    """
 
     requests: int = 0
     kept: int = 0
@@ -305,6 +339,10 @@ class TickReport:
     failed: int = 0
     stopped: str | None = None
     paused_until: datetime | None = None
+    batch_full: bool = False
+
+
+RecordFn = Callable[[KeepItem, str, int | None], Awaitable[None]]
 
 
 def _process_config(state: KeepState) -> photos.ProxyConfig:
@@ -320,14 +358,19 @@ async def keep_tick(
     *,
     state: KeepState | None = None,
     config: photos.ProxyConfig | None = None,
-    budget_s: float = TICK_BUDGET_S,
+    concurrency: int | None = None,
+    budget_s: float | None = None,
     limit: int = BATCH_LIMIT,
+    stop: asyncio.Event | None = None,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
     rand: Callable[[], float] = random.random,
     now: Callable[[], datetime] = utcnow,
 ) -> TickReport:
-    """Send the keep requests of one tick. Return the counts and the stop reason."""
+    """Run one keep pass over the next photos. Return the counts and the stop reason.
+
+    concurrency replaces the setting (tests). budget_s ends the pass after this time (tests).
+    """
     state = DEFAULT_STATE if state is None else state
     report = TickReport()
     if egress is None:
@@ -342,6 +385,7 @@ async def keep_tick(
         return report
     state.paused_until = None
 
+    # The pass holds a database connection only for each short step, not during the requests.
     async with pool.connection() as conn:
         try:
             await check_can_send(conn, PROVIDER_KEY)
@@ -372,21 +416,41 @@ async def keep_tick(
                 )
                 settings = settings.model_copy(update={"filter_set": False})
         items = await pending_items(conn, flt, settings, limit=limit)
-        state.pacer.set_max(settings.rate_per_second if settings is not None else 1.0)
-        if items:
-            log.info("The keep tick has %d photos to copy.", len(items))
-        started = clock()
-        for index, item in enumerate(items):
-            if index > 0:
-                wait = state.pacer.interval() * (1.0 + JITTER * rand())
-                if clock() - started + wait > budget_s:
-                    break
-                await sleep(wait)
-            if not await _keep_one(conn, egress, config, state, item, report, now):
-                break
+    report.batch_full = len(items) >= limit
+    effective = settings if settings is not None else photos.KeepSettings()
+    state.pacer.set_max(effective.rate_per_second)
+    workers = concurrency if concurrency is not None else effective.concurrency
+    workers = min(max(workers, 1), photos.MAX_KEEP_CONCURRENCY)
+    if items:
+        log.info(
+            "The keep pass has %d photos to copy. Workers: %d. Rate: %.3f each second.",
+            len(items),
+            workers,
+            state.pacer.rate,
+        )
+
+    async def record_fn(item: KeepItem, result: str, status: int | None) -> None:
+        async with pool.connection() as conn:
+            await record(conn, item, result, status)
+
+    await send_items(
+        items,
+        egress,
+        config,
+        state,
+        report,
+        record_fn=record_fn,
+        concurrency=workers,
+        budget_s=budget_s,
+        stop=stop,
+        sleep=sleep,
+        clock=clock,
+        rand=rand,
+        now=now,
+    )
     if report.requests:
         log.info(
-            "The keep tick sent %d requests: %d kept, %d missing, %d failed. Stop reason: %s.",
+            "The keep pass sent %d requests: %d kept, %d missing, %d failed. Stop reason: %s.",
             report.requests,
             report.kept,
             report.missing,
@@ -396,23 +460,73 @@ async def keep_tick(
     return report
 
 
+async def send_items(
+    items: list[KeepItem],
+    egress: EgressClient,
+    config: photos.ProxyConfig,
+    state: KeepState,
+    report: TickReport,
+    *,
+    record_fn: RecordFn,
+    concurrency: int,
+    budget_s: float | None = None,
+    stop: asyncio.Event | None = None,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    rand: Callable[[], float] = random.random,
+    now: Callable[[], datetime] = utcnow,
+) -> None:
+    """Send the keep requests of the items with concurrency workers and the shared pacer of state.
+
+    The workers take the items in list order. A stop answer (breaker, refusal, switch) stops each worker
+    before its next request. Requests in flight end and write their rows. The items with no request get
+    no row, so the next pass starts at them.
+    """
+    queue = deque(items)
+    halt = asyncio.Event()
+    started = clock()
+
+    def done() -> bool:
+        return not queue or halt.is_set() or (stop is not None and stop.is_set())
+
+    async def worker() -> None:
+        while not done():
+            start = state.pacer.reserve(clock(), rand())
+            if budget_s is not None and start - started > budget_s:
+                halt.set()
+                return
+            wait = start - clock()
+            if wait > 0:
+                await sleep(wait)
+            if done():
+                return
+            item = queue.popleft()
+            if not await _keep_one(record_fn, egress, config, state, item, report, now, clock):
+                halt.set()
+
+    async with asyncio.TaskGroup() as group:
+        for _ in range(min(concurrency, len(items))):
+            group.create_task(worker())
+
+
 async def _keep_one(
-    conn: AsyncConnection,
+    record_fn: RecordFn,
     egress: EgressClient,
     config: photos.ProxyConfig,
     state: KeepState,
     item: KeepItem,
     report: TickReport,
     now: Callable[[], datetime],
+    clock: Callable[[], float],
 ) -> bool:
-    """Send one keep request and record the result. Return False when the tick must stop."""
+    """Send one keep request and record the result. Return False when the pass must stop."""
     assert config.key is not None
     url = photos.proxy_url(
         config.key, item.size, item.url, photos.expiry_for(now()), config.origin, purpose="keep"
     )
     if url is None:
         # The source URL is outside the photo path rule. No request can keep it.
-        await record(conn, item, "failed", None)
+        await record_fn(item, "failed", None)
         report.failed += 1
         return True
     try:
@@ -430,23 +544,23 @@ async def _keep_one(
         log.warning(
             "A keep request had no answer (%s). The job tries the photo again later.", type(exc).__name__
         )
-        await record(conn, item, "failed", None)
+        await record_fn(item, "failed", None)
         report.requests += 1
         report.failed += 1
         return True
     report.requests += 1
     outcome = classify(response.status_code, response.headers)
     if outcome.slow:
-        state.pacer.slow_down()
+        state.pacer.slow_down(clock())
         log.warning(
-            "The Worker gave HTTP %d. The keep rate is now %.3f each second.",
+            "The Worker gave HTTP %d. The keep rate of all workers is now %.3f each second.",
             response.status_code,
             state.pacer.rate,
         )
     elif outcome.state == "kept":
         state.pacer.success()
     if outcome.state is not None:
-        await record(conn, item, outcome.state, response.status_code)
+        await record_fn(item, outcome.state, response.status_code)
         if outcome.state == "kept":
             report.kept += 1
         elif outcome.state == "missing":
@@ -478,3 +592,45 @@ async def _keep_one(
             "The keep job stops for 1 hour."
         )
     return False
+
+
+# Loop -----------------------------------------------------------------------------------------------
+
+
+def next_wait(report: TickReport | None, now: datetime, idle_s: float) -> float:
+    """Return the wait in seconds before the next pass.
+
+    A pause (breaker, refusal) waits until its end. A full batch with no stop continues at once.
+    Each other result waits idle_s: no photo is due, a switch is off or the pass failed.
+    """
+    if report is None:
+        return idle_s
+    if report.paused_until is not None:
+        return max(0.0, (report.paused_until - now).total_seconds())
+    if report.stopped is None and report.batch_full:
+        return 0.0
+    return idle_s
+
+
+async def keep_loop(
+    pool: AsyncConnectionPool,
+    egress: EgressClient | None,
+    *,
+    stop: asyncio.Event,
+    state: KeepState | None = None,
+    idle_s: float = IDLE_S,
+    now: Callable[[], datetime] = utcnow,
+) -> None:
+    """Run keep passes until stop is set. A failed pass does not end the loop."""
+    state = DEFAULT_STATE if state is None else state
+    while not stop.is_set():
+        report: TickReport | None
+        try:
+            report = await keep_tick(pool, egress, state=state, stop=stop, now=now)
+        except Exception:  # noqa: BLE001 - a failed pass must not stop the worker.
+            log.exception("The keep pass failed. The job tries again in %.0f s.", idle_s)
+            report = None
+        wait = next_wait(report, now(), idle_s)
+        if wait > 0:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=wait)

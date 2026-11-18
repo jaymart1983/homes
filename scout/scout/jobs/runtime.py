@@ -10,9 +10,11 @@ The process runs these parts at the same time:
    the extension ticks (AIR-PLAN 3.1), key state (L12: each hour, the state of the RealtyAPI key file for
    the Jobs page), alert step (L8: the push of alerts, and each hour the ledger checks E-5 and E-6),
    push step (MOB-01), one time each day the iPhone build age (MOB-02: a system alert at day 60, 80 and 90
-   of the build), one time each day the removal of old finished queue jobs, and last the photo keep step
-   (L10b). The first step runs before the queues start. It does not include the push step and the photo
-   keep step.
+   of the build) and one time each day the removal of old finished queue jobs. The first step runs before
+   the queues start. It does not include the push step.
+4. The photo keep loop (L10b, task "photo keep"): R2 copies of kept photos with a few requests in flight
+   (scout.jobs.photo_keep). It is not a step of the maintenance loop, so it does not delay the heartbeat.
+   It starts with the queues.
 
 SIGTERM and SIGINT start a graceful stop. Running jobs get SHUTDOWN_GRACE_S seconds. Then the worker
 cancels them. A cancelled run ends with outcome "error". It keeps its raw records and no canonical row.
@@ -43,7 +45,8 @@ from scout.jobs.config import WorkerConfigError, load_worker_settings
 from scout.jobs.extensions import extension_ticks
 from scout.jobs.heartbeat import HEARTBEAT_INTERVAL_S, WorkerIdentity, write_heartbeat
 from scout.jobs.key_state import KeyStateTick
-from scout.jobs.photo_keep import keep_tick
+from scout.jobs.photo_keep import TASK_NAME as KEEP_TASK_NAME
+from scout.jobs.photo_keep import keep_loop
 from scout.jobs.push import PushTick
 from scout.jobs.queue import BlueprintFactory, make_app
 from scout.jobs.recovery import STALLED_AFTER_S, recover
@@ -62,6 +65,10 @@ SHUTDOWN_GRACE_S = 45.0
 FETCH_POLL_S = 1.0
 OLD_JOBS_HOURS = 30 * 24
 OLD_JOBS_EVERY_S = 24 * 3600.0
+# Pool connections for the photo keep loop. Its workers hold a connection only for short steps.
+KEEP_POOL_EXTRA = 2
+# Time for the keep requests in flight to end at a stop.
+KEEP_STOP_GRACE_S = 5.0
 
 # Modules that register connectors and schedule kinds. Each connector package adds its module here.
 CONNECTOR_MODULES: tuple[str, ...] = (
@@ -109,7 +116,7 @@ class RuntimeOptions:
     run_build_reminder: bool = True
     # Work package MOB-01: queue and send Web Push messages for saved searches in each maintenance step.
     run_push: bool = True
-    # Work package L10b: R2 copies of kept photos. The step runs last and ends after 40 s at most.
+    # Work package L10b: R2 copies of kept photos. A task of its own beside the queues (task "photo keep").
     run_photo_keep: bool = True
     blueprints: Sequence[BlueprintFactory] = ()
     connector_modules: Iterable[str] = field(default_factory=lambda: CONNECTOR_MODULES)
@@ -145,8 +152,8 @@ class WorkerRuntime:
     async def _maintenance_step(self, *, initial: bool = False) -> None:
         """Run one maintenance step.
 
-        The initial step runs before the queues start. It skips the push step and the photo keep step.
-        These steps send requests and can take up to 40 s. They must not delay the start of the queues.
+        The initial step runs before the queues start. It skips the push step. The push step sends
+        requests. It must not delay the start of the queues.
         """
         pool, app = self.pool, self.app
         assert pool is not None and app is not None
@@ -182,8 +189,6 @@ class WorkerRuntime:
                 )
             )
             self._last_old_jobs = time.monotonic()
-        if self.options.run_photo_keep and not initial:
-            steps.append(("photo keep", partial(keep_tick, pool, self.egress)))
         for name, step in steps:
             try:
                 await step()
@@ -220,7 +225,10 @@ class WorkerRuntime:
         self.pool = AsyncConnectionPool(
             self.conninfo,
             min_size=1,
-            max_size=self.options.default_concurrency + INTERACTIVE_CONCURRENCY + 4,
+            max_size=self.options.default_concurrency
+            + INTERACTIVE_CONCURRENCY
+            + 4
+            + (KEEP_POOL_EXTRA if self.options.run_photo_keep else 0),
             kwargs={"autocommit": True},
             open=False,
             name="scout-worker",
@@ -238,12 +246,19 @@ class WorkerRuntime:
                     self._worker("default", QUEUE_DEFAULT, self.options.default_concurrency, deps),
                 ]
                 # The first maintenance step runs before the queues start: recovery, heartbeat, scheduler.
-                # It skips the push step and the photo keep step. The maintenance loop runs them later.
+                # It skips the push step. The maintenance loop runs it later.
                 await self._maintenance_step(initial=True)
                 tasks = [asyncio.create_task(w.run(), name=f"queue {w.worker_name}") for w in workers]
                 maintenance = asyncio.create_task(self._maintenance_loop(), name="maintenance")
                 stopper = asyncio.create_task(stop.wait(), name="stop")
                 timers = [maintenance]
+                keep_stop = asyncio.Event()
+                if self.options.run_photo_keep:
+                    timers.append(
+                        asyncio.create_task(
+                            keep_loop(self.pool, self.egress, stop=keep_stop), name=KEEP_TASK_NAME
+                        )
+                    )
                 log.info(
                     "The worker %s started: queue %s with %s slots, queue %s with %s slots.",
                     self.ident.instance,
@@ -262,9 +277,14 @@ class WorkerRuntime:
                     self.ident.instance,
                     self.options.shutdown_grace_s,
                 )
+                # The keep loop sends no new request. Its requests in flight end while the queues stop.
+                keep_stop.set()
                 for w in workers:
                     w.stop()
                 await asyncio.gather(*tasks, return_exceptions=True)
+                keepers = [t for t in timers if t.get_name() == KEEP_TASK_NAME]
+                if keepers:
+                    await asyncio.wait(keepers, timeout=KEEP_STOP_GRACE_S)
                 for t in (*timers, stopper):
                     t.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
