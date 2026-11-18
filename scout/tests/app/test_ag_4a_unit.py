@@ -84,11 +84,13 @@ def test_role_can_hold() -> None:
     assert not res.role_can_hold("member", f"{ORIGIN}/other")
 
 
-def test_agent_resource_has_no_mail_scope() -> None:
-    assert cfg.SCOPE_MAIL not in res.AGENT_MCP.scopes
-    wanted = (cfg.SCOPE_READ, cfg.SCOPE_WRITE, cfg.SCOPE_MAIL)
+def test_no_resource_has_the_old_mail_scope() -> None:
+    # The mail is gone (AIR-PLAN S1). Scout ignores the scope mail:read.
+    assert "mail:read" in cfg.IGNORED_SCOPES
+    assert "mail:read" not in res.AGENT_MCP.scopes and "mail:read" not in res.COUPLE_MCP.scopes
+    wanted = (cfg.SCOPE_READ, cfg.SCOPE_WRITE, "mail:read")
     assert res.granted_scopes(res.AGENT_MCP, wanted) == (cfg.SCOPE_READ, cfg.SCOPE_WRITE)
-    assert res.granted_scopes(res.COUPLE_MCP, wanted) == wanted
+    assert res.granted_scopes(res.COUPLE_MCP, wanted) == (cfg.SCOPE_READ, cfg.SCOPE_WRITE)
 
 
 # Decision table of the token check --------------------------------------------------------------------

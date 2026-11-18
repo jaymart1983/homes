@@ -4,7 +4,7 @@
 #
 # The jobs run in parallel (CI_PARALLEL at a time). Each job gets its own clone of the commit, like a GitHub
 # job got its own runner, so "npm ci" and "uv sync" do not collide. Each job script has its own database port.
-# The jobs mail, ops and worker start the real compose.yml with its fixed mail subnets. They run one at a time.
+# The jobs ops and worker start the real compose.yml. They run one at a time.
 # Runs of different commits can run at the same time with different CI_SLOT values.
 #
 # Usage: scout/ops/ci/local-ci.sh [--list] [JOB ...]
@@ -31,8 +31,7 @@ export CI=true SCOUT_LOCAL_CI=1
 # Each slot moves each database and test port up by 5600 + slot*1000. The ports then are above 61000, outside
 # the Linux range for outgoing connections (32768 to 60999). In that range a port can be in use for a short time
 # by an outgoing connection, and "docker run" then fails with "address already in use".
-# Slot N also gives the mail tests their own subnets and image names. The compose jobs and the browser tests
-# share a lock over all slots.
+# The compose jobs and the browser tests share a lock over all slots.
 SLOT="${CI_SLOT:-0}"
 ((SLOT >= 0 && SLOT <= 3)) || fail "CI_SLOT must be 0, 1, 2 or 3."
 PORT_SHIFT=$((5600 + SLOT * 1000))
@@ -41,20 +40,16 @@ while IFS='=' read -r var def; do
 done < <(grep -rhoE '\$\{[A-Z_]*PORT[A-Z_]*:-[0-9]+\}' scout/ops/ci scout/db/tests 2>/dev/null |
   sed -E 's/^\$\{([A-Z_]+):-([0-9]+)\}$/\1=\2/' | sort -u)
 export SCOUT_E2E_PORT=$((55471 + PORT_SHIFT))
-if ((SLOT > 0)); then
-  export MAIL_API_SUBNET="10.231.$((73 + SLOT * 10))" MAIL_INGEST_SUBNET="10.231.$((74 + SLOT * 10))"
-fi
-export MAIL_API_IMAGE="scout-app:m5a-s$SLOT" MAIL_INGEST_IMAGE="scout-app:m3-s$SLOT"
 COMPOSE_LOCK="${CI_COMPOSE_LOCK:-$HOME/ci/state/compose.lock}"
 E2E_LOCK="${CI_E2E_LOCK:-$HOME/ci/state/e2e.lock}"
 mkdir -p "$(dirname "$COMPOSE_LOCK")"
 
 # The longest jobs come first, so that the run ends sooner.
-ALL_JOBS=(app-db web-e2e mail-ingest mail-api worker ops mail python egress migrations audit web mobile
-  zillow records overture-places osm-places place-status parcel-points clusters events news plan-db
-  submissions-db chat-db secrets no-browser-source agents-repo img-proxy egress-relay mail-edge)
+ALL_JOBS=(app-db web-e2e worker ops python egress migrations audit web mobile
+  zillow records overture-places osm-places place-status parcel-points clusters events news
+  secrets no-browser-source agents-repo img-proxy egress-relay)
 # These jobs use the fixed subnets of compose.yml. They take turns with a lock.
-COMPOSE_JOBS=" mail ops worker "
+COMPOSE_JOBS=" ops worker "
 
 
 C=scout/ops/ci
@@ -66,7 +61,6 @@ run_job() {
     img-proxy) "$C/img-proxy.sh" ;;
     egress-relay) "$C/egress-relay.sh" ;;
     mobile) "$C/mobile.sh" ;;
-    mail-edge) "$C/mail-edge.sh" ;;
     web-e2e)
       # run.sh with CI set calls "playwright install --with-deps", and that needs sudo.
       # ci-setup.sh installed the system packages once as root. So install the browser here
@@ -79,9 +73,6 @@ run_job() {
       ;;
     app-db) CI_TAG="app-$RUN" "$C/app-db-tests.sh" ;;
     worker) CI_TAG="worker-$RUN" "$C/worker.sh" ;;
-    plan-db) CI_TAG="plan-$RUN" "$C/plan-db-tests.sh" ;;
-    submissions-db) CI_TAG="sub-$RUN" "$C/submissions-db-tests.sh" ;;
-    chat-db) CI_TAG="chat-$RUN" "$C/chat-db-tests.sh" ;;
     egress) CI_TAG="egress-$RUN" "$C/egress.sh" ;;
     records) CI_TAG="records-$RUN" "$C/records.sh" ;;
     zillow) CI_TAG="zillow-$RUN" "$C/zillow.sh" ;;
@@ -101,17 +92,6 @@ run_job() {
     audit) "$C/audit.sh" ;;
     no-browser-source) "$C/shellcheck.sh" && "$C/no-browser.sh" source ;;
     ops) CI_TAG="ops-$RUN" "$C/ops.sh" ;;
-    mail) CI_TAG="mail-$RUN" "$C/mail.sh" ;;
-    mail-api)
-      docker build -q --target app -t "$MAIL_API_IMAGE" scout >/dev/null &&
-        CI_TAG="mail-api-$RUN" "$C/mail-api-live.sh"
-      ;;
-    mail-ingest)
-      CI_TAG="m3-$RUN" "$C/mail-ingest.sh" &&
-        CI_TAG="m9-$RUN" "$C/mail-alerts.sh" &&
-        docker build -q --target app -t "$MAIL_INGEST_IMAGE" scout >/dev/null &&
-        CI_TAG="m3-live-$RUN" "$C/mail-ingest-live.sh"
-      ;;
     *) return 2 ;;
   esac
 }

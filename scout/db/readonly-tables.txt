@@ -1,6 +1,7 @@
 # Tables that the role scout_readonly can read (the query_data tool, PLAN.md section 4.1).
 # Write one "schema.table" name on each line. Lines that start with # are comments.
 # The migration that grants SELECT to scout_readonly adds the table here in the same change.
+# A line "~schema.table" names a table that a later migration drops (see the end of this file).
 # CI (scout/ops/ci/migrations.sh) fails when this list and the grants differ.
 
 # P0-03 (0004 to 0008)
@@ -20,7 +21,6 @@ core.note
 core.ref_layer
 core.ref_feature
 core.metric_def
-core.market_stat
 core.area_metric
 
 # L1 (0012). core.listing_photo and core.listing_external_id are not listed: they hold portal URLs (E-8).
@@ -31,11 +31,6 @@ core.photo_criterion
 core.photo_finding
 core.candidate
 core.research_report
-
-# CH-0 (0210)
-core.note_topic
-core.scouting_note
-core.scouting_note_link
 
 # AG-2 (0850)
 core.criteria_version
@@ -79,10 +74,14 @@ core.listing_cluster
 # NEWS-01 (0400). The publisher feed list of the news feed.
 core.news_feed
 
-# JRN-01 (0890). Journal entries and the preference profile.
-core.journal_entry
-core.preference_item
-
 # OPT-RESEARCH (1090). Area research questions and reports (optional part).
 core.area_research_request
 core.area_research_report
+
+# AIR-PLAN S1 (1200) dropped these tables. The "~" keeps them listed for the migrations before 1200.
+~core.market_stat
+~core.note_topic
+~core.scouting_note
+~core.scouting_note_link
+~core.journal_entry
+~core.preference_item

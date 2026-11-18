@@ -116,27 +116,26 @@ def test_apns_request_parts() -> None:
         apns.url("not-a-token/../x")
 
 
-def test_apns_body_for_mail() -> None:
-    message = push.mail_payload("Anna Example", "Offer for 9 New St", "T12", hide=False, badge=3)
-    assert native.apns_body(message) == {
+def _badged(badge: int, tag: str = "file-12") -> dict:
+    """Return a payload with a badge count. The mail payloads are gone (AIR-PLAN S1)."""
+    return push._with_badge(push.make_payload("Review requested", "Offer notes", "/?file=12", tag), badge)
+
+
+def test_apns_body_with_badge() -> None:
+    assert native.apns_body(_badged(3)) == {
         "aps": {
-            "alert": {"title": "Anna Example", "body": "Offer for 9 New St"},
+            "alert": {"title": "Review requested", "body": "Offer notes"},
             "sound": "default",
-            "thread-id": "mail-T12",
+            "thread-id": "file-12",
             "badge": 3,
         },
-        "link": "/mail/T12",
+        "link": "/?file=12",
     }
 
 
-def test_apns_body_with_hide_holds_only_new_mail() -> None:
-    message = push.mail_payload("Anna Example", "Offer for 9 New St", "T12", hide=True, badge=0)
-    body = native.apns_body(message)
-    assert body["aps"]["alert"] == {"title": "New mail"}
+def test_apns_body_keeps_badge_zero() -> None:
     # Badge 0 clears the badge. It must be in the body.
-    assert body["aps"]["badge"] == 0
-    text = json.dumps(body)
-    assert "Anna" not in text and "Offer" not in text
+    assert native.apns_body(_badged(0))["aps"]["badge"] == 0
 
 
 def test_apns_body_without_badge_keeps_the_badge_of_the_phone() -> None:
@@ -283,16 +282,15 @@ def test_a_bad_token_answer_is_refused(rsa_key: rsa.RSAPrivateKey, answer: objec
 
 
 def test_fcm_body_has_the_form_of_the_android_runbook() -> None:
-    message = push.mail_payload("Anna Example", "Offer for 9 New St", "T12", hide=False, badge=3)
-    assert native.fcm_body(message, FCM_TOKEN) == {
+    assert native.fcm_body(_badged(3), FCM_TOKEN) == {
         "message": {
             "token": FCM_TOKEN,
-            "notification": {"title": "Anna Example", "body": "Offer for 9 New St"},
-            "data": {"link": "/mail/T12"},
+            "notification": {"title": "Review requested", "body": "Offer notes"},
+            "data": {"link": "/?file=12"},
             "android": {
                 "priority": "high",
                 "ttl": f"{push.TTL_S}s",
-                "notification": {"channel_id": "scout_mail", "tag": "mail-T12", "notification_count": 3},
+                "notification": {"channel_id": "scout_alerts", "tag": "file-12", "notification_count": 3},
             },
         }
     }
@@ -302,12 +300,12 @@ def test_fcm_body_for_a_listing_alert_and_for_hide() -> None:
     alert = native.fcm_body(push.make_payload("New match: East", "9 New St", "/l/7", "ss-1"), FCM_TOKEN)
     assert alert["message"]["android"]["notification"] == {"channel_id": "scout_alerts", "tag": "ss-1"}
     assert "image" not in json.dumps(alert)
-    hidden = native.fcm_body(push.mail_payload("Anna", "Secret", "T1", hide=True, badge=0), FCM_TOKEN)
-    assert hidden["message"]["notification"] == {"title": "New mail"}
-    # Android shows no number for the count 0. The app removes the mail notifications when the count is 0.
-    assert "notification_count" not in hidden["message"]["android"]["notification"]
-    held = native.fcm_body(push.mail_held_payload("m1"), FCM_TOKEN)
-    assert held["message"]["android"]["notification"]["channel_id"] == "scout_mail"
+    zero = native.fcm_body(_badged(0), FCM_TOKEN)
+    # Android shows no number for the count 0.
+    assert "notification_count" not in zero["message"]["android"]["notification"]
+    # A tag that starts with "mail" still uses the channel of the phone apps.
+    old = native.fcm_body(_badged(1, "mail-T1"), FCM_TOKEN)
+    assert old["message"]["android"]["notification"]["channel_id"] == "scout_mail"
 
 
 def test_load_fcm_from_file(tmp_path: Path, rsa_key: rsa.RSAPrivateKey) -> None:
@@ -470,17 +468,6 @@ def test_the_server_and_the_phone_apps_use_the_same_names() -> None:
     assert f"MAX_BADGE = {push.MAX_BADGE};" in java
     assert f"static let maxBadge = {push.MAX_BADGE}" in swift
     assert f"export const MAX_BADGE = {push.MAX_BADGE};" in shell
-    # Each mail payload has a tag with the prefix that the apps use to find the mail notifications.
-    for message in (
-        push.mail_payload("A", "B", "T1", hide=False),
-        push.mail_summary_payload(3),
-        push.mail_held_payload("m1"),
-    ):
-        assert message["tag"].startswith("mail-")
-        assert (
-            native.fcm_body(message, FCM_TOKEN)["message"]["android"]["notification"]["channel_id"]
-            == "scout_mail"
-        )
     assert 'MAIL_TAG_PREFIX = "mail-";' in java and 'mailThreadPrefix = "mail-"' in swift
     config = (mobile / "capacitor.config.ts").read_text(encoding="utf-8")
     assert f"APP_ID = '{native.APP_ID}'" in config

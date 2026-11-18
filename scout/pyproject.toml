@@ -18,8 +18,6 @@ dependencies = [
     "httpx==0.28.1",
     # MCP-00: the MCP server (Streamable HTTP, stateless). Scout serves its own OAuth routes.
     "mcp==2.3.0",
-    # M6: the HTML sanitizer of scout.mail.sanitize (Rust library ammonia). It opens no connection.
-    "nh3==0.3.7",
     # OPT-SNAP: draw the optional map snapshots of /mcp. The code makes each image new. It opens no image file.
     "pillow==13.0.0",
     # W-01: the job queue. Keep the version equal to the schema copy in db/migrations/0011_p0_03_procrastinate.sql.
@@ -41,7 +39,7 @@ dev = [
     "jsonschema==4.26.0",
     "pytest==9.2.0",
     "pywebpush==2.5.0",
-    # MCP-T: the test of tests/mcp/prompt_set.yaml reads the YAML file.
+    # Tests read YAML seed files.
     "pyyaml==6.0.3",
     "ruff==0.17.3",
 ]

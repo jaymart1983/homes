@@ -4,10 +4,11 @@
 # - The project name is scoutv2. It differs from the old project, so an orphan cleanup cannot remove an old container.
 # - No service publishes a host port. Cloudflare Tunnel reaches the app from inside the app container.
 # - Each container reads its own env file. The owner writes each file from scout/ops/env/*.env.example.
-# - The profiles "worker" and "mail" are off by default. "docker compose up" starts db and app only.
+# - The profile "worker" is off by default. "docker compose up" starts db and app only.
 #   From phase 1, host.env sets COMPOSE_PROFILES=worker (scout/ops/runbooks/worker.md).
 # - The service "migrate" runs one time for each deploy (profile "tools"). The app never runs migrations at start.
-# - Each portal host name resolves to 0.0.0.0 (IPv4) and :: (IPv6) in app, worker and mail (check E-4).
+# - Each portal host name resolves to 0.0.0.0 (IPv4) and :: (IPv6) in app and worker (check E-4).
+# - The Stalwart mail server is gone (AIR-PLAN S1). scout/ops/runbooks/stalwart-teardown.md removes it.
 #
 # Do not run this file directly. Use scout/ops/dc.sh. It sets SCOUT_APP_IMAGE from the release file.
 
@@ -99,11 +100,8 @@ services:
       - /tmp:size=64m,mode=1777
     read_only: true
     networks:
-      edge: {}
-      data: {}
-      mail-app:
-        # Fixed address. Stalwart accepts the JMAP keys of the app only from it (work package M1).
-        ipv4_address: 172.30.240.3
+      - edge
+      - data
     depends_on:
       db:
         condition: service_healthy
@@ -157,6 +155,8 @@ services:
       - agent_trigger_area
       # DB-BACKUP: the passphrase of the backup sets. backup.sh on the host reads the same file.
       - backup_passphrase
+      # AIR-PLAN S4: the Cloudflare API token of the notification email sender (SCOUT_CF_EMAIL_TOKEN_FILE).
+      - cf_email_token
     volumes:
       # DB-BACKUP: the folder of the database backup job (ops.db_backup). uid 10001 must own the host folder
       # (scout/ops/runbooks/db-backup.md, step 1). Docker makes a missing folder as root. Then the job fails
@@ -166,61 +166,12 @@ services:
       - /tmp:size=256m,mode=1777
     read_only: true
     networks:
-      data: {}
-      egress: {}
-      mail-ingest:
-        # Fixed address. The Stalwart SMTP listener accepts only this address (work package M1).
-        ipv4_address: 172.30.240.19
+      - data
+      - egress
     depends_on:
       db:
         condition: service_healthy
     restart: unless-stopped
-    extra_hosts: *portal-hosts
-    <<: [*hardening, *logging]
-
-  mail:
-    # Stalwart mail server (work package M1, scout/ops/mail/stalwart/README.md). The profile "mail" starts it.
-    # Stalwart v1.0.1 (2026-10-28), pinned by digest. Keep STALWART_IMAGE in apply-config.sh equal to this pin.
-    image: ${SCOUT_MAIL_IMAGE:-stalwartlabs/stalwart:v1.0.1@sha256:b9da4df8b4efc06bc926dd6e990bdeb0ad7b9261a7c3893d74b0461a00bb389b}
-    profiles: ["mail"]
-    init: true
-    env_file:
-      - ${SCOUT_ENV_DIR:-/mnt/user/appdata/scout/env}/mail.env
-    environment:
-      # The listeners bind only to the fixed addresses below. The image health check reads this URL.
-      STALWART_HEALTHCHECK_URL: http://172.30.240.2:8080/healthz/live
-      STALWART_PUBLIC_URL: http://mail:8080
-    volumes:
-      # config.json holds the data store settings and no secret. apply-config.sh writes it.
-      - ${SCOUT_MAIL_DIR:-/mnt/user/appdata/scout/mail}/etc:/etc/stalwart:ro
-    tmpfs:
-      - /tmp:size=256m,mode=1777
-      # All mail data is in the database stalwart. This folder holds only temporary files.
-      - /var/lib/stalwart:size=256m,uid=2000,gid=2000,mode=0700
-    read_only: true
-    # The Stalwart binary has the file capability CAP_NET_BIND_SERVICE for port 25.
-    cap_add:
-      - NET_BIND_SERVICE
-    # Stalwart sizes its caches from the memory limit (subsystem-mail.md section 8).
-    mem_limit: 2g
-    cpus: 1.0
-    # All DNS queries go to the public resolver. mail-egress.sh drops each other DNS server.
-    dns:
-      - 1.1.1.1
-      - 1.0.0.1
-    networks:
-      data: {}
-      mail-app:
-        ipv4_address: 172.30.240.2
-      mail-ingest:
-        ipv4_address: 172.30.240.18
-      mail-out:
-        ipv4_address: 172.30.240.34
-    depends_on:
-      db:
-        condition: service_healthy
-    restart: unless-stopped
-    stop_grace_period: 30s
     extra_hosts: *portal-hosts
     <<: [*hardening, *logging]
 
@@ -243,6 +194,9 @@ secrets:
   # scout/ops/lib/common.sh. The file must exist: deploy.sh needs it for the predeploy backup too.
   backup_passphrase:
     file: ${SCOUT_BACKUP_PASSPHRASE_FILE:-${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/backup_passphrase}
+  # AIR-PLAN S4: the Cloudflare API token for Email Sending. An empty file means "no token": the mail rows wait.
+  cf_email_token:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/cf_email_token
 
 networks:
   # Fixed bridge names let scout/ops/capture.sh find the Scout bridges. A Linux bridge name has 15 characters or fewer.
@@ -256,30 +210,3 @@ networks:
   egress:
     driver_opts:
       com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-egress
-  # The three mail networks have fixed subnets (work package M1). Stalwart settings and the host firewall
-  # script use the fixed addresses. Dynamic addresses come only from ip_range, so they never take a fixed one.
-  # Keep these addresses equal to scout/ops/mail/stalwart/apply-config.sh and scout/ops/host/mail-egress.sh.
-  mail-app:
-    internal: true
-    driver_opts:
-      com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-mailapp
-    ipam:
-      config:
-        - subnet: 172.30.240.0/28
-          ip_range: 172.30.240.8/29
-  mail-ingest:
-    internal: true
-    driver_opts:
-      com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-mailin
-    ipam:
-      config:
-        - subnet: 172.30.240.16/28
-          ip_range: 172.30.240.24/29
-  mail-out:
-    # Internet access with an allowlist only. scout/ops/host/mail-egress.sh adds the DOCKER-USER rules.
-    driver_opts:
-      com.docker.network.bridge.name: ${SCOUT_BRIDGE_PREFIX:-sv2}-mailout
-    ipam:
-      config:
-        - subnet: 172.30.240.32/28
-          ip_range: 172.30.240.40/29

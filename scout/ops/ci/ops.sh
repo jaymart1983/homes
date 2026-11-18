@@ -8,7 +8,7 @@
 # Static checks:
 #   S1. Each env template lists each key with no value.
 #   S2. "docker compose -p scoutv2 config" is valid with all profiles. No service publishes a host port.
-#   S3. Each portal name maps to 0.0.0.0 and :: in app, worker, mail and migrate. The list equals PORTAL_HOSTS.
+#   S3. Each portal name maps to 0.0.0.0 and :: in app, worker and migrate. The list equals PORTAL_HOSTS.
 #   S4. Without a profile, compose starts db and app only. The tiles folder is mounted read-only in app.
 #   S5. Secrets for each container: the app has no worker or owner credential. The worker has no app secret.
 #   S6. Only one ops script holds the lock. The lock of a killed process (SIGKILL) does not block the next script.
@@ -80,7 +80,7 @@ check_compose_static() {
     unset SCOUT_TILES_DIR
     export SCOUT_ENV_DIR="$envdir"
     export SCOUT_APP_IMAGE="ghcr.io/example/scout-app@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-    docker compose -p scoutv2 -f "$OPS/compose.yml" --profile worker --profile mail --profile tools config --format json >"$json_all"
+    docker compose -p scoutv2 -f "$OPS/compose.yml" --profile worker --profile tools config --format json >"$json_all"
     docker compose -p scoutv2 -f "$OPS/compose.yml" config --format json >"$json_default"
   ) || fail "S2: docker compose -p scoutv2 config is not valid."
   pass "S2: docker compose -p scoutv2 config is valid (all profiles)."
@@ -105,7 +105,7 @@ m = re.search(r"PORTAL_HOSTS=\(\s*(.*?)\)", common, re.S)
 portal = sorted(m.group(1).split()) if m else []
 if len(portal) < 8:
     errors.append("S3: PORTAL_HOSTS in common.sh is missing or short.")
-for name in ("app", "worker", "mail", "migrate"):
+for name in ("app", "worker", "migrate"):
     hosts = all_cfg["services"][name].get("extra_hosts", [])
     if isinstance(hosts, dict):
         pairs = {(k, v) for k, vals in hosts.items() for v in (vals if isinstance(vals, list) else [vals])}
@@ -120,7 +120,7 @@ for name in ("app", "worker", "mail", "migrate"):
     if any(ip not in ("0.0.0.0", "::") for _, ip in pairs):
         errors.append(f"S3: {name} maps a portal name to an address other than 0.0.0.0 or ::.")
 if not any(e.startswith("S3") for e in errors):
-    print(f"[ci] PASS: S3: {len(portal)} portal names map to 0.0.0.0 and :: in app, worker, mail and migrate.")
+    print(f"[ci] PASS: S3: {len(portal)} portal names map to 0.0.0.0 and :: in app, worker and migrate.")
 
 default_services = sorted(default_cfg["services"])
 if default_services != ["app", "db"]:
@@ -130,7 +130,7 @@ if not tiles or tiles[0].get("source") != "/mnt/user/appdata/scout/tiles" or not
     errors.append("S4: app does not mount /mnt/user/appdata/scout/tiles read-only at /srv/tiles.")
 if all_cfg["services"]["migrate"].get("restart") not in ("no", None):
     errors.append("S4: the migrate service must have restart 'no'.")
-for net in ("data", "mail-app", "mail-ingest"):
+for net in ("data",):
     if not all_cfg["networks"][net].get("internal"):
         errors.append(f"S4: the network {net} must be internal.")
 if sorted(all_cfg["services"]["db"].get("networks", {})) != ["data"]:
@@ -158,8 +158,8 @@ for name, svc in all_cfg["services"].items():
     if name != "worker" and svc.get("secrets"):
         errors.append(f"S5: only the worker may mount file secrets. {name} mounts {svc['secrets']}.")
     # Compose reads the env file into "environment". The keys must be the keys of the own template only.
-    own = {"db": "db", "app": "app", "migrate": "migrate", "worker": "worker", "mail": "mail"}[name]
-    extra = {"app": {"SCOUT_TILES_DIR"}, "mail": {"STALWART_HEALTHCHECK_URL", "STALWART_PUBLIC_URL"}}.get(name, set())
+    own = {"db": "db", "app": "app", "migrate": "migrate", "worker": "worker"}[name]
+    extra = {"app": {"SCOUT_TILES_DIR"}}.get(name, set())
     got = set(svc.get("environment") or {})
     if got != keys(own) | extra:
         errors.append(f"S5: service {name} must get the keys of {own}.env.example only. Got {sorted(got)}.")
@@ -314,7 +314,6 @@ EOF
     echo "SCOUT_TUNNEL=off"
   } >"$env/app.env"
   : >"$env/worker.env"
-  : >"$env/mail.env"
   openssl rand -base64 48 >"$WORK/secrets/backup_passphrase"
   echo "test-only" >"$WORK/secrets/test_secret"
   chmod 600 "$env"/* "$WORK/secrets"/*

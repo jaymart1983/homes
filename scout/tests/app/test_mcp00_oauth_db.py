@@ -255,7 +255,7 @@ def test_claude_cimd_flow_and_get_overview(client: TestClient, superuser, db_set
     assert r.status_code == 200, r.text
     init = r.json()["result"]
     assert init["serverInfo"]["name"] == "scout"
-    assert "get_scout_context" in init["instructions"]
+    assert "get_overview" in init["instructions"] and "send_to_scout" not in init["instructions"]
 
     r = mcp_call(client, tok["access_token"], "tools/list", rid=2)
     assert r.status_code == 200, r.text
@@ -422,18 +422,19 @@ def test_expired_code(client: TestClient, superuser, db_settings) -> None:
     assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
 
 
-def test_read_only_grant_and_mail_option(client: TestClient, superuser, db_settings) -> None:
+def test_read_only_grant_and_no_mail_option(client: TestClient, superuser, db_settings) -> None:
     username, secret = enroll(superuser, db_settings)
     tok = claude_tokens(client, username, secret, write=False)
     assert tok["scope"] == "scout:read"
     # A read-only token can still read.
     assert call_overview(client, tok["access_token"])["listings"]["total"] == 249
+    # The mail is gone (AIR-PLAN S1). A form value grant_mail adds no scope.
     tok = claude_tokens(client, username, secret, write=True, mail=True)
-    assert tok["scope"] == "scout:read scout:write mail:read"
-    # The consent page never preselects mail:read.
+    assert tok["scope"] == "scout:read scout:write"
+    # A client that still asks for mail:read gets the consent page with no mail option.
     params = auth_params(CLAUDE_ID, CLAUDE_REDIRECT, new_verifier(), scope="scout:read mail:read")
     page = client.get("/authorize", params=params).text
-    assert re.search(r'name="grant_mail" value="1"\s*>', page)
+    assert "grant_mail" not in page
 
 
 def test_claude_refresh_rotation_and_reuse(client: TestClient, superuser, db_settings) -> None:

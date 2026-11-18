@@ -142,4 +142,4 @@ def test_caller_has_scope() -> None:
     caller = Caller(1, 1, "u", "U", "member", 1, "claude", ("scout:read",))
     assert caller.has_scope(cfg.SCOPE_READ)
     assert not caller.has_scope(cfg.SCOPE_WRITE)
-    assert not caller.has_scope(cfg.SCOPE_MAIL)
+    assert not caller.has_scope("mail:read")

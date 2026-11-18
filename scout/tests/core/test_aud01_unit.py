@@ -132,7 +132,7 @@ def test_hide_columns() -> None:
 
 def test_person_rows_have_owner_columns() -> None:
     assert changesets.OWNER_COLUMNS["core.note"] == "author_user_id"
-    assert changesets.OWNER_COLUMNS["core.scouting_note"] == "author_user_id"
+    assert "core.scouting_note" not in changesets.OWNER_COLUMNS
     assert changesets.OWNER_COLUMNS["core.saved_search"] == "user_id"
     assert issubclass(changesets.NotOwner, changesets.ChangeSetError)
 

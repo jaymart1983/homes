@@ -29,8 +29,7 @@ SCOPE = [
     PACKAGE / "mcp",  # MCP results and prompts
     PACKAGE / "jobs" / "push.py",  # Web Push payloads (MOB-01)
     PACKAGE / "jobs",  # later push and notification jobs
-    PACKAGE / "mail",  # mail templates (phase 4)
-    PACKAGE / "ai",  # chat chips and AI prompts (phase 5)
+    PACKAGE / "ai",  # AI prompts
 ]
 
 FORBIDDEN = {
@@ -75,7 +74,7 @@ def _hits(text: str) -> list[str]:
 
 def test_scope_has_the_known_users() -> None:
     names = {p.relative_to(PACKAGE).as_posix() for p in _files()}
-    for must in ("jobs/push.py", "mcp/server.py", "mcp/tools/send_to_scout.py", "mcp/tools/rows.py"):
+    for must in ("jobs/push.py", "mcp/server.py", "mcp/tools/rows.py"):
         assert must in names
 
 

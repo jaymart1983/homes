@@ -1,8 +1,8 @@
 """Settings > AI cost: the caps of the Scout AI features and their settings (work package CH-5).
 
-PLAN.md section 8.1 and subsystem-shared-chat.md sections 4.1 and 8.
+PLAN.md section 8.1. The old shared chat is gone (AIR-PLAN S1). The AiR spend is at GET /api/air/spend.
 
-- GET   /api/settings/ai   The caps, the spend of the billing cycle, the chat mode and the settings.
+- GET   /api/settings/ai   The caps, the spend of the billing cycle and the settings.
 - PATCH /api/settings/ai   Change the settings. Admin only.
 
 Settings (table ops.setting):
@@ -22,6 +22,7 @@ Rules:
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -31,7 +32,7 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from scout.ai import budget, chat_budget
+from scout.ai import budget
 from scout.auth.deps import check_change, get_pools, require_admin, require_user
 from scout.auth.sessions import SessionInfo
 
@@ -44,9 +45,11 @@ router = APIRouter(
 Admin = Annotated[SessionInfo, Depends(require_admin)]
 User = Annotated[SessionInfo, Depends(require_user)]
 
+log = logging.getLogger("scout.api.settings_ai")
+
 ROUTE = "PATCH /api/settings/ai"
-# The order of the caps on the page.
-GROUPS = ("chat", "parser", "journal")
+SETTING_PURCHASED = "ai.purchased_credit_active"
+SETTING_ROUTE_B_PAUSED = "agents.route_b_paused"
 
 
 class AiSettingsChange(BaseModel):
@@ -64,6 +67,26 @@ def _usd(value: Decimal) -> float:
     return float(value)
 
 
+async def _flag(conn: AsyncConnection, key: str) -> bool:
+    """Return a true or false setting. A missing value is False. A bad value is True (fail closed)."""
+    cur = await conn.execute("SELECT value FROM ops.setting WHERE key = %s", (key,))
+    row = await cur.fetchone()
+    raw = row[0] if row else None
+    if raw is not None and not isinstance(raw, bool):
+        log.warning("The setting %s is not true or false. Scout uses the value true.", key)
+    return raw is not None and raw is not False
+
+
+async def purchased_credit_active(conn: AsyncConnection) -> bool:
+    """Return True while the Console organization holds purchased credit (owner setting)."""
+    return await _flag(conn, SETTING_PURCHASED)
+
+
+async def route_b_paused(conn: AsyncConnection) -> bool:
+    """Return True when route B of the agents must not run. Purchased credit always pauses route B."""
+    return await _flag(conn, SETTING_ROUTE_B_PAUSED) or await purchased_credit_active(conn)
+
+
 def _cap_entry(state: budget.CapState, mode: str) -> dict[str, Any]:
     percent = Decimal(100) if state.cap_usd <= 0 else state.spent_usd * 100 / state.cap_usd
     return {
@@ -77,37 +100,21 @@ def _cap_entry(state: budget.CapState, mode: str) -> dict[str, Any]:
 
 
 async def _status(conn: AsyncConnection, *, can_edit: bool, now: datetime | None = None) -> dict[str, Any]:
-    gate = await chat_budget.chat_gate(conn, now)
     caps: list[dict[str, Any]] = []
-    for group in GROUPS:
-        state = gate.cap if group == "chat" else await budget.cap_state(conn, group, now)
-        if not state.allowed:
-            mode = "paused"
-        elif group == "chat" and state.spent_usd >= state.cap_usd * chat_budget.BUDGET_MODE_SHARE:
-            mode = "budget"
-        else:
-            mode = "normal"
-        caps.append(_cap_entry(state, mode))
-    start = gate.cap.cycle_start
+    for group in budget.CAPS:
+        state = await budget.cap_state(conn, group, now)
+        caps.append(_cap_entry(state, "normal" if state.allowed else "paused"))
+    start, route_b = await budget.read_cycle(conn, now)
     return {
         "cycle": {
             "day": start.day,
             "start": start.isoformat(),
             "next_start": budget.next_cycle_start(start).isoformat(),
         },
-        "route_b_active": gate.cap.route_b_active,
-        "purchased_credit_active": gate.purchased_credit,
-        "route_b_paused": await chat_budget.route_b_paused(conn),
+        "route_b_active": route_b,
+        "purchased_credit_active": await purchased_credit_active(conn),
+        "route_b_paused": await route_b_paused(conn),
         "caps": caps,
-        "chat": {
-            "mode": gate.mode,
-            "model": gate.model,
-            "reason": gate.reason,
-            "resume_on": gate.resume_on.isoformat() if gate.resume_on else None,
-            "notice": gate.notice,
-            "replies_today": gate.replies_today,
-            "daily_limit": chat_budget.DAILY_REPLY_LIMIT,
-        },
         "can_edit": can_edit,
     }
 
@@ -137,7 +144,7 @@ async def _write(conn: AsyncConnection, key: str, value: Any, actor: str) -> boo
 
 @router.get("")
 async def get_ai_settings(request: Request, user: User) -> dict:
-    """Return the caps, the spend of the cycle, the chat mode and the settings."""
+    """Return the caps, the spend of the cycle and the settings."""
     async with get_pools(request).app.connection() as conn:
         return await _status(conn, can_edit=user.role == "admin")
 
@@ -151,7 +158,7 @@ async def change_ai_settings(change: AiSettingsChange, request: Request, admin: 
         async with conn.transaction():
             purchased = change.purchased_credit_active
             if purchased is None:
-                purchased = await chat_budget.purchased_credit_active(conn)
+                purchased = await purchased_credit_active(conn)
             if change.route_b_paused is False and purchased:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
@@ -163,12 +170,12 @@ async def change_ai_settings(change: AiSettingsChange, request: Request, admin: 
             if change.route_b_active is not None:
                 writes.append((budget.SETTING_ROUTE_B, change.route_b_active))
             if change.purchased_credit_active is not None:
-                writes.append((chat_budget.SETTING_PURCHASED, change.purchased_credit_active))
+                writes.append((SETTING_PURCHASED, change.purchased_credit_active))
             if change.purchased_credit_active is True:
                 # Purchased credit removes the hard stop of the credit. Route B must not use it.
-                writes.append((chat_budget.SETTING_ROUTE_B_PAUSED, True))
+                writes.append((SETTING_ROUTE_B_PAUSED, True))
             elif change.route_b_paused is not None:
-                writes.append((chat_budget.SETTING_ROUTE_B_PAUSED, change.route_b_paused))
+                writes.append((SETTING_ROUTE_B_PAUSED, change.route_b_paused))
             for key, value in writes:
                 if await _write(conn, key, value, actor):
                     changed.append(key)

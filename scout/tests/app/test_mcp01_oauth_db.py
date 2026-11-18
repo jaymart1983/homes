@@ -232,7 +232,7 @@ def test_settings_lists_connections_and_revoke_removes_tokens(
     row = rows[0]
     assert row["client_kind"] == "claude" and row["kind_label"] == "Claude"
     assert row["redirect_uris"] == [CLAUDE_REDIRECT]
-    assert row["scopes"] == ["scout:read", "scout:write", "mail:read"]
+    assert row["scopes"] == ["scout:read", "scout:write"]
     assert row["access_tokens"] == 2 and row["refresh_tokens"] == 2
     assert row["last_used_at"] is not None
     text = r.text

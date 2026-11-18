@@ -37,7 +37,6 @@ OWNER_COLUMNS = changesets.OWNER_COLUMNS
 # Each person column is also protected (column_refusal, argument owners).
 EXTRA_PROTECTED = {
     "core.note": frozenset({"author_user_id", "entity_type", "entity_id"}),
-    "core.scouting_note": frozenset({"author_user_id"}),
     "core.saved_search": frozenset({"user_id"}),
 }
 _NOT_EDITABLE_KINDS = frozenset({"geometry", "bytes"})

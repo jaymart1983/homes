@@ -29,13 +29,13 @@ CODE_LIFETIME = timedelta(minutes=5)
 # Scopes. The order is the display order on the consent page.
 SCOPE_READ = "scout:read"
 SCOPE_WRITE = "scout:write"
-SCOPE_MAIL = "mail:read"
-ALL_SCOPES = (SCOPE_READ, SCOPE_WRITE, SCOPE_MAIL)
-# Scopes that the 401 challenge names. mail:read is an option on the consent page only.
+ALL_SCOPES = (SCOPE_READ, SCOPE_WRITE)
+# Scopes that the 401 challenge names.
 CHALLENGE_SCOPES = (SCOPE_READ, SCOPE_WRITE)
 # Scope values that a client can send and that Scout ignores. Scout does not issue offline_access,
-# but each grant gets a refresh token.
-IGNORED_SCOPES = frozenset({"offline_access"})
+# but each grant gets a refresh token. The mail is gone (AIR-PLAN S1). A client that still asks for
+# mail:read gets no error. Scout ignores the scope.
+IGNORED_SCOPES = frozenset({"offline_access", "mail:read"})
 
 # The MCP path of the couple endpoint. The agent endpoint /mcp/agent is not part of this spike.
 MCP_PATH = "/mcp"

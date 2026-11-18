@@ -36,7 +36,6 @@ def test_each_phase_2_read_tool_of_mcp02_exists(tools: dict) -> None:
         "nearby",
         "get_record",
         "list_marks",
-        "get_submission_status",
         "describe_data",
         "query_data",
         # AI-11b (phase 3).
@@ -50,14 +49,11 @@ def test_each_phase_2_read_tool_of_mcp02_exists(tools: dict) -> None:
     assert expected <= set(tools)
 
 
-def test_tool_list_has_read_tools_and_send_to_scout_only(tools: dict) -> None:
-    allowed = (
-        read_tools.PHASE_2_READ_TOOLS
-        | read_tools.PHASE_5_READ_TOOLS
-        | read_tools.PHASE_7_READ_TOOLS
-        | read_tools.OPTIONAL_READ_TOOLS
-        | read_tools.WRITE_TOOLS
-    )
+def test_tool_list_has_read_tools_only(tools: dict) -> None:
+    # AIR-PLAN D1: /mcp has no write tool.
+    assert read_tools.WRITE_TOOLS == frozenset()
+    assert "send_to_scout" in read_tools.FORBIDDEN_TOOLS
+    allowed = read_tools.PHASE_2_READ_TOOLS | read_tools.PHASE_5_READ_TOOLS | read_tools.OPTIONAL_READ_TOOLS
     assert set(tools) <= allowed, sorted(set(tools) - allowed)
     assert not set(tools) & read_tools.FORBIDDEN_TOOLS
     assert "write_note" not in tools and "submit_to_scout" not in tools
@@ -86,8 +82,6 @@ def test_read_tool_annotations_title_and_description(tools: dict) -> None:
 
 def test_each_read_tool_has_location_and_no_question(tools: dict) -> None:
     for name, tool in tools.items():
-        if name == "send_to_scout":
-            continue
         props = tool.input_schema.get("properties", {})
         assert "question" not in props, name
         if name in read_tools.READ_TOOL_NAMES:
@@ -124,8 +118,7 @@ def test_links_url_forms() -> None:
     assert links.place_url(3) == f"{o}/p/3"
     assert links.event_url(4) == f"{o}/e/4"
     assert links.area_url("ut-millcreek") == f"{o}/a/ut-millcreek"
-    assert links.note_url(311) == f"{o}/n/311"
-    assert links.submission_url(9) == f"{o}/s/9"
+    assert not hasattr(links, "note_url") and not hasattr(links, "submission_url")
     assert links.listing_gallery_url(12) == f"{o}/l/12?view=photos"
     assert links.home_url() == f"{o}/"
     assert (

@@ -4,7 +4,7 @@ Scout has two MCP endpoints. Each endpoint is one OAuth protected resource (RFC 
 
 - /mcp: the couple endpoint. Only the roles admin and member can hold a token for it.
 - /mcp/agent: the agent endpoint (subsystem-ai-agents.md section 4.1). Only the role agent can hold
-  a token for it. The scope mail:read is not available on it.
+  a token for it.
 
 The rules:
 1. /authorize accepts only the resource URL of one of these endpoints.

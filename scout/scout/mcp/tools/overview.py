@@ -15,8 +15,6 @@ from scout.mcp.tools.base import (
     LimitArg,
     LocationArg,
     Page,
-    add_plan_notes,
-    direct_plan_notes,
     resolve_location,
     run_tool,
 )
@@ -29,8 +27,8 @@ HOW_TO_USE = (
 GET_OVERVIEW_DESCRIPTION = (
     "Use when: the user asks what Scout holds, how many listings Scout has, which areas Scout covers, "
     "or when Scout data was last refreshed. Also use it as a first test call of the Scout connection. "
-    "Do not use when: the user asks about one listing, one place or one area in detail. Use get_record, "
-    "the search tools or get_scout_context. "
+    "Do not use when: the user asks about one listing, one place or one area in detail. Use get_record "
+    "or the search tools. "
     "Returns: JSON text with listing counts, the collection areas, the place count, the last refresh "
     "time, the name of the Scout user of this connection, and scout_url (the Scout app link). "
     "The optional location argument (lat, lon, radius_m, or area) is accepted. "
@@ -41,8 +39,8 @@ LIST_AREAS_DESCRIPTION = (
     "Use when: the user asks which areas, cities or neighborhoods Scout knows, or you need the exact area "
     "name or slug for the location argument of another tool. "
     "Do not use when: the user asks for listings, places or events. Use the search tools. "
-    "Returns: JSON text with areas (slug, name, kind, region, collection flag, parent), each with scout_url "
-    "and the couple's notes on the area (plan_notes), 50 or fewer for each page, with next_cursor. "
+    "Returns: JSON text with areas (slug, name, kind, region, collection flag, parent), each with scout_url, "
+    "50 or fewer for each page, with next_cursor. "
     "Optional location argument: lat and lon with radius_m (areas that touch the circle), or area "
     "(that area and the areas inside it)."
 )
@@ -154,7 +152,6 @@ async def list_areas(
             rows = await cur.fetchall()
         has_more = len(rows) > limit
         rows = rows[:limit]
-        notes = await direct_plan_notes(call.conn, [("area", int(r["id"])) for r in rows])
         items = []
         for r in rows:
             item: dict[str, Any] = {
@@ -169,7 +166,6 @@ async def list_areas(
                 "label_point": {"lat": r["lat"], "lon": r["lon"]},
                 "scout_url": links.area_url(r["slug"], call.origin),
             }
-            add_plan_notes(item, ("area", int(r["id"])), notes, call.origin)
             items.append(item)
         payload = {
             "areas": items,

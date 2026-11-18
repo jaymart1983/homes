@@ -1,5 +1,6 @@
 -- Migration rule check (PLAN.md section 4.1). migrations.sh runs this file after each migration.
--- Input: the temporary table ci_readonly(name) holds the scout_readonly table list.
+-- Input: the temporary table ci_readonly(name, dropped) holds the scout_readonly table list.
+--        dropped is true for a table that a later migration drops (line "~schema.table" in the list).
 -- Input: the psql variable "final" is 1 after the last migration, else 0.
 -- Output: one row for each violation. Zero rows means the rule holds.
 --
@@ -11,7 +12,7 @@
 --   4. scout_readonly can read a table only if the table is in the list. Each listed table is readable.
 --   5. scout_explorer and scout_readonly have no privilege on the schema auth or its tables.
 --   6. The five roles exist when a managed table exists.
---   7. After the last migration, each listed table exists.
+--   7. After the last migration, each listed table exists. Each table that the list marks as dropped is gone.
 -- Managed objects: all relations outside pg_catalog, information_schema and pg_toast,
 -- except objects that an extension owns (for example public.spatial_ref_sys of PostGIS)
 -- and the dbmate table public.schema_migrations. The rule checks the schema public too,
@@ -118,6 +119,15 @@ v AS (
     SELECT l.name || ': the table is in the scout_readonly list, but it does not exist'
     FROM ci_readonly l
     WHERE :'final' = '1'
+      AND NOT l.dropped
       AND NOT EXISTS (SELECT 1 FROM managed m WHERE m.nspname || '.' || m.relname = l.name)
+
+    -- Rule 7: a table that the list marks as dropped
+    UNION ALL
+    SELECT l.name || ': the scout_readonly list marks the table as dropped, but it exists'
+    FROM ci_readonly l
+    WHERE :'final' = '1'
+      AND l.dropped
+      AND EXISTS (SELECT 1 FROM managed m WHERE m.nspname || '.' || m.relname = l.name)
 )
 SELECT violation FROM v ORDER BY violation;
