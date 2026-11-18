@@ -33,6 +33,8 @@ MAX_NOTE = 20_000
 MAX_COMMENT = 4000
 MAX_REVIEW_NOTE = 2000
 EXCERPT_CHARS = 160
+# The most listings of one File in the File list (listing_ids).
+MAX_LISTING_IDS = 400
 _ACTOR_RE = re.compile(r"^(user:[0-9]{1,10}|air)$")
 _MD_MARKS = re.compile(r"[#>*_`|\[\]]+")
 
@@ -86,6 +88,21 @@ def excerpt(body: str, limit: int = EXCERPT_CHARS) -> str:
     """Return a short plain text start of the Markdown text."""
     text = " ".join(_MD_MARKS.sub(" ", body[: limit * 4]).split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def listing_ids(listing_id: int | None, body: str, limit: int = MAX_LISTING_IDS) -> list[int]:
+    """Return the listings of a File: its own listing first, then each [[listing:N]] chip of the text.
+
+    Each listing shows once. The map marks these listings with the tab of the File (owner, 2026-11-18).
+    """
+    out: list[int] = [int(listing_id)] if listing_id else []
+    for kind, raw in _REF_RE.findall(body or ""):
+        rid = int(raw)
+        if kind == "listing" and rid not in out:
+            out.append(rid)
+            if len(out) >= limit:
+                break
+    return out
 
 
 # ---------------------------------------------------------------- read
@@ -158,7 +175,7 @@ async def list_files(
     await cur.execute(
         f"""
         SELECT f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.place_id, f.area_id,
-               left(f.body_md, %(cut)s) AS body_start,
+               f.body_md AS body_md,
                f.created_by, f.updated_by, f.status, f.version, f.created_at, f.updated_at, f.visited_at,
                r.id AS review_id, r.state AS review_state, r.reviewer_user_id, r.requested_by,
                CASE WHEN %(me)s::int IS NULL THEN false
@@ -179,7 +196,7 @@ async def list_files(
          ORDER BY f.updated_at DESC, f.id DESC
          LIMIT %(limit)s
         """,  # noqa: S608
-        {**params, "cut": EXCERPT_CHARS * 4},
+        params,
     )
     rows = await cur.fetchall()
     out = []
@@ -188,7 +205,9 @@ async def list_files(
         state = row.pop("review_state")
         reviewer = row.pop("reviewer_user_id")
         requested_by = row.pop("requested_by")
-        row["excerpt"] = excerpt(row.pop("body_start") or "")
+        body = row.pop("body_md") or ""
+        row["excerpt"] = excerpt(body)
+        row["listing_ids"] = listing_ids(row.get("listing_id"), body)
         row["review"] = (
             None
             if review_id is None

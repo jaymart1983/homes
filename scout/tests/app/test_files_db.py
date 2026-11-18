@@ -131,6 +131,7 @@ def test_create_read_list_and_soft_delete(client: TestClient, db: psycopg.Connec
     listed = client.get("/api/files", params={"q": f"Create {TAG}"}).json()["files"]
     assert [x["id"] for x in listed] == [f["id"]]
     assert listed[0]["excerpt"] == "Notes The yard is big." and listed[0]["unread"] is False
+    assert listed[0]["listing_ids"] == [1]
     assert "body_md" not in listed[0]
     assert [x["id"] for x in client.get("/api/files", params={"listing_id": 1}).json()["files"]].count(
         f["id"]
