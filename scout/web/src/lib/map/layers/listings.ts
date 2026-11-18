@@ -415,23 +415,23 @@ export function dotIconImage(kind: 'n' | 'f', style: PillStyle): ImageData | nul
 
 const withImages = new WeakSet<MapLibreMap>();
 
-/** Draw a marker image when the map asks for it. One listener for each map. */
+/** Draw a marker image when the map asks for it. MapLibre 6 calls the resolver for each missing image id. */
 export function watchMarkerImages(map: MapLibreMap): void {
 	if (withImages.has(map)) return;
 	withImages.add(map);
-	map.on('styleimagemissing', (e: { id: string }) => {
-		if (map.hasImage(e.id)) return;
-		const pill = parsePillId(e.id);
+	map.setMissingStyleImageResolver((id: string) => {
+		if (map.hasImage(id)) return;
+		const pill = parsePillId(id);
 		if (pill) {
 			const img = pillImage(pill.style, pill.isNew, pill.fav, pill.label);
-			if (img) map.addImage(e.id, img.data, { pixelRatio: RATIO });
+			if (img) map.addImage(id, img.data, { pixelRatio: RATIO });
 			return;
 		}
-		if (e.id.startsWith(DOT_ICON_PREFIX)) {
-			const [kind, style] = e.id.slice(DOT_ICON_PREFIX.length).split('|');
+		if (id.startsWith(DOT_ICON_PREFIX)) {
+			const [kind, style] = id.slice(DOT_ICON_PREFIX.length).split('|');
 			if ((kind === 'n' || kind === 'f') && (style === 'r' || style === 'p' || style === 'l')) {
 				const img = dotIconImage(kind, style);
-				if (img) map.addImage(e.id, img, { pixelRatio: RATIO });
+				if (img) map.addImage(id, img, { pixelRatio: RATIO });
 			}
 		}
 	});
