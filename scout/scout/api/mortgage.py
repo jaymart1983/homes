@@ -13,7 +13,8 @@ cash check for the household. No AI tool calls these routes. The AI gets mortgag
 from __future__ import annotations
 
 from datetime import date
-from typing import Annotated, Any, Literal
+from types import SimpleNamespace
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
@@ -103,14 +104,9 @@ async def _profile_view(conn: Any) -> dict[str, Any]:
     income = m.income_monthly(p.get("income_amount"), str(p.get("income_period") or "annual"))
     ltv = mr.terms_ltv(terms)
     rate_type = terms.get("loan_type") or "conventional"
-    market = mr.pick_market(
-        rows,
-        rate_type=rate_type,
-        term_years=int(terms.get("term_years") or 30),
-        band=terms.get("fico_band"),
-        ltv_pct=ltv,
-        today=date.today(),
-    )
+    # The same order as a listing: the pinned rate, the median of the public sources, then the rate cache.
+    loan = SimpleNamespace(rate_type=rate_type, term_years=int(terms.get("term_years") or 30), ltv_pct=ltv)
+    market = store.market_for(terms, cast(m.Basis, loan), rows, date.today(), await store.load_quotes(conn))
     return {
         "profile": profile,
         "offers": offers,
@@ -191,3 +187,109 @@ async def get_listing_estimate(
     est["cash_available"] = available
     est["overrides"] = overrides
     return est
+
+
+# ---------------------------------------------------------------- "Get rates"
+
+
+class PinBody(BaseModel):
+    quote_id: Annotated[int | None, Field(ge=1, le=2**62)] = None
+
+
+async def _quotes_view(conn: Any) -> dict[str, Any]:
+    from scout.core import mortgage_quotes as mq
+    from scout.jobs import mortgage_rates as job
+
+    terms = await store.load_terms(conn)
+    quotes = await store.load_quotes(conn)
+    cur = await conn.execute("SELECT source, outcome, note, fetched_at FROM core.mortgage_quote_source")
+    status = {
+        str(r[0]): {"outcome": r[1], "note": r[2], "fetched_at": r[3].isoformat()}
+        for r in await cur.fetchall()
+    }
+    cur = await conn.execute(
+        "SELECT 1 FROM jobs.procrastinate_jobs WHERE task_name = %s AND status IN ('todo', 'doing')",
+        (job.QUOTES_TASK,),
+    )
+    fetching = await cur.fetchone() is not None
+    loan_type = str(terms.get("loan_type") or "conventional")
+    term = int(terms.get("term_years") or 30)
+    median, picked = mq.matched_median(quotes, loan_type, term)
+    picked_ids = {q["id"] for q in picked}
+    sources = []
+    for src in mq.SOURCES:
+        rows = [{**q, "matched": q["id"] in picked_ids} for q in quotes if q["source"] == src.key]
+        sources.append(
+            {
+                "key": src.key,
+                "label": src.label,
+                "kind": src.kind,
+                "note": src.note,
+                "url": src.url,
+                "status": status.get(src.key),
+                "rows": rows,
+            }
+        )
+    return {
+        "query": {
+            "loan_type": loan_type,
+            "term_years": term,
+            "ltv_pct": mr.terms_ltv(terms),
+            "credit_band": terms.get("fico_band"),
+        },
+        "sources": sources,
+        "median_pct": median,
+        "matched": len(picked),
+        "pinned": terms.get("pinned"),
+        "fetching": fetching,
+        "label": m.LABEL,
+    }
+
+
+@router.get("/rates")
+async def get_rates(request: Request, user: User) -> dict[str, Any]:
+    _household(user)
+    async with get_pools(request).app.connection() as conn:
+        return await _quotes_view(conn)
+
+
+@router.post("/rates/fetch")
+async def fetch_rates(request: Request, user: User) -> dict[str, Any]:
+    """Queue one fetch of the public rate sources. A fetch of the last 6 hours (setting) is reused."""
+    from psycopg.types.json import Jsonb
+
+    from scout.jobs import mortgage_rates as job
+
+    _household(user)
+    async with get_pools(request).app.connection() as conn:
+        cur = await conn.execute("SELECT value FROM ops.setting WHERE key = %s", (job.SETTING_CACHE,))
+        row = await cur.fetchone()
+        hours = row[0] if row and isinstance(row[0], int) and 1 <= row[0] <= 48 else 6
+        cur = await conn.execute(
+            "SELECT count(*) FILTER (WHERE fetched_at > now() - make_interval(hours => %s)), count(*)"
+            " FROM core.mortgage_quote_source",
+            (hours,),
+        )
+        fresh, total = await cur.fetchone() or (0, 0)
+        queued = False
+        if not (total and fresh == total):
+            cur = await conn.execute(
+                "INSERT INTO jobs.procrastinate_jobs (queue_name, task_name, lock, queueing_lock, args)"
+                " VALUES (%s, %s, %s, %s, %s)"
+                " ON CONFLICT (queueing_lock) WHERE status = 'todo' DO NOTHING RETURNING id",
+                (job.QUOTES_QUEUE, job.QUOTES_TASK, job.QUOTES_LOCK, job.QUOTES_LOCK, Jsonb({})),
+            )
+            queued = await cur.fetchone() is not None
+        view = await _quotes_view(conn)
+    return {**view, "queued": queued, "cached": not queued and bool(total and fresh == total)}
+
+
+@router.put("/rates/pin")
+async def pin_rate(body: PinBody, request: Request, user: User) -> dict[str, Any]:
+    _household(user)
+    async with get_pools(request).app.connection() as conn:
+        try:
+            await store.set_pinned(conn, body.quote_id)
+        except LookupError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        return await _quotes_view(conn)

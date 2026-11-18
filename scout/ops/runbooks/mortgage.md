@@ -34,3 +34,18 @@ Owner request of 2026-11-18. Migration `1370_mortgage.sql`. Code: `scout/scout/c
 
 The provider rows also have `daily_request_budget` (cfpb-rates 24, freddie-pmms 4) and a gap of 5 s.
 Both providers are free (billing mode free).
+
+## Get rates (migration 1372)
+
+The mortgage page button "Get rates" queues the worker task `scout:mortgage_rates.quotes` (queue interactive).
+Each source is fetched at most once in `mortgage.quotes_cache_hours` (6). Sources: `scout/scout/core/mortgage_quotes.py`.
+
+1. Enable the providers (off after install):
+   `UPDATE jobs.provider SET enabled = true WHERE key IN ('macu-rates', 'pennymac-rates', 'afcu-rates', 'freddie-pmms');`
+2. Optional, Optimal Blue indices: register a free FRED API key, put it in the worker env as
+   `SCOUT_FRED_API_KEY` (or a file in `SCOUT_FRED_API_KEY_FILE`), restart the worker, then enable `fred-api`.
+3. Dropped sources: Mortgage News Daily (terms forbid systematic retrieval), UCCU (403 to the client),
+   the keyless FRED CSV (FRED terms send automated use to the keyed API), CFPB (404).
+
+Market rate order for each listing: the pinned row, else the median of the matched rows (same term and loan type,
+one row per source), else the rate cache (CFPB, else PMMS adjusted for our credit band, LTV and loan type).

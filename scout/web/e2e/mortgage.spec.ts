@@ -51,8 +51,23 @@ const ESTIMATE = {
 	cash_available: 140000
 };
 
+function quotes(fetched: boolean, pinned: number | null) {
+	const row = (id: number, source: string, product: string, rate: number, matched: boolean) => ({ id, source, product, loan_type: 'conventional', term_years: 30, rate_pct: rate, apr_pct: rate + 0.13, points: null, as_of: '2026-11-18', url: 'https://example.org/rates', assumptions: 'Credit 740', matched });
+	const src = (key: string, label: string, rows: unknown[]) => ({ key, label, kind: 'lender', note: '', url: 'https://example.org', status: fetched ? { outcome: 'ok', note: '', fetched_at: '2026-11-18T12:00:00Z' } : null, rows: fetched ? rows : [] });
+	return {
+		query: { loan_type: 'conventional', term_years: 30, ltv_pct: 80, credit_band: 740 },
+		sources: [src('macu', 'Mountain America CU (advertised)', [row(1, 'macu', '30-year fixed mortgage', 6.875, true)]), src('pennymac', 'Pennymac (current lender, advertised)', [row(2, 'pennymac', 'Conventional 30 Year Fixed', 7.0, true)]), { key: 'fred', label: 'Optimal Blue index (FRED)', kind: 'index', note: '', url: '', status: fetched ? { outcome: 'needs_key', note: '', fetched_at: '2026-11-18T12:00:00Z' } : null, rows: [] }],
+		median_pct: fetched ? 6.938 : null,
+		matched: fetched ? 2 : 0,
+		pinned: pinned ? { quote_id: pinned, label: 'Mountain America CU 30-year fixed mortgage', rate_pct: 6.875, as_of: '2026-11-18' } : null,
+		fetching: false
+	};
+}
+
 async function mockMortgage(ctx: BrowserContext) {
-	const calls = { puts: [] as unknown[], estimates: [] as string[] };
+	const calls = { puts: [] as unknown[], estimates: [] as string[], fetches: 0, pins: [] as unknown[] };
+	let fetched = false;
+	let pinned: number | null = null;
 	await ctx.route(/\/api\/mortgage\//, async (route) => {
 		const req = route.request();
 		const url = new URL(req.url());
@@ -62,6 +77,18 @@ async function mockMortgage(ctx: BrowserContext) {
 			const body = req.postDataJSON() as { profile: Record<string, unknown>; offers: Record<string, unknown>[] };
 			calls.puts.push(body);
 			return json(200, { ...VIEW, profile: body.profile, offers: body.offers });
+		}
+		if (url.pathname === '/api/mortgage/rates') return json(200, quotes(fetched, pinned));
+		if (url.pathname === '/api/mortgage/rates/fetch') {
+			calls.fetches += 1;
+			fetched = true;
+			return json(200, { ...quotes(true, pinned), queued: true });
+		}
+		if (url.pathname === '/api/mortgage/rates/pin') {
+			const body = req.postDataJSON() as { quote_id: number | null };
+			calls.pins.push(body);
+			pinned = body.quote_id;
+			return json(200, quotes(fetched, pinned));
 		}
 		if (url.pathname === '/api/mortgage/listings/1') {
 			calls.estimates.push(url.search);
@@ -178,4 +205,22 @@ test('listing panel: the monthly cost section is collapsed, opens with the marke
 	expect(calls.estimates).toEqual(['']);
 	expect(calls.puts).toHaveLength(0);
 	expect(await cspViolations(page)).toEqual([]);
+});
+
+test('Get rates fills the table from the public sources, and a pin makes one row our market rate', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	const calls = await mockMortgage(context);
+	await page.goto('/mortgage');
+	const table = page.getByTestId('rates-table');
+	await expect(table.getByTestId('rate-row-macu')).toContainText('not fetched yet');
+	await table.getByTestId('get-rates').click();
+	await expect(table.getByTestId('rate-row-macu')).toContainText('6.875%');
+	await expect(table.getByTestId('rate-row-fred')).toContainText('needs a FRED API key');
+	await expect(table.getByTestId('pennymac-quote')).toContainText('enter your quote');
+	await expect(page.getByTestId('rates-median')).toContainText('6.938%');
+	await table.getByTestId('rate-row-macu').getByTestId('pin-rate').click();
+	await expect(page.getByTestId('rates-median')).toContainText('Pinned: 6.875%');
+	expect(calls.fetches).toBe(1);
+	expect(calls.pins).toEqual([{ quote_id: 1 }]);
 });

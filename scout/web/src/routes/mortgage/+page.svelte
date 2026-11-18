@@ -9,6 +9,7 @@
 	import NumberField from '../../lib/components/NumberField.svelte';
 	import { date } from '../../lib/format';
 	import { monthlyIncome, parseNumber, pct, ratio } from '../../lib/mortgage/calc';
+	import RatesTable from '../../lib/mortgage/RatesTable.svelte';
 	import { EMPTY_PROFILE, type Offer, type Profile, type ProfileView } from '../../lib/mortgage/types';
 	import { pageFrame } from '../../lib/shell/frame.svelte';
 
@@ -77,6 +78,16 @@
 			.catch((err) => (loadError = errorText(err)))
 			.finally(() => (loaded = true));
 	});
+
+	/** Read the market line again after Get rates or a pin. The form fields stay as they are. */
+	async function refreshMarket() {
+		try {
+			const v = await api<ProfileView>('/api/mortgage/profile');
+			if (view) view.market = v.market;
+		} catch {
+			// The line keeps the old rate.
+		}
+	}
 
 	/** Parse a field. Empty gives null. A bad value throws, so the frame shows the error and stays. */
 	function num(text: string, label: string, min: number, max: number): number | null {
@@ -155,7 +166,7 @@
 		<p class="error" role="alert">{loadError}</p>
 	{:else}
 		<section class="card" aria-labelledby="m-rate">
-			<h2 id="m-rate">Rate today <InfoTip text="Our estimated rate for the profile: the median of the CFPB rate checker for Utah, our credit band, loan type and LTV, or the Freddie Mac weekly average. An estimate, not an offer." /></h2>
+			<h2 id="m-rate">Rate today <InfoTip text="Our estimated rate: the pinned rate, else the median of the public sources below, else the Freddie Mac weekly average adjusted for our credit band, LTV and loan type. An estimate, not an offer." /></h2>
 			{#if view?.market}
 				<p data-testid="mortgage-market">
 					<strong>{pct(view.market.rate_pct)}</strong>
@@ -164,6 +175,7 @@
 			{:else}
 				<p class="muted" data-testid="mortgage-market">No rate yet</p>
 			{/if}
+			<RatesTable onchange={refreshMarket} />
 		</section>
 
 		<section class="card" aria-labelledby="m-income">

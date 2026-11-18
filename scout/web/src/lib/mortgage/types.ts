@@ -163,3 +163,40 @@ export const EMPTY_PROFILE: Profile = {
 	insurance_annual: null,
 	closing_cost_pct: 3
 };
+
+/** One public rate row of "Get rates" (GET /api/mortgage/rates). Not a loan offer. */
+export interface QuoteRow {
+	id: number;
+	source: string;
+	product: string;
+	loan_type: string;
+	term_years: number | null;
+	rate_pct: number;
+	apr_pct: number | null;
+	points: number | null;
+	as_of: string | null;
+	url: string;
+	assumptions: string;
+	matched: boolean;
+}
+
+export interface QuoteSource {
+	key: string;
+	label: string;
+	kind: 'lender' | 'index';
+	note: string;
+	url: string;
+	status: { outcome: 'ok' | 'off' | 'needs_key' | 'error'; note: string; fetched_at: string } | null;
+	rows: QuoteRow[];
+}
+
+export interface QuotesView {
+	query: { loan_type: string; term_years: number; ltv_pct: number; credit_band: number | null };
+	sources: QuoteSource[];
+	median_pct: number | null;
+	matched: number;
+	pinned: { quote_id: number; label: string; rate_pct: number; as_of: string | null } | null;
+	fetching: boolean;
+	queued?: boolean;
+	cached?: boolean;
+}

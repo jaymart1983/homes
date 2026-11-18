@@ -20,6 +20,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from scout.core import mortgage as m
+from scout.core import mortgage_quotes as mq
 from scout.core import mortgage_rates as mr
 
 PROFILE_FIELDS = (
@@ -127,6 +128,10 @@ async def save_profile(
         stored_profile = await load_profile(conn)
         stored_offers = await load_offers(conn)
         terms = m.derive_terms(stored_profile, stored_offers)
+        # The pinned market rate is a choice of the mortgage page. A profile save keeps it.
+        pinned = (await load_terms(conn)).get("pinned")
+        if pinned:
+            terms["pinned"] = pinned
         await conn.execute(
             "INSERT INTO core.mortgage_terms (id, terms) VALUES (1, %s)"
             " ON CONFLICT (id) DO UPDATE SET terms = EXCLUDED.terms, updated_at = now()",
@@ -222,8 +227,43 @@ async def listing_incentives(
 
 
 def market_for(
-    terms: Mapping[str, Any], b: m.Basis, rows: Sequence[Mapping[str, Any]], today: date
+    terms: Mapping[str, Any],
+    b: m.Basis,
+    rows: Sequence[Mapping[str, Any]],
+    today: date,
+    quotes: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any] | None:
+    """Return the market rate of a listing. Order (owner, 2026-11-18): the rate that the household pinned on
+    the mortgage page, then the median of the matched public sources ("Get rates"), then the rate cache
+    (CFPB, else PMMS adjusted for our profile).
+    """
+    pinned = terms.get("pinned")
+    if (
+        isinstance(pinned, Mapping)
+        and pinned.get("term_years") == b.term_years
+        and pinned.get("loan_type") == b.rate_type
+        and pinned.get("rate_pct")
+    ):
+        return {
+            "rate_pct": float(pinned["rate_pct"]),
+            "source": "pinned",
+            "label": f"Pinned: {pinned.get('label') or pinned.get('source')}",
+            "as_of": pinned.get("as_of"),
+            "stale": False,
+            "estimate": True,
+        }
+    median, picked = mq.matched_median(quotes, b.rate_type, b.term_years)
+    if median is not None:
+        dates = [d for d in (mq.parse_date(q.get("as_of")) for q in picked) if d is not None]
+        names = ", ".join(sorted({mq.BY_KEY[str(q["source"])].label.split(" (")[0] for q in picked}))
+        return {
+            "rate_pct": median,
+            "source": "quotes",
+            "label": f"Median of {len(picked)} public sources ({names})",
+            "as_of": max(dates).isoformat() if dates else None,
+            "stale": bool(dates and (today - max(dates)).days > mr.STALE_DAYS),
+            "estimate": True,
+        }
     return mr.pick_market(
         rows,
         rate_type=b.rate_type,
@@ -232,6 +272,22 @@ def market_for(
         ltv_pct=b.ltv_pct,
         today=today,
     )
+
+
+QUOTE_DAYS = 7
+
+
+async def load_quotes(conn: AsyncConnection) -> list[dict[str, Any]]:
+    """Return the public rate rows of the last 7 days ("Get rates")."""
+    rows = await _rows(
+        conn,
+        "SELECT id, source, product, loan_type, term_years, rate_pct, apr_pct, points, as_of, url,"
+        " assumptions,"
+        " fetched_at FROM core.mortgage_quote WHERE fetched_at > now() - make_interval(days => %s)"
+        " ORDER BY source, term_years DESC NULLS LAST, rate_pct",
+        (QUOTE_DAYS,),
+    )
+    return [{k: _plain(v) for k, v in r.items()} for r in rows]
 
 
 async def estimate_for_listing(
@@ -252,7 +308,7 @@ async def estimate_for_listing(
     limit = await conforming_limit(conn)
     day = today or date.today()
     b = m.basis(terms, facts, overrides, conforming_limit=limit)
-    market = market_for(terms, b, await load_rates(conn), day)
+    market = market_for(terms, b, await load_rates(conn), day, await load_quotes(conn))
     incentives = (await listing_incentives(conn, [listing_id])).get(listing_id, [])
     return m.estimate(terms, facts, market, incentives, overrides, conforming_limit=limit)
 
@@ -436,3 +492,36 @@ async def financing_lines(conn: AsyncConnection, listing_ids: Sequence[int], *, 
             if len(lines) >= limit:
                 return lines
     return lines
+
+
+async def set_pinned(conn: AsyncConnection, quote_id: int | None) -> dict[str, Any] | None:
+    """Pin one public rate row as our market rate, or clear the pin. Return the pin. Raise LookupError."""
+    pinned: dict[str, Any] | None = None
+    if quote_id is not None:
+        rows = await _rows(
+            conn,
+            "SELECT id, source, product, loan_type, term_years, rate_pct, as_of FROM core.mortgage_quote"
+            " WHERE id = %s",
+            (quote_id,),
+        )
+        if not rows:
+            raise LookupError("The rate row does not exist. Get the rates again.")
+        q = {k: _plain(v) for k, v in rows[0].items()}
+        pinned = {
+            "quote_id": q["id"],
+            "source": q["source"],
+            "label": f"{mq.BY_KEY[q['source']].label.split(' (')[0]} {q['product']}",
+            "loan_type": q["loan_type"],
+            "term_years": q["term_years"],
+            "rate_pct": q["rate_pct"],
+            "as_of": q["as_of"],
+        }
+    async with conn.transaction():
+        terms = await load_terms(conn)
+        terms["pinned"] = pinned
+        await conn.execute(
+            "INSERT INTO core.mortgage_terms (id, terms) VALUES (1, %s)"
+            " ON CONFLICT (id) DO UPDATE SET terms = EXCLUDED.terms, updated_at = now()",
+            (Jsonb(terms),),
+        )
+    return pinned

@@ -312,3 +312,39 @@ def test_relative_buydown_offer_saves_and_shows_the_long_term_payment(
         ).status_code
         == 422
     )
+
+
+def test_get_rates_median_pin_and_fetch_queue(client: TestClient, db: psycopg.Connection) -> None:
+    assert client.put("/api/mortgage/profile", json={"profile": PROFILE, "offers": []}).status_code == 200
+    db.execute("DELETE FROM core.mortgage_quote")
+    db.execute("DELETE FROM core.mortgage_quote_source")
+    db.execute("DELETE FROM jobs.procrastinate_jobs WHERE task_name = 'scout:mortgage_rates.quotes'")
+    for source, rate in (("macu", 6.875), ("pennymac", 7.0), ("afcu", 7.125)):
+        db.execute(
+            "INSERT INTO core.mortgage_quote (source, product, loan_type, term_years, rate_pct, as_of)"
+            " VALUES (%s, '30 year fixed', 'conventional', 30, %s, current_date)",
+            (source, rate),
+        )
+    r = client.post("/api/mortgage/rates/fetch")
+    assert r.status_code == 200 and r.json()["queued"] is True and r.json()["fetching"] is True
+    view = client.get("/api/mortgage/rates").json()
+    assert [s["key"] for s in view["sources"]][:2] == ["macu", "pennymac"]
+    assert view["median_pct"] == 7.0 and view["matched"] == 3
+    # The listing estimate uses the median of the matched sources.
+    est = client.get("/api/mortgage/listings/1").json()
+    assert est["market"]["source"] == "quotes" and est["market"]["rate_pct"] == 7.0
+    macu = view["sources"][0]["rows"][0]
+    pinned = client.put("/api/mortgage/rates/pin", json={"quote_id": macu["id"]}).json()["pinned"]
+    assert pinned["rate_pct"] == 6.875 and pinned["source"] == "macu"
+    assert client.get("/api/mortgage/listings/1").json()["market"]["source"] == "pinned"
+    # A profile save keeps the pin. A clear removes it.
+    assert client.put("/api/mortgage/profile", json={"profile": PROFILE, "offers": []}).status_code == 200
+    assert client.get("/api/mortgage/rates").json()["pinned"]["quote_id"] == macu["id"]
+    assert client.put("/api/mortgage/rates/pin", json={"quote_id": None}).json()["pinned"] is None
+    assert client.put("/api/mortgage/rates/pin", json={"quote_id": 999999}).status_code == 404
+    # Fresh states of each source: the next fetch reuses the cache.
+    for key in ("macu", "pennymac", "afcu", "fred", "pmms"):
+        db.execute("INSERT INTO core.mortgage_quote_source (source, outcome) VALUES (%s, 'ok')", (key,))
+    db.execute("DELETE FROM jobs.procrastinate_jobs WHERE task_name = 'scout:mortgage_rates.quotes'")
+    again = client.post("/api/mortgage/rates/fetch").json()
+    assert again["queued"] is False and again["cached"] is True

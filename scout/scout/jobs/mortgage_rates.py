@@ -28,6 +28,7 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from scout.core import mortgage_quotes as mq
 from scout.core import mortgage_rates as mr
 from scout.core import mortgage_store as store
 from scout.ingest.provider_state import read_global_pause
@@ -78,14 +79,14 @@ async def read_settings(conn: AsyncConnection) -> JobSettings:
     return settings_from({str(k): v for k, v in await cur.fetchall()})
 
 
-async def enabled_providers(conn: AsyncConnection) -> set[str]:
+async def enabled_providers(conn: AsyncConnection, keys: Any = PROVIDERS) -> set[str]:
     """Return the rate providers that can send now. Empty when the global pause is on."""
     if await read_global_pause(conn):
         return set()
     cur = await conn.execute(
         "SELECT key FROM jobs.provider WHERE key = ANY(%s) AND enabled"
         " AND (paused_until IS NULL OR paused_until <= now())",
-        (list(PROVIDERS),),
+        (list(keys),),
     )
     return {str(r[0]) for r in await cur.fetchall()}
 
@@ -155,7 +156,7 @@ async def _store(
     query: Mapping[str, Any],
     distribution: Mapping[str, int],
     median: float,
-    run_id: int,
+    run_id: int | None,
 ) -> None:
     await conn.execute(
         """
@@ -262,11 +263,11 @@ async def run_job(
     return res
 
 
-async def _start_run(conn: AsyncConnection) -> int:
+async def _start_run(conn: AsyncConnection, requested_by: str = REQUESTED_BY) -> int:
     cur = await conn.execute(
         "INSERT INTO jobs.run (source_id, kind, requested_by)"
         " SELECT id, 'enrich', %s FROM core.source WHERE slug = %s RETURNING id",
-        (REQUESTED_BY, SOURCE_SLUG),
+        (requested_by, SOURCE_SLUG),
     )
     row = await cur.fetchone()
     if row is None:
@@ -317,6 +318,198 @@ async def run_task(context: procrastinate.JobContext) -> dict[str, Any]:
     return {"sent": res.sent, "stored": res.stored, "errors": res.errors}
 
 
+# ---------------------------------------------------------------- "Get rates" (on demand)
+
+QUOTES_TASK_NAME = "mortgage_rates.quotes"
+QUOTES_TASK = f"scout:{QUOTES_TASK_NAME}"
+QUOTES_QUEUE = "interactive"
+QUOTES_LOCK = "mortgage-quotes"
+QUOTES_REQUESTED_BY = "user:get-rates"
+SETTING_CACHE = "mortgage.quotes_cache_hours"
+PMMS_FRESH_DAYS = 8
+
+
+async def _set_status(conn: AsyncConnection, source: str, outcome: str, note: str = "") -> None:
+    await conn.execute(
+        "INSERT INTO core.mortgage_quote_source (source, outcome, note) VALUES (%s, %s, %s)"
+        " ON CONFLICT (source) DO UPDATE SET outcome = EXCLUDED.outcome, note = EXCLUDED.note,"
+        " fetched_at = now()",
+        (source, outcome, note[:300]),
+    )
+
+
+async def _replace(conn: AsyncConnection, source: str, quotes: list[mq.Quote]) -> None:
+    async with conn.transaction():
+        await conn.execute("DELETE FROM core.mortgage_quote WHERE source = %s", (source,))
+        for q in quotes:
+            await conn.execute(
+                "INSERT INTO core.mortgage_quote (source, product, loan_type, term_years, rate_pct, apr_pct,"
+                " points,"
+                " as_of, url, assumptions) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    q.source,
+                    q.product[:120],
+                    q.loan_type,
+                    q.term_years,
+                    q.rate_pct,
+                    q.apr_pct,
+                    q.points,
+                    q.as_of,
+                    q.url[:300],
+                    q.assumptions[:200],
+                ),
+            )
+        await _set_status(conn, source, "ok", f"{len(quotes)} rates")
+
+
+async def _fetch_page(http: Any, url: str) -> str:
+    response = await http.request("GET", url, timeout_s=mq.TIMEOUT_S, max_bytes=mq.MAX_HTML_BYTES)
+    if response.status_code != 200:
+        raise mq.QuoteError(f"The page answered HTTP {response.status_code}.")
+    return response.text
+
+
+async def run_quotes(
+    pool: AsyncConnectionPool,
+    http_for: Any,
+    *,
+    today: date | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Fetch each enabled source once. Return {source: outcome}. A failure stops only that source."""
+    day = today or date.today()
+    async with pool.connection() as conn:
+        on = await enabled_providers(conn, keys=[s.provider for s in mq.SOURCES])
+        terms = await store.load_terms(conn)
+    loan_type = str(terms.get("loan_type") or "conventional")
+    term = int(terms.get("term_years") or 30)
+    out: dict[str, str] = {}
+    for src in mq.SOURCES:
+        if src.key == "pmms":
+            continue
+        if src.provider not in on:
+            async with pool.connection() as conn:
+                await _set_status(conn, src.key, "off", "The provider is off.")
+            out[src.key] = "off"
+            continue
+        http = http_for(src.provider)
+        try:
+            if src.key == "fred":
+                key = mq.load_fred_key(env)
+                if key is None:
+                    async with pool.connection() as conn:
+                        await _set_status(
+                            conn, src.key, "needs_key", "Set SCOUT_FRED_API_KEY (free FRED API key)."
+                        )
+                    out[src.key] = "needs_key"
+                    continue
+                series = mq.fred_series(loan_type, term, terms.get("fico_band"), mr.terms_ltv(terms))
+                response = await http.request(
+                    "GET",
+                    mq.FRED_URL,
+                    params=[
+                        ("series_id", series),
+                        ("api_key", key),
+                        ("file_type", "json"),
+                        ("sort_order", "desc"),
+                        ("limit", "10"),
+                    ],
+                    timeout_s=mq.TIMEOUT_S,
+                    max_bytes=mq.MAX_JSON_BYTES,
+                )
+                if response.status_code != 200:
+                    raise mq.QuoteError(f"FRED answered HTTP {response.status_code}.")
+                quotes = [mq.parse_fred(response.content, series, loan_type, term)]
+            elif src.key == "macu":
+                quotes = mq.parse_macu(await _fetch_page(http, src.url), today=day)
+            elif src.key == "pennymac":
+                quotes = mq.parse_pennymac(await _fetch_page(http, src.url))
+            else:
+                quotes = mq.parse_afcu(await _fetch_page(http, src.url), today=day)
+        except Exception as exc:  # noqa: BLE001 - a failed source must not stop the others.
+            log.warning("The rate source %s failed (%s).", src.key, type(exc).__name__)
+            async with pool.connection() as conn:
+                await _set_status(conn, src.key, "error", type(exc).__name__)
+            out[src.key] = "error"
+            continue
+        async with pool.connection() as conn:
+            await _replace(conn, src.key, quotes)
+        out[src.key] = "ok"
+    out["pmms"] = await _pmms_quotes(pool, http_for, on, day)
+    return out
+
+
+async def _pmms_quotes(pool: AsyncConnectionPool, http_for: Any, on: set[str], day: date) -> str:
+    """Copy the newest PMMS rows into the quote table. With no row of the last 8 days, fetch the file."""
+    sql = (
+        "SELECT DISTINCT ON (term_years) term_years, median_rate, as_of FROM core.mortgage_rate"
+        " WHERE source = 'pmms' AND as_of > current_date - %s ORDER BY term_years, as_of DESC"
+    )
+    async with pool.connection() as conn:
+        cur = await conn.execute(sql, (PMMS_FRESH_DAYS,))
+        rows = await cur.fetchall()
+    if not rows and mr.PMMS_PROVIDER in on:
+        http = http_for(mr.PMMS_PROVIDER)
+        try:
+            fetched = await mr.fetch_pmms(http) if http is not None else []
+        except Exception as exc:  # noqa: BLE001
+            log.warning("The PMMS request failed (%s).", type(exc).__name__)
+            fetched = []
+        async with pool.connection() as conn:
+            for row in fetched:
+                await _store(
+                    conn,
+                    source="pmms",
+                    key=f"pmms:{row['term_years']}",
+                    as_of=row["as_of"],
+                    loan_type="any",
+                    term=row["term_years"],
+                    ltv=None,
+                    query={"series": "PMMS"},
+                    distribution={},
+                    median=row["rate_pct"],
+                    run_id=None,
+                )
+            cur = await conn.execute(sql, (PMMS_FRESH_DAYS,))
+            rows = await cur.fetchall()
+    quotes = [
+        mq.Quote(
+            "pmms",
+            f"{int(t)}-year fixed, national average",
+            "conventional",
+            int(t),
+            float(rate),
+            None,
+            None,
+            str(as_of),
+            mq.BY_KEY["pmms"].url,
+            "About 20 % down, strong credit",
+        )
+        for t, rate, as_of in rows
+    ]
+    async with pool.connection() as conn:
+        if quotes:
+            await _replace(conn, "pmms", quotes)
+            return "ok"
+        await _set_status(conn, "pmms", "off" if mr.PMMS_PROVIDER not in on else "error", "No PMMS rate.")
+    return "off" if mr.PMMS_PROVIDER not in on else "error"
+
+
+async def quotes_task(context: procrastinate.JobContext) -> dict[str, Any]:
+    pool, egress = _deps(context)
+    async with pool.connection() as conn:
+        run_id = await _start_run(conn, requested_by=QUOTES_REQUESTED_BY)
+    try:
+        result = await run_quotes(pool, gated_factory(pool, egress, run_id))
+    except Exception as exc:
+        await _finish(pool, JobResult(run_id, errors=[type(exc).__name__]), "error")
+        raise
+    stored = sum(1 for v in result.values() if v == "ok")
+    await _finish(pool, JobResult(run_id, stored=stored), "ok")
+    return result
+
+
 def register_tasks(bp: procrastinate.Blueprint) -> None:
-    """Add the task to the blueprint of scout.jobs.tasks (namespace "scout")."""
+    """Add the tasks to the blueprint of scout.jobs.tasks (namespace "scout")."""
     bp.task(name=TASK_NAME, pass_context=True, queue=QUEUE)(run_task)
+    bp.task(name=QUOTES_TASK_NAME, pass_context=True, queue=QUOTES_QUEUE)(quotes_task)
