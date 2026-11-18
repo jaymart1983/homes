@@ -4,7 +4,7 @@
 // CSP test: no page loads a portal URL. The network guard aborts and records each host outside the
 // app, OpenFreeMap and the signed photo proxy (answered here with a test image).
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import { cspViolations, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp, waitForMap } from './helpers';
+import { closeLayers, cspViolations, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, pillOf, recordCsp, waitForMap } from './helpers';
 
 const PROXY = 'https://img.scoutguide.net';
 const PORTAL_HOSTS = /redfin\.com|zillow\.com|realtor\.com|homes\.com|trulia\.com|cdn-redfin\.com|rdcpix\.com|zillowstatic\.com/;
@@ -226,7 +226,7 @@ function layerFeatures(page: Page, layer: string) {
 
 test('filters: builder plans and out-of-band rows hidden by default, each filter changes the map', async ({ page, context, baseURL }) => {
 	await setup(page, context, baseURL!);
-	const chip = page.locator('[data-pill="listings"]');
+	const chip = (await pillOf(page, 'listings'));
 	await expect(chip).toHaveText('Listings (6)');
 	// The map shows no hidden-listings note (owner, 2026-11-17). The filter sheet has the choices.
 	await expect(page.getByTestId('hidden-note')).toHaveCount(0);
@@ -235,31 +235,30 @@ test('filters: builder plans and out-of-band rows hidden by default, each filter
 	await chip.click();
 	const sheet = page.getByTestId('filter-sheet');
 	await sheet.getByLabel('Beds').selectOption('4');
-	await expect(chip).toHaveText('Listings (2)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('2 listings');
 	await sheet.getByLabel('Price to (USD)').fill('650000');
 	await sheet.getByLabel('Price to (USD)').blur();
-	await expect(chip).toHaveText('Listings (1)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('1 listings');
 	await sheet.getByLabel('Beds').selectOption('');
 	await sheet.getByLabel('Pending').uncheck();
-	await expect(chip).toHaveText('Listings (4)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('4 listings');
 	await sheet.getByLabel('Builder plans').check();
-	await expect(chip).toHaveText('Listings (5)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('5 listings');
 	await sheet.getByLabel('Listed').selectOption('7');
-	await expect(chip).toHaveText('Listings (1)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('1 listings');
 	await sheet.getByLabel('Listed').selectOption('');
 	await sheet.getByLabel('Price to (USD)').fill('');
 	await sheet.getByLabel('Price to (USD)').blur();
 	await sheet.getByLabel('Outside the price band').check();
-	await expect(chip).toHaveText('Listings (7)');
-	// Area filter: the ids come from /api/areas/31/listing-ids.
-	await sheet.getByLabel('Test Area').check();
-	await expect(chip).toHaveText('Listings (3)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('7 listings');
+	// Owner, 2026-11-18: no Area choice in the filter. The Saved Areas of the Layers popover replace it.
+	await expect(sheet.getByLabel('Test Area')).toHaveCount(0);
 	await sheet.getByRole('button', { name: 'Reset' }).click();
-	await expect(chip).toHaveText('Listings (6)');
-	await expect(chip).toHaveAttribute('data-changed', '0');
+	await expect(page.getByTestId('filter-shown')).toHaveText('6 listings');
 	await noHorizontalScroll(page);
 	await sheet.getByRole('button', { name: 'Done' }).click();
 	await expect(sheet).toHaveCount(0);
+	await expect((await pillOf(page, 'listings'))).toHaveAttribute('data-changed', '0');
 });
 
 test('no clusters: a dot for each listing, a count for each stack, price pills at street zoom', async ({ page, context, baseURL }) => {
@@ -299,12 +298,12 @@ test('markers: a rating emoji on the price pill, the AiF rating with a sparkle f
 	await jump(page, [-111.8, 40.6], 15);
 	await expect.poll(async () => (await layerFeatures(page, 'listings-price')).find((p) => p.id === 7)?.pill).toBe('lp|r|||700K');
 	// The rating filter: rated up by AiF keeps listing 8 only.
-	await page.locator('[data-pill="listings"]').click();
+	await (await pillOf(page, 'listings')).click();
 	const sheet = page.getByTestId('filter-sheet');
 	await sheet.getByTestId('rating-filter').getByLabel('AiF').check();
-	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (1)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('1 listings');
 	await sheet.getByTestId('rating-filter').getByLabel('Thumb down').check();
-	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (0)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('0 listings');
 });
 
 test('map search over local data: a listing address and an area name', async ({ page, context, baseURL }) => {
@@ -376,7 +375,8 @@ test('listing panel: round icon buttons, ratings, photo arrows and thumbnails, t
 	await actions.getByRole('button', { name: 'Thumb down' }).click();
 	await scale.getByRole('button', { name: 'Dislike', exact: true }).click();
 	await expect(actions.getByTestId('rate-down')).toHaveText('🙁');
-	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (5)');
+	await expect((await pillOf(page, 'listings'))).toHaveText('Listings (5)');
+	await closeLayers(page);
 	expect(calls.puts.map((p) => p.body)).toEqual([{ rating: 4 }, { clear_rating: true }, { rating: 5 }, { rating: -3 }]);
 	expect(calls.puts.every((p) => p.csrf !== null)).toBe(true);
 
@@ -507,7 +507,7 @@ test('a link /?listing=<id> opens the listing', async ({ page, context, baseURL 
 
 test('saved search: save the filters with the notify choice push', async ({ page, context, baseURL }) => {
 	const { calls } = await setup(page, context, baseURL!);
-	await page.locator('[data-pill="listings"]').click();
+	await (await pillOf(page, 'listings')).click();
 	const sheet = page.getByTestId('filter-sheet');
 	await sheet.getByLabel('Beds').selectOption('3');
 	await sheet.getByLabel('Name').fill('Three beds');

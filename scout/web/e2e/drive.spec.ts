@@ -96,6 +96,8 @@ test('the drive mode shows the 4 nearest listings, keeps the screen on and sends
 	await waitForMap(page);
 	const before = api.length;
 
+	// Owner, 2026-11-18: Drive is in the Profile popup.
+	await page.getByTestId('profile-button').click();
 	await page.getByTestId('drive-chip').click();
 	await expect(page.getByTestId('drive-mode')).toBeVisible();
 	await expect.poll(() => cardIds(page)).toEqual([1, 2, 3, 4]);
@@ -116,7 +118,9 @@ test('the drive mode shows the 4 nearest listings, keeps the screen on and sends
 	await expect.poll(() => cardIds(page)).toEqual([7, 5, 4, 3]);
 	const during = api.slice(before);
 	expect(during.filter((p) => p.includes('/api/drive/marks')).length).toBeGreaterThanOrEqual(1);
-	expect(new Set(during.map((p) => p.replace(/^GET /, '')))).toEqual(new Set(['/api/drive/marks']));
+	// The Profile popup (where Drive is) loads the AI usage and the notifications once.
+	const popup = ['/api/air/usage', '/api/notifications'];
+	expect(new Set(during.map((p) => p.replace(/^GET /, '')).filter((p) => !popup.includes(p)))).toEqual(new Set(['/api/drive/marks']));
 	await noHorizontalScroll(page);
 
 	await page.getByTestId('drive-stop').click();
@@ -130,6 +134,8 @@ test('a tap on a drive card opens the listing panel', async ({ page, context, ba
 	await setup(page, context, baseURL!);
 	await page.goto('/');
 	await waitForMap(page);
+	// Owner, 2026-11-18: Drive is in the Profile popup.
+	await page.getByTestId('profile-button').click();
 	await page.getByTestId('drive-chip').click();
 	await expect.poll(() => cardIds(page)).toEqual([1, 2, 3, 4]);
 	await page.getByTestId('drive-card').first().click();
@@ -143,6 +149,8 @@ test('on a 375 px phone the drive mode does not cover the open listing panel', a
 	await setup(page, context, baseURL!);
 	await page.goto('/');
 	await waitForMap(page);
+	// Owner, 2026-11-18: Drive is in the Profile popup.
+	await page.getByTestId('profile-button').click();
 	await page.getByTestId('drive-chip').click();
 	await expect.poll(() => cardIds(page)).toEqual([1, 2, 3, 4]);
 	await page.getByTestId('drive-card').first().click();

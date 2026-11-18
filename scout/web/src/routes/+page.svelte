@@ -19,6 +19,7 @@
 	import { api, errorText } from '../lib/api';
 	import DetailPanel from '../lib/components/DetailPanel.svelte';
 	import DriveMode from '../lib/drive/DriveMode.svelte';
+	import { driveMode } from '../lib/drive/driving.svelte';
 	import AirBubble from '../lib/air/AirBubble.svelte';
 	import { airBubble } from '../lib/air/bubble.svelte';
 	import FileStack from '../lib/files/FileStack.svelte';
@@ -50,7 +51,7 @@
 	import AreaCard from '../lib/map/AreaCard.svelte';
 	import DrawBar from '../lib/map/DrawBar.svelte';
 	import { filterToArea } from '../lib/map/areaFilter';
-	import { cameraFor, loadAreas, outline, readSelected, sameAreas, writeSelected, type Bounds, type PolygonGeometry, type SavedArea } from '../lib/map/savedAreas';
+	import { cameraFor, loadAreas, outline, sameAreas, type Bounds, type PolygonGeometry, type SavedArea } from '../lib/map/savedAreas';
 	import type { CameraRequest, Selection } from '../lib/map/types';
 	import { parseLayers, parseSel } from '../lib/links/deeplink';
 	import { getBasemapPref, getLayerPrefs, setLayerPrefs } from '../lib/prefs';
@@ -94,24 +95,19 @@
 	let notice = $state<string | null>(null);
 	let basemapKind = $state<BasemapKind | null>(null);
 	let loadError = $state('');
-	let filters = $state<ListingFilters>(loadFilters());
-	let areaIds = $state<Record<number, number[]>>({});
+	// Owner, 2026-11-18: the Area choice of the old filter is gone. The Saved Areas of the Layers popover replace it.
+	let filters = $state<ListingFilters>({ ...loadFilters(), area_ids: [] });
 	const basemapPref = getBasemapPref();
 	let mapView = $state<ReturnType<typeof MapView> | null>(null);
 
 	/** The pill whose filters are open: a layer key, or null. */
 	let openPill = $state<string | null>(null);
 
-	/** Ids inside the selected areas. Null when the filter has no area. An area still loading adds no id. */
-	let areaSet = $derived.by(() => {
-		if (!filters.area_ids.length) return null;
-		return new Set(filters.area_ids.flatMap((a) => areaIds[a] ?? []));
-	});
 	let clusterDistances = $state<ListingDistances | null>(null);
 	// Owner, 2026-11-18: a selected Saved Area hides the listings outside its shape (lib/map/areaFilter.ts).
 	let shown = $derived.by(() =>
 		filterToArea(
-			applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) }),
+			applyFilters(listings, filters, { areaIds: null, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) }),
 			savedArea?.geometry
 		)
 	);
@@ -133,13 +129,15 @@
 	/** The badge of the Filter button: the listing filters and the Files filter choices that are not the default. */
 	let filterCount = $derived(changed + filesStore.filterCount);
 	// MOB-01: "Drive with me". The mode uses the filtered listings that the map shows.
-	let driving = $state(false);
+	// MOB-01: the Profile popup turns Drive on and off (lib/drive/driving.svelte.ts).
+	let driving = $derived(driveMode.on);
 	// The height of the Drive overlay. An open panel stays above the overlay (CSS variable --drive-h).
 	let driveHeight = $state(0);
 
 	// S5: Saved Areas. The selection is in localStorage. The outline of the selected area draws on the map.
 	let savedAreas = $state<SavedArea[]>([]);
-	let savedAreaId = $state<number | null>(readSelected());
+	// Owner, 2026-11-18: All by default. The choice of the person is on the server (/api/prefs, map.saved_area).
+	let savedAreaId = $state<number | null>(null);
 	let savedArea = $derived(savedAreas.find((a) => a.id === savedAreaId) ?? null);
 	let areaOutline = $derived(outline(savedArea));
 	let pendingArea = $state<PolygonGeometry | null>(null);
@@ -208,11 +206,14 @@
 			.catch(() => {
 				// The search then finds listing addresses only. The filter sheet shows no area.
 			});
-		loadAreas(signal)
-			.then((list) => {
+		const pref = api<{ prefs: Record<string, unknown> }>('/api/prefs', { signal })
+			.then((r) => r.prefs['map.saved_area'])
+			.catch(() => null);
+		Promise.all([loadAreas(signal), pref])
+			.then(([list, want]) => {
 				savedAreas = list;
-				const sel = list.find((a) => a.id === savedAreaId);
-				if (!sel && savedAreaId !== null) selectArea(null, false);
+				const sel = list.find((a) => a.id === want) ?? null;
+				savedAreaId = sel?.id ?? null;
 				// A new map start with no link and no camera of this tab fits the selected area.
 				if (sel && !startsElsewhere) camera = cameraFor(sel);
 			})
@@ -310,18 +311,9 @@
 		if (selection?.kind !== 'listing' && filesStore.openId !== null && !filesStore.shown) untrack(() => filesStore.show());
 	});
 
-	// Load the listing ids of each selected area one time.
-	$effect(() => {
-		for (const id of filters.area_ids) {
-			if (untrack(() => id in areaIds)) continue;
-			areaIds = { ...untrack(() => areaIds), [id]: [] };
-			api<{ ids: number[] }>(`/api/areas/${id}/listing-ids`)
-				.then((r) => (areaIds = { ...areaIds, [id]: r.ids }))
-				.catch((err) => (loadError = errorText(err)));
-		}
-	});
-
 	function setFilters(f: ListingFilters) {
+		// A saved search from before can hold area ids. The Saved Areas of the map replace them.
+		f = { ...f, area_ids: [] };
 		filters = f;
 		saveFilters(f);
 	}
@@ -372,7 +364,9 @@
 
 	function selectArea(a: SavedArea | null, fly = true) {
 		savedAreaId = a?.id ?? null;
-		writeSelected(savedAreaId);
+		void api('/api/prefs/map.saved_area', { method: 'PUT', body: { value: savedAreaId } }).catch(() => {
+			// The choice applies to this page view. The next choice saves again.
+		});
 		if (a && fly) camera = cameraFor(a);
 	}
 
@@ -625,6 +619,8 @@
 		return out;
 	});
 	let openInfo = $derived(pills.find((p) => p.key === openPill) ?? null);
+	/** The badge of the Layers button: the layers that are on, apart from Listings (the Areas are no pill). */
+	let layerCount = $derived(pills.filter((p) => p.key !== 'listings').length);
 
 	/** The layer keys that are on, for the scope of AiR. */
 	let layersOn = $derived(pills.map((p) => p.key));
@@ -804,7 +800,7 @@
 		{visible}
 		{areaOutline}
 		{drawing}
-		ondrawn={(g) => ((drawing = false), (pendingArea = g))}
+		ondrawn={(g) => ((drawing = false), (pendingArea = g), (layersOpen = true))}
 		ondrawpoints={(n) => (drawPoints = n)}
 		{drawSnap}
 		{onview}
@@ -824,28 +820,14 @@
 	/>
 
 	<div class="bar">
-		<!-- Owner, 2026-11-18: the layer and area controls at the left, the Filter button and the search at the right. -->
+		<!-- Owner, 2026-11-18: Profile (layout) and Layers at the left, the Filter button and the search at the right.
+		     The Areas, the layers that are on and their options are in the Layers popover. Drive is in the Profile popup. -->
 		<div class="top">
-			<div class="left" data-testid="layer-row">
-				<button class="chip drive" class:on={driving} aria-pressed={driving} onclick={() => (driving = !driving)} data-testid="drive-chip" title="Drive with me">Drive</button>
-				<SavedAreas
-					areas={savedAreas}
-					selectedId={savedAreaId}
-					{viewBounds}
-					pending={pendingArea}
-					onareas={(list) => (savedAreas = list)}
-					onselect={(a) => selectArea(a)}
-					ondraw={startDraw}
-					oncancelpending={() => (pendingArea = null)}
-				/>
-				<div class="pills" role="group" aria-label="Layers" data-testid="pill-bar">
-					<button class="chip layers" aria-expanded={layersOpen} onclick={() => ((layersOpen = !layersOpen), (openPill = null))} data-testid="layers-chip">
-						<span aria-hidden="true">≡</span> Layers
-					</button>
-					{#each pills as p (p.key)}
-						<LayerPill key={p.key} label={p.label} count={p.count} color={p.color} changed={p.changed} title={p.title} open={openPill === p.key} onclick={() => togglePill(p.key)} />
-					{/each}
-				</div>
+			<div class="left">
+				<button class="chip layers" aria-expanded={layersOpen} onclick={() => ((layersOpen = !layersOpen), (openPill = null))} data-testid="layers-chip" title="Layers and Areas">
+					<span aria-hidden="true">≡</span> Layers
+					{#if layerCount > 0}<span class="lcount" data-testid="layers-count" title="Layers that are on, apart from Listings">{layerCount}</span>{/if}
+				</button>
 			</div>
 			<div class="row">
 				<button
@@ -865,7 +847,7 @@
 		</div>
 		{#if openInfo && openInfo.key !== 'listings' && openInfo.key !== 'clusters'}
 			{@const key = openInfo.key}
-			<LayerPopover title={openInfo.label} {key} onhide={() => hideLayer(key)} onclose={() => (openPill = null)}>
+			<LayerPopover title={openInfo.count !== null ? `${openInfo.label} (${openInfo.count})` : openInfo.label} {key} onhide={() => hideLayer(key)} onclose={() => (openPill = null)}>
 				{#if key === 'events'}
 					<EventDates window={eventWindow} note={eventsNote} onwindow={setWindow} />
 				{:else if key.startsWith('cat:')}
@@ -909,7 +891,7 @@
 			listings={shown}
 			oncamera={(c) => (camera = { center: c, zoom: 16, nonce: Date.now() })}
 			onselect={(id) => (selection = { kind: 'listing', id })}
-			onstop={() => (driving = false)}
+			onstop={() => (driveMode.on = false)}
 			compact={selection !== null}
 			bind:height={driveHeight}
 		/>
@@ -918,11 +900,32 @@
 	{#if openPill === 'listings'}
 		<!-- One Filter panel: the listing filters, then the Files filter. -->
 		{#snippet filesPart()}<FilesFilter />{/snippet}
-		<FilterSheet {filters} {areas} shown={counts.shown} onchange={setFilters} onclose={() => (openPill = null)} onhide={visible.listings ? () => hideLayer('listings') : undefined} files={filesPart} />
+		<FilterSheet {filters} shown={counts.shown} onchange={setFilters} onclose={() => (openPill = null)} onhide={visible.listings ? () => hideLayer('listings') : undefined} files={filesPart} />
 	{/if}
 
 	{#if layersOpen}
-		<LayerSheet {groups} ontoggle={toggleLayer} onclose={() => (layersOpen = false)} />
+		<!-- The top of the Layers popover: the Saved Areas (with Draw), then a pill for each layer that is on. A pill opens
+		     the options of its layer. -->
+		{#snippet layerTop()}
+			<SavedAreas
+				areas={savedAreas}
+				selectedId={savedAreaId}
+				{viewBounds}
+				pending={pendingArea}
+				onareas={(list) => (savedAreas = list)}
+				onselect={(a) => selectArea(a)}
+				ondraw={() => ((layersOpen = false), startDraw())}
+				oncancelpending={() => (pendingArea = null)}
+			/>
+			{#if pills.length}
+				<div class="pills" role="group" aria-label="Layers that are on" data-testid="pill-bar">
+					{#each pills as p (p.key)}
+						<LayerPill key={p.key} label={p.label} count={p.count} color={p.color} changed={p.changed} title={p.title} open={openPill === p.key} onclick={() => togglePill(p.key)} />
+					{/each}
+				</div>
+			{/if}
+		{/snippet}
+		<LayerSheet {groups} ontoggle={toggleLayer} onclose={() => (layersOpen = false)} top={layerTop} />
 	{/if}
 
 	{#if clustersOpen}
@@ -1026,7 +1029,7 @@
 	.bar > :global(*) {
 		pointer-events: auto;
 	}
-	/* One top row: Drive, Areas, Layers and the pills at the left (after the Profile button). Filter and search at the right. */
+	/* One top row: Profile (layout) and Layers at the left. Filter and search at the right. */
 	.top {
 		display: flex;
 		gap: 8px;
@@ -1040,7 +1043,6 @@
 		min-width: 0;
 		display: flex;
 		gap: 8px;
-		flex-wrap: wrap;
 		align-items: flex-start;
 		pointer-events: none;
 	}
@@ -1048,7 +1050,8 @@
 		pointer-events: auto;
 	}
 	.row {
-		flex: none;
+		flex: 0 1 auto;
+		min-width: 0;
 		display: flex;
 		gap: 8px;
 		align-items: flex-start;
@@ -1061,21 +1064,20 @@
 		flex: 0 1 300px;
 		width: 300px;
 	}
+	/* The pills of the layers that are on, at the top of the Layers popover. */
 	.pills {
 		display: flex;
 		gap: 6px;
 		flex-wrap: wrap;
-		pointer-events: none;
 	}
-	.pills > :global(*) {
-		pointer-events: auto;
-	}
+	.layers,
 	.filter {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
 		padding: 0 12px;
 	}
+	.lcount,
 	.fcount {
 		min-width: 18px;
 		height: 18px;
@@ -1092,17 +1094,13 @@
 	.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
 		right: calc(var(--peek) + 4px);
 	}
-	/* Phone: Filter and the search on the first row, then Drive, Areas, Layers and the pills in one row that scrolls. */
+	/* Phone: the same one row. The Filter button shows its icon only. */
 	@media (max-width: 799px) {
-		.top {
-			flex-direction: column;
-			gap: 6px;
-			padding-left: 0;
+		.left {
+			flex: none;
 		}
 		.row {
-			order: -1;
-			width: 100%;
-			padding-left: calc(46px + var(--safe-left));
+			flex: 1 1 auto;
 		}
 		.row > :global(.search) {
 			flex: 1 1 100px;
@@ -1111,25 +1109,8 @@
 		.flabel {
 			display: none;
 		}
-		.left {
-			flex: none;
-			width: 100%;
-			flex-wrap: nowrap;
-			overflow-x: auto;
-			scrollbar-width: none;
-			/* Room for the chip shadow inside the scroll box. */
-			padding: 2px 2px 6px;
-			margin: -2px 0 -6px -2px;
-			pointer-events: auto;
-		}
-		.left::-webkit-scrollbar {
-			display: none;
-		}
-		.pills {
-			flex-wrap: nowrap;
-		}
 		.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
-			top: calc(var(--safe-top) + 108px);
+			top: calc(var(--safe-top) + 64px);
 			right: 0;
 		}
 	}

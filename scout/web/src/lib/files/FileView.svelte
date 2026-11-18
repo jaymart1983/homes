@@ -159,6 +159,8 @@
 		try {
 			const detail = await getFile(id);
 			doc = detail.file;
+			// The open marks the File seen. A tile that pulsed for new research stops (owner, 2026-11-18).
+			if (filesStore.tiles.find((t) => t.id === id)?.research_new) filesStore.refresh();
 			applyServer(detail.file.version, detail.file.title, detail.file.body_md);
 			blocks = detail.note_blocks ?? [];
 			review = detail.review;

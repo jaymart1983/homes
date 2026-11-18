@@ -7,6 +7,7 @@
 	- An address shows a card with the photo on hover. A click opens the listing and centers the map on it.
 	- A click on a tile opens the File window. A click on the open tile closes it.
 	- The tiles of the Files that hold the selected listing slide half out (filesStore.pulled).
+	- A tile whose research finished after the last open of this person pulses gently until the person opens it.
 	- Phone: a strip of tile tabs at the bottom edge that scrolls sideways.
 	The "+" button makes a new File. The Filter panel of the top bar shows and sorts the Files (files.svelte.ts).
 	?file=<id> opens a File on load.
@@ -266,7 +267,6 @@
 			aria-expanded={creating}
 			onclick={() => (creating = !creating)}><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M9.5 1.5H4a1 1 0 00-1 1v11a1 1 0 001 1h8a1 1 0 001-1V5L9.5 1.5zM9.5 1.5V5H13M8 7.5v4.5M5.8 9.75h4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg></button
 		>
-		{#if notify.unread > 0}<span class="badge" data-testid="files-badge" title="Unread">{notify.unread}</span>{/if}
 	</div>
 
 	{#if creating}
@@ -291,6 +291,8 @@
 				class:rest={rest === t.id}
 				class:half={filesStore.pulled.includes(t.id)}
 				class:expanded={expanded === t.id}
+				class:fresh={t.research_new === true}
+				data-fresh={t.research_new ? 'research' : undefined}
 				data-pulled={filesStore.pulled.includes(t.id) ? 'half' : undefined}
 				style:top={`${i * step}px`}
 				style:z-index={i + 1}
@@ -443,18 +445,6 @@
 		box-shadow: var(--shadow);
 		background: var(--surface);
 	}
-	.badge {
-		position: absolute;
-		top: -6px;
-		right: 0;
-		background: var(--danger);
-		color: #fff;
-		border-radius: 999px;
-		font-size: 0.7rem;
-		min-width: 18px;
-		padding: 1px 5px;
-		text-align: center;
-	}
 	.pop {
 		position: absolute;
 		z-index: 60;
@@ -522,6 +512,21 @@
 		box-shadow:
 			0 0 0 2px var(--accent),
 			-2px 3px 10px rgba(0, 0, 0, 0.2);
+	}
+	/* New research results that this person has not opened: a gentle glow pulses around the tile. */
+	.tile.fresh .spine {
+		animation: fresh 2.4s ease-in-out infinite;
+	}
+	@keyframes fresh {
+		0%,
+		100% {
+			box-shadow: inset 0 0 0 0 transparent;
+			filter: brightness(1);
+		}
+		50% {
+			box-shadow: inset 0 0 0 3px var(--accent);
+			filter: brightness(1.12);
+		}
 	}
 	/* The selected listing is in this File: the tile slides half out, so the user sees which File holds it. */
 	.tile.half {
@@ -849,6 +854,11 @@
 		.card,
 		.panel {
 			animation: none;
+		}
+		/* With reduced motion, a still ring marks the new results. */
+		.tile.fresh .spine {
+			animation: none;
+			box-shadow: inset 0 0 0 3px var(--accent);
 		}
 	}
 

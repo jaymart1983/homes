@@ -28,7 +28,7 @@ describe('floating map layout', () => {
 
 	it('uses the bottom edge on a phone', () => {
 		const phone = { ...desk, width: 375, height: 812 };
-		assert.deepEqual(mapInsets(phone), { left: 0, right: 0, top: 108, bottom: 58 });
+		assert.deepEqual(mapInsets(phone), { left: 0, right: 0, top: 60, bottom: 58 });
 		const p = mapInsets({ ...phone, fileOpen: true });
 		assert.ok(p.bottom > 500);
 		assert.equal(812 - p.top - p.bottom, 120);

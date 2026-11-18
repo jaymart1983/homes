@@ -24,6 +24,8 @@ interface MockFile {
 	visited_at?: string | null;
 	/** The executive summary (owner, 2026-11-18). */
 	summary_md?: string;
+	/** A research run finished after the last open of the viewer. The GET of the File clears it. */
+	researchNew?: boolean;
 }
 
 /** Shared state of the mock server for both persons. */
@@ -59,7 +61,8 @@ class FilesServer {
 			unread: f.id === 2,
 			listing_ids: this.refs(f).map((r) => r.id),
 			...('visited_at' in f ? { visited_at: f.visited_at } : {}),
-			summary_md: f.summary_md ?? ''
+			summary_md: f.summary_md ?? '',
+			research_new: f.researchNew === true
 		};
 	}
 
@@ -102,6 +105,7 @@ class FilesServer {
 		const f = m ? this.files.find((x) => x.id === Number(m[1])) : undefined;
 		if (!m || !f) return json(404, { detail: 'The File does not exist.' });
 		const rest = m[2] ?? '';
+		if (rest === '' && method === 'GET') f.researchNew = false;
 		if (rest === '' && method === 'GET')
 			return json(200, {
 				file: this.doc(f),
@@ -383,11 +387,11 @@ test('"!" flags the File for review and the other person gets the badge', async 
 	await page.getByTestId('file-back').click();
 	await expect(page.getByTestId('review-flag').first()).toBeVisible();
 
-	// The other person opens the app. The mocked /api/notifications gives the badge.
+	// The other person opens the app. The mocked /api/notifications gives the badge of the Profile button.
 	const other = await browser.newContext();
 	const otherPage = await other.newPage();
 	await openMap(otherPage, other, baseURL!, server, PARTNER.id);
-	await expect(otherPage.getByTestId('files-badge')).toHaveText('1');
+	await expect(otherPage.getByTestId('notify-badge')).toHaveText('1');
 	await other.close();
 });
 
@@ -730,4 +734,19 @@ test('a click on an address of an open tile folds the tile, closes the card and 
 	const close = (await pane.getByRole('button', { name: 'Close' }).first().boundingBox())!;
 	const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-testid="listing-panel"]') !== null, [close.x + close.width / 2, close.y + close.height / 2]);
 	expect(hit).toBe(true);
+});
+
+test('a tile with new research pulses until the person opens its File, and the stack has no number badge', async ({ page, context, baseURL }) => {
+	const server = new FilesServer();
+	server.files[1].researchNew = true;
+	await openMap(page, context, baseURL!, server);
+	const fresh = page.locator('li[data-fresh="research"]');
+	await expect(fresh).toHaveCount(1);
+	await expect(fresh.getByTestId('file-tile')).toContainText('North End');
+	// The spine of the tile pulses (or shows a still ring with reduced motion).
+	expect(await fresh.locator('.spine').evaluate((el) => getComputedStyle(el).animationName)).toContain('fresh');
+	await expect(page.getByTestId('files-badge')).toHaveCount(0);
+	await fresh.getByTestId('file-tile').click();
+	await expect(page.getByTestId('file-title')).toHaveValue('North End');
+	await expect(page.locator('li[data-fresh="research"]')).toHaveCount(0);
 });

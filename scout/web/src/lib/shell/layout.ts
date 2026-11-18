@@ -7,9 +7,9 @@ import { TILE_PEEK } from '../files/tileLook';
 
 /** Below this width the phone layout applies: the tile strip, the File sheet and bottom sheets. */
 export const DESK_MIN = 800;
-/** The height of the top bar: one row on a desktop, two rows on a phone. */
+/** The height of the top bar: one row on a desktop and on a phone. */
 export const BAR_DESK = 60;
-export const BAR_PHONE = 108;
+export const BAR_PHONE = 60;
 /** The gap between the tile stack and the File window. */
 export const FILE_GAP = 12;
 /** The width of the listing panel from 800 px (lib/listing/ListingPanel.svelte): the smallest and the largest. */

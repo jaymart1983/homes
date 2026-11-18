@@ -1,6 +1,6 @@
 // Test helpers: API answers, network guard, CSP violation record, map waits.
 // No test sends a request to a host outside the test server. The guard aborts each other request.
-import { expect, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { expect, type BrowserContext, type Locator, type Page, type Route } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -134,6 +134,8 @@ export async function mockApi(ctx: BrowserContext, opts: ApiOptions = {}) {
 		if (path === '/api/listings.geojson') return json(200, opts.listings ?? LISTINGS);
 		if (path === '/api/places.geojson') return json(200, CAMPGROUNDS);
 		if (path === '/api/files') return json(200, { files: [] });
+		if (path === '/api/prefs') return json(200, { prefs: {} });
+		if (path.startsWith('/api/prefs/') && method === 'PUT') return json(200, { key: path.slice(11), value: null });
 		if (path === '/api/notifications') return json(200, { items: [], unread_count: 0 });
 		if (path === '/api/notifications/read') return json(200, { unread_count: 0 });
 		if (path === '/api/air/spend') return json(200, SPEND);
@@ -304,4 +306,36 @@ export function samplePadding(page: Page, side: 'left' | 'right' | 'top' | 'bott
 			}),
 		[side, ms] as const
 	);
+}
+
+/** Open the Layers popover (owner, 2026-11-18: the Saved Areas and the pills of the layers that are on are in it). */
+export async function openLayers(page: Page) {
+	const sheet = page.getByTestId('layer-sheet');
+	if (!(await sheet.isVisible())) await page.getByTestId('layers-chip').click();
+	await expect(sheet).toBeVisible();
+}
+
+/** The Saved Areas button, in the open Layers popover. */
+export async function areasButton(page: Page): Promise<Locator> {
+	await openLayers(page);
+	return page.getByTestId('saved-areas');
+}
+
+/** The pill of a layer that is on, in the open Layers popover. */
+export async function pillOf(page: Page, key: string): Promise<Locator> {
+	await openLayers(page);
+	return page.locator(`[data-pill="${key}"]`);
+}
+
+/** The pills of the layers that are on, in the open Layers popover. */
+export async function pillBar(page: Page): Promise<Locator> {
+	await openLayers(page);
+	return page.getByTestId('pill-bar');
+}
+
+/** Close the Layers popover when it is open, so that a later tap lands on the map. */
+export async function closeLayers(page: Page) {
+	const sheet = page.getByTestId('layer-sheet');
+	if (await sheet.isVisible()) await sheet.getByRole('button', { name: 'Close the layer list' }).click();
+	await expect(sheet).toHaveCount(0);
 }

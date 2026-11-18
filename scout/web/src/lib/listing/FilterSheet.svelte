@@ -1,6 +1,6 @@
 <!--
 	Filter sheet of the listing layer (PLAN.md section 9.2, work package UI-01).
-	Filters: price, beds, baths, size, status, list date, area, amenity clusters (AI-11b) and ratings. Builder plans,
+	Filters: price, beds, baths, size, status, list date, amenity clusters (AI-11b) and ratings. Builder plans,
 	out-of-band rows and rows that a person rated down stay hidden until the person includes them.
 	Each change applies to the map at once.
 	The person can save the filters as a saved search with a notify choice (feed or push).
@@ -11,13 +11,12 @@
 	import { dismiss } from '../components/dismiss';
 	import { session } from '../session.svelte';
 	import { actorOf, listingMarks, type Rater } from './marks.svelte';
-	import type { Area } from '../search/search';
+	import NumberField from '../components/NumberField.svelte';
 	import { CLUSTER_DISTANCES, DEFAULT_FILTERS, normalizeFilters, STATUSES, type ListingFilters, type RatingFilter, type Status } from './filters';
 	import { createSaved, deleteSaved, listSaved, NOTIFY_CHOICES, updateSaved, type Notify, type SavedSearch } from './saved';
 
 	interface Props {
 		filters: ListingFilters;
-		areas: Area[];
 		shown: number;
 		onchange: (f: ListingFilters) => void;
 		onclose: () => void;
@@ -26,7 +25,7 @@
 		/** The Files part of the one Filter panel of the map (owner, 2026-11-18). */
 		files?: Snippet;
 	}
-	let { filters, areas, shown, onchange, onclose, onhide, files }: Props = $props();
+	let { filters, shown, onchange, onclose, onhide, files }: Props = $props();
 
 	let saved = $state<SavedSearch[]>([]);
 	let name = $state('');
@@ -38,18 +37,6 @@
 	const BEDS = [1, 2, 3, 4, 5];
 	const BATHS = [1, 1.5, 2, 2.5, 3, 4];
 	const DAYS = [1, 3, 7, 14, 30, 90];
-	const REGION_LABEL: Record<string, string> = { utah: 'Utah', boise: 'Boise' };
-
-	let areaGroups = $derived.by(() => {
-		const groups: { region: string; items: Area[] }[] = [];
-		for (const region of ['utah', 'boise']) {
-			const items = areas
-				.filter((a) => a.region === region && ['county', 'city', 'township', 'district', 'neighborhood'].includes(a.kind))
-				.sort((a, b) => (a.kind === 'county' ? -1 : 0) - (b.kind === 'county' ? -1 : 0) || a.name.localeCompare(b.name));
-			if (items.length) groups.push({ region, items });
-		}
-		return groups;
-	});
 
 	onMount(() => {
 		const ctrl = new AbortController();
@@ -98,11 +85,6 @@
 		{ id: 'down', label: '👎', tip: 'Thumb down' }
 	];
 
-	function toggleArea(id: number) {
-		const next = filters.area_ids.includes(id) ? filters.area_ids.filter((x) => x !== id) : [...filters.area_ids, id];
-		set('area_ids', next);
-	}
-
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
 		busy = true;
@@ -139,7 +121,7 @@
 <aside class="sheet" aria-label="Filters" data-testid="filter-sheet" use:dismiss={{ onclose, ignore: '[data-testid="pill-bar"], [data-testid="filter-button"]' }}>
 	<div class="head">
 		<h2>Filters</h2>
-		<span class="muted">{shown} listings</span>
+		<span class="muted" data-testid="filter-shown">{shown} listings</span>
 		<button onclick={() => onchange(normalizeFilters(DEFAULT_FILTERS))}>Reset</button>
 		<button class="primary" onclick={onclose}>Done</button>
 	</div>
@@ -148,11 +130,11 @@
 	<div class="grid2">
 		<div>
 			<label for="f-price-min">Price from (USD)</label>
-			<input id="f-price-min" type="number" inputmode="numeric" min="0" step="10000" value={filters.price_min ?? ''} onchange={(e) => set('price_min', numberFrom(e))} />
+			<NumberField id="f-price-min" value={filters.price_min} onchange={(v) => set('price_min', v)} />
 		</div>
 		<div>
 			<label for="f-price-max">Price to (USD)</label>
-			<input id="f-price-max" type="number" inputmode="numeric" min="0" step="10000" value={filters.price_max ?? ''} onchange={(e) => set('price_max', numberFrom(e))} />
+			<NumberField id="f-price-max" value={filters.price_max} onchange={(v) => set('price_max', v)} />
 		</div>
 		<div>
 			<label for="f-beds">Beds</label>
@@ -170,11 +152,11 @@
 		</div>
 		<div>
 			<label for="f-sqft-min">Size from (sq ft)</label>
-			<input id="f-sqft-min" type="number" inputmode="numeric" min="0" step="100" value={filters.sqft_min ?? ''} onchange={(e) => set('sqft_min', numberFrom(e))} />
+			<NumberField id="f-sqft-min" value={filters.sqft_min} onchange={(v) => set('sqft_min', v)} />
 		</div>
 		<div>
 			<label for="f-sqft-max">Size to (sq ft)</label>
-			<input id="f-sqft-max" type="number" inputmode="numeric" min="0" step="100" value={filters.sqft_max ?? ''} onchange={(e) => set('sqft_max', numberFrom(e))} />
+			<NumberField id="f-sqft-max" value={filters.sqft_max} onchange={(v) => set('sqft_max', v)} />
 		</div>
 	</div>
 
@@ -214,18 +196,6 @@
 		<label class="check"><input type="checkbox" checked={filters.include_builder_plans} onchange={(e) => set('include_builder_plans', e.currentTarget.checked)} />Builder plans</label>
 		<label class="check"><input type="checkbox" checked={filters.include_out_of_band} onchange={(e) => set('include_out_of_band', e.currentTarget.checked)} />Outside the price band</label>
 		<label class="check"><input type="checkbox" checked={filters.include_dismissed} onchange={(e) => set('include_dismissed', e.currentTarget.checked)} />Rated 👎 by a person</label>
-	</fieldset>
-
-	<fieldset>
-		<legend>Area {filters.area_ids.length ? `(${filters.area_ids.length})` : '(all)'}</legend>
-		{#each areaGroups as g (g.region)}
-			<p class="region">{REGION_LABEL[g.region] ?? g.region}</p>
-			<div class="checks">
-				{#each g.items as a (a.id)}
-					<label class="check"><input type="checkbox" checked={filters.area_ids.includes(a.id)} onchange={() => toggleArea(a.id)} />{a.name}</label>
-				{/each}
-			</div>
-		{/each}
 	</fieldset>
 
 	<fieldset data-testid="cluster-filters">
@@ -386,11 +356,6 @@
 		min-height: 20px;
 		height: 20px;
 		margin: 0;
-	}
-	.region {
-		margin: 6px 0 0;
-		font-weight: 600;
-		font-size: 0.9rem;
 	}
 	.save {
 		border-top: 1px solid var(--border);

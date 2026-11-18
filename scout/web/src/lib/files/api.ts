@@ -44,6 +44,8 @@ export interface FileTile {
 	listing_ids?: number[];
 	/** The executive summary of the File (owner, 2026-11-18). Empty: none yet. Absent on an older server. */
 	summary_md?: string;
+	/** A research run of the File finished after the last open of this person (owner, 2026-11-18). */
+	research_new?: boolean;
 }
 
 export interface FileDoc {

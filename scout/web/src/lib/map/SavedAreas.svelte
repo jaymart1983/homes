@@ -153,7 +153,7 @@
 <!-- A press outside or Escape closes the menu. A drawn area that waits for its name keeps the menu open. -->
 <div class="areas" use:dismiss={{ onclose: close, enabled: open && form?.kind !== 'drawn' }}>
 	<button class="trigger" class:on={!!selected} aria-haspopup="true" aria-expanded={open} onclick={toggle} data-testid="saved-areas">
-		<span class="label">{selected?.name ?? 'Areas'}</span>
+		<span class="label">{selected?.name ?? 'All areas'}</span>
 		<span class="caret" aria-hidden="true">▾</span>
 	</button>
 	{#if open}

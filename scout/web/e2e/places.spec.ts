@@ -2,7 +2,7 @@
 // Google Maps link), the campground card, and the event layer with a date filter and one pin for a series.
 // The tests answer each API request. No test sends a request to a host outside the test server.
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
-import { expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp, rendered, waitForMap } from './helpers';
+import { closeLayers, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, openLayers, pillOf, recordCsp, rendered, waitForMap } from './helpers';
 
 const PLACE_POINT: [number, number] = [-111.8905, 40.7605];
 const EVENT_POINT: [number, number] = [-111.901, 40.768];
@@ -190,16 +190,12 @@ async function tapAt(page: Page, at: [number, number], zoom: number | null) {
 	await page.mouse.click(box!.x + p.x, box!.y + p.y);
 }
 
-async function openLayers(page: Page) {
-	await page.getByTestId('layers-chip').click();
-	await expect(page.getByTestId('layer-sheet')).toBeVisible();
-}
-
 /** S5: the Listings pill opens the listing filters. "Hide layer" turns the layer off. */
 async function hideListings(page: Page) {
-	await page.locator('[data-pill="listings"]').click();
+	await (await pillOf(page, 'listings')).click();
 	await page.getByTestId('filter-sheet').getByTestId('hide-layer').click();
-	await expect(page.locator('[data-pill="listings"]')).toHaveCount(0);
+	await expect((await pillOf(page, 'listings'))).toHaveCount(0);
+	await closeLayers(page);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -235,13 +231,13 @@ test('layer chips by group: Homes, Daily life, Events, Outdoors, Reference', asy
 	await expect(sheet.locator('[data-layer="cat:restaurant"]')).toHaveAttribute('aria-pressed', 'true');
 	await expect.poll(() => rendered(page, ['places-points', 'places-clusters'])).toBeGreaterThan(0);
 	// S5: each layer that is on has a pill.
-	await expect(page.locator('[data-pill="cat:restaurant"]')).toHaveText('Restaurants (2)');
+	await expect((await pillOf(page, 'cat:restaurant'))).toHaveText('Restaurants (2)');
 	// The campground chip of the Outdoors group hides the campground layer and its pill.
 	await sheet.locator('[data-layer="campgrounds"]').click();
 	await expect.poll(() => rendered(page, ['campgrounds-points'])).toBe(0);
-	await expect(page.locator('[data-pill="campgrounds"]')).toHaveCount(0);
+	await expect((await pillOf(page, 'campgrounds'))).toHaveCount(0);
 	// The restaurant pill opens its filter. "Hide closed places" removes the closed restaurant from the layer.
-	await page.locator('[data-pill="cat:restaurant"]').click();
+	await (await pillOf(page, 'cat:restaurant')).click();
 	await expect(sheet).toHaveCount(0);
 	const pop = page.getByTestId('layer-popover');
 	await expect(pop).toHaveAttribute('data-layer', 'cat:restaurant');
@@ -254,10 +250,10 @@ test('layer chips by group: Homes, Daily life, Events, Outdoors, Reference', asy
 			})
 		)
 		.not.toContain(501);
-	await expect(page.locator('[data-pill="cat:restaurant"]')).toHaveText('Restaurants (1)');
+	await expect(pop).toContainText('Restaurants (1)');
 	// "Hide layer" in the popover turns the layer off.
 	await pop.getByTestId('hide-layer').click();
-	await expect(page.locator('[data-pill="cat:restaurant"]')).toHaveCount(0);
+	await expect((await pillOf(page, 'cat:restaurant'))).toHaveCount(0);
 	await expect.poll(() => rendered(page, ['places-points', 'places-clusters'])).toBe(0);
 	await noHorizontalScroll(page);
 	expectOnlyAllowedHosts(net, baseURL!);
@@ -427,7 +423,7 @@ test('event layer: date filter and one pin for a series', async ({ page, context
 	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(3\)/);
 	// S5: the date window is in the popover of the Events pill.
 	await sheet.getByRole('button', { name: 'Close the layer list' }).click();
-	const pill = page.locator('[data-pill="events"]');
+	const pill = (await pillOf(page, 'events'));
 	await expect(pill).toHaveText('Events (3)');
 	await pill.click();
 	const pop = page.getByTestId('layer-popover');
@@ -441,7 +437,7 @@ test('event layer: date filter and one pin for a series', async ({ page, context
 	await expect.poll(() => rec.eventQueries.length).toBe(2);
 	expect(rec.eventQueries[1].from).toBe(rec.eventQueries[1].to);
 	await expect(pop.getByTestId('event-window')).not.toContainText(' to ');
-	await expect(pill).toHaveText('Events (1)');
+	await expect(pop).toContainText('Events (1)');
 	// Custom dates: the end date never comes before the start date.
 	await pop.getByRole('button', { name: 'Dates' }).click();
 	await pop.getByLabel('From').fill('2026-12-01');
@@ -450,7 +446,7 @@ test('event layer: date filter and one pin for a series', async ({ page, context
 	expect(Date.parse(rec.eventQueries.at(-1)!.to!) >= Date.parse('2026-12-01')).toBe(true);
 	// Back to 30 days: two series at one venue point. A tap lists both. Then one opens.
 	await pop.getByRole('button', { name: 'Next 30 days' }).click();
-	await expect(pill).toHaveText('Events (3)');
+	await expect(pop).toContainText('Events (3)');
 	await pop.getByRole('button', { name: 'Close' }).click();
 	await hideListings(page);
 	await tapAt(page, EVENT_POINT, 15);

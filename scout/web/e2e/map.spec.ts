@@ -2,7 +2,7 @@
 // S5 (AiR rebuild): Zillow-style markers (no clusters, dots, price pills), the layer pills, the pill bar order
 // and the AiR map scope.
 import { expect, test, type Page } from '@playwright/test';
-import { cspViolations, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp, rendered, waitForMap } from './helpers';
+import { areasButton, cspViolations, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, pillBar, pillOf, recordCsp, rendered, waitForMap } from './helpers';
 
 const SLC: [number, number] = [-111.891, 40.761];
 type MapHandle = {
@@ -39,9 +39,9 @@ function layerProps(page: Page, layer: string) {
 
 /** The Listings pill opens the listing filters. "Hide layer" turns the listing layer off. */
 async function hideListings(page: Page) {
-	await page.locator('[data-pill="listings"]').click();
+	await (await pillOf(page, 'listings')).click();
 	await page.getByTestId('filter-sheet').getByTestId('hide-layer').click();
-	await expect(page.locator('[data-pill="listings"]')).toHaveCount(0);
+	await expect((await pillOf(page, 'listings'))).toHaveCount(0);
 }
 
 /** Leave the map with a client navigation and come back. The module state of the app stays. */
@@ -240,7 +240,8 @@ test('listing layer: out-of-band rows hidden, no map notes, panel with legacy no
 	// The map shows no legacy-data or hidden-listings note (owner, 2026-11-17). The panel keeps the legacy note.
 	await expect(page.getByTestId('legacy-banner')).toHaveCount(0);
 	await expect(page.getByTestId('hidden-note')).toHaveCount(0);
-	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (2)');
+	await expect((await pillOf(page, 'listings'))).toHaveText('Listings (2)');
+	await page.keyboard.press('Escape');
 	const ids = await page.evaluate(() => {
 		const m = (window as unknown as { __scoutMap: { map: { querySourceFeatures(s: string): { id?: number }[] } } }).__scoutMap.map;
 		return m.querySourceFeatures('listings').map((f) => f.id);
@@ -296,15 +297,14 @@ test('pills follow Layers, a pill opens its filters, no Plan notes chip', async 
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
-	const bar = page.getByTestId('pill-bar');
+	const bar = (await pillBar(page));
 	await expect(bar.locator('[data-pill]')).toHaveText(['Listings (2)', 'Campgrounds (1)']);
 	await expect(page.getByTestId('chip-plan-notes')).toHaveCount(0);
 	await expect(page.getByText(/Plan notes/)).toHaveCount(0);
 	await expect(page.getByTestId('filters-chip')).toHaveCount(0);
-	// The Layers pill is first, left of the layer pills.
-	await expect(bar.locator('button').first()).toHaveAttribute('data-testid', 'layers-chip');
+	// Owner, 2026-11-18: the pills are at the top of the Layers popover. The bar has no pill row.
+	await expect(page.locator('.bar [data-pill]')).toHaveCount(0);
 	// Layers turns the campground layer off: its pill goes away.
-	await page.getByTestId('layers-chip').click();
 	const sheet = page.getByTestId('layer-sheet');
 	await sheet.locator('[data-layer="campgrounds"]').click();
 	await expect(bar.locator('[data-pill]')).toHaveText(['Listings (2)']);
@@ -326,41 +326,46 @@ test('pills follow Layers, a pill opens its filters, no Plan notes chip', async 
 	await page.mouse.click(free!.x, free!.y);
 	await expect(sheet).toHaveCount(0);
 	// The Listings pill opens the listing filters. Escape closes them.
-	await page.locator('[data-pill="listings"]').click();
+	await (await pillOf(page, 'listings')).click();
 	await expect(page.getByTestId('filter-sheet')).toBeVisible();
 	await page.keyboard.press('Escape');
 	await expect(page.getByTestId('filter-sheet')).toHaveCount(0);
 	// The Campgrounds pill opens its popover. "Hide layer" turns the layer off.
-	await page.locator('[data-pill="campgrounds"]').click();
+	await (await pillOf(page, 'campgrounds')).click();
 	const pop = page.getByTestId('layer-popover');
 	await expect(pop).toHaveAttribute('data-layer', 'campgrounds');
 	await pop.getByTestId('hide-layer').click();
 	await expect(pop).toHaveCount(0);
-	await expect(page.locator('[data-pill="campgrounds"]')).toHaveCount(0);
+	await expect((await pillOf(page, 'campgrounds'))).toHaveCount(0);
 	await expect.poll(() => rendered(page, ['campgrounds-points'])).toBe(0);
 });
 
-test('the bar has Profile, Drive, Areas and Layers at the left, and Filter just left of the search', async ({ page, context, baseURL }) => {
-	test.skip(test.info().project.name === 'phone-375', 'A phone has two rows. The phone test covers them.');
+test('the bar has Profile and Layers at the left, and Filter just left of the search', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
 	const box = async (id: string) => (await page.getByTestId(id).boundingBox())!;
 	const profile = await box('profile-button');
-	const drive = await box('drive-chip');
-	const areas = await box('saved-areas');
 	const layers = await box('layers-chip');
 	const filter = await box('filter-button');
 	const search = (await page.getByRole('combobox', { name: 'Search the map and Files' }).boundingBox())!;
-	expect(profile.x + profile.width).toBeLessThanOrEqual(drive.x);
-	expect(drive.x + drive.width).toBeLessThanOrEqual(areas.x);
-	expect(areas.x + areas.width).toBeLessThanOrEqual(layers.x);
+	expect(profile.x + profile.width).toBeLessThanOrEqual(layers.x);
 	expect(layers.x + layers.width).toBeLessThanOrEqual(filter.x);
 	expect(filter.x + filter.width).toBeLessThanOrEqual(search.x);
 	expect(search.x - (filter.x + filter.width)).toBeLessThan(16);
-	for (const b of [drive, areas, layers, filter]) expect(Math.abs(b.y - drive.y)).toBeLessThan(4);
-	// No Utah or Boise segment.
+	expect(Math.abs(filter.y - layers.y)).toBeLessThan(4);
+	// Owner, 2026-11-18: Drive, Areas and the pills are not in the bar.
+	await expect(page.getByTestId('drive-chip')).toHaveCount(0);
+	await expect(page.getByTestId('saved-areas')).toHaveCount(0);
+	await expect(page.getByTestId('pill-bar')).toHaveCount(0);
+	// The Layers badge counts the layers that are on, apart from Listings: Campgrounds.
+	await expect(page.getByTestId('layers-count')).toHaveText('1');
+	// The Layers popover holds the Saved Areas (All by default) and the pills. Drive is in the Profile popup.
+	await expect(await areasButton(page)).toContainText('All');
+	await expect((await pillBar(page)).locator('[data-pill]')).toHaveText(['Listings (2)', 'Campgrounds (1)']);
+	await page.getByTestId('profile-button').click();
+	await expect(page.getByTestId('drive-chip')).toBeVisible();
 	await expect(page.getByRole('group', { name: 'Region' })).toHaveCount(0);
 });
 
@@ -379,29 +384,33 @@ test('one Filter panel holds the listing filters and the Files filter, with a co
 	await expect(page.getByTestId('filter-count')).toHaveText('2');
 	await sheet.getByRole('radio', { name: 'All', exact: true }).click();
 	await expect(page.getByTestId('filter-count')).toHaveText('1');
+	// Owner, 2026-11-18: no Area choices. A price shows thousands separators while the person types.
+	await expect(sheet.locator('legend', { hasText: 'Area' })).toHaveCount(0);
+	const price = sheet.getByLabel('Price from (USD)');
+	await price.pressSequentially('700000');
+	await expect(price).toHaveValue('700,000');
+	await price.press('Tab');
+	await expect(page.getByTestId('filter-count')).toHaveText('2');
+	await expect(price).toHaveValue('700,000');
 });
 
-test('on a 375 px phone the bar fits and the layer row scrolls sideways', async ({ page, context, baseURL }) => {
+test('on a 375 px phone the bar is one row that fits', async ({ page, context, baseURL }) => {
 	await page.setViewportSize({ width: 375, height: 812 });
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
 	await noHorizontalScroll(page);
-	for (const id of ['drive-chip', 'saved-areas', 'layers-chip']) {
-		const b = await page.getByTestId(id).boundingBox();
-		expect(b!.x).toBeGreaterThanOrEqual(0);
-		expect(b!.height).toBeGreaterThanOrEqual(40);
-	}
-	// The Saved Areas label is not cut.
-	expect(await page.getByTestId('saved-areas').locator('.label').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-	const search = await page.getByRole('combobox', { name: 'Search the map and Files' }).boundingBox();
-	expect(search!.x + search!.width).toBeLessThanOrEqual(375);
-	expect(search!.width).toBeGreaterThan(100);
-	const bar = await page.getByTestId('layer-row').evaluate((el) => ({ wrap: getComputedStyle(el).flexWrap, overflow: getComputedStyle(el).overflowX }));
-	expect(bar).toEqual({ wrap: 'nowrap', overflow: 'auto' });
-	// The Listings filter sheet and the Saved Areas menu fit the screen.
-	await page.getByTestId('saved-areas').click();
+	const layers = (await page.getByTestId('layers-chip').boundingBox())!;
+	expect(layers.x).toBeGreaterThanOrEqual(0);
+	expect(layers.height).toBeGreaterThanOrEqual(40);
+	const search = (await page.getByRole('combobox', { name: 'Search the map and Files' }).boundingBox())!;
+	expect(search.x + search.width).toBeLessThanOrEqual(375);
+	expect(search.width).toBeGreaterThan(100);
+	expect(Math.abs(search.y - layers.y)).toBeLessThan(6);
+	// The Saved Areas label is not cut. The Saved Areas menu fits the screen.
+	expect(await (await areasButton(page)).locator('.label').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+	await (await areasButton(page)).click();
 	const menu = await page.getByTestId('saved-areas-menu').boundingBox();
 	expect(menu!.x + menu!.width).toBeLessThanOrEqual(375);
 	await noHorizontalScroll(page);
