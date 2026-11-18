@@ -121,7 +121,7 @@ Rules of the save:
 
 ## Step 6: finish
 
-1. Write `summary_md`: a short summary of 2 to 5 sentences, then a ranked table of the best matches first, with the columns Listing (`[[listing:<id>]]` and the address), Verdict, Photos and Note. Then a short "Caveats" list: skipped listings, failed photos and unclear photos.
+1. Write `summary_md`: a short summary of 2 to 5 sentences. Then a "Top picks" list of the best matches first, 3 to 8 lines, one listing on each line: `- [[listing:<id>]] <address> · <verdict> · <one short reason>`. Scout shows these lines as cards with a photo. Then a ranked table of the other matches, with the columns Listing (`[[listing:<id>]]` and the address), Verdict, Photos and Note. Then a short "Caveats" list: skipped listings, failed photos and unclear photos.
 2. Call `finish_air_research` with:
    - `claim_token` and `job_id`
    - `outcome`: `done` when each listing has a result, `partial` when some listings are still pending, `stopped` after `stop` = true, else `failed`

@@ -30,3 +30,17 @@ describe('File sections', () => {
 		assert.equal(authorColor('aif', null, [1, 2]), AUTHOR_COLORS[3]);
 	});
 });
+
+import { listingIds, pickIds } from '../../src/lib/files/sections.ts';
+
+describe('listing cards of a text', () => {
+	it('takes one listing for each list or table line, 3 or more', () => {
+		const text = 'Top picks:\n- [[listing:4]] big yard, near [[listing:9]]\n- [[listing:5]]\n1. [[listing:6]] views\n| [[listing:7]] | x |';
+		assert.deepEqual(pickIds(text), [4, 5, 6, 7]);
+		assert.deepEqual(pickIds('- [[listing:1]]\n- [[listing:2]]'), []);
+		assert.deepEqual(pickIds('See [[listing:1]], [[listing:2]] and [[listing:3]].'), []);
+	});
+	it('finds each listing chip once', () => {
+		assert.deepEqual(listingIds('[[listing:3]] and [[listing:1]], again [[listing:3]]'), [3, 1]);
+	});
+});

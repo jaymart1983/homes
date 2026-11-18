@@ -492,3 +492,17 @@ def test_z02_zillow_link_and_subtype_of_the_listing_view(l11_db: str, client: Te
         with psycopg.connect(l11_db, autocommit=True) as conn:
             conn.execute("DELETE FROM core.listing_zillow WHERE zpid IN ('7001', '7002', '7003')")
             conn.execute("DELETE FROM core.listing_external_id WHERE scheme = 'zillow'")
+
+
+def test_listing_cards_have_a_signed_thumbnail_and_no_portal_url(client: TestClient) -> None:
+    """Round 4: the cards of the File view and AiF. Listing 3 is outside the price band: no thumbnail."""
+    r = client.get("/api/listings/cards", params={"ids": "3,1,999999,1"})
+    assert r.status_code == 200, r.text
+    _assert_no_portal_image(r.text)
+    cards = r.json()["cards"]
+    assert [c["id"] for c in cards] == [3, 1]
+    assert cards[1]["thumb"].startswith("https://img.scoutguide.net/r/m/photo/48/")
+    _assert_signed(cards[1]["thumb"])
+    assert cards[0]["thumb"] is None
+    assert {"address", "price", "beds", "baths", "sqft", "lat", "lon"} <= set(cards[1])
+    assert client.get("/api/listings/cards", params={"ids": "1;DROP"}).status_code == 422

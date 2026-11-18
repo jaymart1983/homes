@@ -347,3 +347,20 @@ test('a listing link in a File opens the listing panel and the File stays with i
 		return p.x + p.width <= f.x + 1;
 	}).toBe(true);
 });
+
+test('3 or more picked listings show as cards, and a card opens the listing', async ({ page, context, baseURL }) => {
+	const server = new FilesServer();
+	server.files[0].body_md = 'Top picks:\n- [[listing:1]] big yard\n- [[listing:2]] views\n- [[listing:3]] garage';
+	const cards = [1, 2, 3].map((id) => ({ id, address: `${id} Test St`, city: 'Lehi', price: 400000 + id, beds: 3, baths: 2, sqft: 1800, status: 'active', lat: 40.4 + id / 100, lon: -111.85, thumb: null }));
+	await openMap(page, context, baseURL!, server);
+	await context.route('**/api/listings/cards?*', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ cards }) }));
+	await page.getByTestId('files-tab').click();
+	await page.getByTestId('file-tile').first().click();
+	const shown = page.getByTestId('file-view').getByTestId('listing-card');
+	await expect(shown).toHaveCount(3);
+	await expect(shown.first()).toContainText('$400,001');
+	await expect(shown.first()).toContainText('3 bd · 2 ba · 1,800 sq ft');
+	await shown.first().click();
+	await expect(page.getByTestId('listing-panel')).toBeVisible();
+	await expect(page.getByTestId('file-view')).toBeVisible();
+});

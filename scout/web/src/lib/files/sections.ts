@@ -54,3 +54,23 @@ export function authorColor(actor: 'user' | 'air' | 'aif', userId: number | null
 	const i = userId === null ? -1 : persons.indexOf(userId);
 	return AUTHOR_COLORS[i === 1 ? 1 : 0];
 }
+
+const PICK_LINE = /^\s*(?:[-*+]|\d+[.)]|\|)\s*.*?\[\[listing:(\d+)\]\]/;
+const LISTING_REF = /\[\[listing:(\d+)\]\]/g;
+
+/** Round 4: the listings of a list or a table, one for each line. 3 or more give cards. Else an empty list. */
+export function pickIds(text: string, min = 3): number[] {
+	const ids: number[] = [];
+	for (const line of text.split('\n')) {
+		const m = PICK_LINE.exec(line);
+		if (m && !ids.includes(Number(m[1]))) ids.push(Number(m[1]));
+	}
+	return ids.length >= min ? ids : [];
+}
+
+/** Each listing that a text names with a [[listing:<id>]] chip, in order, once. */
+export function listingIds(text: string): number[] {
+	const ids: number[] = [];
+	for (const m of text.matchAll(LISTING_REF)) if (!ids.includes(Number(m[1]))) ids.push(Number(m[1]));
+	return ids;
+}

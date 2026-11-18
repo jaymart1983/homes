@@ -8,6 +8,8 @@
 	import { filesStore } from '../files/files.svelte';
 	import { mapCommands, mapScope } from '../scope/scope.svelte';
 	import { listingMarks } from '../listing/marks.svelte';
+	import ListingCards from '../listing/ListingCards.svelte';
+	import { pickIds } from '../files/sections';
 	import RichText from '../text/RichText.svelte';
 	import { cancelRun, clearThread, connect, loadThread, revertLast, sendMessage, stopTurn } from './air';
 	import {
@@ -362,6 +364,10 @@ ${r.error}` : r.task}>
 					{@const body = shownBody(m, streams[m.id])}
 					{#if body}
 						<RichText text={body} refs={textRefs(m.refs)} onref={openInline} />
+						{#if m.state !== 'streaming'}
+							{@const picks = pickIds(body)}
+							{#if picks.length}<ListingCards ids={picks} onpick={(lid) => mapCommands.selectListing(lid, !!fileId)} />{/if}
+						{/if}
 					{/if}
 					{#if m.state === 'streaming' && !(isLast && stale)}
 						<div class="thinking" data-testid="air-thinking" aria-label={`${persona} is thinking`}>

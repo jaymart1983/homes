@@ -39,7 +39,8 @@
 	import { Autosaver, type SaveState } from './autosave';
 	import { filesStore } from './files.svelte';
 	import NoteBlocks from './NoteBlocks.svelte';
-	import { leadText, splitSections } from './sections';
+	import ListingCards from '../listing/ListingCards.svelte';
+	import { leadText, listingIds, pickIds, splitSections } from './sections';
 
 	interface Props {
 		id: number;
@@ -52,8 +53,12 @@
 		onexpand?: () => void;
 		/** The title of the File, for the tab title of the page mode. */
 		ontitle?: (title: string) => void;
+		/** Round 4: the listings that the File text names. The File page shows them on its small map. */
+		onlistings?: (ids: number[]) => void;
+		/** The tab label of the tiles column on a phone. */
+		tilesLabel?: string;
 	}
-	let { id, mode = 'panel', tiles, onclose, onexpand, ontitle }: Props = $props();
+	let { id, mode = 'panel', tiles, onclose, onexpand, ontitle, onlistings, tilesLabel = 'Files' }: Props = $props();
 
 	let doc = $state<FileDoc | null>(null);
 	let blocks = $state<NoteBlock[] | null>(null);
@@ -173,12 +178,22 @@
 		schedulePoll();
 	}
 
-	/** A listing link in the text selects the listing on the map. The page mode has no map. */
+	/** A listing link in the text selects the listing on the map (the File page listens too). */
 	function openRef(type: string, rid: number): boolean {
-		if (type !== 'listing' || mode === 'page') return false;
+		if (type !== 'listing') return false;
 		mapCommands.selectListing(rid, true);
 		return true;
 	}
+
+	function pick(rid: number): void {
+		mapCommands.selectListing(rid, true);
+	}
+
+	let fileListings = $derived(listingIds(body).join(','));
+	$effect(() => {
+		const ids = fileListings;
+		onlistings?.(ids ? ids.split(',').map(Number) : []);
+	});
 
 	let textRefs = $derived(refs.map((r) => ({ entity_type: r.type, entity_id: r.id, name: r.label })));
 
@@ -374,6 +389,8 @@
 				<p class="muted">Empty</p>
 			{:else if !showAll}
 				<div class="lead" class:clamped={hasMore} data-testid="file-lead"><RichText text={lead} refs={textRefs} onref={openRef} /></div>
+				{@const leadPicks = pickIds(lead)}
+				{#if leadPicks.length}<ListingCards ids={leadPicks} onpick={pick} />{/if}
 				{#if hasMore}
 					<button type="button" class="link more" data-testid="file-show-all" onclick={() => (showAll = true)}>
 						Show all{parts.sections.length ? ` (${parts.sections.length} sections)` : ''}
@@ -381,11 +398,16 @@
 				{/if}
 			{:else}
 				<div class="full" data-testid="file-full">
-					{#if parts.intro}<RichText text={parts.intro} refs={textRefs} onref={openRef} />{/if}
+					{#if parts.intro}
+						<RichText text={parts.intro} refs={textRefs} onref={openRef} />
+						{@const introPicks = pickIds(parts.intro)}
+						{#if introPicks.length}<ListingCards ids={introPicks} onpick={pick} />{/if}
+					{/if}
 					{#each parts.sections as s, i (i)}
 						<details class="section" open={!parts.intro && i === 0}>
 							<summary>{s.heading}</summary>
 							<RichText text={s.body} refs={textRefs} onref={openRef} />
+							{#if pickIds(s.body).length}<ListingCards ids={pickIds(s.body)} onpick={pick} />{/if}
 						</details>
 					{/each}
 				</div>
@@ -414,7 +436,7 @@
 		<div class="tabs" role="tablist" aria-label="File parts">
 			<button type="button" role="tab" aria-selected={tab === 'aif'} onclick={() => (tab = 'aif')}>AiF</button>
 			<button type="button" role="tab" aria-selected={tab === 'file'} onclick={() => (tab = 'file')}>File</button>
-			{#if tiles}<button type="button" role="tab" aria-selected={tab === 'files'} onclick={() => (tab = 'files')}>Files</button>{/if}
+			{#if tiles}<button type="button" role="tab" aria-selected={tab === 'files'} onclick={() => (tab = 'files')}>{tilesLabel}</button>{/if}
 		</div>
 	{/if}
 	<div class="col col-file" data-col="file">
