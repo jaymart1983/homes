@@ -159,7 +159,24 @@ def test_a_match_must_be_within_200_m() -> None:
 
 
 def test_a_near_place_with_another_name_is_no_match() -> None:
-    hits = [_cand("ChIJnear000001", "Whole Foods Market", LAT, LON)]
+    hits = [_cand("ChIJnear000001", "Whole Foods Market", LAT + 0.0005, LON)]  # about 55 m
+    assert pp.pick_match("Harmons", LAT, LON, hits) is None
+
+
+def test_a_renamed_place_at_the_same_spot_is_a_match() -> None:
+    hits = [
+        _cand("ChIJsame000001", "The Hub and Biscotts Cafe", LAT + 0.00002, LON),  # about 2 m
+        _cand("ChIJfar0000001", "Daybreak Community Center", LAT + 0.009, LON),  # about 1 km
+    ]
+    best = pp.pick_match("Daybreak Information Center & Cafe", LAT, LON, hits)
+    assert best is not None and best.google_id == "ChIJsame000001"
+
+
+def test_two_places_at_the_same_spot_with_other_names_is_no_match() -> None:
+    hits = [
+        _cand("ChIJsame000001", "Whole Foods Market", LAT, LON),
+        _cand("ChIJsame000002", "Planet Fitness", LAT + 0.0004, LON),  # about 45 m
+    ]
     assert pp.pick_match("Harmons", LAT, LON, hits) is None
 
 

@@ -57,6 +57,10 @@ DEFAULT_CAPS = {"search": (40, 4500), "photo": (40, 900)}
 HARD_CEILING = {"search": 5000, "photo": 1000}
 NAME_MIN = 0.6
 MATCH_RADIUS_M = 200.0
+#: A hit with another name is a match when it is this near and alone. Our place names can be old.
+SAME_SPOT_M = 30.0
+#: The other hits must be farther than this.
+SAME_SPOT_ALONE_M = 100.0
 NONE_DAYS = 30
 ERROR_DAYS = 1
 SET_TTL_MIN = 10
@@ -240,6 +244,8 @@ def pick_match(
 
     A hit must be MATCH_RADIUS_M or nearer. The hit with the stored Google ID wins. Else the hit with the
     most similar name wins (NAME_MIN or more). The nearer hit wins between two equal names.
+    With no similar name, a hit SAME_SPOT_M or nearer wins when each other hit is farther
+    than SAME_SPOT_ALONE_M.
     """
     near = [(h, distance_m(lat, lon, h.lat, h.lon)) for h in hits]
     near = [(h, d) for h, d in near if d <= MATCH_RADIUS_M]
@@ -249,9 +255,13 @@ def pick_match(
                 return h
     scored = [(name_similarity(name, h.name), -d, h) for h, d in near]
     scored = [s for s in scored if s[0] >= NAME_MIN]
-    if not scored:
-        return None
-    return max(scored, key=lambda s: (s[0], s[1]))[2]
+    if scored:
+        return max(scored, key=lambda s: (s[0], s[1]))[2]
+    # The business at the point can have a new name. Use it when it is the only hit at that spot.
+    near.sort(key=lambda hd: hd[1])
+    if near and near[0][1] <= SAME_SPOT_M and all(d > SAME_SPOT_ALONE_M for _, d in near[1:]):
+        return near[0][0]
+    return None
 
 
 # ---------------------------------------------------------------- views (app)
