@@ -123,6 +123,10 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
   Example: `wsl.exe -d Ubuntu-24.04 --cd /home/jason/code/scout -- bash -lc 'scout/ops/ci/ops.sh'`.
   Do not run a CI script from a Windows clone. Git for Windows can check out CRLF line endings, and bash fails on them.
   A Windows clone must set `core.autocrlf false`. Commit LF line endings only.
+- A pull request CI run takes 5 minutes or less, and a full run takes 8 minutes or less. A slower job is a bug.
+- Before a push, run only the tests for the changed code.
+- Read the existing logs in `~/ci/logs` before a re-run.
+- Wait on CI with one background wait.
 - Remove each test container with `docker rm -f -v`, so that no volume stays.
 - Give each test container a unique name with your work package ID, for example `pg-p0-03`.
 - If you publish a host port, use a free port above 55400.
@@ -131,8 +135,9 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 ## 11. CI
 
 - CI runs on the Windows build machine, not on GitHub (owner, 2026-11-16). GitHub stores the code only.
-- `scout/ops/ci/local-ci.sh` runs all 31 jobs, 3 at a time (`CI_PARALLEL`), each in its own clone. Each job calls a script in `scout/ops/ci/`.
-  The commits run one at a time: two runs of the same job would use the same database port.
+- `scout/ops/ci/local-ci.sh` runs all 31 jobs, 5 at a time (`CI_PARALLEL`), each in its own clone. Each job calls a script in `scout/ops/ci/`.
+  Two runs at the same time need different `CI_SLOT` values. An agent uses the slot of its task (4 to 19).
+  The browser tests of `web-e2e` run alone with `CI_E2E_WORKERS` workers (default 6).
 - The systemd user timer `scout-ci.timer` in WSL runs `scout/ops/local/ci-poll.sh` each 5 minutes.
   It tests each new head of `main`, `rebuild/integration` and each open pull request.
   A pull request runs only the jobs for the files it changes (`select_jobs` in `ci-poll.sh`). `main` and integration run all jobs.
