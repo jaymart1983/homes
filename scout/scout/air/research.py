@@ -244,10 +244,13 @@ async def _request(
 ) -> provider.Round:
     """Reserve, send one request and settle. Raise spend.CapReached at the cap."""
     run_id, thread_id = int(run["id"]), int(run["thread_id"])
+
+    async def count(body: Mapping[str, Any]) -> int:
+        return await provider.count_tokens(client, body)
+
+    estimate = await spend.request_estimate(request, count)
     async with pool.connection() as conn:
-        reservation = await spend.reserve(
-            conn, FEATURE, spend.estimate_usd(request), thread_id=thread_id, run_id=run_id
-        )
+        reservation = await spend.reserve(conn, FEATURE, estimate, thread_id=thread_id, run_id=run_id)
     try:
         message = await provider.stream_once(client, request, None)
     except asyncio.CancelledError:
@@ -723,7 +726,7 @@ async def _run(pool: AsyncConnectionPool, run_id: int, deps: ResearchDeps) -> di
                 else:
                     body = text or "The researcher wrote no result."
     except spend.CapReached as exc:
-        state, error = "cap_reached", spend.cap_text(exc.spend)
+        state, error = "cap_reached", spend.run_stop_text(exc)
         if run["kind"] == "photo_review":
             body = await synthesize(pool, None, run, partial=True)
     except RunStopped:

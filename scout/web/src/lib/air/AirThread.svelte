@@ -96,7 +96,7 @@
 		} else if (m.state === 'streaming' && !streams[m.id] && m.body) {
 			streams = { ...streams, [m.id]: align(newStream(), m.body, 0) };
 		}
-		if (m.state === 'cap_reached') capHit = true;
+		// An old cap_reached reply does not pause the thread. Only the live spend (or a 402 answer) does.
 		void scrollEnd();
 	}
 

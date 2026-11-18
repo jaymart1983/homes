@@ -1006,9 +1006,8 @@ async def start_research(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any])
             "code": "over_budget",
             "estimate_usd": float(estimate),
             "left_usd": float(state.left_usd),
-            "message": spend.cap_text(state)
-            if state.paused
-            else "The run costs more than the budget that is left.",
+            "message": spend.cap_text(state) if state.paused else spend.step_text(state, estimate),
+            "spend": spend.live_line(state),
         }
     title = " ".join(str(a.get("file_title") or "").split())[:120] or None
     async with conn.transaction():
@@ -1130,7 +1129,8 @@ async def start_file_review(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, An
             "left_usd": float(state.left_usd),
             "message": spend.cap_text(state)
             if state.paused
-            else "The full review costs more than the budget that is left. Offer a quick summary.",
+            else spend.step_text(state, estimate) + " Offer a quick summary.",
+            "spend": spend.live_line(state),
         }
     files = _files()
     async with conn.transaction():

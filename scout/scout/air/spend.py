@@ -12,12 +12,19 @@ Rules (money guard, tests in tests/air/test_spend_unit.py and tests/app/test_air
    The usage rows replace the estimate. Web searches become one air_web row (usage.server_tool_use).
 6. A reservation that nobody settles (a worker crash) stays for 15 minutes. Then the tick releases it.
 7. An unknown model gets the Opus 5.5 price (budget.price_for). That is the highest known price row.
+8. Round 4 (a false "cap reached" at 1.32 USD of 25 USD): the prompt estimate does not count base64 data
+   or encrypted web results by their bytes. A base64 document counts by its decoded size, an encrypted
+   search result by a sixth of its length. The estimate is never more than the context window. A big
+   request gets its real prompt size from count_tokens (request_estimate). When a step costs more than
+   the money left, the text says so. It does not say that the monthly limit is reached.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+import math
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -36,6 +43,17 @@ FEATURES = ("air_chat", "air_summary", "air_research", "air_web")
 WEB_SEARCH_USD = Decimal("0.01")
 #: High estimate of the tokens of one image block (an image of about 1.2 megapixels).
 IMAGE_TOKENS = 1600
+#: The context window of the AiR models (Opus 5.5, Sonnet 5.5, Haiku 5.5). A prompt is never larger.
+CONTEXT_TOKENS = 1_000_000
+#: Above this prompt estimate, request_estimate asks count_tokens for the real size.
+BIG_PROMPT_TOKENS = 50_000
+#: A base64 document (a PDF from web_fetch) counts one token for each DOCUMENT_BYTES_PER_TOKEN decoded
+#: bytes, and DOCUMENT_MIN_TOKENS or more. A PDF page is about 1,500 to 3,000 tokens and 30 to 100 KB.
+DOCUMENT_BYTES_PER_TOKEN = 20
+DOCUMENT_MIN_TOKENS = 3000
+#: Encrypted web search content counts one token for each ENCRYPTED_CHARS_PER_TOKEN characters.
+ENCRYPTED_CHARS_PER_TOKEN = 6
+_ENCRYPTED_KEYS = ("encrypted_content", "encrypted_index")
 #: The tick releases an open reservation after this time.
 RESERVATION_TTL_S = 15 * 60
 # Advisory lock of the cap. High half "AiRC", low half 1.
@@ -94,34 +112,90 @@ def cap_text(spend: Spend) -> str:
     return f"AiR reached the monthly limit of {limit}. It works again on {day}."
 
 
+def _cents(value: Decimal) -> str:
+    return f"${Decimal(value).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}"
+
+
+def step_text(spend: Spend, est_usd: Decimal) -> str:
+    """Return the text of one step that costs more than the money left. The monthly limit is not reached."""
+    return f"This step needs about {_cents(est_usd)}, and {_cents(spend.left_usd)} is left this month."
+
+
+def live_line(spend: Spend) -> str:
+    """Return the live spend line of a turn. The model trusts it over old messages and events."""
+    line = (
+        f"Spend this month: {_cents(spend.spent_usd)} of {money(spend.cap_usd)}."
+        f" Left: {_cents(spend.left_usd)}. Resets on {day_text(spend.resets_on)}."
+    )
+    return line + (" The monthly limit is reached." if spend.paused else "")
+
+
 class CapReached(RuntimeError):
-    """The monthly cap does not allow the request. No request was sent."""
+    """The money guard does not allow the request. No request was sent."""
 
     def __init__(self, spend: Spend, est_usd: Decimal = Decimal(0)) -> None:
-        super().__init__(cap_text(spend))
         self.spend = spend
         self.est_usd = est_usd
+        super().__init__(self.text)
+
+    @property
+    def text(self) -> str:
+        """The monthly limit text when the cap is reached, else the text of a step that costs too much."""
+        return cap_text(self.spend) if self.spend.paused else step_text(self.spend, self.est_usd)
+
+
+def run_stop_text(exc: CapReached) -> str:
+    """Return the end text of a research run that stopped at the money guard."""
+    if exc.spend.paused:
+        return cap_text(exc.spend)
+    return (
+        f"This research step stopped: its cost estimate (about {_cents(exc.est_usd)}) was above the money"
+        f" left ({_cents(exc.spend.left_usd)}). Ask again to retry."
+    )
 
 
 # ---------------------------------------------------------------- estimates
 
 
-def _count_images(messages: Any) -> int:
-    count = 0
-    for message in messages or []:
-        content = message.get("content") if isinstance(message, Mapping) else None
-        if not isinstance(content, list):
-            continue
-        for block in content:
-            if not isinstance(block, Mapping):
-                continue
-            if block.get("type") == "image":
-                count += 1
-            elif block.get("type") == "tool_result" and isinstance(block.get("content"), list):
-                count += sum(
-                    1 for b in block["content"] if isinstance(b, Mapping) and b.get("type") == "image"
-                )
-    return count
+def _light(value: Any, extra: list[int]) -> Any:
+    """Return a copy with no base64 data and no encrypted text. Add their token estimate to extra[0].
+
+    An image block counts IMAGE_TOKENS. A base64 document counts its decoded size. Encrypted web search
+    content counts a sixth of its length.
+    """
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        kind = value.get("type")
+        if kind == "image":
+            extra[0] += IMAGE_TOKENS
+        for key, item in value.items():
+            if key in _ENCRYPTED_KEYS and isinstance(item, str):
+                extra[0] += math.ceil(len(item) / ENCRYPTED_CHARS_PER_TOKEN)
+                out[key] = ""
+            elif key == "source" and isinstance(item, Mapping) and item.get("type") == "base64":
+                data = item.get("data")
+                if kind != "image" and isinstance(data, str):
+                    decoded = len(data) * 3 // 4
+                    extra[0] += max(DOCUMENT_MIN_TOKENS, math.ceil(decoded / DOCUMENT_BYTES_PER_TOKEN))
+                out[key] = {k: v for k, v in item.items() if k != "data"}
+            else:
+                out[key] = _light(item, extra)
+        return out
+    if isinstance(value, list | tuple):
+        return [_light(item, extra) for item in value]
+    return value
+
+
+def estimate_prompt_tokens(request: Mapping[str, Any]) -> int:
+    """Return a high estimate of the prompt tokens, CONTEXT_TOKENS or fewer."""
+    extra = [0]
+    light = {k: _light(v, extra) for k, v in request.items() if k in ("system", "tools", "messages")}
+    return min(CONTEXT_TOKENS, budget.estimate_prompt_tokens(light) + extra[0])
+
+
+def needs_count(request: Mapping[str, Any]) -> bool:
+    """Return True when the prompt estimate is big enough to ask count_tokens for the real size."""
+    return estimate_prompt_tokens(request) > BIG_PROMPT_TOKENS
 
 
 def _web_search_uses(tools: Any) -> int:
@@ -132,19 +206,44 @@ def _web_search_uses(tools: Any) -> int:
     return uses
 
 
-def estimate_usd(request: Mapping[str, Any]) -> Decimal:
+def estimate_usd(request: Mapping[str, Any], prompt_tokens: int | None = None) -> Decimal:
     """Return a high cost estimate of one request in USD.
 
-    The prompt estimate is one token for each 3 bytes of the JSON text, plus IMAGE_TOKENS for each image.
-    The output is the full max_tokens. Each allowed web search adds WEB_SEARCH_USD.
+    prompt_tokens: the counted prompt (count_tokens). None: estimate_prompt_tokens, one token for each
+    3 bytes of the JSON text with no base64 data, plus the images, documents and encrypted web results.
+    The prompt is CONTEXT_TOKENS or fewer. The output is the full max_tokens. Each allowed web search adds
+    WEB_SEARCH_USD.
     """
     model = str(request.get("model") or budget.UNKNOWN_MODEL_ROW)
-    prompt = budget.estimate_prompt_tokens(request) + IMAGE_TOKENS * _count_images(request.get("messages"))
+    if prompt_tokens is None:
+        prompt = estimate_prompt_tokens(request)
+    else:
+        prompt = min(CONTEXT_TOKENS, max(0, int(prompt_tokens)))
     attempt = budget.Attempt(
         model=model, input_tokens=prompt, output_tokens=int(request.get("max_tokens") or 0)
     )
     cost, _ = budget.cost_usd(attempt)
     return (cost + WEB_SEARCH_USD * _web_search_uses(request.get("tools"))).quantize(_CENT)
+
+
+Counter = Callable[[Mapping[str, Any]], Awaitable[int]]
+
+
+async def request_estimate(request: Mapping[str, Any], count: Counter | None = None) -> Decimal:
+    """Return the cost estimate of a request. A big request asks count for the real prompt size.
+
+    A failed count uses the local estimate. count is free (the count_tokens endpoint).
+    """
+    if count is not None and needs_count(request):
+        try:
+            return estimate_usd(request, prompt_tokens=await count(request))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the local estimate is the fallback.
+            log.warning(
+                "count_tokens failed (%s). The cap check uses the local estimate.", type(exc).__name__
+            )
+    return estimate_usd(request)
 
 
 def web_searches(usage: Any) -> int:

@@ -306,10 +306,15 @@ class Session:
 
     async def count_tokens(self, request: Mapping[str, Any]) -> int:
         """Return the input tokens of a request (count_tokens endpoint, no cost)."""
-        keys = ("model", "system", "tools", "messages")
-        body = {k: request[k] for k in keys if k in request}
-        result = await self._client.beta.messages.count_tokens(**body)
-        return int(_get(result, "input_tokens") or 0)
+        return await count_tokens(self._client, request)
+
+
+async def count_tokens(client: Any, request: Mapping[str, Any]) -> int:
+    """Return the input tokens of a request (count_tokens endpoint, no cost)."""
+    keys = ("model", "system", "tools", "messages")
+    body = {k: request[k] for k in keys if k in request}
+    result = await client.beta.messages.count_tokens(**body)
+    return int(_get(result, "input_tokens") or 0)
 
 
 def build_summary_request(system: str, text: str) -> dict[str, Any]:

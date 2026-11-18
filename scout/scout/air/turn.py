@@ -246,9 +246,12 @@ def history_parts(rows: Sequence[Mapping[str, Any]], summary: str | None) -> lis
     return parts
 
 
-def build_messages(plan: Plan, now: datetime) -> list[dict[str, Any]]:
+def build_messages(plan: Plan, now: datetime, live: spend.Spend | None = None) -> list[dict[str, Any]]:
     parts = history_parts(plan.rows, plan.thread["summary"])
     tail = [f"<now>{provider.local_time(now)}</now>"]
+    if live is not None:
+        # Round 4: the live spend. The model trusts it over an old "monthly limit" event in the history.
+        tail.append(f"<spend>{spend.live_line(live)}</spend>")
     if plan.file is not None:
         tail.append(provider.render_file(plan.file))
     parts.append(("user", "\n".join(tail)))
@@ -465,7 +468,7 @@ async def _turn(
         return {"thread_id": thread_id, "reply_id": reply_id, "state": "cap_reached"}
     try:
         async with deps.client_factory(pool) as client:
-            return await _with_client(pool, client, plan, deps, now)
+            return await _with_client(pool, client, plan, deps, now, state)
     except claude_api.ApiKeyMissing as exc:
         log.error("Thread %s: %s", thread_id, exc)
         await _finish(pool, thread_id, reply_id, body=TEXT_NO_KEY, state="failed", model=None, ctx=None)
@@ -473,7 +476,12 @@ async def _turn(
 
 
 async def _with_client(
-    pool: AsyncConnectionPool, client: Any, plan: Plan, deps: TurnDeps, now: datetime | None
+    pool: AsyncConnectionPool,
+    client: Any,
+    plan: Plan,
+    deps: TurnDeps,
+    now: datetime | None,
+    live: spend.Spend | None = None,
 ) -> dict[str, Any]:
     thread_id, reply_id = int(plan.thread["id"]), int(plan.reply["id"])
     await maybe_summarize(pool, client, plan)
@@ -513,7 +521,7 @@ async def _with_client(
         model=model,
         system=system_prompt(kind),
         tools=tools.tool_params(tool_mode(kind)),
-        messages=build_messages(plan, now or utcnow()),
+        messages=build_messages(plan, now or utcnow(), live),
         effort=provider.CHAT_EFFORT,
         max_tokens=provider.CHAT_MAX_TOKENS,
     )
@@ -527,13 +535,13 @@ async def _with_client(
             writer.new_round()
             round_start = len(writer.body)
             request = session.request()
+            # A big request (web results in the loop) gets its real prompt size from count_tokens.
+            estimate = await spend.request_estimate(request, session.count_tokens)
             try:
                 async with pool.connection() as conn:
-                    reservation = await spend.reserve(
-                        conn, FEATURE, spend.estimate_usd(request), thread_id=thread_id, now=now
-                    )
+                    reservation = await spend.reserve(conn, FEATURE, estimate, thread_id=thread_id, now=now)
             except spend.CapReached as exc:
-                final_state, notice = "cap_reached", spend.cap_text(exc.spend)
+                final_state, notice = "cap_reached", exc.text
                 break
             try:
                 result = await session.send(writer.on_text)

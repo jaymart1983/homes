@@ -424,3 +424,43 @@ def test_place_and_bbox_narrow_the_listings(adb: dict[str, Any]) -> None:
     assert none["total"] == 0 and "bbox" in none["place_note"]
     assert [r["id"] for r in box["rows"]] == [1] and box["place_filter"]["bbox"][0] == -111.8495
     assert bad.is_error and json.loads(bad.content)["code"] == "bad_bbox"
+
+
+# -------------------------------------------------- round 4: false "cap reached" (written first)
+
+
+def test_the_turn_carries_the_live_spend(adb: dict[str, Any]) -> None:
+    thread_id, reply_id = dbutil.make_thread(adb["dsn"], adb["users"]["jason"])
+    dbutil.add_spend(adb["dsn"], "1.33")
+    client = dbutil.FakeClient([dbutil.message("end_turn", [dbutil.text("Hi.")])])
+    assert run_turn(adb, client, thread_id, reply_id)["state"] == "done"
+    last = json.dumps(client.requests[0]["messages"][-1])
+    assert "<spend>Spend this month: $1.33 of $100." in last
+
+
+def test_a_step_above_the_money_left_is_not_the_monthly_limit(adb: dict[str, Any]) -> None:
+    thread_id, reply_id = dbutil.make_thread(adb["dsn"], adb["users"]["jason"])
+    dbutil.add_spend(adb["dsn"], "99.99")
+    client = dbutil.FakeClient([])
+    assert run_turn(adb, client, thread_id, reply_id)["state"] == "cap_reached"
+    reply = _reply(adb, reply_id)
+    assert reply["body"].startswith("This step needs about $") and "$0.01 is left this month" in reply["body"]
+    assert "monthly limit" not in reply["body"]
+    assert client.requests == []
+
+
+def test_a_big_loop_request_is_counted_not_guessed(adb: dict[str, Any]) -> None:
+    """A big web result in the loop: count_tokens gives the real size, so the step is allowed."""
+    thread_id, reply_id = dbutil.make_thread(adb["dsn"], adb["users"]["jason"])
+    # 1 USD left of 100. Bytes / 3 of 3 MB of text is 1,000,000 tokens, 2 USD or more at each AiR model.
+    dbutil.add_spend(adb["dsn"], "99.00")
+    big = dbutil.text("x" * 3_000_000)
+    client = dbutil.FakeClient(
+        [
+            dbutil.message("tool_use", [big, dbutil.tool_use("list_listings", {"scope": "all"})]),
+            dbutil.message("end_turn", [dbutil.text("Done.")]),
+        ]
+    )
+    out = run_turn(adb, client, thread_id, reply_id)
+    assert out["state"] == "done", _reply(adb, reply_id)["body"]
+    assert len(client.counts) >= 1
