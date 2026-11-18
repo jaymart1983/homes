@@ -1,5 +1,6 @@
 <!--
-	Photo roll of one listing: /listing/<id>/photos?i=<index>. The listing panel opens it in a new tab.
+	Photo roll of one listing: /listing/<id>/photos?i=<index>. "Open in new tab" of the photo overlay opens it,
+	and so does a click with a modifier key on the photo of the listing panel.
 	- Header: the cover photo (small), the price, the address, the facts and the status.
 	- Main area: the current photo, as large as it fits, with the previous and next arrows.
 	  The keys ArrowLeft and ArrowRight also move the roll. The roll wraps at the two ends (photoRoll.ts).

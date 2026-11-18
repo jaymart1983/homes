@@ -13,10 +13,13 @@
 
 <script lang="ts">
 	import * as maplibregl from 'maplibre-gl';
-	import type { GeoJSONSource, MapLayerMouseEvent, StyleSpecification } from 'maplibre-gl';
+	import type { GeoJSONSource, MapLayerMouseEvent, MapMouseEvent, StyleSpecification } from 'maplibre-gl';
 	import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import { onDestroy, onMount, untrack } from 'svelte';
+	import { price } from '../format';
+	import { factsText, loadCards } from '../listing/cards';
+	import PeekCard from '../listing/PeekCard.svelte';
 	import type { BasemapPref } from '../prefs';
 	import { chooseBasemap, localBasemap, type Basemap, type BasemapKind } from './basemap';
 	import {
@@ -49,7 +52,8 @@
 	import { addAreaReportLayers, AREA_REPORT, readAreaReportColors, setAreaReportData } from './layers/areaReport';
 	import { addClusterLayers, AMENITY_CLUSTER_CLICK_LAYERS, AMENITY_CLUSTER_LAYERS, AMENITY_CLUSTERS, setClusterColor, setClusterData } from './layers/clusters';
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
-	import { SELECTED_LAYERS, selectedFilter, stackIds } from './layers/listings';
+	import { LISTING_CLICK_LAYERS, SELECTED_LAYERS, selectedFilter, stackIds } from './layers/listings';
+	import { HoverDelay, type PeekData } from './listingHover';
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
@@ -225,6 +229,12 @@
 		m.on('webglcontextlost', onContextLost);
 		m.on('webglcontextrestored', onContextRestored);
 		m.on('click', onClick);
+		// Owner, 2026-11-18: a hover card on the listing pins. A move, a press or a pointer leave hides it.
+		m.on('mousemove', onHover);
+		m.on('mouseout', () => hover.hide());
+		m.on('mousedown', () => hover.hide());
+		m.on('movestart', () => hover.hide());
+		m.on('touchstart', () => hover.touch());
 		for (const id of TAP_LAYERS) {
 			m.on('mouseenter', id, () => (m.getCanvas().style.cursor = 'pointer'));
 			m.on('mouseleave', id, () => (m.getCanvas().style.cursor = ''));
@@ -336,8 +346,70 @@
 		}
 	}
 
+	/** The listing hover card (owner, 2026-11-18): the data of the pin, then the photo of its card. */
+	let peek = $state<PeekData | null>(null);
+	let peekPhoto = $state<string | null>(null);
+	const hover = new HoverDelay((d) => {
+		const was = peek?.id ?? null;
+		peek = d;
+		if (!d || d.id === was) return;
+		peekPhoto = null;
+		loadCards([d.id])
+			.then((c) => {
+				if (peek?.id === d.id) peekPhoto = c[0]?.thumb ?? null;
+			})
+			.catch(() => {
+				// The card shows no photo when the card request fails.
+			});
+	});
+
+	/** A touch screen shows no hover card. */
+	function canHover(): boolean {
+		return typeof matchMedia === 'function' && matchMedia('(hover: hover) and (pointer: fine)').matches;
+	}
+
+	function prop(v: unknown): number | null {
+		return typeof v === 'number' && Number.isFinite(v) ? v : null;
+	}
+
+	function onHover(e: MapMouseEvent): void {
+		const m = map;
+		if (!m || draw || !canHover() || m.isMoving() || e.originalEvent.buttons) {
+			hover.hide();
+			return;
+		}
+		const layers = LISTING_CLICK_LAYERS.filter((id) => m.getLayer(id));
+		const r = 3;
+		const hits = layers.length
+			? m.queryRenderedFeatures(
+					[
+						[e.point.x - r, e.point.y - r],
+						[e.point.x + r, e.point.y + r]
+					],
+					{ layers }
+				)
+			: [];
+		const hit = layers.map((id) => hits.find((h) => h.layer.id === id)).find((h) => h);
+		// A stack of units opens a list on a click. It has no hover card.
+		if (!hit || Number(hit.properties.stack_n) > 1) {
+			hover.hide();
+			return;
+		}
+		const p = hit.properties;
+		const text = (v: unknown) => (typeof v === 'string' ? v : '');
+		hover.move({
+			id: Number(hit.id ?? p.id),
+			x: e.originalEvent.clientX,
+			y: e.originalEvent.clientY,
+			price: price(p.list_price),
+			address: [text(p.address_line), p.unit ? `Unit ${String(p.unit)}` : '', text(p.city)].filter(Boolean).join(', '),
+			facts: factsText({ beds: prop(p.beds), baths: prop(p.baths), sqft: prop(p.sqft) })
+		});
+	}
+
 	async function onClick(e: MapLayerMouseEvent) {
 		const m = map;
+		hover.hide();
 		if (!m || draw) return;
 		const layers = TAP_LAYERS.filter((id) => m.getLayer(id));
 		// A tap target of 44 pixels: query a box around the point, not only the point.
@@ -408,6 +480,7 @@
 	});
 
 	onDestroy(() => {
+		hover.hide();
 		heatCtl?.destroy();
 		heatCtl = null;
 		optionalCtl?.destroy();
@@ -635,6 +708,9 @@
 </script>
 
 <div class="map" bind:this={container} data-testid="map"></div>
+{#if peek}
+	<PeekCard testid="listing-peek" x={peek.x} mid={peek.y} photo={peekPhoto} title={peek.price} lines={[peek.address, peek.facts]} />
+{/if}
 
 <style>
 	.map {
