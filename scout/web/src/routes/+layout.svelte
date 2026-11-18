@@ -65,6 +65,15 @@
 		position: fixed;
 		inset: 0;
 		overflow: hidden;
+		/* The map follows the AiR dock when it folds and unfolds. */
+		transition:
+			left 0.2s ease,
+			bottom 0.2s ease;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.content {
+			transition: none;
+		}
 	}
 	/* The map control group at the top right goes below the Profile button. */
 	.content :global(.maplibregl-ctrl-top-right) {
