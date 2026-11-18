@@ -5,6 +5,7 @@
 	No rating and no photo (owner decision). Text only. Each outside link opens only on a tap.
 -->
 <script lang="ts">
+	import AddToFiles from '../files/AddToFiles.svelte';
 	import { errorText } from '../api';
 	import { LEGACY_NOTE } from '../map/config';
 	import { loadStatus, sendVote } from './api';
@@ -82,6 +83,7 @@
 	<p class="kind">{categoryLabel}</p>
 	<h2>{text(properties.name) || categoryLabel}</h2>
 	{#if address}<p>{address}</p>{/if}
+	<AddToFiles link={{ place_id: placeId }} title={text(properties.name) || categoryLabel} kind="note" />
 
 	<div class="status">
 		<span class="pill {status}" data-testid="place-status">{STATUS_LABEL[status]}</span>

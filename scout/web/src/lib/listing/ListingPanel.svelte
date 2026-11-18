@@ -9,6 +9,7 @@
 	  A status line under the marks shows the state of the research.
 -->
 <script lang="ts">
+	import AddToFiles from '../files/AddToFiles.svelte';
 	import { tick } from 'svelte';
 	import { api, errorText } from '../api';
 	import ResearchStatus from '../candidates/ResearchStatus.svelte';
@@ -139,6 +140,7 @@
 		<h2>{price(l.list_price)}</h2>
 		<p class="addr">{[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city), [text(l.state), text(l.postal_code)].filter(Boolean).join(' ')].filter(Boolean).join(', ')}</p>
 		<p>{facts(l).join(' · ')}</p>
+		<div class="filebar"><AddToFiles link={{ listing_id: l.id }} title={[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city)].filter(Boolean).join(', ') || price(l.list_price)} kind="house" /></div>
 		{#if badge}<p class="badges"><span class="badge" data-testid="subtype-badge" data-subtype={badge.key} title={badge.title}>{badge.label}</span></p>{/if}
 		{#if l.is_builder_plan}<p class="note">Builder plan: not a built home.</p>{/if}
 		{#if l.in_band === false}<p class="note">Outside the price band (225,000 to 1,200,000 USD).</p>{/if}
@@ -220,6 +222,9 @@
 </aside>
 
 <style>
+	.filebar {
+		margin: 4px 0 8px;
+	}
 	.panel {
 		position: absolute;
 		z-index: 15;

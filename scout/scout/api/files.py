@@ -1,6 +1,7 @@
 """Files API (AIR-PLAN section 3.4): the Files drawer, notes, review and comments.
 
-- GET    /api/files?q=&listing_id=&status=active   Files with excerpt, current review and unread.
+- GET    /api/files?q=&listing_id=&saved_area_id=&place_id=&area_id=&status=active
+         Files with excerpt, current review and unread.
 - POST   /api/files                                Create a File.
 - GET    /api/files/{id}                           One File with notes, review and comments. Marks it seen.
 - PATCH  /api/files/{id}                           Change title, text or status. 409 on a stale version.
@@ -42,6 +43,8 @@ class CreateBody(BaseModel):
     kind: Kind
     listing_id: int | None = Field(default=None, ge=1, le=2**62)
     saved_area_id: int | None = Field(default=None, ge=1, le=2**62)
+    place_id: int | None = Field(default=None, ge=1, le=2**62)
+    area_id: int | None = Field(default=None, ge=1, le=2**62)
     body_md: str = Field(default="", max_length=files.MAX_BODY)
 
 
@@ -119,6 +122,9 @@ async def list_files(
     user: User,
     q: Annotated[str | None, Query(max_length=200)] = None,
     listing_id: Annotated[int | None, Query(ge=1, le=2**62)] = None,
+    saved_area_id: Annotated[int | None, Query(ge=1, le=2**62)] = None,
+    place_id: Annotated[int | None, Query(ge=1, le=2**62)] = None,
+    area_id: Annotated[int | None, Query(ge=1, le=2**62)] = None,
     file_status: Annotated[Literal["active", "archived", "all"], Query(alias="status")] = "active",
 ) -> Any:
     """List the Files, newest change first."""
@@ -130,6 +136,9 @@ async def list_files(
             listing_id=listing_id,
             status=None if file_status == "all" else file_status,
             user_id=user.user_id,
+            saved_area_id=saved_area_id,
+            place_id=place_id,
+            area_id=area_id,
         )
     return _out({"files": rows})
 
@@ -147,6 +156,8 @@ async def create_file(body: CreateBody, request: Request, user: User) -> Any:
                 actor=_actor(user),
                 listing_id=body.listing_id,
                 saved_area_id=body.saved_area_id,
+                place_id=body.place_id,
+                area_id=body.area_id,
             )
         except files.FileError as exc:
             raise _error(exc) from None

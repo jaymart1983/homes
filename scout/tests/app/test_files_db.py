@@ -143,6 +143,17 @@ def test_create_read_list_and_soft_delete(client: TestClient, db: psycopg.Connec
     ).fetchone() == (True,)
 
 
+def test_link_filters_find_the_file_of_a_record(client: TestClient) -> None:
+    place = new_file(client, "Camp", kind="note", place_id=7001)
+    area = new_file(client, "Hood", kind="neighborhood", area_id=7002)
+    saved = new_file(client, "Saved", kind="neighborhood", saved_area_id=7003)
+    assert (place["place_id"], area["area_id"], saved["saved_area_id"]) == (7001, 7002, 7003)
+    cases = (("place_id", 7001, place), ("area_id", 7002, area), ("saved_area_id", 7003, saved))
+    for key, value, want in cases:
+        found = client.get("/api/files", params={key: value}).json()["files"]
+        assert [x["id"] for x in found] == [want["id"]], key
+
+
 def test_create_refuses_bad_values(client: TestClient) -> None:
     assert client.post("/api/files", json={"title": "", "kind": "house"}).status_code == 422
     assert client.post("/api/files", json={"title": "x" * 121, "kind": "house"}).status_code == 422

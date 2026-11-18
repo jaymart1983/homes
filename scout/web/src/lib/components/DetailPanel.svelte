@@ -3,6 +3,7 @@
 	ListingPanel (lib/listing) shows a listing.
 -->
 <script lang="ts">
+	import AddToFiles from '../files/AddToFiles.svelte';
 	import { LEGACY_NOTE } from '../map/config';
 	import type { Selection } from '../map/types';
 
@@ -27,6 +28,7 @@
 		{#if p.phone}<p>Phone: {text(p.phone)}</p>{/if}
 		{#if p.website}<p class="mono small">Website: {text(p.website)}</p>{/if}
 		{#if p.legacy}<p class="note">{LEGACY_NOTE}</p>{/if}
+		{#if Number(p.id) > 0}<AddToFiles link={{ place_id: Number(p.id) }} title={text(p.name) || 'Campground'} kind="note" />{/if}
 	{/if}
 </aside>
 

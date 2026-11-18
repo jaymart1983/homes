@@ -88,7 +88,8 @@ def excerpt(body: str, limit: int = EXCERPT_CHARS) -> str:
 # ---------------------------------------------------------------- read
 
 _FILE_COLUMNS = """
-f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.body_md, f.created_by, f.created_by_user_id,
+f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.place_id, f.area_id, f.body_md, f.created_by,
+f.created_by_user_id,
 f.updated_by, f.source_run_id, f.status, f.version, f.created_at, f.updated_at
 """
 
@@ -114,6 +115,9 @@ async def list_files(
     listing_id: int | None = None,
     status: str | None = "active",
     user_id: int | None = None,
+    saved_area_id: int | None = None,
+    place_id: int | None = None,
+    area_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return the Files, newest change first. Each row has an excerpt, the current review and unread.
 
@@ -132,6 +136,16 @@ async def list_files(
     if listing_id is not None:
         where.append("f.listing_id = %(listing)s")
         params["listing"] = listing_id
+    # The link filters: the File of one saved area, place or area.
+    if saved_area_id is not None:
+        where.append("f.saved_area_id = %(saved_area)s")
+        params["saved_area"] = saved_area_id
+    if place_id is not None:
+        where.append("f.place_id = %(place)s")
+        params["place"] = place_id
+    if area_id is not None:
+        where.append("f.area_id = %(area)s")
+        params["area"] = area_id
     words = (q or "").split()[:8]
     for i, word in enumerate(words):
         key = f"w{i}"
@@ -140,7 +154,8 @@ async def list_files(
     cur = conn.cursor(row_factory=dict_row)
     await cur.execute(
         f"""
-        SELECT f.id, f.title, f.kind, f.listing_id, f.saved_area_id, left(f.body_md, %(cut)s) AS body_start,
+        SELECT f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.place_id, f.area_id,
+               left(f.body_md, %(cut)s) AS body_start,
                f.created_by, f.updated_by, f.status, f.version, f.created_at, f.updated_at,
                r.id AS review_id, r.state AS review_state, r.reviewer_user_id, r.requested_by,
                CASE WHEN %(me)s::int IS NULL THEN false
@@ -192,6 +207,8 @@ async def create_file(
     listing_id: int | None = None,
     saved_area_id: int | None = None,
     source_run_id: int | None = None,
+    place_id: int | None = None,
+    area_id: int | None = None,
 ) -> int:
     """Create a File. Return its id."""
     user_id = actor_user_id(actor)
@@ -199,9 +216,9 @@ async def create_file(
         raise FileError("The kind must be house, neighborhood, research or note.")
     cur = await conn.execute(
         """
-        INSERT INTO core.file (title, kind, listing_id, saved_area_id, body_md, created_by,
+        INSERT INTO core.file (title, kind, listing_id, saved_area_id, place_id, area_id, body_md, created_by,
                                created_by_user_id, updated_by, source_run_id)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
         (
@@ -209,6 +226,8 @@ async def create_file(
             kind,
             listing_id or None,
             saved_area_id or None,
+            place_id or None,
+            area_id or None,
             _check_body(body_md or ""),
             actor,
             user_id,

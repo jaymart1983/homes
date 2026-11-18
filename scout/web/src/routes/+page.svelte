@@ -20,6 +20,7 @@
 	import { applyFilters, changedCount, hiddenByDefault, isoDate, loadFilters, saveFilters, type ListingFilters } from '../lib/listing/filters';
 	import ListingPanel from '../lib/listing/ListingPanel.svelte';
 	import { listingMarks } from '../lib/listing/marks.svelte';
+	import { viewedListings } from '../lib/listing/viewed.svelte';
 	import StackList from '../lib/listing/StackList.svelte';
 	import type { BasemapKind } from '../lib/map/basemap';
 	import { parseFocus, readSessionCamera } from '../lib/map/camera';
@@ -32,6 +33,7 @@
 	import OptionalInfoCard from '../lib/map/OptionalInfo.svelte';
 	import { CHIP_LABELS, getOptionalPrefs, loadOptionalLayers, setOptionalPrefs, type OptionalInfo, type OptionalLayer } from '../lib/map/optional';
 	import SavedAreas from '../lib/map/SavedAreas.svelte';
+	import AreaCard from '../lib/map/AreaCard.svelte';
 	import { cameraFor, loadAreas, outline, readSelected, writeSelected, type Bounds, type PolygonGeometry, type SavedArea } from '../lib/map/savedAreas';
 	import type { CameraRequest, Selection } from '../lib/map/types';
 	import { parseLayers, parseSel } from '../lib/links/deeplink';
@@ -93,7 +95,12 @@
 	let shown = $derived(
 		applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances })
 	);
-	let mapData = $derived(prepareListings(shown, listingMarks.favorites));
+	let mapData = $derived(prepareListings(shown, listingMarks.favorites, viewedListings.ids));
+	// The map draws an opened listing pink.
+	$effect(() => {
+		const s = selection;
+		if (s?.kind === 'listing') untrack(() => viewedListings.add(s.id));
+	});
 	let counts = $derived(listingCounts(shown));
 	let hidden = $derived(hiddenByDefault(listings));
 	let index = $derived(buildIndex(listings, areas));
@@ -143,6 +150,7 @@
 	let places = $derived(mergePlaces(loadedPlaces, placePrefs.categories, placePrefs.hideClosed));
 
 	onMount(() => {
+		viewedListings.load();
 		syncPush().catch(() => {
 			// The next app start tries again. Admin > Settings > Connected devices shows the state.
 		});
@@ -590,6 +598,7 @@
 	/** Use the stored feature, because the map turns nested values (for example the attribution list) into text. */
 	function select(s: Selection | null) {
 		// A tap on the map folds the Files drawer, so the map and the panel have room.
+		pickedArea = null;
 		filesStore.minimize();
 		if (s?.kind !== 'place') {
 			selection = s;
@@ -626,8 +635,15 @@
 		setLayerPrefs({ ...visible, heat: heatOn });
 	}
 
+	/** The area that the search picked. Its card has "Add to Files". */
+	let pickedArea = $state<{ id: number; name: string; detail: string } | null>(null);
+
 	function onpick(hit: SearchHit) {
+		pickedArea = null;
 		if (hit.kind === 'area') {
+			filesStore.minimize();
+			selection = null;
+			pickedArea = { id: hit.id, name: hit.label, detail: hit.detail };
 			if (hit.bounds) camera = { bounds: hit.bounds, nonce: Date.now() };
 			else if (hit.center) camera = { center: hit.center, zoom: 12, nonce: Date.now() };
 			return;
@@ -772,6 +788,12 @@
 			onrules={(rules) => clusterControls && (clusterControls = { ...clusterControls, rules })}
 			onclose={() => (openPill = null)}
 		/>
+	{/if}
+
+	{#if pickedArea && !selection}
+		{#key pickedArea.id}
+			<AreaCard areaId={pickedArea.id} name={pickedArea.name} detail={pickedArea.detail} onclose={() => (pickedArea = null)} />
+		{/key}
 	{/if}
 
 	{#if selection?.kind === 'listing'}

@@ -106,8 +106,18 @@ export function getFile(id: number): Promise<FileDetail> {
 	return api<FileDetail>(`/api/files/${id}`);
 }
 
-export function createFile(title: string, kind: FileKind, extra: { listing_id?: number } = {}): Promise<{ file: FileDoc }> {
+/** The record that a File links to. One key only. */
+export type FileLink = { listing_id: number } | { saved_area_id: number } | { place_id: number } | { area_id: number };
+
+export function createFile(title: string, kind: FileKind, extra: Partial<Record<'listing_id' | 'saved_area_id' | 'place_id' | 'area_id', number>> = {}): Promise<{ file: FileDoc }> {
 	return api<{ file: FileDoc }>('/api/files', { method: 'POST', body: { title, kind, ...extra } });
+}
+
+/** Return the newest File of a record, or null. */
+export async function fileFor(link: FileLink): Promise<FileTile | null> {
+	const [key, value] = Object.entries(link)[0] as [string, number];
+	const r = await api<{ files: FileTile[] }>(`/api/files?${key}=${encodeURIComponent(String(value))}`);
+	return r.files[0] ?? null;
 }
 
 /** Save the title and the text. Throws ConflictError on HTTP 409. */

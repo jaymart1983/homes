@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
 	import { errorText } from '../api';
+	import AddToFiles from '../files/AddToFiles.svelte';
 	import {
 		cleanBounds,
 		cleanName,
@@ -204,6 +205,7 @@
 				</form>
 			{:else}
 				<div class="actions">
+					{#if selected}<AddToFiles link={{ saved_area_id: selected.id }} title={selected.name} kind="neighborhood" />{/if}
 					<button onclick={() => startForm({ kind: 'view' })} disabled={!viewBounds}>Save current view…</button>
 					<button onclick={draw} title="Click to add points. Double-click to finish.">Draw area…</button>
 				</div>
