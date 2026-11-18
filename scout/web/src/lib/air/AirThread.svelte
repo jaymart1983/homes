@@ -158,6 +158,10 @@
 			touch();
 			if (res.ok) {
 				putMessage(res.message);
+				// Show the thinking state now. The live events replace this empty reply.
+				if (res.reply_id && !messages.some((m) => m.id === res.reply_id)) {
+					putMessage({ id: res.reply_id, role: 'air', author_user_id: null, body: '', state: 'streaming', refs: [], created_at: res.message.created_at });
+				}
 			} else {
 				capHit = true;
 				if (res.spend) spend = res.spend;
