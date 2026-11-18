@@ -120,7 +120,9 @@ test('a message carries the map scope and the reply streams in', async ({ page, 
 	await expect(page.locator('[data-testid=air-msg][data-state=streaming]')).toContainText('I will start a photo review.');
 	await emit(page, 'message', { message: msg(3, { body: 'I started a photo review of [[listing:4]].', refs: [{ type: 'listing', id: 4, label: '4 Peak Rd' }] }) });
 	await expect(page.locator('[data-testid=air-msg][data-state=done]').last()).toContainText('4 Peak Rd');
-	await expect(page.getByTestId('air-listing-chip')).toHaveCount(1);
+	const link = page.locator('[data-testid=air-msg] [data-chip="listing:4"]');
+	await expect(link).toHaveText('4 Peak Rd');
+	await expect(link).toHaveCSS('border-style', 'none');
 });
 
 test('a run card shows progress, then the File chip', async ({ page, context, baseURL }) => {

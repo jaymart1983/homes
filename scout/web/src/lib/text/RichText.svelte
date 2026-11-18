@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
 	import RefChip from './RefChip.svelte';
+	import type { EntityKind } from './links';
 	import { parseBlocks, type Inline } from './richtext';
 	import type { Ref } from './types';
 
@@ -13,8 +14,10 @@
 		text: string;
 		refs?: Ref[];
 		slugs?: Record<string, string>;
+		/** Optional: open a record in the app. Return true when it is done, so the link does not navigate. */
+		onref?: (type: EntityKind, id: number) => boolean;
 	}
-	let { text, refs = [], slugs = {} }: Props = $props();
+	let { text, refs = [], slugs = {}, onref }: Props = $props();
 
 	let blocks = $derived(parseBlocks(text, location.origin));
 
@@ -26,7 +29,7 @@
 <!-- A link here is an app page with a query or an allowlisted outside host. resolve() takes neither. -->
 <!-- eslint-disable svelte/no-navigation-without-resolve -->
 {#snippet inline(tokens: Inline[])}
-	{#each tokens as tok, i (i)}{#if tok.t === 'text'}{tok.text}{:else if tok.t === 'code'}<code>{tok.text}</code>{:else if tok.t === 'bold'}<strong>{@render inline(tok.children)}</strong>{:else if tok.t === 'chip'}{@const ref = refOf(tok.type, tok.id)}{#if ref}<RefChip type={ref.entity_type} id={ref.entity_id} name={ref.name} slug={slugs[`${tok.type}:${tok.id}`] ?? null} />{:else}{tok.raw}{/if}{:else if tok.internal}<a href={tok.href}>{tok.text}</a>{:else}<a href={tok.href} target="_blank" rel="noopener noreferrer">{tok.text}</a>{/if}{/each}
+	{#each tokens as tok, i (i)}{#if tok.t === 'text'}{tok.text}{:else if tok.t === 'code'}<code>{tok.text}</code>{:else if tok.t === 'bold'}<strong>{@render inline(tok.children)}</strong>{:else if tok.t === 'chip'}{@const ref = refOf(tok.type, tok.id)}{#if ref}<RefChip type={ref.entity_type} id={ref.entity_id} name={ref.name} slug={slugs[`${tok.type}:${tok.id}`] ?? null} onopen={onref} />{:else}{tok.raw}{/if}{:else if tok.internal}<a href={tok.href}>{tok.text}</a>{:else}<a href={tok.href} target="_blank" rel="noopener noreferrer">{tok.text}</a>{/if}{/each}
 {/snippet}
 
 <div class="rich" data-testid="rich">

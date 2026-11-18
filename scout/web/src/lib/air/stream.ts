@@ -157,9 +157,9 @@ export function textRefs(refs: AirRef[]): { entity_type: 'listing' | 'place' | '
 	return out;
 }
 
-/** The refs that show as chip buttons under the message: files, runs and listings. */
+/** The refs that show as links under the message: Files only. Listings, places and events show inline in the text. */
 export function chipRefs(refs: AirRef[]): AirRef[] {
-	return refs.filter((r) => r.type === 'file' || r.type === 'run' || r.type === 'listing');
+	return refs.filter((r) => r.type === 'file');
 }
 
 /** A new client id for message idempotency. */

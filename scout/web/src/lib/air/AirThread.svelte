@@ -274,6 +274,13 @@
 		else if (ref.type === 'file') filesStore.open(ref.id);
 	}
 
+	/** An inline listing link selects the listing on the map. Other records follow their link. */
+	function openInline(type: string, id: number): boolean {
+		if (type !== 'listing') return false;
+		mapCommands.selectListing(id);
+		return true;
+	}
+
 	function openNewFile(): void {
 		if (!newFile) return;
 		filesStore.open(newFile.id);
@@ -308,7 +315,7 @@
 				{:else}
 					{@const body = shownBody(m, streams[m.id])}
 					{#if body}
-						<RichText text={body} refs={textRefs(m.refs)} />
+						<RichText text={body} refs={textRefs(m.refs)} onref={openInline} />
 					{/if}
 					{#if m.state === 'streaming' && !(isLast && stale)}
 						<div class="thinking" data-testid="air-thinking" aria-label="AiR is thinking">
@@ -327,13 +334,7 @@
 				{#if chipRefs(m.refs).length}
 					<div class="chips">
 						{#each chipRefs(m.refs) as r (r.type + r.id)}
-							{#if r.type === 'file'}
-								<button class="chip" data-testid="air-file-chip" onclick={() => openRef(r)} title="Open the File">📄 {r.label ?? `File ${r.id}`}</button>
-							{:else if r.type === 'listing'}
-								<button class="chip" data-testid="air-listing-chip" onclick={() => openRef(r)} title="Show on the map">🏠 {r.label ?? `Listing ${r.id}`}</button>
-							{:else}
-								<span class="chip">Run {r.id}</span>
-							{/if}
+							<button class="link" data-testid="air-file-chip" onclick={() => openRef(r)} title="Open the File">{r.label ?? `File ${r.id}`}</button>
 						{/each}
 					</div>
 				{/if}
@@ -351,7 +352,7 @@
 					<span>{progressText(r)}</span>
 					<span title="Cost so far">${(r.spent_usd ?? 0).toFixed(2)}</span>
 					{#if r.file_id}
-						<button class="chip" data-testid="air-file-chip" onclick={() => filesStore.open(r.file_id!)}>📄 File</button>
+						<button class="link" data-testid="air-file-chip" onclick={() => filesStore.open(r.file_id!)}>Open File</button>
 					{/if}
 					{#if runActive(r)}
 						<button class="ghost" data-testid="air-run-cancel" onclick={() => cancel(r)}>Cancel</button>
@@ -370,7 +371,7 @@
 
 	{#if newFile}
 		<div class="notice">
-			<button class="chip" data-testid="air-file-chip" onclick={openNewFile}>📄 {newFile.title || 'New File'}</button>
+			<button class="link" data-testid="air-file-chip" onclick={openNewFile} title="Open the File">{newFile.title || 'New File'}</button>
 			<button class="ghost" onclick={() => (newFile = null)} title="Dismiss">✕</button>
 		</div>
 	{/if}
@@ -567,18 +568,29 @@
 	.chips {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 6px;
+		gap: 4px 12px;
 		margin-top: 6px;
 	}
-	.chip {
-		font-size: 0.82rem;
-		border: 1px solid var(--accent);
-		border-radius: 999px;
-		padding: 2px 10px;
-		min-height: 28px;
-		background: var(--surface);
-		color: var(--text);
+	/* A record link: accent text, no box. An underline shows on hover. */
+	.link {
+		display: inline;
+		min-height: 0;
+		padding: 0;
+		border: none;
+		background: transparent;
+		color: var(--accent);
+		font: inherit;
+		font-weight: 550;
+		text-align: left;
+		overflow-wrap: normal;
+		word-break: normal;
 		cursor: pointer;
+	}
+	.link:hover,
+	.link:focus-visible {
+		text-decoration: underline;
+		text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+		text-underline-offset: 2px;
 	}
 	.run {
 		border: 1px solid var(--border);

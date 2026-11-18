@@ -131,7 +131,7 @@ describe('texts', () => {
 			{ entity_type: 'listing', entity_id: 4, name: '1 Main St' },
 			{ entity_type: 'place', entity_id: 2, name: null }
 		]);
-		assert.deepEqual(chipRefs(refs).map((r) => r.type), ['listing', 'file']);
+		assert.deepEqual(chipRefs(refs).map((r) => r.type), ['file']);
 	});
 
 	it('makes distinct client ids', () => {
