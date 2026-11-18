@@ -243,7 +243,9 @@ def test_reset_secret_stops_the_old_secret_the_tokens_and_the_open_codes(
     client_id, old = made["client_id"], made["client_secret"]
     username, totp_secret = enroll(superuser, db_settings)
     tok = _tokens(client, client_id, old, username, totp_secret)
-    # An open code from before the reset.
+    # An open code from before the reset. This test does not test the replay rule.
+    # So the approvals do not wait for a new TOTP step.
+    forget_step(superuser, username, totp_secret)
     verifier = new_verifier()
     open_code = get_code(client, auth_params(client_id, CUSTOM_URI, verifier), username, totp_secret)["code"]
 
@@ -283,6 +285,7 @@ def test_reset_secret_stops_the_old_secret_the_tokens_and_the_open_codes(
     assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
 
     # The client connects again with the new secret.
+    forget_step(superuser, username, totp_secret)
     tok = _tokens(client, client_id, new, username, totp_secret)
     assert mcp_call(client, tok["access_token"], "tools/list").status_code == 200
     # A second reset gives one more secret.
