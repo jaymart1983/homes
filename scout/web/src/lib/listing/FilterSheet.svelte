@@ -7,6 +7,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { errorText } from '../api';
+	import { dismiss } from '../components/dismiss';
 	import type { Area } from '../search/search';
 	import { CLUSTER_DISTANCES, DEFAULT_FILTERS, normalizeFilters, STATUSES, type ListingFilters, type Status } from './filters';
 	import { createSaved, deleteSaved, listSaved, NOTIFY_CHOICES, updateSaved, type Notify, type SavedSearch } from './saved';
@@ -109,7 +110,7 @@
 	}
 </script>
 
-<aside class="sheet" aria-label="Listing filters" data-testid="filter-sheet">
+<aside class="sheet" aria-label="Listing filters" data-testid="filter-sheet" use:dismiss={{ onclose, ignore: '[data-testid="pill-bar"]' }}>
 	<div class="head">
 		<h2>Filters</h2>
 		<span class="muted">{shown} listings</span>

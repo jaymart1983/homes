@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { dismiss } from '../../components/dismiss';
 
 	interface Props {
 		title: string;
@@ -16,7 +17,7 @@
 	let { title, key, onhide, onclose, children }: Props = $props();
 </script>
 
-<section class="pop" aria-label={`${title} filters`} data-testid="layer-popover" data-layer={key}>
+<section class="pop" aria-label={`${title} filters`} data-testid="layer-popover" data-layer={key} use:dismiss={{ onclose, ignore: '[data-testid="pill-bar"]' }}>
 	<header>
 		<h2>{title}</h2>
 		<button class="close" onclick={onclose} aria-label="Close">×</button>

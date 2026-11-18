@@ -5,6 +5,7 @@
 	A chip is a toggle button (aria-pressed). Each touch target is 44 pixels or more.
 -->
 <script lang="ts">
+	import { dismiss } from '../../components/dismiss';
 	import type { LayerGroup } from './groups';
 
 	interface Props {
@@ -17,7 +18,7 @@
 	const num = new Intl.NumberFormat('en-US');
 </script>
 
-<section class="sheet" aria-label="Map layers" data-testid="layer-sheet">
+<section class="sheet" aria-label="Map layers" data-testid="layer-sheet" use:dismiss={{ onclose, ignore: '[data-testid="pill-bar"]' }}>
 	<header>
 		<h2>Layers</h2>
 		<button class="close" onclick={onclose} aria-label="Close the layer list">×</button>

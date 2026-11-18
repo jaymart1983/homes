@@ -3,6 +3,7 @@
 	No keystroke sends a request.
 -->
 <script lang="ts">
+	import { dismiss } from '../components/dismiss';
 	import { search, type SearchHit, type SearchIndex } from './search';
 
 	interface Props {
@@ -42,7 +43,7 @@
 	}
 </script>
 
-<div class="search">
+<div class="search" use:dismiss={{ onclose: () => (open = false), enabled: open }}>
 	<input
 		type="search"
 		placeholder="Search address or area"

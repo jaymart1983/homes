@@ -9,6 +9,7 @@
 <script lang="ts">
 	import InfoTip from '../admin/InfoTip.svelte';
 	import { errorText } from '../api';
+	import { dismiss } from '../components/dismiss';
 	import { createRule, deleteRule, storedPreset, updateRule, type Controls, type SavedRule } from '../cluster/api';
 	import {
 		addReq,
@@ -139,7 +140,7 @@
 	}
 </script>
 
-<section class="sheet" aria-label="Cluster controls" data-testid="cluster-sheet">
+<section class="sheet" aria-label="Cluster controls" data-testid="cluster-sheet" use:dismiss={{ onclose, ignore: '[data-testid="pill-bar"]' }}>
 	<header>
 		<h2>Clusters</h2>
 		<span class="muted small" data-testid="cluster-count">{on ? (note || `${count} shown`) : 'Off'}</span>

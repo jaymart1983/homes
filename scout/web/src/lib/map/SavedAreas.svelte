@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
 	import { errorText } from '../api';
+	import { dismiss } from '../components/dismiss';
 	import AddToFiles from '../files/AddToFiles.svelte';
 	import {
 		cleanBounds,
@@ -42,7 +43,6 @@
 	let error = $state('');
 	let busy = $state(false);
 	let confirmId = $state<number | null>(null);
-	let root: HTMLDivElement;
 
 	let selected = $derived(areas.find((a) => a.id === selectedId) ?? null);
 
@@ -147,19 +147,10 @@
 		ondraw();
 	}
 
-	function onwindow(e: MouseEvent) {
-		// composedPath keeps the path of the click, also when the clicked button is gone from the page.
-		if (open && root && !e.composedPath().includes(root) && form?.kind !== 'drawn') close();
-	}
-
-	function onkey(e: KeyboardEvent) {
-		if (open && e.key === 'Escape') close();
-	}
 </script>
 
-<svelte:window onclick={onwindow} onkeydown={onkey} />
-
-<div class="areas" bind:this={root}>
+<!-- A press outside or Escape closes the menu. A drawn area that waits for its name keeps the menu open. -->
+<div class="areas" use:dismiss={{ onclose: close, enabled: open && form?.kind !== 'drawn' }}>
 	<button class="trigger" class:on={!!selected} aria-haspopup="true" aria-expanded={open} onclick={toggle} data-testid="saved-areas">
 		<span class="label">{selected?.name ?? 'Areas'}</span>
 		<span class="caret" aria-hidden="true">▾</span>
