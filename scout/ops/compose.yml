@@ -159,6 +159,8 @@ services:
       - backup_passphrase
       # AIR-PLAN S4: the Cloudflare API token of the notification email sender (SCOUT_CF_EMAIL_TOKEN_FILE).
       - cf_email_token
+      # Place card photos: the Google Places API (New) key (runbook google-places.md). Empty file means no key.
+      - google_places_key
     volumes:
       # DB-BACKUP: the folder of the database backup job (ops.db_backup). uid 10001 must own the host folder
       # (scout/ops/runbooks/db-backup.md, step 1). Docker makes a missing folder as root. Then the job fails
@@ -201,6 +203,9 @@ secrets:
   # AIR-PLAN S4: the Cloudflare API token for Email Sending. An empty file means "no token": the mail rows wait.
   cf_email_token:
     file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/cf_email_token
+  # Google Places API (New) key of the place card photos and the place IDs. An empty file means "no key".
+  google_places_key:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/google_places_key
 
 networks:
   # Fixed bridge names let scout/ops/capture.sh find the Scout bridges. A Linux bridge name has 15 characters or fewer.
