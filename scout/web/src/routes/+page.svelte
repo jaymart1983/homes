@@ -17,14 +17,13 @@
 	import FilesDrawer from '../lib/files/FilesDrawer.svelte';
 	import { filesStore } from '../lib/files/files.svelte';
 	import FilterSheet from '../lib/listing/FilterSheet.svelte';
-	import { applyFilters, changedCount, hiddenByDefault, isoDate, loadFilters, saveFilters, type ListingFilters } from '../lib/listing/filters';
+	import { applyFilters, changedCount, isoDate, loadFilters, saveFilters, type ListingFilters } from '../lib/listing/filters';
 	import ListingPanel from '../lib/listing/ListingPanel.svelte';
 	import { listingMarks } from '../lib/listing/marks.svelte';
 	import { viewedListings } from '../lib/listing/viewed.svelte';
 	import StackList from '../lib/listing/StackList.svelte';
 	import type { BasemapKind } from '../lib/map/basemap';
 	import { parseFocus, readSessionCamera } from '../lib/map/camera';
-	import { LEGACY_NOTE } from '../lib/map/config';
 	import { EMPTY, listingCounts, type FeatureCollection } from '../lib/map/layers';
 	import { prepareListings } from '../lib/map/layers/listings';
 	import MapView from '../lib/map/MapView.svelte';
@@ -102,7 +101,6 @@
 		if (s?.kind === 'listing') untrack(() => viewedListings.add(s.id));
 	});
 	let counts = $derived(listingCounts(shown));
-	let hidden = $derived(hiddenByDefault(listings));
 	let index = $derived(buildIndex(listings, areas));
 	let changed = $derived(changedCount(filters));
 	// MOB-01: "Drive with me". The mode uses the filtered listings that the map shows.
@@ -738,14 +736,6 @@
 	</div>
 
 	<div class="notes">
-		{#if counts.legacy > 0 && visible.listings}
-			<p class="note" data-testid="legacy-banner">Listings: {LEGACY_NOTE}</p>
-		{/if}
-		{#if visible.listings && (hidden.outOfBand || hidden.builderPlans) && !(filters.include_out_of_band && filters.include_builder_plans)}
-			<p class="note small" data-testid="hidden-note">
-				Hidden by default: {[!filters.include_builder_plans && hidden.builderPlans ? `${hidden.builderPlans} builder plans` : '', !filters.include_out_of_band && hidden.outOfBand ? `${hidden.outOfBand} outside the price band` : ''].filter(Boolean).join(', ')}
-			</p>
-		{/if}
 		{#if notice}<p class="note" data-testid="basemap-notice">{notice}</p>{/if}
 		{#if loadError}<p class="note error" role="alert">{loadError}</p>{/if}
 		{#if heatMeasure}
