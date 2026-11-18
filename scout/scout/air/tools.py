@@ -8,7 +8,7 @@ Rules:
 3. The order of the tool list is fixed. The prompt cache needs byte-identical tools for each request.
 4. A tool reads Scout data with the worker role, or with the role scout_readonly (sql_query and
    describe_data). A tool never writes data, except create_file, update_file, start_file, start_research,
-   start_file_review, saved_areas (action save) and favorite_listing.
+   start_file_review, saved_areas (action save) and rate_listing.
 5. Each call writes one ops.mcp_call row (client kind air). The row holds no argument text.
 6. Each result goes through the portal image filter (scout.api.output_filter.scrub).
 7. Web search and web fetch are Anthropic server tools (decision D3). They run on the Anthropic network.
@@ -730,22 +730,36 @@ async def saved_areas_tool(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any
     }
 
 
-MAX_FAVORITES_PER_CALL = 20
+MAX_RATINGS_PER_CALL = 20
+RATING_CHOICES = ("up", "down", "clear")
+#: The emoji of each level (owner, 2026-11-18). The web app shows the same scale.
+RATING_EMOJI = {
+    "up": ("\U0001f642", "\U0001f60a", "\U0001f604", "\U0001f60d", "\U0001f929"),
+    "down": ("\U0001f610", "\U0001f615", "\U0001f641", "\U0001f623", "\U0001f922"),
+}
 
 
-async def favorite_listing(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
-    """Set or clear the favorite of this assistant (AiR or AiF) on listings. A person's favorite stays."""
+async def rate_listing(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
+    """Set or clear the rating of this assistant (AiR or AiF) on listings. A person's rating stays."""
     from scout.core import marks
 
-    ids = scope.clean_ids(a.get("listing_ids") or [], limit=MAX_FAVORITES_PER_CALL)
+    ids = scope.clean_ids(a.get("listing_ids") or [], limit=MAX_RATINGS_PER_CALL)
     if not ids:
-        raise ToolRefused("no_listings", f"Give 1 to {MAX_FAVORITES_PER_CALL} listing ids.")
-    favorite = bool(a.get("favorite"))
+        raise ToolRefused("no_listings", f"Give 1 to {MAX_RATINGS_PER_CALL} listing ids.")
+    choice = a.get("rating") or ""
+    if choice not in RATING_CHOICES:
+        raise ToolRefused("bad_argument", "rating must be one of: up, down, clear.")
+    level = a.get("level") or 0
+    rating: int | None = None
+    if choice != "clear":
+        if isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= 5:
+            raise ToolRefused("bad_argument", "level must be 1 (mild) to 5 (strong) for up or down.")
+        rating = level if choice == "up" else -level
     actor = area_actor(ctx)
     done, missing = [], []
     for listing_id in ids:
         try:
-            await marks.set_ai_favorite(conn, actor=actor, listing_id=listing_id, favorite=favorite)
+            await marks.set_ai_rating(conn, actor=actor, listing_id=listing_id, rating=rating)
         except marks.MarkTargetMissing:
             missing.append(listing_id)
             continue
@@ -753,12 +767,16 @@ async def favorite_listing(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any
         done.append(listing_id)
     if done:
         await events.emit(conn, ctx.thread_id, "marks", {"listing_ids": done})
-    return {
-        "favorited_by": "AiR" if actor == "air" else "AiF",
-        "favorite": favorite,
+    out: dict[str, Any] = {
+        "rated_by": "AiR" if actor == "air" else "AiF",
+        "rating": choice,
+        "level": 0 if rating is None else abs(rating),
         "listing_ids": done,
         "missing": missing,
     }
+    if rating is not None:
+        out["emoji"] = RATING_EMOJI[choice][abs(rating) - 1]
+    return out
 
 
 # ---------------------------------------------------------------- Files
@@ -1542,10 +1560,14 @@ TOOLS: tuple[AirTool, ...] = (
         saved_areas_tool,
     ),
     AirTool(
-        "favorite_listing",
-        "Favorite or unfavorite listings for the users. The map shows your favorite with a sparkle heart and "
-        '"Favorited by AiR" or "AiF". The favorite of a person never changes. Favorite only when the user '
-        "asks, or when a review the user asked for finds a clear standout. Say which listings you marked.",
+        "rate_listing",
+        "Rate listings for the users with a thumb up or a thumb down and a level from 1 (mild) to 5 "
+        "(strong), "
+        'or clear your rating. The map shows your rating emoji on the price pill with "Rated by AiR" or '
+        '"AiF". Up levels: 1 \U0001f642 2 \U0001f60a 3 \U0001f604 4 \U0001f60d 5 \U0001f929. '
+        "Down levels: 1 \U0001f610 2 \U0001f615 3 \U0001f641 4 \U0001f623 5 \U0001f922. "
+        "The rating of a person never changes. Rate only when the user asks, or when a review the user asked "
+        "for finds a clear standout. Say which listings you rated and how.",
         _obj(
             {
                 "listing_ids": {
@@ -1553,13 +1575,11 @@ TOOLS: tuple[AirTool, ...] = (
                     "items": {"type": "integer"},
                     "description": "Listing ids, 20 or fewer.",
                 },
-                "favorite": {
-                    "type": "boolean",
-                    "description": "true: favorite. false: remove your favorite.",
-                },
+                "rating": _enum(RATING_CHOICES, "up, down, or clear: remove your rating."),
+                "level": _int("1 (mild) to 5 (strong) for up or down. 0 for clear."),
             }
         ),
-        favorite_listing,
+        rate_listing,
         research=False,
     ),
     AirTool(
