@@ -1,32 +1,39 @@
-// Listing layer of the map (PLAN.md section 9.3, work package UI-01).
+// Listing layer of the map (AIR-PLAN section 4, "S5 Map", markers). Zillow-style markers (owner, 2026-11-17).
 //
-// - Clusters with a count label at low zoom.
-// - Stacks: listings at the same point (condo buildings, legacy rows with one shared point) never split into
-//   separate circles. One circle shows the stack count at each zoom. A tap opens the list of the stack.
-// - Single listings: a circle, gold for a favorite. A price label at street zoom.
+// - No clusters. Each listing is a small dot at each zoom. The dot gets smaller when the map zooms out.
+// - From PRICE_ZOOM, a price pill ("$725K") shows above the dot, with a small pointer to the dot.
+//   Pills do not overlap. A pill that collides with another pill does not show. Its dot stays.
+//   Favorites come first in the collision order.
+// - Stacks: listings at the same point (condo buildings, legacy rows with one shared point) draw one dot.
+//   From PRICE_ZOOM the stack shows a count badge. A tap opens the list of the stack.
 // - No layer draws a photo.
 // The filter sheet (lib/listing/filters.ts) removes rows before this module sees them.
 import type { GeoJSONSource, Map as MapLibreMap } from 'maplibre-gl';
 
 export const LISTINGS = 'listings';
 
-/** Clusters stop above this zoom. Single circles and stacks show from the next zoom. */
-export const CLUSTER_MAX_ZOOM = 13;
-/** Price labels show from this zoom (street zoom). */
-export const STREET_ZOOM = 14;
+/** Price pills and stack badges show from this zoom. */
+export const PRICE_ZOOM = 12.5;
+/** Dot radius in pixels at each zoom stop: [zoom, radius]. */
+export const DOT_RADIUS_STOPS: [number, number][] = [
+	[6, 1.5],
+	[9, 3],
+	[12, 5],
+	[15, 7]
+];
 /** Two listings closer than this (in degrees, about 1 m) share one stack. */
 const STACK_DECIMALS = 5;
 
-export const LISTING_LAYERS = [
-	'listings-clusters',
-	'listings-cluster-count',
-	'listings-stacks',
-	'listings-stack-count',
-	'listings-points',
-	'listings-price'
-];
+export const LISTING_LAYERS = ['listings-dots', 'listings-stacks', 'listings-stack-count', 'listings-price'];
 /** Layers that take a tap, top layer first. */
-export const LISTING_CLICK_LAYERS = ['listings-stacks', 'listings-points', 'listings-clusters'];
+export const LISTING_CLICK_LAYERS = ['listings-price', 'listings-stacks', 'listings-dots'];
+
+/** Text colors of the price pill. A gold pill needs dark text. */
+export const PILL_TEXT = '#ffffff';
+export const PILL_TEXT_FAVORITE = '#1b1b1b';
+
+/** Image ids of the price pill, one for each marker color. */
+export const PILL_IMAGES = { listing: 'listing-pill', legacy: 'listing-pill-legacy', favorite: 'listing-pill-favorite' } as const;
 
 export interface Feature {
 	type: 'Feature';
@@ -53,12 +60,12 @@ export interface ListingColors {
 	labelText: string;
 }
 
-/** Short price text for a map label: $450k, $1.15M. An unknown price gives an empty text. */
+/** Short price text for a map pill: $450K, $1.15M. An unknown price gives an empty text. */
 export function priceLabel(v: unknown): string {
 	if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return '';
-	// 999,500 and more round to 1,000k. Show them as millions.
+	// 999,500 and more round to 1,000K. Show them as millions.
 	if (v >= 999_500) return `$${(v / 1_000_000).toFixed(v >= 10_000_000 ? 1 : 2).replace(/\.?0+$/, '')}M`;
-	return `$${Math.round(v / 1000)}k`;
+	return `$${Math.round(v / 1000)}K`;
 }
 
 /** Return the stack key of a point feature, or null for a feature with no point. */
@@ -73,24 +80,32 @@ export function featureId(f: Feature): number {
 }
 
 /**
- * Add the map properties to each listing: stack_key, stack_n, stack_rank, price_label and fav.
- * The first listing of a stack (stack_rank 0) carries the stack circle. The others draw nothing alone,
- * but each one still counts in the clusters.
+ * Add the map properties to each listing: stack_key, stack_n, stack_rank, price_label, fav and rank.
+ * The first listing of a stack (stack_rank 0) carries the stack dot. The others draw nothing alone.
+ * A favorite in a stack is the first listing of the stack, so that the stack dot is gold.
+ * rank is the collision order of the price pills: favorites first, then by price (high first).
  */
 export function prepareListings(fc: FeatureCollection, favorites: ReadonlySet<number>): FeatureCollection {
-	const groups = new Map<string, number>();
-	for (const f of fc.features) {
-		const key = stackKey(f);
-		if (key) groups.set(key, (groups.get(key) ?? 0) + 1);
-	}
-	const rank = new Map<string, number>();
-	const features: Feature[] = [];
+	const groups = new Map<string, { n: number; fav: boolean }>();
 	for (const f of fc.features) {
 		const key = stackKey(f);
 		if (!key) continue;
-		const r = rank.get(key) ?? 0;
-		rank.set(key, r + 1);
+		const g = groups.get(key) ?? { n: 0, fav: false };
+		g.n++;
+		if (favorites.has(featureId(f))) g.fav = true;
+		groups.set(key, g);
+	}
+	const head = new Map<string, number>();
+	const features: Feature[] = [];
+	const ordered = [...fc.features].sort((a, b) => Number(favorites.has(featureId(b))) - Number(favorites.has(featureId(a))));
+	for (const f of ordered) {
+		const key = stackKey(f);
+		if (!key) continue;
+		const r = head.get(key) ?? 0;
+		head.set(key, r + 1);
 		const id = featureId(f);
+		const fav = favorites.has(id);
+		const price = typeof f.properties?.list_price === 'number' ? (f.properties.list_price as number) : 0;
 		features.push({
 			type: 'Feature',
 			id,
@@ -99,124 +114,197 @@ export function prepareListings(fc: FeatureCollection, favorites: ReadonlySet<nu
 				...(f.properties ?? {}),
 				id,
 				stack_key: key,
-				stack_n: groups.get(key) ?? 1,
+				stack_n: groups.get(key)?.n ?? 1,
 				stack_rank: r,
 				price_label: priceLabel(f.properties?.list_price),
-				fav: favorites.has(id)
+				fav,
+				rank: pillRank(fav, price)
 			}
 		});
 	}
 	return { type: 'FeatureCollection', features };
 }
 
-/** Return the ids of the listings in one stack, in the order of the data. */
+/** Collision order of a price pill. A lower value places first: favorites, then the higher prices. */
+export function pillRank(fav: boolean, price: number): number {
+	const p = Number.isFinite(price) && price > 0 ? Math.min(price, 99_999_999) : 0;
+	return (fav ? 0 : 100_000_000) + (99_999_999 - p);
+}
+
+/** Return the ids of the listings in one stack. A favorite comes first. */
 export function stackIds(fc: FeatureCollection, key: string): number[] {
 	return fc.features.filter((f) => f.properties?.stack_key === key).map(featureId);
 }
 
-const IS_CLUSTER = ['has', 'point_count'];
-const NOT_CLUSTER = ['!', ['has', 'point_count']];
-const STACK_HEAD = ['==', ['get', 'stack_rank'], 0];
+/** The source of the listings. It has no cluster option: the map shows each listing as a dot. */
+export function listingSource(data: FeatureCollection) {
+	return { type: 'geojson' as const, data: data as SourceData, cluster: false };
+}
 
-/** Add the listing source and layers. Call this after each style load, because setStyle removes them. */
-export function addListingLayers(map: MapLibreMap, data: FeatureCollection, visible: boolean, colors: ListingColors): void {
-	if (!map.getSource(LISTINGS)) {
-		map.addSource(LISTINGS, {
-			type: 'geojson',
-			data: data as SourceData,
-			cluster: true,
-			clusterRadius: 48,
-			clusterMaxZoom: CLUSTER_MAX_ZOOM
-		});
-	}
-	if (map.getLayer('listings-clusters')) return;
-	const visibility = (visible ? 'visible' : 'none') as 'visible' | 'none';
-	const countText = {
-		'text-font': ['Noto Sans Regular'],
-		'text-size': 12,
-		// Each count shows, also where it overlaps another count. The counts hide basemap labels below them.
-		'text-allow-overlap': true
-	};
-	map.addLayer({
-		id: 'listings-clusters',
-		type: 'circle',
-		source: LISTINGS,
-		filter: IS_CLUSTER as never,
-		layout: { visibility },
-		paint: {
-			'circle-color': colors.cluster,
-			'circle-opacity': 0.9,
-			'circle-radius': ['step', ['get', 'point_count'], 14, 25, 18, 100, 23, 500, 28],
-			'circle-stroke-color': colors.halo,
-			'circle-stroke-width': 2
-		}
-	});
-	map.addLayer({
-		id: 'listings-stacks',
-		type: 'circle',
-		source: LISTINGS,
-		filter: ['all', NOT_CLUSTER, STACK_HEAD, ['>', ['get', 'stack_n'], 1]] as never,
-		layout: { visibility },
-		paint: {
-			'circle-color': ['case', ['==', ['get', 'fav'], true], colors.favorite, colors.cluster],
-			'circle-opacity': 0.9,
-			'circle-radius': ['step', ['get', 'stack_n'], 13, 10, 16, 50, 19],
-			'circle-stroke-color': colors.halo,
-			'circle-stroke-width': 3
-		}
-	});
-	map.addLayer({
-		id: 'listings-points',
-		type: 'circle',
-		source: LISTINGS,
-		filter: ['all', NOT_CLUSTER, STACK_HEAD, ['==', ['get', 'stack_n'], 1]] as never,
-		layout: { visibility },
-		paint: {
-			'circle-color': [
-				'case',
-				['==', ['get', 'fav'], true],
-				colors.favorite,
-				['==', ['get', 'legacy'], true],
-				colors.legacy,
-				colors.listing
-			],
-			'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 5, 15, 9],
-			'circle-stroke-color': colors.halo,
-			'circle-stroke-width': ['case', ['==', ['get', 'fav'], true], 3, 2]
-		}
-	});
-	// The labels come after each circle layer, so that no circle covers a count.
-	map.addLayer({
-		id: 'listings-cluster-count',
-		type: 'symbol',
-		source: LISTINGS,
-		filter: IS_CLUSTER as never,
-		layout: { visibility, ...countText, 'text-field': ['get', 'point_count_abbreviated'] } as never,
-		paint: { 'text-color': colors.text }
-	});
-	map.addLayer({
-		id: 'listings-stack-count',
-		type: 'symbol',
-		source: LISTINGS,
-		filter: ['all', NOT_CLUSTER, STACK_HEAD, ['>', ['get', 'stack_n'], 1]] as never,
-		layout: { visibility, ...countText, 'text-field': ['to-string', ['get', 'stack_n']] } as never,
-		paint: { 'text-color': colors.text }
-	});
-	map.addLayer({
-		id: 'listings-price',
-		type: 'symbol',
-		source: LISTINGS,
-		minzoom: STREET_ZOOM,
-		filter: ['all', NOT_CLUSTER, STACK_HEAD, ['==', ['get', 'stack_n'], 1], ['!=', ['get', 'price_label'], '']] as never,
-		layout: {
-			visibility,
-			'text-field': ['get', 'price_label'],
-			'text-font': ['Noto Sans Regular'],
-			'text-size': 12,
-			'text-anchor': 'bottom',
-			'text-offset': [0, -0.9],
-			'text-padding': 1
+const STACK_HEAD = ['==', ['get', 'stack_rank'], 0];
+const IS_STACK = ['>', ['get', 'stack_n'], 1];
+const SINGLE = ['==', ['get', 'stack_n'], 1];
+const FAV = ['==', ['get', 'fav'], true];
+const LEGACY = ['==', ['get', 'legacy'], true];
+
+function zoomStops(stops: [number, number][]): unknown[] {
+	return ['interpolate', ['linear'], ['zoom'], ...stops.flat()];
+}
+
+/** The layer specs of the listings, bottom layer first. */
+export function listingLayerSpecs(visible: boolean, colors: ListingColors): Record<string, unknown>[] {
+	const visibility = visible ? 'visible' : 'none';
+	return [
+		{
+			id: 'listings-dots',
+			type: 'circle',
+			source: LISTINGS,
+			filter: STACK_HEAD,
+			layout: { visibility },
+			paint: {
+				'circle-color': ['case', FAV, colors.favorite, LEGACY, colors.legacy, colors.listing],
+				'circle-radius': zoomStops(DOT_RADIUS_STOPS),
+				'circle-stroke-color': colors.halo,
+				'circle-stroke-width': zoomStops([
+					[6, 0.5],
+					[10, 1],
+					[13, 1.5]
+				])
+			}
 		},
-		paint: { 'text-color': colors.labelText, 'text-halo-color': colors.halo, 'text-halo-width': 1.5 }
-	});
+		{
+			id: 'listings-stacks',
+			type: 'circle',
+			source: LISTINGS,
+			minzoom: PRICE_ZOOM,
+			filter: ['all', STACK_HEAD, IS_STACK],
+			layout: { visibility },
+			paint: {
+				'circle-color': ['case', FAV, colors.favorite, colors.cluster],
+				'circle-radius': ['step', ['get', 'stack_n'], 11, 10, 13, 50, 15],
+				'circle-stroke-color': colors.halo,
+				'circle-stroke-width': 2
+			}
+		},
+		{
+			id: 'listings-stack-count',
+			type: 'symbol',
+			source: LISTINGS,
+			minzoom: PRICE_ZOOM,
+			filter: ['all', STACK_HEAD, IS_STACK],
+			layout: {
+				visibility,
+				'text-field': ['to-string', ['get', 'stack_n']],
+				'text-font': ['Noto Sans Regular'],
+				'text-size': 12,
+				'text-allow-overlap': true
+			},
+			paint: { 'text-color': colors.text }
+		},
+		{
+			id: 'listings-price',
+			type: 'symbol',
+			source: LISTINGS,
+			minzoom: PRICE_ZOOM,
+			filter: ['all', STACK_HEAD, SINGLE, ['!=', ['get', 'price_label'], '']],
+			layout: {
+				visibility,
+				'symbol-sort-key': ['get', 'rank'],
+				'text-field': ['get', 'price_label'],
+				'text-font': ['Noto Sans Regular'],
+				'text-size': 12,
+				'text-anchor': 'bottom',
+				// The pointer tip of the pill stops just above the dot.
+				'text-offset': [0, -1.25],
+				'text-padding': 2,
+				'text-allow-overlap': false,
+				'icon-image': ['case', FAV, PILL_IMAGES.favorite, LEGACY, PILL_IMAGES.legacy, PILL_IMAGES.listing],
+				'icon-text-fit': 'both',
+				'icon-text-fit-padding': [2, 6, 1, 6],
+				'icon-anchor': 'bottom',
+				'icon-allow-overlap': false
+			},
+			paint: { 'text-color': ['case', FAV, PILL_TEXT_FAVORITE, PILL_TEXT] }
+		}
+	];
+}
+
+// --------------------------------------------------------------------------------------- pill images
+
+/** Pill size in CSS pixels. The body is a rounded box. The pointer is a small triangle under its middle. */
+const PILL = { w: 34, body: 20, pointer: 5, radius: 10, pointerHalf: 4 } as const;
+const RATIO = 2;
+
+/** Stretch zones and content box of the pill image, in image pixels (CSS pixels times RATIO). */
+export function pillMetrics() {
+	const { w, body, radius, pointerHalf } = PILL;
+	const mid = w / 2;
+	return {
+		width: w * RATIO,
+		height: (body + PILL.pointer) * RATIO,
+		// Two zones: the pointer in the middle keeps its width.
+		stretchX: [
+			[radius * RATIO, (mid - pointerHalf - 1) * RATIO],
+			[(mid + pointerHalf + 1) * RATIO, (w - radius) * RATIO]
+		] as [number, number][],
+		stretchY: [[(body / 2 - 1) * RATIO, (body / 2 + 1) * RATIO]] as [number, number][],
+		content: [radius * RATIO, 3 * RATIO, (w - radius) * RATIO, (body - 3) * RATIO] as [number, number, number, number]
+	};
+}
+
+/** Draw one pill image: a rounded box with a white edge and a pointer. Returns null when no canvas exists. */
+function pillImage(fill: string, edge: string): ImageData | null {
+	if (typeof document === 'undefined') return null;
+	const m = pillMetrics();
+	const canvas = document.createElement('canvas');
+	canvas.width = m.width;
+	canvas.height = m.height;
+	const ctx = canvas.getContext('2d');
+	if (!ctx) return null;
+	ctx.scale(RATIO, RATIO);
+	const { w, body, pointer, radius, pointerHalf } = PILL;
+	const inset = 1;
+	const mid = w / 2;
+	const r = radius - inset;
+	ctx.beginPath();
+	ctx.moveTo(inset + r, inset);
+	ctx.lineTo(w - inset - r, inset);
+	ctx.arc(w - inset - r, inset + r, r, -Math.PI / 2, Math.PI / 2);
+	ctx.lineTo(mid + pointerHalf, body - inset);
+	ctx.lineTo(mid, body + pointer - inset);
+	ctx.lineTo(mid - pointerHalf, body - inset);
+	ctx.lineTo(inset + r, body - inset);
+	ctx.arc(inset + r, inset + r, r, Math.PI / 2, (3 * Math.PI) / 2);
+	ctx.closePath();
+	ctx.fillStyle = fill;
+	ctx.fill();
+	ctx.lineWidth = 1.5;
+	ctx.strokeStyle = edge;
+	ctx.stroke();
+	return ctx.getImageData(0, 0, m.width, m.height);
+}
+
+/** Add (or replace) the three pill images. A theme change gives new colors. */
+export function addPillImages(map: MapLibreMap, colors: ListingColors): void {
+	const m = pillMetrics();
+	const opts = { pixelRatio: RATIO, stretchX: m.stretchX, stretchY: m.stretchY, content: m.content };
+	const fills: [string, string][] = [
+		[PILL_IMAGES.listing, colors.listing],
+		[PILL_IMAGES.legacy, colors.legacy],
+		[PILL_IMAGES.favorite, colors.favorite]
+	];
+	for (const [id, fill] of fills) {
+		const img = pillImage(fill, colors.halo);
+		if (!img) continue;
+		if (map.hasImage(id)) map.removeImage(id);
+		map.addImage(id, img, opts);
+	}
+}
+
+/** Add the listing source, the pill images and the layers. Call this after each style load, because setStyle removes them. */
+export function addListingLayers(map: MapLibreMap, data: FeatureCollection, visible: boolean, colors: ListingColors): void {
+	if (!map.getSource(LISTINGS)) map.addSource(LISTINGS, listingSource(data));
+	addPillImages(map, colors);
+	if (map.getLayer('listings-dots')) return;
+	for (const spec of listingLayerSpecs(visible, colors)) map.addLayer(spec as never);
 }

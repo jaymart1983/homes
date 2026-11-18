@@ -118,7 +118,7 @@ export class PriceHeat {
 		}
 		if (!m.getLayer('price-heat-fill')) {
 			// Put the cells under the point layers, so the pins stay on top.
-			const before = ['campgrounds-points', 'listings-clusters'].find((id) => m.getLayer(id));
+			const before = ['campgrounds-points', 'listings-dots'].find((id) => m.getLayer(id));
 			m.addLayer(
 				{
 					id: 'price-heat-fill',

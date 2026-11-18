@@ -185,6 +185,13 @@ async function openLayers(page: Page) {
 	await expect(page.getByTestId('layer-sheet')).toBeVisible();
 }
 
+/** S5: the Listings pill opens the listing filters. "Hide layer" turns the layer off. */
+async function hideListings(page: Page) {
+	await page.locator('[data-pill="listings"]').click();
+	await page.getByTestId('filter-sheet').getByTestId('hide-layer').click();
+	await expect(page.locator('[data-pill="listings"]')).toHaveCount(0);
+}
+
 test.beforeEach(async ({ page }) => {
 	await recordCsp(page);
 	await page.addInitScript(() => {
@@ -196,7 +203,7 @@ test.beforeEach(async ({ page }) => {
 	});
 });
 
-test('layer chips by group: Homes, Daily life, Events, Outdoors, Notes, Reference', async ({ page, context, baseURL }) => {
+test('layer chips by group: Homes, Daily life, Events, Outdoors, Reference', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	const net = await guardNetwork(context, baseURL!, 'mock');
 	const rec = await mockLayers(context);
@@ -204,7 +211,7 @@ test('layer chips by group: Homes, Daily life, Events, Outdoors, Notes, Referenc
 	await waitForMap(page, 'openfreemap');
 	await openLayers(page);
 	const sheet = page.getByTestId('layer-sheet');
-	await expect(sheet.locator('h3')).toHaveText(['Homes', 'Daily life', 'Events', 'Outdoors', 'Notes', 'Reference']);
+	await expect(sheet.locator('h3')).toHaveText(['Homes', 'Daily life', 'Events', 'Outdoors', 'Reference']);
 	await expect(sheet.locator('[data-group="daily_life"] [data-layer="cat:restaurant"]')).toHaveText(/Restaurants \(2\)/);
 	// A category with no place has a disabled chip. The campground and venue categories have no place chip.
 	await expect(sheet.locator('[data-layer="cat:coffee"]')).toBeDisabled();
@@ -217,12 +224,18 @@ test('layer chips by group: Homes, Daily life, Events, Outdoors, Notes, Referenc
 	await sheet.locator('[data-layer="cat:restaurant"]').click();
 	await expect(sheet.locator('[data-layer="cat:restaurant"]')).toHaveAttribute('aria-pressed', 'true');
 	await expect.poll(() => rendered(page, ['places-points', 'places-clusters'])).toBeGreaterThan(0);
-	await expect(page.getByTestId('layers-chip')).toHaveText('Layers (1)');
-	// The campground chip of the Outdoors group hides the campground layer.
+	// S5: each layer that is on has a pill.
+	await expect(page.locator('[data-pill="cat:restaurant"]')).toHaveText('Restaurants (2)');
+	// The campground chip of the Outdoors group hides the campground layer and its pill.
 	await sheet.locator('[data-layer="campgrounds"]').click();
 	await expect.poll(() => rendered(page, ['campgrounds-points'])).toBe(0);
-	// "Hide closed places" removes the closed restaurant from the layer.
-	await sheet.getByLabel('Hide closed places').check();
+	await expect(page.locator('[data-pill="campgrounds"]')).toHaveCount(0);
+	// The restaurant pill opens its filter. "Hide closed places" removes the closed restaurant from the layer.
+	await page.locator('[data-pill="cat:restaurant"]').click();
+	await expect(sheet).toHaveCount(0);
+	const pop = page.getByTestId('layer-popover');
+	await expect(pop).toHaveAttribute('data-layer', 'cat:restaurant');
+	await pop.getByLabel('Hide closed places').check();
 	await expect
 		.poll(() =>
 			page.evaluate(() => {
@@ -231,6 +244,11 @@ test('layer chips by group: Homes, Daily life, Events, Outdoors, Notes, Referenc
 			})
 		)
 		.not.toContain(501);
+	await expect(page.locator('[data-pill="cat:restaurant"]')).toHaveText('Restaurants (1)');
+	// "Hide layer" in the popover turns the layer off.
+	await pop.getByTestId('hide-layer').click();
+	await expect(page.locator('[data-pill="cat:restaurant"]')).toHaveCount(0);
+	await expect.poll(() => rendered(page, ['places-points', 'places-clusters'])).toBe(0);
 	await noHorizontalScroll(page);
 	expectOnlyAllowedHosts(net, baseURL!);
 });
@@ -245,7 +263,7 @@ test('place card: status with its reason, Mark open and Mark closed, Google Maps
 	await page.locator('[data-layer="cat:restaurant"]').click();
 	await page.getByTestId('layer-sheet').getByRole('button', { name: 'Close the layer list' }).click();
 	// Hide the listing layer, so that no listing takes the tap.
-	await page.getByRole('button', { name: /^Listings/ }).click();
+	await hideListings(page);
 	await tapAt(page, PLACE_POINT, 16);
 	const card = page.getByTestId('place-card');
 	await expect(card).toContainText('Current Fish & Oyster');
@@ -295,7 +313,7 @@ test('a campground opens the place card', async ({ page, context, baseURL }) => 
 	await mockLayers(context);
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
-	await page.getByRole('button', { name: /^Listings/ }).click();
+	await hideListings(page);
 	await tapAt(page, [-111.84, 40.66], 14);
 	const card = page.getByTestId('place-card');
 	await expect(card).toContainText('Test Campground');
@@ -322,28 +340,34 @@ test('event layer: date filter and one pin for a series', async ({ page, context
 	const days = (Date.parse(`${first.to}T00:00:00Z`) - Date.parse(`${first.from}T00:00:00Z`)) / 86_400_000;
 	expect(days).toBe(29);
 	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(3\)/);
-	await expect(sheet.getByRole('button', { name: 'Next 30 days' })).toHaveAttribute('aria-pressed', 'true');
+	// S5: the date window is in the popover of the Events pill.
+	await sheet.getByRole('button', { name: 'Close the layer list' }).click();
+	const pill = page.locator('[data-pill="events"]');
+	await expect(pill).toHaveText('Events (3)');
+	await pill.click();
+	const pop = page.getByTestId('layer-popover');
+	await expect(pop.getByRole('button', { name: 'Next 30 days' })).toHaveAttribute('aria-pressed', 'true');
 	await expect.poll(() => rendered(page, ['events-points'])).toBeGreaterThan(0);
 	// A series with 3 dates in the window is one pin with its date count.
 	// The count is a symbol layer. MapLibre places symbols after the glyphs load, so poll it.
 	await expect.poll(() => rendered(page, ['events-count'])).toBeGreaterThan(0);
 	// The "Today" filter asks for one day.
-	await sheet.getByRole('button', { name: 'Today' }).click();
+	await pop.getByRole('button', { name: 'Today' }).click();
 	await expect.poll(() => rec.eventQueries.length).toBe(2);
 	expect(rec.eventQueries[1].from).toBe(rec.eventQueries[1].to);
-	await expect(sheet.getByTestId('event-window')).not.toContainText(' to ');
-	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(1\)/);
+	await expect(pop.getByTestId('event-window')).not.toContainText(' to ');
+	await expect(pill).toHaveText('Events (1)');
 	// Custom dates: the end date never comes before the start date.
-	await sheet.getByRole('button', { name: 'Dates' }).click();
-	await sheet.getByLabel('From').fill('2026-12-01');
-	await sheet.getByLabel('From').dispatchEvent('change');
+	await pop.getByRole('button', { name: 'Dates' }).click();
+	await pop.getByLabel('From').fill('2026-12-01');
+	await pop.getByLabel('From').dispatchEvent('change');
 	await expect.poll(() => rec.eventQueries.at(-1)?.from).toBe('2026-12-01');
 	expect(Date.parse(rec.eventQueries.at(-1)!.to!) >= Date.parse('2026-12-01')).toBe(true);
 	// Back to 30 days: two series at one venue point. A tap lists both. Then one opens.
-	await sheet.getByRole('button', { name: 'Next 30 days' }).click();
-	await expect(sheet.locator('[data-layer="events"]')).toHaveText(/Events \(3\)/);
-	await sheet.getByRole('button', { name: 'Close the layer list' }).click();
-	await page.getByRole('button', { name: /^Listings/ }).click();
+	await pop.getByRole('button', { name: 'Next 30 days' }).click();
+	await expect(pill).toHaveText('Events (3)');
+	await pop.getByRole('button', { name: 'Close' }).click();
+	await hideListings(page);
 	await tapAt(page, EVENT_POINT, 15);
 	const card = page.getByTestId('event-card');
 	await expect(card.getByTestId('event-pick')).toHaveCount(2);

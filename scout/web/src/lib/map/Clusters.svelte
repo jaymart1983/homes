@@ -143,7 +143,7 @@
 	<header>
 		<h2>Clusters</h2>
 		<span class="muted small" data-testid="cluster-count">{on ? (note || `${count} shown`) : 'Off'}</span>
-		<label class="check"><input type="checkbox" checked={on} onchange={(e) => ontoggle(e.currentTarget.checked)} data-testid="cluster-on" />Show</label>
+		<button class="hide" onclick={() => ontoggle(false)} data-testid="hide-layer">Hide layer</button>
 		<button class="close" onclick={onclose} aria-label="Close">×</button>
 	</header>
 
@@ -350,6 +350,12 @@
 		margin: 0;
 		color: var(--text);
 		font-size: 0.95rem;
+	}
+	.hide {
+		color: var(--danger);
+		font-size: 0.9rem;
+		padding: 0 10px;
+		flex: none;
 	}
 	label.check input {
 		width: 20px;
