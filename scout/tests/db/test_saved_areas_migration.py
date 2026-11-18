@@ -21,8 +21,9 @@ def _up() -> str:
 
 def test_the_file_is_in_the_s5_number_range() -> None:
     assert FILE.exists()
+    # A later file can change the table (for example 1300_air_saved_area.sql). Only S5 creates it.
     for path in MIGRATIONS.glob("*.sql"):
-        if "saved_area" in path.name:
+        if any("saved_area" in name for name in _created_tables(path)):
             assert 1220 <= int(path.name.split("_", 1)[0]) <= 1239, path.name
 
 

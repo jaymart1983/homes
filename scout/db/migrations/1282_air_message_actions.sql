@@ -11,8 +11,10 @@ ALTER TABLE core.air_message
 COMMENT ON COLUMN core.air_message.actions IS 'Quick-reply buttons of an AiR reply: [{label, reply}]. The server sets them. A click sends the reply text.';
 
 GRANT UPDATE (actions) ON core.air_message TO scout_worker;
+RESET ROLE;
 
 -- migrate:down
 SET LOCAL ROLE scout_owner;
 REVOKE UPDATE (actions) ON core.air_message FROM scout_worker;
 ALTER TABLE core.air_message DROP COLUMN actions;
+RESET ROLE;

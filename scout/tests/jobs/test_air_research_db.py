@@ -38,6 +38,7 @@ def adb() -> Iterator[dict[str, Any]]:
 @pytest.fixture
 def fakes(adb: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     dbutil.clean(adb["dsn"])
+    dbutil.seed_fake_files(adb["dsn"])
     files, notify = dbutil.FakeFiles(), dbutil.FakeNotify()
     real = tools._module
 

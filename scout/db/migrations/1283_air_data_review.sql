@@ -18,6 +18,7 @@ UPDATE ops.setting SET value = '500'::jsonb, updated_at = now(), updated_by = 'm
 INSERT INTO ops.setting (key, value, updated_by) VALUES
   ('air.max_photo_listings_per_run', '60'::jsonb, 'migration:air-data-review')
 ON CONFLICT (key) DO NOTHING;
+RESET ROLE;
 
 -- migrate:down
 SET LOCAL ROLE scout_owner;
@@ -29,3 +30,4 @@ ALTER TABLE core.air_run DROP CONSTRAINT air_run_kind_check;
 ALTER TABLE core.air_run
   ADD CONSTRAINT air_run_kind_check CHECK (kind IN ('photo_review', 'listing_eval', 'area_research'));
 COMMENT ON COLUMN core.air_run.kind IS 'photo_review, listing_eval or area_research.';
+RESET ROLE;

@@ -56,10 +56,10 @@ test('appPathFromUrl accepts only https on the exact app host', () => {
 });
 
 test('isDeepLinkPath matches the section 7.5 forms', () => {
-	for (const ok of ['/l/123', '/p/abc_1', '/e/9', '/a/sugar-house', '/n/4', '/s/77', '/map', '/map?c=1,2,3']) {
+	for (const ok of ['/l/123', '/p/abc_1', '/e/9', '/a/sugar-house', '/map', '/map?c=1,2,3']) {
 		assert.ok(isDeepLinkPath(ok), ok);
 	}
-	for (const no of ['/', '/l/', '/l/1/2', '/a/Sugar House', '/settings', '/mapx']) {
+	for (const no of ['/', '/l/', '/l/1/2', '/a/Sugar House', '/settings', '/mapx', '/n/4', '/s/77']) {
 		assert.ok(!isDeepLinkPath(no), no);
 	}
 });

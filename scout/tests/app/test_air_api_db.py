@@ -162,8 +162,8 @@ def test_file_thread_is_shared(jason: TestClient, anna: TestClient, adb: dict[st
         pytest.skip("core.file of stream S4 is not in this branch.")
     with psycopg.connect(adb["dsn"], autocommit=True) as conn:
         file_id = conn.execute(
-            "INSERT INTO core.file (title, kind, created_by) VALUES ('Lehi views', 'research', 'air') "
-            "RETURNING id"
+            "INSERT INTO core.file (title, kind, created_by, updated_by)"
+            " VALUES ('Lehi views', 'research', 'air', 'air') RETURNING id"
         ).fetchone()[0]
     a = jason.get("/api/air/thread", params={"file_id": file_id}).json()["thread"]
     b = anna.get("/api/air/thread", params={"file_id": file_id}).json()["thread"]

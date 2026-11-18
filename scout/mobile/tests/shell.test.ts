@@ -151,13 +151,13 @@ test('a cold start without a link restores the last view', async () => {
 
 test('the return from the offline page restores the last view and removes the marker', async () => {
 	const local = fakeStorage();
-	local.setItem('scout.shell.lastPath', JSON.stringify({ path: '/n/3', at: Date.now() }));
+	local.setItem('scout.shell.lastPath', JSON.stringify({ path: '/l/3', at: Date.now() }));
 	const x = fakeWindow({ local, hash: '#shell-restore' });
 	x.win.sessionStorage.setItem('scout.shell.started', '1');
 	await startShell(x.win as never);
 	await flush();
 	assert.equal(x.win.location.hash, '');
-	assert.deepEqual(x.navigated, ['/n/3']);
+	assert.deepEqual(x.navigated, ['/l/3']);
 });
 
 test('pause stores the view, resume sends scout:resume, a mail frame link opens in the app', async () => {

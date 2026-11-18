@@ -16,6 +16,7 @@ ALTER TABLE core.air_message ADD COLUMN hidden_at timestamptz;
 COMMENT ON COLUMN core.air_message.hidden_at IS 'Time when Revert hid the message. A hidden message is not in the view and not in the model context.';
 
 GRANT UPDATE (state, finished_at, hidden_at) ON core.air_message TO scout_app;
+RESET ROLE;
 
 -- migrate:down
 SET LOCAL ROLE scout_owner;
@@ -26,3 +27,4 @@ ALTER TABLE core.air_message DROP CONSTRAINT air_message_state_check;
 ALTER TABLE core.air_message
   ADD CONSTRAINT air_message_state_check CHECK (state IN ('streaming', 'done', 'failed', 'cap_reached'));
 COMMENT ON COLUMN core.air_message.state IS 'streaming (an AiR reply in progress), done, failed or cap_reached.';
+RESET ROLE;

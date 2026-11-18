@@ -57,6 +57,9 @@ PUBLIC_ROUTES |= {
 # AG-5: the run manifest of the cloud agents. The manifest token in the path is its credential.
 # A wrong token gets 403 (tests/app/test_ag_5_unit.py and test_ag_5_manifest_db.py).
 PUBLIC_ROUTES |= {("GET", "/agent/m/{token}"), ("GET", "/agent/m/{token}/{listing}")}
+# AiR cloud research: the photo list of one run listing. The manifest token in the path is its credential.
+# A wrong token gets 403 (tests/app/test_air_cloud_db.py).
+PUBLIC_ROUTES |= {("GET", "/agent/air/{token}/{listing}")}
 
 
 # Start refusal ----------------------------------------------------------------------------------

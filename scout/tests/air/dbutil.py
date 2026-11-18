@@ -287,8 +287,30 @@ def factory(client: FakeClient) -> Callable[[Any], Any]:
     return make
 
 
+FAKE_FILE_IDS = range(100, 110)
+
+
+def seed_fake_files(dsn: str) -> None:
+    """Write the core.file rows that FakeFiles gives out (ids 100 to 109).
+
+    core.air_run.file_id has a foreign key to core.file. The fake File ids must exist for it.
+    """
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        if not conn.execute("SELECT to_regclass('core.file') IS NOT NULL").fetchone()[0]:
+            return
+        for file_id in FAKE_FILE_IDS:
+            conn.execute(
+                "INSERT INTO core.file (id, title, kind, created_by, updated_by) OVERRIDING SYSTEM VALUE"
+                " VALUES (%s, 'Fake', 'research', 'air', 'air') ON CONFLICT (id) DO NOTHING",
+                (file_id,),
+            )
+
+
 class FakeFiles:
-    """In-memory stand-in for scout.core.files (stream S4, AIR-PLAN 3.4)."""
+    """In-memory stand-in for scout.core.files (stream S4, AIR-PLAN 3.4).
+
+    The File ids start at 100. Call seed_fake_files so that the database has these ids.
+    """
 
     def __init__(self) -> None:
         self.files: dict[int, dict[str, Any]] = {}

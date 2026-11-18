@@ -12,6 +12,7 @@ COMMENT ON COLUMN core.file.area_id IS 'Area of the File (core.area, for example
 CREATE INDEX file_place_ix ON core.file (place_id) WHERE place_id IS NOT NULL;
 CREATE INDEX file_area_ix ON core.file (area_id) WHERE area_id IS NOT NULL;
 CREATE INDEX file_saved_area_ix ON core.file (saved_area_id) WHERE saved_area_id IS NOT NULL;
+RESET ROLE;
 
 -- migrate:down
 SET LOCAL ROLE scout_owner;
@@ -19,3 +20,4 @@ DROP INDEX core.file_saved_area_ix;
 DROP INDEX core.file_area_ix;
 DROP INDEX core.file_place_ix;
 ALTER TABLE core.file DROP COLUMN area_id, DROP COLUMN place_id;
+RESET ROLE;
