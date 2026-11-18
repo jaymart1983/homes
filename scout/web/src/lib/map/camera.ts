@@ -82,3 +82,27 @@ export function revealShift(marker: [number, number], size: [number, number], pa
 	if (inside) return null;
 	return [x - (left + right) / 2, y - (top + bottom) / 2];
 }
+
+/** No inset. */
+export const NO_INSETS: Insets = { left: 0, right: 0, top: 0, bottom: 0 };
+
+/**
+ * The time of a map move for a panel change, in ms. The floating panels slide in the same time with the same
+ * curve (owner, 2026-11-18: the map center stays put while a panel opens or closes).
+ */
+export const MOVE_MS = 700;
+
+/** The ease-out curve of the panel slides (the same as cubicOut of svelte/easing). */
+export function moveEase(t: number): number {
+	const u = 1 - t;
+	return 1 - u * u * u;
+}
+
+export function sameInsets(a: Insets, b: Insets): boolean {
+	return a.left === b.left && a.right === b.right && a.top === b.top && a.bottom === b.bottom;
+}
+
+/** The pixel center of the free part of the map (the map minus the insets). */
+export function freeCenter(size: [number, number], pad: Insets): [number, number] {
+	return [(pad.left + size[0] - pad.right) / 2, (pad.top + size[1] - pad.bottom) / 2];
+}

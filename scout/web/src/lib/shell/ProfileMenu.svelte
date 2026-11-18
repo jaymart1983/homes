@@ -1,7 +1,7 @@
 <!--
-	The Profile button on the map (AIR-PLAN S2). It replaces the nav bar.
+	The Profile button on the map (AIR-PLAN S2). It replaces the nav bar. It sits in the top left corner of the map.
 	The button shows the initials and the unread count. The popup holds the pages Profile, Feed and Admin,
-	the theme picker, the notifications and Log out.
+	the theme picker, the notifications and Log out. On the map it also has "Drive with me" (owner, 2026-11-18).
 	The notifications come from GET /api/notifications (AIR-PLAN 3.4). A tap marks one read and opens its link.
 -->
 <script lang="ts">
@@ -9,6 +9,8 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { api } from '../api';
+	import { page } from '$app/state';
+	import { driveMode } from '../drive/driving.svelte';
 	import { date } from '../format';
 	import { notify } from '../notify/notify.svelte';
 	import { disableShellPush } from '../push/push';
@@ -157,6 +159,20 @@
 				<strong>{session.user?.display_name ?? session.user?.username ?? ''}</strong>
 			</div>
 
+			{#if page.url.pathname === '/'}
+				<button
+					type="button"
+					class="drive"
+					class:on={driveMode.on}
+					aria-pressed={driveMode.on}
+					data-testid="drive-chip"
+					onclick={() => ((driveMode.on = !driveMode.on), (open = false))}
+				>
+					<span>Drive with me</span>
+					<span class="state">{driveMode.on ? 'On' : 'Off'}</span>
+				</button>
+			{/if}
+
 			<nav class="pages" aria-label="Pages">
 				{#each PAGES as p (p.href)}
 					<a href={resolve(p.href)} onclick={() => (open = false)}>{p.label}</a>
@@ -219,7 +235,7 @@
 		position: fixed;
 		z-index: 30;
 		top: calc(6px + var(--safe-top));
-		right: calc(6px + var(--safe-right));
+		left: calc(6px + var(--safe-left));
 	}
 	.avatar-button {
 		position: relative;
@@ -264,9 +280,9 @@
 	.popup {
 		position: absolute;
 		top: calc(100% + 4px);
-		right: 0;
+		left: 0;
 		width: min(320px, calc(100vw - 12px - var(--safe-left) - var(--safe-right)));
-		max-height: calc(100dvh - 64px - var(--safe-top) - var(--dock-h, 0px));
+		max-height: calc(100dvh - 64px - var(--safe-top));
 		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
@@ -284,6 +300,26 @@
 	.pages {
 		display: flex;
 		flex-direction: column;
+	}
+	.drive {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		min-height: var(--touch);
+		padding: 0 10px;
+		border-radius: 8px;
+	}
+	.drive .state {
+		font-size: 0.82rem;
+		color: var(--text-2);
+	}
+	.drive.on {
+		border-color: var(--accent);
+		color: var(--accent);
+		font-weight: 600;
+	}
+	.drive.on .state {
+		color: var(--accent);
 	}
 	.pages a {
 		display: flex;

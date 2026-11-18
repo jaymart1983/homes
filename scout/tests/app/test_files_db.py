@@ -131,6 +131,7 @@ def test_create_read_list_and_soft_delete(client: TestClient, db: psycopg.Connec
     listed = client.get("/api/files", params={"q": f"Create {TAG}"}).json()["files"]
     assert [x["id"] for x in listed] == [f["id"]]
     assert listed[0]["excerpt"] == "Notes The yard is big." and listed[0]["unread"] is False
+    assert listed[0]["listing_ids"] == [1]
     assert "body_md" not in listed[0]
     assert [x["id"] for x in client.get("/api/files", params={"listing_id": 1}).json()["files"]].count(
         f["id"]
@@ -194,6 +195,33 @@ def test_patch_versions_and_conflict(client: TestClient, who: Who, people: dict[
     archived = client.get("/api/files", params={"status": "archived"}).json()["files"]
     assert f["id"] in [x["id"] for x in archived]
     assert client.patch("/api/files/999999999", json={"version": 1, "title": "x"}).status_code == 404
+
+
+def test_patch_visited_sets_and_clears_visited_at(client: TestClient) -> None:
+    f = new_file(client, "Visited")
+    assert f["visited_at"] is None
+    # A visited-only change needs no version. It does not change the version.
+    r = client.patch(f"/api/files/{f['id']}", json={"visited": True})
+    assert r.status_code == 200, r.text
+    first = r.json()["visited_at"]
+    assert first and r.json()["version"] == 1
+    # A second true keeps the first time.
+    r = client.patch(f"/api/files/{f['id']}", json={"visited": True, "version": 1})
+    assert r.json()["visited_at"] == first and r.json()["version"] == 1
+    assert client.get(f"/api/files/{f['id']}").json()["file"]["visited_at"] == first
+    listed = client.get("/api/files", params={"q": f"Visited {TAG}"}).json()["files"]
+    assert [x["visited_at"] for x in listed] == [first]
+    # visited with a text change: both apply, and the version check stays.
+    r = client.patch(f"/api/files/{f['id']}", json={"version": 1, "title": f"Seen {TAG}", "visited": False})
+    assert r.status_code == 200 and r.json()["visited_at"] is None and r.json()["version"] == 2
+    r = client.patch(f"/api/files/{f['id']}", json={"version": 1, "title": "Old", "visited": True})
+    assert r.status_code == 409
+    assert client.get(f"/api/files/{f['id']}").json()["file"]["visited_at"] is None
+    # Bad values.
+    assert client.patch(f"/api/files/{f['id']}", json={"visited": "yes"}).status_code == 422
+    assert client.patch(f"/api/files/{f['id']}", json={"title": "No version"}).status_code == 422
+    assert client.patch(f"/api/files/{f['id']}", json={}).status_code == 422
+    assert client.patch("/api/files/999999999", json={"visited": True}).status_code == 404
 
 
 def test_notes_are_one_for_each_person(client: TestClient, who: Who, people: dict[str, int]) -> None:
@@ -396,3 +424,90 @@ def test_note_blocks_belong_to_their_author(client: TestClient, who: Who, people
     assert len(client.get(f"/api/files/{f['id']}").json()["note_blocks"]) == 1
     assert client.put(f"{base}/999999", json={"body": "x"}).status_code == 404
     assert client.post("/api/files/999999999/notes/blocks", json={"body": "x"}).status_code == 404
+
+
+def test_executive_summary_and_the_stale_mark(database: dict, people: dict[str, int]) -> None:
+    """Owner, 2026-11-18: an AiR or AiF change marks the summary stale. A summary keeps the version."""
+
+    async def run() -> None:
+        pool = AsyncConnectionPool(
+            database["dsn"], kwargs={"autocommit": True}, min_size=1, max_size=2, open=False
+        )
+        await pool.open(wait=True)
+        try:
+            async with pool.connection() as conn:
+                file_id = await files.create_file(
+                    conn, title=f"Summary {TAG}", kind="research", body_md="", actor="air"
+                )
+                await files.update_file(conn, file_id, actor="air", append_md="Found [[listing:1]].")
+                row = await files.get_file(conn, file_id)
+                assert row is not None and row["summary_md"] == ""
+                stale = await conn.execute("SELECT summary_stale FROM core.file WHERE id = %s", (file_id,))
+                assert (await stale.fetchone()) == (True,)
+                # The quiet time keeps a File that changed now out of the tick.
+                assert file_id not in await files.stale_summaries(conn, limit=50, quiet_s=3600)
+                assert file_id in await files.stale_summaries(conn, limit=500, quiet_s=0)
+                await files.set_summary(conn, file_id, "  Two listings so far.  ")
+                row = await files.get_file(conn, file_id)
+                assert row is not None and row["summary_md"] == "Two listings so far." and row["version"] == 2
+                assert file_id not in await files.stale_summaries(conn, limit=500, quiet_s=0)
+                # A person changes the text: the summary stays as it is.
+                await files.update_file(conn, file_id, actor=f"user:{people['anna']}", append_md="Mine.")
+                assert file_id not in await files.stale_summaries(conn, limit=500, quiet_s=0)
+                # AiF sends a summary with its change: the summary is new and not stale.
+                await files.update_file(conn, file_id, actor="air", append_md="More.", summary_md="New.")
+                row = await files.get_file(conn, file_id)
+                assert row is not None and row["summary_md"] == "New." and row["version"] == 4
+                listed = await files.list_files(conn, q=f"Summary {TAG}")
+                assert listed[0]["summary_md"] == "New."
+                with pytest.raises(files.FileError):
+                    await files.set_summary(conn, file_id, "x" * (files.MAX_SUMMARY + 1))
+        finally:
+            await pool.close()
+
+    asyncio.run(run())
+
+
+def test_finished_research_marks_the_tile_until_the_reader_opens_the_file(
+    client: TestClient, who: Who, people: dict[str, int], db: psycopg.Connection
+) -> None:
+    """Owner, 2026-11-18: research_new is true for each reader until that reader opens the File."""
+    f = new_file(client, "Researched")
+    thread = db.execute(
+        "INSERT INTO core.air_thread (kind, file_id) VALUES ('file', %s) RETURNING id", (f["id"],)
+    ).fetchone()
+    assert thread is not None
+
+    def listed() -> dict:
+        return client.get("/api/files", params={"q": f"Researched {TAG}"}).json()["files"][0]
+
+    assert listed()["research_new"] is False
+    db.execute(
+        "INSERT INTO core.air_run (thread_id, kind, task, state, file_id, finished_at)"
+        " VALUES (%s, 'listing_eval', 'x', 'done', %s, now() + interval '1 second')",
+        (thread[0], f["id"]),
+    )
+    assert listed()["research_new"] is True
+    be(who, people, "ben")
+    assert listed()["research_new"] is True
+    be(who, people, "anna")
+    db.execute(
+        "UPDATE core.air_run SET finished_at = now() - interval '1 minute' WHERE file_id = %s", (f["id"],)
+    )
+    assert client.get(f"/api/files/{f['id']}").status_code == 200
+    assert listed()["research_new"] is False
+    be(who, people, "ben")
+    assert listed()["research_new"] is True
+
+
+def test_prefs_follow_the_person(client: TestClient, who: Who, people: dict[str, int]) -> None:
+    """Owner, 2026-11-18: the Saved Area of the map goes with the person to each device."""
+    assert client.get("/api/prefs").json() == {"prefs": {}}
+    assert client.put("/api/prefs/map.saved_area", json={"value": 12}).status_code == 200
+    assert client.get("/api/prefs").json() == {"prefs": {"map.saved_area": 12}}
+    assert client.put("/api/prefs/map.saved_area", json={"value": None}).status_code == 200
+    assert client.get("/api/prefs").json() == {"prefs": {"map.saved_area": None}}
+    assert client.put("/api/prefs/map.saved_area", json={"value": "x"}).status_code == 422
+    assert client.put("/api/prefs/other.key", json={"value": 1}).status_code == 404
+    be(who, people, "ben")
+    assert client.get("/api/prefs").json() == {"prefs": {}}

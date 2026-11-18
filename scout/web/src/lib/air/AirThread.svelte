@@ -3,7 +3,7 @@
 	compact: the small form inside a File.
 	The scope goes with each message (mapScope). The person names the scope in the text, or AiR asks. -->
 <script lang="ts">
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
 	import { errorText } from '../api';
 	import { filesStore } from '../files/files.svelte';
 	import { mapCommands, mapScope } from '../scope/scope.svelte';
@@ -36,15 +36,21 @@
 		upsert,
 		type StreamBuf
 	} from './stream';
-	import type { AirRef, Msg, Run, Spend, Thread } from './types';
+	import Mascot from './Mascot.svelte';
+	import type { AirRef, AirState, Msg, Run, Spend, Thread } from './types';
 
 	interface Props {
 		fileId?: number;
 		compact?: boolean;
 		/** AiF changed the File of this thread. */
 		onfile?: () => void;
+		/** The thread state changed: busy, the reply count, the research status and the cost. */
+		onstate?: (s: AirState) => void;
+		/** Content at the start and at the end of the top bar (the chat panel puts its mascot and close button there). */
+		lead?: Snippet;
+		tail?: Snippet;
 	}
-	let { fileId, compact = false, onfile }: Props = $props();
+	let { fileId, compact = false, onfile, onstate, lead, tail }: Props = $props();
 	/** The persona: AiF in a File thread, AiR in the main thread. */
 	let persona = $derived(fileId ? 'AiF' : 'AiR');
 
@@ -79,6 +85,20 @@
 	let working = $derived(sending || (live !== null && !stale));
 	let last = $derived(lastExchange(messages));
 	let canRetry = $derived(!!last?.reply && (last.reply.state === 'failed' || (last.reply.state === 'streaming' && stale)));
+
+	// Tell the chat bubble and the File window the state of the thread.
+	$effect(() => {
+		const s: AirState = {
+			ready: thread !== null,
+			busy: working || activeRun !== null,
+			replies: messages.filter((m) => m.role === 'air' && m.state !== 'streaming').length,
+			runLine,
+			runCost: runs.filter(runActive).reduce((sum, r) => sum + (r.spent_usd ?? 0), 0),
+			spend: spend ? spendLine(spend) : '',
+			spendTitle: spend ? spendTitle(spend) : ''
+		};
+		untrack(() => onstate?.(s));
+	});
 
 	async function scrollEnd(): Promise<void> {
 		await tick();
@@ -316,10 +336,12 @@
 
 <section class="air-thread" class:compact data-testid="air-thread" data-file-id={fileId ?? ''}>
 	<header class="bar">
+		{#if lead}{@render lead()}{/if}
 		{#if !fileId}<span class="title" data-testid="air-persona">{persona}</span>{/if}
 		<span class="status" data-testid="air-run-status" title={activeRun?.task ?? ''}>
 			{#if runLine}
-				<span class="pulse" aria-hidden="true"></span>
+				<!-- With a lead, the mascot there shows the work. -->
+				{#if !lead}<span class="pulse" aria-hidden="true"></span>{/if}
 				<span class="status-text">{runLine}</span>
 				{#if activeRun}
 					<button class="ghost small" data-testid="air-run-cancel" onclick={() => cancel(activeRun!)}>Cancel</button>
@@ -339,6 +361,7 @@
 				><path d="M10 4v12M4 10h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg
 			>
 		</button>
+		{#if tail}{@render tail()}{/if}
 	</header>
 
 	<div class="list" bind:this={list} aria-live="polite">
@@ -371,7 +394,7 @@ ${r.error}` : r.task}>
 					{/if}
 					{#if m.state === 'streaming' && !(isLast && stale)}
 						<div class="thinking" data-testid="air-thinking" aria-label={`${persona} is thinking`}>
-							<span class="dots"><i></i><i></i><i></i></span>
+							<Mascot kind={fileId ? 'aif' : 'air'} thinking size={26} />
 							{#if !body}<span>Thinking</span>{/if}
 						</div>
 					{:else if m.state === 'stopped'}
@@ -593,35 +616,6 @@ ${r.error}` : r.task}>
 		font-size: 0.88rem;
 		min-height: 20px;
 	}
-	.dots {
-		display: inline-flex;
-		gap: 4px;
-	}
-	.dots i {
-		width: 6px;
-		height: 6px;
-		border-radius: 50%;
-		background: var(--accent);
-		animation: bob 1.2s infinite ease-in-out;
-	}
-	.dots i:nth-child(2) {
-		animation-delay: 0.15s;
-	}
-	.dots i:nth-child(3) {
-		animation-delay: 0.3s;
-	}
-	@keyframes bob {
-		0%,
-		80%,
-		100% {
-			opacity: 0.25;
-			transform: translateY(0);
-		}
-		40% {
-			opacity: 1;
-			transform: translateY(-3px);
-		}
-	}
 	.tag {
 		margin: 4px 0 0;
 		font-size: 0.8rem;
@@ -796,8 +790,7 @@ ${r.error}` : r.task}>
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.send.busy::before,
-		.dots i {
+		.send.busy::before {
 			animation-duration: 3s;
 		}
 	}

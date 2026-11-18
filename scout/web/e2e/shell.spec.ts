@@ -1,4 +1,4 @@
-// Shell checks (AIR-PLAN S2): login, the map as the only main view with the AiR dock and the Profile button,
+// Shell checks (AIR-PLAN S2): login, the map as the only main view with the AiR bubble and the Profile button,
 // the Profile popup, the page frame with Cancel and OK, phone width, explorer (E-9), Admin and Profile pages.
 import { expect, test, type Page } from '@playwright/test';
 import { cspViolations, guardNetwork, mockApi, noHorizontalScroll, PORTAL_IMAGE, PORTAL_PAGE, recordCsp, USER } from './helpers';
@@ -29,7 +29,7 @@ async function inWindow(page: Page, box: { x: number; y: number; width: number; 
 	expect(box!.y + box!.height).toBeLessThanOrEqual(size.height);
 }
 
-test('login with password and TOTP, then the map with the AiR dock and the Profile button, and no nav bar', async ({ page, context, baseURL }) => {
+test('login with password and TOTP, then the map with the AiR bubble and the Profile button, and no nav bar', async ({ page, context, baseURL }) => {
 	const api = await mockApi(context, { signedIn: false });
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
@@ -41,7 +41,7 @@ test('login with password and TOTP, then the map with the AiR dock and the Profi
 	const button = page.getByTestId('profile-button');
 	await expect(button).toBeVisible();
 	await expect(page.getByTestId('avatar')).toHaveText('OW');
-	await expect(page.getByTestId('air-dock')).toHaveCount(1);
+	await expect(page.getByTestId('air-bubble-button')).toHaveCount(1);
 	await expect(page.locator('nav[aria-label="Main"]')).toHaveCount(0);
 	await expect(page.getByTestId('page-frame')).toHaveCount(0);
 	// The CSRF header goes with each change request after the login step.
@@ -94,8 +94,8 @@ for (const [name, path, title] of [
 			await expect(popup).toHaveCount(0);
 			const frame = page.getByTestId('page-frame');
 			await expect(frame.getByTestId('frame-title')).toHaveText(title);
-			// A page has no dock and no Profile button.
-			await expect(page.getByTestId('air-dock')).toHaveCount(0);
+			// A page has no AiR bubble and no Profile button.
+			await expect(page.getByTestId('air-bubble-button')).toHaveCount(0);
 			await expect(page.getByTestId('profile-button')).toHaveCount(0);
 			await noHorizontalScroll(page);
 			expect(await page.locator('img').count()).toBe(0);

@@ -9,6 +9,11 @@ Functions for other parts (for example the AiR tools of stream S3):
 - listing_ids(conn, id)  the ids of the visible listings inside the area.
 - save_ai_area(conn, ...) AiR or AiF saves an area from research (round 4). It replaces an older AI area with
                           the same name. It never changes an area of a person.
+- clean_geometry(conn, g) check a GeoJSON Polygon or MultiPolygon and repair it with ST_MakeValid.
+- ids_in_geometry(conn, g) the ids of the visible listings inside a checked geometry.
+
+Shapes (owner, 2026-11-18): an area is a Polygon or a MultiPolygon (migration 1330) with 2,000 points or
+fewer. A person draws one ring. AiR and AiF can send several parts and holes, for example a city boundary.
 
 The functions need only SELECT on core.saved_area and core.listing. They do not read the schema auth,
 so the worker role can call them.
@@ -27,8 +32,10 @@ NAME_MAX = 60
 NOTE_MAX = 1000
 #: The sources of an area that AiR or AiF saved.
 AI_SOURCES = ("air", "aif")
-#: A drawn polygon has at most this count of points.
-MAX_VERTICES = 500
+#: An area has at most this count of points, over all its rings.
+MAX_VERTICES = 2000
+#: An area has at most this count of rings, over all its parts.
+MAX_RINGS = 100
 
 
 class SavedAreaError(Exception):
@@ -71,19 +78,18 @@ def bounds_polygon(bounds: list[float] | tuple[float, ...]) -> dict[str, Any]:
     return {"type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}
 
 
-def check_polygon(geometry: dict[str, Any]) -> dict[str, Any]:
-    """Return a GeoJSON Polygon with one closed outer ring. Raise BadShape for another shape."""
-    if not isinstance(geometry, dict) or geometry.get("type") != "Polygon":
-        raise BadShape("The geometry must be a GeoJSON Polygon.")
-    rings = geometry.get("coordinates")
-    if not isinstance(rings, list) or len(rings) != 1 or not isinstance(rings[0], list):
-        raise BadShape("The polygon must have exactly one ring and no holes.")
+def _check_ring(points: Any) -> list[list[float]]:
+    """Return one closed ring of [lon, lat] points. Raise BadShape for a bad ring."""
+    if not isinstance(points, list):
+        raise BadShape("Each ring must be a list of [longitude, latitude] points.")
     ring: list[list[float]] = []
-    for pt in rings[0]:
+    for pt in points:
         if (
             not isinstance(pt, list | tuple)
             or len(pt) < 2
-            or not all(isinstance(v, int | float) and math.isfinite(v) for v in pt[:2])
+            or not all(
+                isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) for v in pt[:2]
+            )
         ):
             raise BadShape("Each polygon point must be [longitude, latitude].")
         lon, lat = float(pt[0]), float(pt[1])
@@ -93,10 +99,48 @@ def check_polygon(geometry: dict[str, Any]) -> dict[str, Any]:
     if ring and ring[0] != ring[-1]:
         ring.append(list(ring[0]))
     if len(ring) < 4:
-        raise BadShape("The polygon must have three or more points.")
-    if len(ring) > MAX_VERTICES + 1:
-        raise BadShape(f"The polygon must have {MAX_VERTICES} points or fewer.")
-    return {"type": "Polygon", "coordinates": [ring]}
+        raise BadShape("Each ring must have three or more points.")
+    return ring
+
+
+def _check_rings(rings: Any) -> list[list[list[float]]]:
+    if not isinstance(rings, list) or not rings:
+        raise BadShape("A polygon must have one outer ring.")
+    return [_check_ring(r) for r in rings]
+
+
+def check_geometry(geometry: Any, *, allow_multi: bool = True, allow_holes: bool = True) -> dict[str, Any]:
+    """Return a GeoJSON Polygon or MultiPolygon with closed rings. Raise BadShape for another shape.
+
+    The function closes an open ring. It checks the point count (MAX_VERTICES) and the ring count
+    (MAX_RINGS). The database checks the geometry (clean_geometry).
+    """
+    kind = geometry.get("type") if isinstance(geometry, dict) else None
+    if kind == "Polygon":
+        parts = [_check_rings(geometry.get("coordinates"))]
+    elif kind == "MultiPolygon" and allow_multi:
+        raw = geometry.get("coordinates")
+        if not isinstance(raw, list) or not raw:
+            raise BadShape("A MultiPolygon must have one or more polygons.")
+        parts = [_check_rings(p) for p in raw]
+    else:
+        kinds = "Polygon or MultiPolygon" if allow_multi else "Polygon"
+        raise BadShape(f"The geometry must be a GeoJSON {kinds}.")
+    if not allow_holes and any(len(p) > 1 for p in parts):
+        raise BadShape("The polygon must have exactly one ring and no holes.")
+    if sum(len(p) for p in parts) > MAX_RINGS:
+        raise BadShape(f"The area must have {MAX_RINGS} rings or fewer.")
+    points = sum(len(r) - 1 for p in parts for r in p)
+    if points > MAX_VERTICES:
+        raise BadShape(f"The area must have {MAX_VERTICES} points or fewer. Simplify the boundary.")
+    if len(parts) == 1:
+        return {"type": "Polygon", "coordinates": parts[0]}
+    return {"type": "MultiPolygon", "coordinates": parts}
+
+
+def check_polygon(geometry: dict[str, Any]) -> dict[str, Any]:
+    """Return a GeoJSON Polygon with one closed outer ring (an area that a person draws)."""
+    return check_geometry(geometry, allow_multi=False, allow_holes=False)
 
 
 # The polygon of a request goes in as GeoJSON text (parameter geojson). The database checks that it is valid.
@@ -166,22 +210,57 @@ def _shape(bounds: Any, geometry: Any) -> tuple[dict[str, Any], str]:
     return check_polygon(geometry), "drawn"
 
 
-async def _valid_shape(conn: AsyncConnection, polygon: dict[str, Any]) -> None:
+_CHECK_SQL = """
+SELECT ST_IsValid(g) AS valid, ST_GeometryType(f) AS kind, ST_Area(f::geography) AS area,
+       ST_AsGeoJSON(f, 7) AS fixed
+  FROM (SELECT g, CASE WHEN ST_NumGeometries(m) = 1 THEN ST_GeometryN(m, 1) ELSE m END AS f
+          FROM (SELECT g, CASE WHEN ST_IsValid(g) THEN g
+                               ELSE ST_CollectionExtract(ST_MakeValid(g), 3) END AS m
+                  FROM (SELECT ST_SetSRID(ST_GeomFromGeoJSON(%(geojson)s::text), 4326) AS g) x) y) z
+"""
+
+
+async def clean_geometry(conn: AsyncConnection, geometry: Any, *, allow_multi: bool = True) -> dict[str, Any]:
+    """Check a GeoJSON shape and return a valid Polygon or MultiPolygon. Raise BadShape.
+
+    PostGIS checks the shape (ST_IsValid). A shape that is not valid gets ST_MakeValid, for example a ring
+    that touches itself or has a spike. With allow_multi False, a repair that splits the shape into parts
+    (for example a bow tie) is refused, because the edges of the drawn ring cross.
+    """
+    shape = check_geometry(geometry, allow_multi=allow_multi, allow_holes=allow_multi)
     try:
         async with conn.transaction():
             cur = conn.cursor()
-            await cur.execute(
-                """
-                SELECT ST_IsValid(g), ST_Area(g::geography) > 0
-                  FROM (SELECT ST_SetSRID(ST_GeomFromGeoJSON(%(geojson)s::text), 4326) AS g) x
-                """,
-                {"geojson": json.dumps(polygon)},
-            )
+            await cur.execute(_CHECK_SQL, {"geojson": json.dumps(shape)})  # type: ignore[arg-type]
             row = await cur.fetchone()
     except (errors.DataError, errors.InternalError):
         raise BadShape("The polygon is not valid.") from None
-    if not row or not row[0] or not row[1]:
+    if not row or not row[3] or not row[2] or row[2] <= 0:
+        raise BadShape("The polygon is not valid. It has no area.")
+    if row[0]:
+        return shape
+    allowed = ("ST_Polygon", "ST_MultiPolygon") if allow_multi else ("ST_Polygon",)
+    if row[1] not in allowed:
         raise BadShape("The polygon is not valid. Its edges must not cross.")
+    fixed: dict[str, Any] = json.loads(row[3])
+    return check_geometry(fixed, allow_multi=allow_multi, allow_holes=True)
+
+
+async def ids_in_geometry(conn: AsyncConnection, geometry: dict[str, Any], limit: int = 5000) -> list[int]:
+    """Return the ids of the visible listings inside a checked geometry, limit or fewer."""
+    cur = conn.cursor()
+    await cur.execute(
+        """
+        SELECT coalesce(array_agg(id ORDER BY id), '{}') FROM (
+          SELECT l.id FROM core.listing l
+           WHERE l.hidden_at IS NULL
+             AND ST_Covers(ST_SetSRID(ST_GeomFromGeoJSON(%(geojson)s::text), 4326)::geography, l.geom)
+           ORDER BY l.id LIMIT %(limit)s) x
+        """,
+        {"geojson": json.dumps(geometry), "limit": limit},
+    )
+    row = await cur.fetchone()
+    return [int(v) for v in row[0]] if row else []
 
 
 async def create_area(
@@ -195,7 +274,7 @@ async def create_area(
     """Save a new area. Raise DuplicateName or BadShape."""
     clean = clean_name(name)
     polygon, source = _shape(bounds, geometry)
-    await _valid_shape(conn, polygon)
+    polygon = await clean_geometry(conn, polygon, allow_multi=False)
     try:
         async with conn.transaction():
             cur = conn.cursor()
@@ -232,7 +311,7 @@ async def update_area(
         params["name"] = clean_name(name)
     if bounds is not None or geometry is not None:
         polygon, params["source"] = _shape(bounds, geometry)
-        await _valid_shape(conn, polygon)
+        polygon = await clean_geometry(conn, polygon, allow_multi=False)
         params["geojson"] = json.dumps(polygon)
     if params["name"] is not None or params["geojson"] is not None:
         try:
@@ -277,9 +356,9 @@ async def delete_area(conn: AsyncConnection, area_id: int) -> None:
 
 
 def _shape_of(bounds: Any, geometry: Any) -> dict[str, Any]:
-    """Return the polygon of a box or of a GeoJSON Polygon. A polygon wins when both are given."""
+    """Return the shape of a box or of a GeoJSON Polygon or MultiPolygon. A shape wins when both are given."""
     if geometry is not None:
-        return check_polygon(geometry)
+        return check_geometry(geometry)
     if bounds is not None:
         return bounds_polygon(bounds)
     raise BadShape("Send a polygon or a box.")
@@ -302,8 +381,7 @@ async def save_ai_area(
     if actor not in AI_SOURCES:
         raise ValueError(f"Unknown actor {actor!r}.")
     clean = clean_name(name)
-    polygon = _shape_of(bounds, geometry)
-    await _valid_shape(conn, polygon)
+    polygon = await clean_geometry(conn, _shape_of(bounds, geometry), allow_multi=True)
     params = {
         "name": clean,
         "geojson": json.dumps(polygon),

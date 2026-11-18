@@ -7,6 +7,7 @@
 // - No layer draws a photo. No rating shows (owner decision: no ratings, only the open or closed status).
 import type { GeoJSONSource, Map as MapLibreMap } from 'maplibre-gl';
 import type { Feature, FeatureCollection, SourceData } from '../layers';
+import { isUnverified } from '../../place/location';
 
 export const PLACES = 'places';
 export const PLACE_CLUSTER_MAX_ZOOM = 13;
@@ -60,12 +61,15 @@ export function readPlaceColors(): PlaceColors {
 
 /**
  * Merge the loaded collections of the categories that are on into one collection.
- * hideClosed removes each place with the status "closed". Each feature keeps its id.
+ * hideClosed removes each place with the status "closed". A place of the location class suspect shows
+ * only with showUnverified. A place that a person hid on this page ("Wrong location") never shows.
+ * Each feature keeps its id.
  */
 export function mergePlaces(
 	loaded: Readonly<Record<string, FeatureCollection>>,
 	on: readonly string[],
-	hideClosed: boolean
+	hideClosed: boolean,
+	showUnverified = false
 ): FeatureCollection {
 	const features: Feature[] = [];
 	for (const key of on) {
@@ -73,10 +77,23 @@ export function mergePlaces(
 		if (!fc) continue;
 		for (const f of fc.features) {
 			if (hideClosed && f.properties?.status === 'closed') continue;
+			if (f.properties?.hidden === true) continue;
+			if (!showUnverified && isUnverified(f.properties)) continue;
 			features.push(f);
 		}
 	}
 	return { type: 'FeatureCollection', features };
+}
+
+/** Return the collection with the page-local hidden mark of one place set or cleared. */
+export function withHidden(fc: FeatureCollection, id: number, hidden: boolean): FeatureCollection {
+	let hit = false;
+	const features = fc.features.map((f) => {
+		if (Number(f.id ?? f.properties?.id) !== id) return f;
+		hit = true;
+		return { ...f, properties: { ...(f.properties ?? {}), hidden } };
+	});
+	return hit ? { type: 'FeatureCollection', features } : fc;
 }
 
 /** Return a copy of the collection where the place with this id has the new status. */

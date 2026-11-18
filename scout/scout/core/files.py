@@ -10,6 +10,9 @@ Other rows:
 - core.file_comment: comments. A comment during an open review gets the review id.
 - core.file_seen: the last open of each person. A change of another actor after it makes the File unread.
 
+core.file.visited_at (owner, 2026-11-18): the time when a person marked the File as visited, or null.
+set_visited() changes it. The change does not add 1 to the version and does not change updated_at.
+
 The functions run in the transaction of the caller. They do not commit.
 """
 
@@ -30,6 +33,10 @@ MAX_NOTE = 20_000
 MAX_COMMENT = 4000
 MAX_REVIEW_NOTE = 2000
 EXCERPT_CHARS = 160
+# The most listings of one File in the File list (listing_ids).
+MAX_LISTING_IDS = 400
+# The executive summary of a File (owner, 2026-11-18). The database check has the same limit.
+MAX_SUMMARY = 4000
 _ACTOR_RE = re.compile(r"^(user:[0-9]{1,10}|air)$")
 _MD_MARKS = re.compile(r"[#>*_`|\[\]]+")
 
@@ -85,12 +92,36 @@ def excerpt(body: str, limit: int = EXCERPT_CHARS) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def check_summary(text: str) -> str:
+    """Return the executive summary text, trimmed. Raise FileError when it is too long."""
+    clean = (text or "").strip()
+    if len(clean) > MAX_SUMMARY:
+        raise FileError(f"The executive summary must have {MAX_SUMMARY} characters or fewer.")
+    return clean
+
+
+def listing_ids(listing_id: int | None, body: str, limit: int = MAX_LISTING_IDS) -> list[int]:
+    """Return the listings of a File: its own listing first, then each [[listing:N]] chip of the text.
+
+    Each listing shows once. The map marks these listings with the tab of the File (owner, 2026-11-18).
+    """
+    out: list[int] = [int(listing_id)] if listing_id else []
+    for kind, raw in _REF_RE.findall(body or ""):
+        rid = int(raw)
+        if kind == "listing" and rid not in out:
+            out.append(rid)
+            if len(out) >= limit:
+                break
+    return out
+
+
 # ---------------------------------------------------------------- read
 
 _FILE_COLUMNS = """
 f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.place_id, f.area_id, f.body_md, f.created_by,
 f.created_by_user_id,
-f.updated_by, f.source_run_id, f.status, f.version, f.created_at, f.updated_at
+f.updated_by, f.source_run_id, f.status, f.version, f.created_at, f.updated_at, f.visited_at,
+f.summary_md, f.summary_at
 """
 
 
@@ -120,6 +151,8 @@ async def list_files(
     area_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return the Files, newest change first. Each row has an excerpt, the current review and unread.
+
+    research_new is true when an AiR research run of the File finished after the last open of the reader.
 
     q: words in the title or the text. status: "active", "archived" or None for both.
     user_id: the reader. unread is true when another actor changed the File, wrote a note or a comment after
@@ -155,8 +188,12 @@ async def list_files(
     await cur.execute(
         f"""
         SELECT f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.place_id, f.area_id,
-               left(f.body_md, %(cut)s) AS body_start,
-               f.created_by, f.updated_by, f.status, f.version, f.created_at, f.updated_at,
+               f.body_md AS body_md,
+               f.created_by, f.updated_by, f.status, f.version, f.created_at, f.updated_at, f.visited_at,
+               f.summary_md, f.summary_at,
+               (SELECT max(ar.finished_at) FROM core.air_run ar
+                 WHERE ar.file_id = f.id AND ar.state = 'done') AS research_done_at,
+               s.seen_at AS seen_at,
                r.id AS review_id, r.state AS review_state, r.reviewer_user_id, r.requested_by,
                CASE WHEN %(me)s::int IS NULL THEN false
                     ELSE coalesce(
@@ -176,7 +213,7 @@ async def list_files(
          ORDER BY f.updated_at DESC, f.id DESC
          LIMIT %(limit)s
         """,  # noqa: S608
-        {**params, "cut": EXCERPT_CHARS * 4},
+        params,
     )
     rows = await cur.fetchall()
     out = []
@@ -185,7 +222,12 @@ async def list_files(
         state = row.pop("review_state")
         reviewer = row.pop("reviewer_user_id")
         requested_by = row.pop("requested_by")
-        row["excerpt"] = excerpt(row.pop("body_start") or "")
+        body = row.pop("body_md") or ""
+        row["excerpt"] = excerpt(body)
+        row["listing_ids"] = listing_ids(row.get("listing_id"), body)
+        # Owner, 2026-11-18: a research run finished after the last open of this reader. The tile pulses.
+        done_at, seen_at = row.pop("research_done_at"), row.pop("seen_at")
+        row["research_new"] = done_at is not None and (seen_at is None or done_at > seen_at)
         row["review"] = (
             None
             if review_id is None
@@ -251,12 +293,15 @@ async def update_file(
     append_md: str | None = None,
     status: str | None = None,
     expected_version: int | None = None,
+    summary_md: str | None = None,
 ) -> int:
     """Change the title, the text or the status of a File. Return the new version.
 
     append_md adds a paragraph at the end of the text. expected_version: the version that the caller read.
     A different version raises VersionConflict with the current version and text.
     A call with no change returns the current version.
+    summary_md: a new executive summary (AiF or a researcher). A text change by AiR or AiF with no new summary
+    marks the summary stale. The worker tick then writes a new one (scout.air.file_summary).
     """
     actor_user_id(actor)
     sets: list[str] = []
@@ -281,6 +326,14 @@ async def update_file(
             raise FileError("The status must be active or archived.")
         sets.append("status = %(status)s")
         params["status"] = status
+    if summary_md is not None and not sets:
+        # A summary alone does not change the version. A person who edits the File gets no conflict.
+        await set_summary(conn, file_id, summary_md)
+    elif summary_md is not None:
+        sets.append("summary_md = %(summary)s, summary_at = now(), summary_stale = false")
+        params["summary"] = check_summary(summary_md)
+    elif not actor.startswith("user:") and (body_md is not None or append_md):
+        sets.append("summary_stale = true")
     if not sets:
         current = await get_file(conn, file_id)
         if current is None:
@@ -308,6 +361,49 @@ async def update_file(
             raise FileNotFound(f"The File {file_id} does not exist.")
         raise VersionConflict(current)
     return int(row[0])
+
+
+# ---------------------------------------------------------------- executive summary (owner, 2026-11-18)
+
+
+async def set_summary(conn: AsyncConnection, file_id: int, summary_md: str) -> None:
+    """Write the executive summary of a File. The version and the text do not change."""
+    cur = await conn.execute(
+        "UPDATE core.file SET summary_md = %s, summary_at = now(), summary_stale = false"
+        " WHERE id = %s AND deleted_at IS NULL",
+        (check_summary(summary_md), file_id),
+    )
+    if cur.rowcount == 0:
+        raise FileNotFound(f"The File {file_id} does not exist.")
+
+
+async def mark_summary_stale(conn: AsyncConnection, file_id: int) -> None:
+    """Ask the worker tick for a new executive summary of a File (a research run ended)."""
+    await conn.execute(
+        "UPDATE core.file SET summary_stale = true WHERE id = %s AND deleted_at IS NULL AND body_md <> ''",
+        (file_id,),
+    )
+
+
+async def stale_summaries(conn: AsyncConnection, *, limit: int, quiet_s: int) -> list[int]:
+    """Return the Files that need a new summary, oldest change first.
+
+    A File with an active AiR run waits for the end of the run. A File that changed in the last quiet_s
+    seconds waits too, so that a burst of AiF changes gives one summary.
+    """
+    cur = await conn.execute(
+        """
+        SELECT f.id FROM core.file f
+         WHERE f.summary_stale AND f.deleted_at IS NULL
+           AND f.updated_at < now() - make_interval(secs => %(quiet)s)
+           AND NOT EXISTS (SELECT 1 FROM core.air_run r
+                            WHERE r.file_id = f.id AND r.state IN ('queued', 'running'))
+         ORDER BY f.updated_at
+         LIMIT %(limit)s
+        """,
+        {"quiet": quiet_s, "limit": limit},
+    )
+    return [int(r[0]) for r in await cur.fetchall()]
 
 
 async def delete_file(conn: AsyncConnection, file_id: int, *, actor: str) -> None:
@@ -566,6 +662,27 @@ async def other_parties(conn: AsyncConnection, file_id: int, user_id: int) -> li
         if user_id in parties:
             return sorted(parties - {user_id})
     return [u["id"] for u in await active_users(conn) if u["id"] != user_id]
+
+
+async def set_visited(conn: AsyncConnection, file_id: int, visited: bool) -> Any:
+    """Mark a File as visited or not visited. Return visited_at after the change.
+
+    visited True sets now() when the File has no visited_at. A File that has visited_at keeps it.
+    visited False clears visited_at. Raise FileNotFound for a File that does not exist or is deleted.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE core.file
+           SET visited_at = CASE WHEN %(visited)s THEN coalesce(visited_at, now()) END
+         WHERE id = %(id)s AND deleted_at IS NULL
+        RETURNING visited_at
+        """,
+        {"id": file_id, "visited": bool(visited)},
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise FileNotFound(f"The File {file_id} does not exist.")
+    return row[0]
 
 
 # ---------------------------------------------------------------- live view of an AiR File

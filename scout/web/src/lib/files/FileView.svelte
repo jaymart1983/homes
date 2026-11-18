@@ -1,11 +1,12 @@
 <!--
-	One File (AIR-PLAN S4, round 4 layout of the owner, 2026-11-17).
-	mode "panel": next to the tile column on the map. The File content (text, then Notes) is the top half and
-	  scrolls by itself. The AiF thread is the bottom half and is always visible. A handle changes the split.
-	mode "wide" (the expanded File over the map) and "page" (/file/<id> in its own tab): three columns,
-	  the AiF thread (full height), the File content, then the tile column (the tiles snippet).
-	  On a phone the three parts are tabs: AiF, File and Files.
-	The header has the title, "!" (flag for review), expand, open in a new tab and close.
+	One File (AIR-PLAN S4, floating layout of the owner, 2026-11-18).
+	mode "panel": a floating window on the map, next to the tile stack (a bottom sheet on a phone).
+	  The AiF mascot bubble sits in its lower left corner. A click opens the AiF chat panel there.
+	mode "wide" (the expanded File over the map): AiF and the File side by side.
+	mode "page" (/file/<id> in its own tab): AiF, the File and the tiles snippet side by side.
+	  On a phone the parts of "wide" and "page" are tabs: AiF, File and Files.
+	The top shows the research status and the cost. The header has the title, the visit mark, "!" (flag for review),
+	expand, open in a new tab, the "⋮" menu (Archive, Delete) and close.
 	The text shows its start (the intro, or the first section) with "Show all". Each "## " section folds.
 	The title and the text save automatically (800 ms after the last change). A change of the other person
 	during the edit gives HTTP 409. The view then loads the server text.
@@ -13,22 +14,30 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { onDestroy, onMount, tick, type Snippet } from 'svelte';
+	import { cubicOut } from 'svelte/easing';
+	import Menu from '../admin/Menu.svelte';
 	import AirThread from '../air/AirThread.svelte';
+	import { Bubble } from '../air/bubble.svelte';
+	import Mascot from '../air/Mascot.svelte';
 	import { ApiError, errorText } from '../api';
 	import { dismiss } from '../components/dismiss';
 	import { mapCommands } from '../scope/scope.svelte';
 	import { session } from '../session.svelte';
 	import RichText from '../text/RichText.svelte';
+	import ResizeEdge from '../shell/ResizeEdge.svelte';
 	import {
 		ConflictError,
+		deleteFile,
 		finishReview,
 		getFile,
 		getFileLive,
+		hasVisit,
 		KIND_LABEL,
 		listUsers,
 		MAX_TITLE,
 		patchFile,
 		requestReview,
+		setVisited,
 		type FileRef,
 		type FileRun,
 		type FileDoc,
@@ -40,12 +49,14 @@
 	import { filesStore } from './files.svelte';
 	import NoteBlocks from './NoteBlocks.svelte';
 	import ListingCards from '../listing/ListingCards.svelte';
-	import { leadText, listingIds, pickIds, splitSections } from './sections';
+	import { listingIds, pickIds, splitSections } from './sections';
+	import './patterns.css';
+	import { tileLook } from './tileLook';
 
 	interface Props {
 		id: number;
 		mode?: 'panel' | 'wide' | 'page';
-		/** The tile column of the wide and page modes. */
+		/** The tile column of the page mode. */
 		tiles?: Snippet;
 		/** Close the File (panel and wide). */
 		onclose?: () => void;
@@ -55,10 +66,12 @@
 		ontitle?: (title: string) => void;
 		/** Round 4: the listings that the File text names. The File page shows them on its small map. */
 		onlistings?: (ids: number[]) => void;
+		/** The drag handle of the floating window (desktop): the width, its limits and the change. */
+		resize?: { width: number; min: number; max: number; onwidth: (px: number) => void };
 		/** The tab label of the tiles column on a phone. */
 		tilesLabel?: string;
 	}
-	let { id, mode = 'panel', tiles, onclose, onexpand, ontitle, onlistings, tilesLabel = 'Files' }: Props = $props();
+	let { id, mode = 'panel', tiles, onclose, onexpand, ontitle, onlistings, tilesLabel = 'Files', resize }: Props = $props();
 
 	let doc = $state<FileDoc | null>(null);
 	let blocks = $state<NoteBlock[] | null>(null);
@@ -69,7 +82,6 @@
 	let title = $state('');
 	let body = $state('');
 	let editing = $state(false);
-	let showAll = $state(false);
 	let fileState = $state<SaveState>('saved');
 	let notice = $state('');
 	let reviewer = $state<number | null>(null);
@@ -78,9 +90,9 @@
 	let busy = $state(false);
 	let refs = $state<FileRef[]>([]);
 	let liveRun = $state<FileRun | null>(null);
+	/** The executive summary (owner, 2026-11-18). It shows folded at the top of the File. */
+	let summary = $state('');
 	let tab = $state<'aif' | 'file' | 'files'>('file');
-	/** The share of the File content in the panel split, in percent. */
-	let split = $state(50);
 	let scroller: HTMLDivElement | undefined = $state();
 	/** The last link or button that the user clicked in the File or in AiF. It stays in view on a mode change. */
 	let lastClicked: Element | null = null;
@@ -89,13 +101,25 @@
 	let gone = false;
 	const POLL_MS = 4000;
 	let version = 1;
+	/** The AiF bubble of the panel mode. */
+	const aif = new Bubble();
+	// svelte-ignore state_referenced_locally
+	const look = tileLook(id);
 
 	let me = $derived(session.user?.id ?? 0);
 	let others = $derived(people.filter((p) => p.id !== me));
 	let saveText = $derived(fileState === 'error' ? 'Not saved' : fileState === 'saving' || fileState === 'pending' ? 'Saving…' : 'Saved');
 	let parts = $derived(splitSections(body));
-	let lead = $derived(leadText(body));
-	let hasMore = $derived(parts.sections.length > (parts.intro ? 0 : 1) || lead.split('\n').length > 6 || lead.length > 480);
+	let floating = $derived(mode === 'panel');
+	/** The research status at the top: the AiF run line, else the run that writes this File. */
+	let runText = $derived.by(() => {
+		if (aif.state.runLine) return aif.state.runLine;
+		if (runActive(liveRun)) {
+			const p = liveRun!.progress;
+			return `Researching${p.total ? ` · ${p.done}/${p.total}` : ''}`;
+		}
+		return '';
+	});
 
 	function nameOf(userId: number): string {
 		return people.find((p) => p.id === userId)?.display_name ?? `User ${userId}`;
@@ -135,15 +159,21 @@
 		try {
 			const detail = await getFile(id);
 			doc = detail.file;
+			// The open marks the File seen. A tile that pulsed for new research stops (owner, 2026-11-18).
+			if (filesStore.tiles.find((t) => t.id === id)?.research_new) filesStore.refresh();
 			applyServer(detail.file.version, detail.file.title, detail.file.body_md);
 			blocks = detail.note_blocks ?? [];
 			review = detail.review;
 			editing = false;
 			refs = detail.refs ?? [];
 			liveRun = detail.run ?? null;
+			summary = detail.file.summary_md ?? '';
 			loadError = '';
-			// A handoff from AiR shows the AiF tab on a phone.
-			if (filesStore.aifId === id) tab = 'aif';
+			// A handoff from AiR opens AiF: the chat panel, or the AiF tab on a phone.
+			if (filesStore.aifId === id) {
+				tab = 'aif';
+				aif.set(true);
+			}
 			schedulePoll();
 		} catch (err) {
 			loadError = err instanceof ApiError && err.status === 404 ? 'This File does not exist.' : errorText(err);
@@ -166,6 +196,7 @@
 		try {
 			const live = await getFileLive(id, version);
 			liveRun = live.run;
+			if (typeof live.summary_md === 'string') summary = live.summary_md;
 			const idle = !editing && fileState === 'saved';
 			if (live.body_md !== null && idle) {
 				applyServer(live.version, live.title, live.body_md);
@@ -267,6 +298,35 @@
 		});
 	}
 
+	function toggleVisited(): void {
+		if (!doc) return;
+		const next = !doc.visited_at;
+		void run(async () => {
+			await setVisited(id, next);
+			if (doc) doc = { ...doc, visited_at: next ? new Date().toISOString() : null };
+			filesStore.refresh();
+		});
+	}
+
+	function archive(): void {
+		void run(async () => {
+			await fileSaver.flush();
+			await patchFile(id, { version, status: 'archived' });
+			filesStore.refresh();
+			onclose?.();
+		});
+	}
+
+	function remove(): void {
+		if (!confirm(`Delete the File "${title}"?`)) return;
+		void run(async () => {
+			fileSaver.cancel();
+			await deleteFile(id);
+			filesStore.refresh();
+			onclose?.();
+		});
+	}
+
 	function remember(e: MouseEvent): void {
 		const t = e.target instanceof Element ? e.target.closest('a, button, [role="link"]') : null;
 		if (t) lastClicked = t;
@@ -284,27 +344,16 @@
 		if (el && el.isConnected) void tick().then(() => el.scrollIntoView({ block: 'nearest' }));
 	});
 
-	/** Drag the handle between the File content and AiF. */
-	function startSplit(e: PointerEvent): void {
-		const el = e.currentTarget as HTMLElement;
-		const parent = el.parentElement;
-		if (!parent) return;
-		const box = parent.getBoundingClientRect();
-		el.setPointerCapture(e.pointerId);
-		const move = (ev: PointerEvent) => {
-			split = Math.min(80, Math.max(20, ((ev.clientY - box.top) / box.height) * 100));
+	/** The slide of the floating window. It takes as long as the map move (lib/shell/layout.ts). */
+	function slide(node: Element, opts: { floating: boolean }) {
+		const still = !opts.floating || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+		if (still) return { duration: 0 };
+		const phone = window.innerWidth < 800;
+		return {
+			duration: 700,
+			easing: cubicOut,
+			css: (t: number, u: number) => (phone ? `transform: translateY(${u * 100}%)` : `transform: translateX(${u * 56}px); opacity: ${0.2 + 0.8 * t}`)
 		};
-		const up = () => {
-			el.removeEventListener('pointermove', move);
-			el.removeEventListener('pointerup', up);
-		};
-		el.addEventListener('pointermove', move);
-		el.addEventListener('pointerup', up);
-	}
-
-	function splitKey(e: KeyboardEvent): void {
-		if (e.key === 'ArrowUp') split = Math.max(20, split - 5);
-		else if (e.key === 'ArrowDown') split = Math.min(80, split + 5);
 	}
 
 	let reviewOpen = $derived(review?.state === 'open');
@@ -312,8 +361,22 @@
 
 {#snippet header()}
 	<header class="head">
+		<span class="chip fpat" data-pattern={look.pattern} style:--h={look.hue} aria-hidden="true"></span>
 		<input class="title" aria-label="Title" data-testid="file-title" maxlength={MAX_TITLE} bind:value={title} oninput={onTitle} onblur={onTitleBlur} />
-		<span class="save" data-testid="save-state" aria-live="polite">{doc ? saveText : ''}</span>
+		<span class="save" class:quiet={saveText === 'Saved'} data-testid="save-state" aria-live="polite">{doc ? saveText : ''}</span>
+		{#if hasVisit(doc)}
+			<button
+				type="button"
+				class="visit"
+				class:on={!!doc.visited_at}
+				data-testid="file-visited"
+				aria-pressed={!!doc.visited_at}
+				disabled={busy}
+				title={doc.visited_at ? `Visited ${doc.visited_at.slice(0, 10)}` : 'Mark visited'}
+				aria-label="Visited"
+				onclick={toggleVisited}>✓<span class="vword">Visited</span></button
+			>
+		{/if}
 		<span class="flag-wrap">
 			<button
 				type="button"
@@ -350,7 +413,7 @@
 		</span>
 		{#if mode !== 'page'}
 			{#if onexpand}
-				<button type="button" class="icon" data-testid="file-expand" aria-label={mode === 'wide' ? 'Collapse the File' : 'Expand the File'} title={mode === 'wide' ? 'Collapse' : 'Expand'} onclick={onexpand}>
+				<button type="button" class="icon wide-only" data-testid="file-expand" aria-label={mode === 'wide' ? 'Collapse the File' : 'Expand the File'} title={mode === 'wide' ? 'Collapse' : 'Expand'} onclick={onexpand}>
 					{#if mode === 'wide'}
 						<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M6 2v4H2M10 14v-4h4M2 6l4-4M14 10l-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
 					{:else}
@@ -361,9 +424,29 @@
 			<a class="icon" href={resolve('/file/[id]', { id: String(id) })} target="_blank" rel="noopener noreferrer" data-testid="file-new-tab" aria-label="Open in a new tab" title="Open in a new tab">
 				<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M9 2h5v5M14 2L7 9M12 10v4H2V4h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
 			</a>
+			<span class="file-menu" data-testid="file-menu">
+				<Menu
+					label="More for this File"
+					buttonClass="icon"
+					items={[
+						{ label: 'Archive', run: archive },
+						{ label: 'Delete', danger: true, run: remove }
+					]}>⋮</Menu
+				>
+			</span>
 			<button type="button" class="icon" data-testid="file-back" aria-label="Close the File" title="Close" onclick={() => void close()}>×</button>
 		{/if}
 	</header>
+	{#if runText || aif.state.spend}
+		<div class="status" data-testid="file-status">
+			{#if runText}
+				<span class="run" title="Research status"><Mascot kind="aif" thinking size={20} />{runText}</span>
+				{#if aif.state.runCost > 0}<span title="Cost of this research">${aif.state.runCost.toFixed(2)}</span>{/if}
+			{/if}
+			<span class="grow"></span>
+			{#if aif.state.spend}<span class="spend" title={aif.state.spendTitle}>{aif.state.spend}</span>{/if}
+		</div>
+	{/if}
 {/snippet}
 
 {#snippet content()}
@@ -371,6 +454,12 @@
 		{#if loadError}
 			<p class="error" role="alert">{loadError}</p>
 		{:else if doc}
+			{#if summary.trim()}
+				<details class="exec" data-testid="file-summary">
+					<summary>Executive summary</summary>
+					<RichText text={summary} refs={textRefs} onref={openRef} />
+				</details>
+			{/if}
 			<div class="meta">
 				<span>{KIND_LABEL[doc.kind] ?? doc.kind}</span>
 				{#if doc.status === 'archived'}<span>Archived</span>{/if}
@@ -387,16 +476,8 @@
 				<textarea class="body" aria-label="File text" data-testid="file-body" rows="14" bind:value={body} oninput={onBody}></textarea>
 			{:else if !body.trim()}
 				<p class="muted">Empty</p>
-			{:else if !showAll}
-				<div class="lead" class:clamped={hasMore} data-testid="file-lead"><RichText text={lead} refs={textRefs} onref={openRef} /></div>
-				{@const leadPicks = pickIds(lead)}
-				{#if leadPicks.length}<ListingCards ids={leadPicks} onpick={pick} />{/if}
-				{#if hasMore}
-					<button type="button" class="link more" data-testid="file-show-all" onclick={() => (showAll = true)}>
-						Show all{parts.sections.length ? ` (${parts.sections.length} sections)` : ''}
-					</button>
-				{/if}
 			{:else}
+				<!-- Owner, 2026-11-18: no "Show all". The intro shows, and each "## " section is a folded part. -->
 				<div class="full" data-testid="file-full">
 					{#if parts.intro}
 						<RichText text={parts.intro} refs={textRefs} onref={openRef} />
@@ -404,14 +485,13 @@
 						{#if introPicks.length}<ListingCards ids={introPicks} onpick={pick} />{/if}
 					{/if}
 					{#each parts.sections as s, i (i)}
-						<details class="section" open={!parts.intro && i === 0}>
+						<details class="section">
 							<summary>{s.heading}</summary>
 							<RichText text={s.body} refs={textRefs} onref={openRef} />
 							{#if pickIds(s.body).length}<ListingCards ids={pickIds(s.body)} onpick={pick} />{/if}
 						</details>
 					{/each}
 				</div>
-				<button type="button" class="link more" onclick={() => (showAll = false)}>Show less</button>
 			{/if}
 
 			<h3 class="notes-head">Notes</h3>
@@ -424,30 +504,59 @@
 	</div>
 {/snippet}
 
-{#snippet aif()}
-	<div class="aif" data-testid="file-aif">
-		<AirThread fileId={id} onfile={() => void poll()} />
-	</div>
+{#snippet aifLead()}
+	{#if floating}<span class="who" aria-hidden="true"><Mascot kind="aif" thinking={aif.state.busy} size={24} /></span><span class="who-name">AiF</span>{/if}
+{/snippet}
+{#snippet aifTail()}
+	{#if floating}
+		<button type="button" class="icon small-icon" data-testid="aif-close" aria-label="Close AiF" title="Close" onclick={() => aif.set(false)}>
+			<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+		</button>
+	{/if}
 {/snippet}
 
 <!-- One DOM for each mode: a mode change moves the parts with CSS only. The File keeps its scroll position. -->
-<section class="file" aria-label="File" data-testid="file-view" data-mode={mode} data-tab={tab} style:--top={`${split}%`}>
+<section class="file" aria-label="File" data-testid="file-view" data-mode={mode} data-tab={tab} in:slide={{ floating }} out:slide={{ floating }}>
 	{#if mode !== 'panel'}
 		<div class="tabs" role="tablist" aria-label="File parts">
 			<button type="button" role="tab" aria-selected={tab === 'aif'} onclick={() => (tab = 'aif')}>AiF</button>
 			<button type="button" role="tab" aria-selected={tab === 'file'} onclick={() => (tab = 'file')}>File</button>
-			{#if tiles}<button type="button" role="tab" aria-selected={tab === 'files'} onclick={() => (tab = 'files')}>{tilesLabel}</button>{/if}
+			{#if tiles && mode === 'page'}<button type="button" role="tab" aria-selected={tab === 'files'} onclick={() => (tab = 'files')}>{tilesLabel}</button>{/if}
 		</div>
 	{/if}
 	<div class="col col-file" data-col="file">
 		{@render header()}
 		<div class="scroll" data-testid="file-scroll" bind:this={scroller} onclickcapture={remember}>{@render content()}</div>
 	</div>
-	{#if mode === 'panel'}
-		<button type="button" class="handle" aria-label="Resize the File and AiF" title="Drag to resize" onpointerdown={startSplit} onkeydown={splitKey}></button>
+	<div
+		class="col col-aif"
+		class:open={aif.open}
+		data-col="aif"
+		data-testid="file-aif"
+		inert={floating && !aif.open}
+		onclickcapture={remember}
+		use:dismiss={{ onclose: () => aif.set(false), ignore: '[data-testid="aif-bubble"], [data-testid="listing-panel"]', enabled: floating && aif.open }}
+	>
+		<AirThread fileId={id} onfile={() => void poll()} onstate={(s) => aif.update(s)} lead={aifLead} tail={aifTail} />
+	</div>
+	{#if floating}
+		<button
+			type="button"
+			class="aif-bubble"
+			data-testid="aif-bubble"
+			data-busy={aif.state.busy}
+			aria-expanded={aif.open}
+			aria-label={aif.unread ? 'Open AiF, new reply' : aif.open ? 'Close AiF' : 'Open AiF'}
+			title="AiF"
+			onclick={() => aif.toggle()}
+		>
+			<Mascot kind="aif" thinking={aif.state.busy} unread={aif.unread} size={52} />
+		</button>
 	{/if}
-	<div class="col col-aif" data-col="aif" onclickcapture={remember}>{@render aif()}</div>
-	{#if tiles && mode !== 'panel'}<div class="col col-tiles" data-col="files">{@render tiles()}</div>{/if}
+	{#if tiles && mode === 'page'}<div class="col col-tiles" data-col="files">{@render tiles()}</div>{/if}
+	{#if floating && resize}
+		<ResizeEdge edge="left" width={resize.width} min={resize.min} max={resize.max} onwidth={resize.onwidth} label="Resize the File" />
+	{/if}
 </section>
 
 <style>
@@ -458,20 +567,22 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 	}
-	/* Panel: next to the tile column. The File content on top, AiF below, a handle between. */
+	/* Panel: a floating window next to the tile stack. The page sets --file-w and --file-right. */
 	.file[data-mode='panel'] {
 		position: absolute;
 		z-index: 13;
-		top: 0;
-		bottom: 0;
-		right: var(--tiles-w, 300px);
-		width: min(480px, calc(100% - var(--tiles-w, 300px)));
-		border-left: 1px solid var(--border);
-		box-shadow: var(--shadow);
-		padding-top: var(--safe-top);
-		grid-template-areas: 'file' 'handle' 'aif';
-		grid-template-rows: var(--top) 8px minmax(0, 1fr);
-		animation: slide-in 0.2s ease-out;
+		top: calc(64px + var(--safe-top));
+		bottom: 16px;
+		right: var(--file-right, 84px);
+		/* The window moves left for half-pulled tiles, with the same curve as the tiles. */
+		transition: right 0.45s cubic-bezier(0.22, 0.8, 0.24, 1);
+		width: var(--file-w, 50%);
+		border: 1px solid var(--border);
+		border-radius: 16px;
+		box-shadow: 0 10px 34px rgba(0, 0, 0, 0.24);
+		overflow: hidden;
+		grid-template-areas: 'file';
+		grid-template-rows: minmax(0, 1fr);
 	}
 	/* Wide (over the map) and page (its own tab): AiF, the File and the tiles side by side. */
 	.file[data-mode='wide'],
@@ -480,7 +591,7 @@
 		grid-template-columns: minmax(300px, 1fr) minmax(340px, 1.4fr) 300px;
 		grid-template-rows: minmax(0, 1fr);
 	}
-	.file[data-mode='wide']:not(:has(.col-tiles)),
+	.file[data-mode='wide'],
 	.file[data-mode='page']:not(:has(.col-tiles)) {
 		grid-template-areas: 'aif file';
 		grid-template-columns: minmax(300px, 1fr) minmax(340px, 1.4fr);
@@ -488,22 +599,17 @@
 	.file[data-mode='wide'] {
 		position: absolute;
 		z-index: 14;
-		inset: 0;
-		box-shadow: var(--shadow);
+		top: calc(64px + var(--safe-top));
+		bottom: 16px;
+		left: 8px;
+		right: var(--file-right, 84px);
+		border: 1px solid var(--border);
+		border-radius: 16px;
+		overflow: hidden;
+		box-shadow: 0 10px 34px rgba(0, 0, 0, 0.24);
 	}
 	.file[data-mode='page'] {
 		height: 100%;
-	}
-	@keyframes slide-in {
-		from {
-			transform: translateX(32px);
-			opacity: 0.6;
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.file[data-mode='panel'] {
-			animation: none;
-		}
 	}
 	.col {
 		min-height: 0;
@@ -521,15 +627,74 @@
 		grid-area: tiles;
 		border-left: 1px solid var(--border);
 	}
-	/* The Profile button sits at the top right corner of the map. */
-	.file[data-mode='wide'] .col-tiles {
-		padding-top: calc(var(--shell-corner) - 10px);
-	}
 	.file:not([data-mode='panel']) .col-aif {
 		border-right: 1px solid var(--border);
 	}
+	/* Panel: AiF is a chat panel that grows out of its bubble in the lower left corner. */
 	.file[data-mode='panel'] .col-aif {
-		border-top: 1px solid var(--border);
+		position: absolute;
+		z-index: 3;
+		left: 10px;
+		bottom: 74px;
+		width: min(400px, calc(100% - 20px));
+		height: min(520px, calc(100% - 150px));
+		border: 1px solid var(--border);
+		border-radius: 14px;
+		overflow: hidden;
+		box-shadow: 0 8px 26px rgba(0, 0, 0, 0.22);
+		background: var(--surface);
+		transform-origin: 26px calc(100% + 36px);
+		transform: scale(0.2);
+		opacity: 0;
+		visibility: hidden;
+		transition:
+			transform 0.32s cubic-bezier(0.3, 0.7, 0.3, 1),
+			opacity 0.2s ease,
+			visibility 0s 0.32s;
+	}
+	.file[data-mode='panel'] .col-aif.open {
+		transform: none;
+		opacity: 1;
+		visibility: visible;
+		transition:
+			transform 0.38s cubic-bezier(0.2, 0.9, 0.3, 1.1),
+			opacity 0.2s ease,
+			visibility 0s;
+	}
+	.aif-bubble {
+		position: absolute;
+		z-index: 4;
+		left: 10px;
+		bottom: 10px;
+		width: 58px;
+		height: 58px;
+		min-height: 0;
+		padding: 2px;
+		border: none;
+		border-radius: 50%;
+		background: transparent;
+		filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.25));
+		transition: transform 0.2s ease;
+	}
+	.aif-bubble:hover {
+		transform: scale(1.06);
+	}
+	.aif-bubble:focus-visible {
+		outline: 3px solid var(--accent);
+		outline-offset: 2px;
+	}
+	.who {
+		display: grid;
+		margin: -4px 0 -4px -6px;
+	}
+	.who-name {
+		font-weight: 650;
+	}
+	.small-icon {
+		width: 30px;
+		height: 30px;
+		min-height: 30px;
+		font-size: 1rem;
 	}
 	.scroll {
 		flex: 1;
@@ -537,25 +702,9 @@
 		overflow-y: auto;
 		overflow-anchor: auto;
 	}
-	.handle {
-		grid-area: handle;
-		min-height: 0;
-		height: 8px;
-		padding: 0;
-		border: none;
-		border-radius: 0;
-		background: var(--surface-2);
-		cursor: row-resize;
-		touch-action: none;
-	}
-	.handle:hover,
-	.handle:focus-visible {
-		background: color-mix(in srgb, var(--accent) 30%, var(--surface-2));
-	}
-	.aif {
-		flex: 1;
-		min-height: 0;
-		display: flex;
+	/* Room for the AiF bubble below the last line. */
+	.file[data-mode='panel'] .scroll {
+		padding-bottom: 64px;
 	}
 	.tabs {
 		display: none;
@@ -567,6 +716,12 @@
 		gap: 4px;
 		padding: 8px 8px 6px 10px;
 		border-bottom: 1px solid var(--border);
+	}
+	.chip {
+		flex: none;
+		width: 12px;
+		align-self: stretch;
+		border-radius: 4px;
 	}
 	.title {
 		flex: 1;
@@ -587,7 +742,43 @@
 		color: var(--text-2);
 		white-space: nowrap;
 	}
-	.icon {
+	.visit {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		min-height: 28px;
+		padding: 0 10px;
+		border-radius: 999px;
+		font-size: 0.78rem;
+		color: var(--text-2);
+		white-space: nowrap;
+	}
+	.visit.on {
+		color: var(--accent-text);
+		background: var(--accent);
+		border-color: var(--accent);
+		font-weight: 650;
+	}
+	.status {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 4px 12px;
+		font-size: 0.78rem;
+		color: var(--text-2);
+		border-bottom: 1px solid var(--border);
+		background: var(--surface-2);
+	}
+	.run {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		color: var(--text);
+		font-weight: 550;
+	}
+	.icon,
+	.file-menu :global(.icon) {
 		width: 32px;
 		min-height: 32px;
 		height: 32px;
@@ -602,7 +793,8 @@
 		flex: none;
 		border-radius: 8px;
 	}
-	.icon:hover {
+	.icon:hover,
+	.file-menu :global(.icon:hover) {
 		color: var(--accent);
 		background: var(--surface-2);
 	}
@@ -670,17 +862,20 @@
 		text-decoration: underline;
 		font-size: 0.85rem;
 	}
-	.more {
-		align-self: flex-start;
-	}
-	.lead.clamped {
-		max-height: 9.5em;
-		overflow: hidden;
-		mask-image: linear-gradient(to bottom, #000 70%, transparent);
-	}
 	.section {
 		border-top: 1px solid var(--border);
 		padding: 6px 0;
+	}
+	.exec {
+		border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+		background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+		border-radius: var(--radius);
+		padding: 6px 10px;
+	}
+	.exec summary {
+		cursor: pointer;
+		font-weight: 650;
+		font-size: 0.9rem;
 	}
 	.section summary {
 		cursor: pointer;
@@ -716,23 +911,42 @@
 		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 		font-size: 0.9rem;
 	}
-	@media (max-width: 700px) {
-		.file[data-mode='panel'] .head {
-			padding-right: var(--shell-corner);
+	@media (prefers-reduced-motion: reduce) {
+		.file[data-mode='panel'],
+		.file[data-mode='panel'] .col-aif,
+		.file[data-mode='panel'] .col-aif.open,
+		.aif-bubble {
+			transition: none;
 		}
+	}
+	/* Phone: the File window is a bottom sheet. Wide and page show one part at a time, with tabs. */
+	@media (max-width: 799px) {
 		.file[data-mode='panel'] {
+			top: auto;
 			left: 0;
 			right: 0;
+			bottom: 0;
 			width: 100%;
+			height: 78%;
 			z-index: 15;
+			border-radius: 18px 18px 0 0;
+			border-bottom: none;
+		}
+		.wide-only,
+		.vword,
+		.save.quiet {
+			display: none;
 		}
 		.file[data-mode='wide'],
 		.file[data-mode='page'],
-		.file[data-mode='wide']:not(:has(.col-tiles)),
 		.file[data-mode='page']:not(:has(.col-tiles)) {
 			grid-template-areas: 'tabs' 'body';
 			grid-template-columns: minmax(0, 1fr);
 			grid-template-rows: auto minmax(0, 1fr);
+		}
+		.file[data-mode='wide'] {
+			inset: 0;
+			border-radius: 0;
 		}
 		.file:not([data-mode='panel']) .tabs {
 			display: flex;

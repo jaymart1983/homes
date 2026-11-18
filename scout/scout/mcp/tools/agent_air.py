@@ -59,6 +59,8 @@ DESCRIPTION_CHARS = 1500
 MAX_ITEMS_PER_WRITE = 25
 MAX_APPEND_CHARS = 20_000
 MAX_SUMMARY_CHARS = 20_000
+# The executive summary of the File (owner, 2026-11-18, core.file.summary_md).
+MAX_EXEC_SUMMARY_CHARS = 4000
 MAX_RESULT_JSON_CHARS = 2000
 MAX_SECTION_PROGRESS = 1000
 ITEM_STATES = ("done", "skipped", "failed")
@@ -399,11 +401,16 @@ async def save_air_research_progress(
     append_md: str = "",
     items: list[dict[str, Any]] | None = None,
     progress: dict[str, int] | None = None,
+    executive_summary_md: str = "",
 ) -> Any:
-    """Append one section to the File, save listing results and update the progress of the run."""
+    """Append one section to the File, save listing results and update the progress of the run.
+
+    executive_summary_md: the new executive summary of the File (its listings and the findings so far).
+    """
 
     async def body(ctx: AgentContext, conn: AsyncConnection, now: datetime) -> ToolOutput:
         text = _check_md(append_md, "append_md", MAX_APPEND_CHARS)
+        exec_summary = _check_md(executive_summary_md, "executive_summary_md", MAX_EXEC_SUMMARY_CHARS)
         claim = await load_claim(conn, claim_token, now, kind=KIND)
         _check_job(job_id, claim)
         run_id = await air_run_id(conn, claim.job_id)
@@ -414,8 +421,12 @@ async def save_air_research_progress(
             return ToolOutput(result, rows=0, record={"job_id": claim.job_id, "air_run_id": run_id})
         allowed = await run_listing_ids(conn, claim.job_id)
         checked = _check_items(items or [], allowed)
-        if not text and not checked and progress is None:
-            raise AgentError("validation_failed", "Give append_md, items or progress.", details=["append_md"])
+        if not text and not checked and progress is None and not exec_summary:
+            raise AgentError(
+                "validation_failed",
+                "Give append_md, items, progress or executive_summary_md.",
+                details=["append_md"],
+            )
         for lid, state, result in checked:
             await conn.execute(
                 "UPDATE core.air_run_item SET state = %s, result = %s, updated_at = now()"
@@ -436,6 +447,15 @@ async def save_air_research_progress(
                 ) from exc
             except files.FileError as exc:
                 raise AgentError("limit_reached", "The File is full. Finish the run now.") from exc
+        if exec_summary and run["file_id"]:
+            from scout.core import files
+
+            try:
+                await files.set_summary(conn, int(run["file_id"]), exec_summary)
+            except files.FileNotFound as exc:
+                raise AgentError(
+                    "not_claimable", "A person deleted the File of the run. Stop the session."
+                ) from exc
         counts = await _item_counts(conn, run_id)
         total_items = sum(counts.values())
         if total_items:
@@ -468,6 +488,7 @@ async def save_air_research_progress(
             "arguments": {
                 "job_id": job_id,
                 "append_chars": len(text),
+                "executive_summary_chars": len(exec_summary),
                 "items": [{"listing_id": lid, "state": state, "result": res} for lid, state, res in checked],
                 "progress": dict(progress) if isinstance(progress, Mapping) else None,
             },
@@ -498,9 +519,17 @@ def _with_summary(body: str, summary: str) -> str:
 
 
 async def finish_air_research(
-    claim_token: str, job_id: int, outcome: str, summary_md: str = "", note: str = ""
+    claim_token: str,
+    job_id: int,
+    outcome: str,
+    summary_md: str = "",
+    note: str = "",
+    executive_summary_md: str = "",
 ) -> Any:
-    """End the AiR run and the job. Put the summary at the top of the File."""
+    """End the AiR run and the job. Put the summary at the top of the File.
+
+    executive_summary_md: the executive summary of the File. Without it, the worker writes one.
+    """
 
     async def body(ctx: AgentContext, conn: AsyncConnection, now: datetime) -> ToolOutput:
         if outcome not in FINISH_OUTCOMES:
@@ -508,6 +537,7 @@ async def finish_air_research(
                 "validation_failed", "outcome must be done, partial, failed or stopped.", details=["outcome"]
             )
         summary = _check_md(summary_md, "summary_md", MAX_SUMMARY_CHARS)
+        exec_summary = _check_md(executive_summary_md, "executive_summary_md", MAX_EXEC_SUMMARY_CHARS)
         if not isinstance(note, str) or len(note) > rules.MAX_NOTE_CHARS:
             raise AgentError("validation_failed", "note must have 500 characters or fewer.", details=["note"])
         claim = await load_claim(conn, claim_token, now, kind=KIND)
@@ -531,6 +561,11 @@ async def finish_air_research(
                     raise AgentError(
                         "limit_reached", "The summary makes the File too long. Shorten it."
                     ) from exc
+            # The executive summary: the one of the session, else the worker tick writes one.
+            if exec_summary:
+                await files.set_summary(conn, int(run["file_id"]), exec_summary)
+            else:
+                await files.mark_summary_stale(conn, int(run["file_id"]))
         counts = await _item_counts(conn, run_id)
         if run["state"] in cloud.OPEN_RUN_STATES:
             state = "done" if outcome in ("done", "partial") else "failed"
@@ -574,7 +609,13 @@ async def finish_air_research(
         record = {
             "job_id": claim.job_id,
             "air_run_id": run_id,
-            "arguments": {"job_id": job_id, "outcome": outcome, "summary_chars": len(summary), "note": note},
+            "arguments": {
+                "job_id": job_id,
+                "outcome": outcome,
+                "summary_chars": len(summary),
+                "executive_summary_chars": len(exec_summary),
+                "note": note,
+            },
         }
         audits = [
             AuditRow("core.air_run", run_id, "update", {"state": state}),

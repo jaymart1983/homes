@@ -665,6 +665,10 @@ async def _finish(
         await events.emit_run(conn, run_id)
         if file_id:
             await events.emit(conn, thread_id, "file", {"file_id": file_id, "title": title})
+            # The worker tick writes a new executive summary of the File (scout.air.file_summary).
+            from scout.core import files
+
+            await files.mark_summary_stale(conn, file_id)
         state_now = await spend.cap_state(conn)
         await events.emit(conn, thread_id, "spend", {"spend": state_now.as_json()})
     if file_id:

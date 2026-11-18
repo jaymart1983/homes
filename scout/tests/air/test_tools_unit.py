@@ -233,9 +233,10 @@ def test_view_scope_uses_visible_ids_then_bounds() -> None:
 
 
 def test_saved_area_without_selection_falls_back_to_view() -> None:
-    resolved = asyncio.run(scope.resolve(None, SNAP, "saved_area"))  # type: ignore[arg-type]
-    assert resolved.mode == "view"
-    assert any("No Saved Area" in n for n in resolved.notes)
+    for mode in ("area", "saved_area"):
+        resolved = asyncio.run(scope.resolve(None, SNAP, mode))  # type: ignore[arg-type]
+        assert resolved.mode == "view"
+        assert any("No Saved Area" in n for n in resolved.notes)
 
 
 def test_saved_area_scope_uses_the_area(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -248,9 +249,122 @@ def test_saved_area_scope_uses_the_area(monkeypatch: pytest.MonkeyPatch) -> None
     fake = SimpleNamespace(get_area=get_area, listing_ids=listing_ids)
     monkeypatch.setattr(scope, "_saved_areas", lambda: fake)
     snap = dict(SNAP, mode="saved_area", saved_area_id=3, saved_area_name="Lehi")
-    assert scope.default_mode(scope.clean_snapshot(snap)) == "saved_area"
+    assert scope.default_mode(scope.clean_snapshot(snap)) == "area"
     resolved = asyncio.run(scope.resolve(None, snap, ""))  # type: ignore[arg-type]
-    assert (resolved.mode, resolved.listing_ids, resolved.area_name) == ("saved_area", [11, 12], "Lehi")
+    assert (resolved.mode, resolved.listing_ids, resolved.area_name) == ("area", [11, 12], "Lehi")
+    assert resolved.area_id == 3 and resolved.describe()["area_id"] == 3
+
+
+AREA_SHAPE = {"type": "Polygon", "coordinates": [[[-112, 40], [-111, 40], [-111, 41], [-112, 40]]]}
+
+
+class _ScopeAreas:
+    """A stand-in for scout.core.saved_areas in the scope tests."""
+
+    class SavedAreaError(Exception):
+        pass
+
+    async def get_area(self, conn: Any, area_id: int) -> dict[str, Any] | None:
+        if area_id == 404:
+            return None
+        return {"id": area_id, "name": f"A{area_id}", "bounds": [-112, 40, -111, 41], "geometry": AREA_SHAPE}
+
+    async def listing_ids(self, conn: Any, area_id: int) -> list[int]:
+        return [area_id * 10]
+
+    async def clean_geometry(self, conn: Any, geometry: dict[str, Any], allow_multi: bool) -> dict[str, Any]:
+        if len(geometry["coordinates"][0]) < 3:
+            raise self.SavedAreaError("Each ring must have three or more points.")
+        return geometry
+
+    async def ids_in_geometry(self, conn: Any, geometry: dict[str, Any], limit: int) -> list[int]:
+        return [77]
+
+
+def test_area_scope_takes_an_area_id_or_a_polygon(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(scope, "_saved_areas", lambda: _ScopeAreas())
+    snap = dict(SNAP, mode="saved_area", saved_area_id=3, saved_area_name="A3")
+    # area_id wins over the selected area.
+    other = asyncio.run(scope.resolve(None, snap, "area", area_id=5))  # type: ignore[arg-type]
+    assert (other.area_id, other.listing_ids, other.geometry) == (5, [50], AREA_SHAPE)
+    # An unknown area falls back to the view and says so.
+    gone = asyncio.run(scope.resolve(None, snap, "area", area_id=404))  # type: ignore[arg-type]
+    assert gone.mode == "view" and any("404" in n for n in gone.notes)
+    # A polygon wins over each mode.
+    ring = [[-112.0, 40.0], [-111.5, 40.0], [-111.5, 40.4], [-112.0, 40.0]]
+    poly = {"type": "Polygon", "coordinates": [ring]}
+    custom = asyncio.run(scope.resolve(None, snap, "view", polygon=poly))  # type: ignore[arg-type]
+    assert (custom.mode, custom.listing_ids, custom.bounds) == ("area", [77], (-112.0, 40.0, -111.5, 40.4))
+    bad = {"type": "Polygon", "coordinates": [[[0, 0]]]}
+    with pytest.raises(ValueError):
+        asyncio.run(scope.resolve(None, snap, "area", polygon=bad))  # type: ignore[arg-type]
+
+
+def test_tools_scope_places_by_the_area_shape() -> None:
+    params: dict[str, Any] = {}
+    resolved = scope.Resolved("area", bounds=(-112, 40, -111, 41), geometry=AREA_SHAPE)
+    sql = tools._scope_sql("p.geom", resolved, params)
+    assert sql and "ST_GeomFromGeoJSON" in sql and json.loads(params["scope_geojson"]) == AREA_SHAPE
+    params = {}
+    sql = tools._scope_sql("p.geom", scope.Resolved("view", bounds=(-112, 40, -111, 41)), params)
+    assert sql and "ST_MakeEnvelope" in sql and params["west"] == -112
+    assert tools._scope_sql("p.geom", scope.Resolved("all"), {}) is None
+
+
+def test_research_tools_take_scope_area_view_all() -> None:
+    assert scope.MODES == ("area", "view", "all")
+    for name in ("list_listings", "listing_stats", "list_places", "list_events", "get_clusters"):
+        props = tools.BY_NAME[name].schema["properties"]
+        assert props["scope"]["enum"] == ["area", "view", "all"], name
+        assert {"area_id", "polygon"} <= set(props), name
+    # The strict tools get area_id only. Their grammar stays small.
+    for name in ("start_research", "start_file_review"):
+        props = tools.BY_NAME[name].schema["properties"]
+        assert "area_id" in props and "polygon" not in props
+    assert "saved_areas" not in tools.STRICT_TOOLS and len(tools.STRICT_TOOLS) == 5
+
+
+def test_a_tool_polygon_scope_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(scope, "_saved_areas", lambda: _ScopeAreas())
+    ctx = tools.ToolCtx(pool=None, thread_id=1, user_id=1, snapshot={})  # type: ignore[arg-type]
+    ring = [[-112.0, 40.0], [-111.5, 40.0], [-111.5, 40.4]]
+    resolved = asyncio.run(tools.resolve_scope(ctx, None, {"scope": "view", "polygon": ring}))  # type: ignore[arg-type]
+    assert resolved.mode == "area" and resolved.listing_ids == [77]
+    with pytest.raises(tools.ToolRefused) as exc:
+        asyncio.run(tools.resolve_scope(ctx, None, {"scope": "area", "polygon": [[1, 2, 3]]}))  # type: ignore[arg-type]
+    assert exc.value.code == "bad_shape"
+
+
+async def _no_audit(*args: Any, **kw: Any) -> None:
+    return None
+
+
+class _FakePool:
+    def connection(self) -> Any:
+        class _Conn:
+            async def __aenter__(self) -> Any:
+                return None
+
+            async def __aexit__(self, *exc: Any) -> None:
+                return None
+
+        return _Conn()
+
+
+def test_old_scope_name_still_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+
+    async def handler(ctx: Any, conn: Any, a: dict[str, Any]) -> Any:
+        seen.append(a)
+        return {"ok": True}
+
+    tool = tools.BY_NAME["get_clusters"]
+    fake = tools.AirTool(tool.name, tool.description, tool.schema, handler)
+    monkeypatch.setitem(tools.BY_NAME, "get_clusters", fake)
+    monkeypatch.setattr(tools, "_audit", _no_audit)
+    ctx = tools.ToolCtx(pool=_FakePool(), thread_id=1, user_id=1, snapshot={})  # type: ignore[arg-type]
+    out = asyncio.run(tools.run_tool(ctx, "get_clusters", {"scope": "saved_area", "rule": ""}))
+    assert not out.is_error and seen[0]["scope"] == "area"
 
 
 def test_all_scope_has_no_limit() -> None:
@@ -262,6 +376,18 @@ def test_context_line_has_no_id_list() -> None:
     line = scope.context_line(SNAP)
     assert "visible_listing_ids" not in line and line["listings_in_view"] == 900
     assert line["default_scope"] == "view"
+
+
+def test_context_line_has_the_area_and_the_view() -> None:
+    snap = dict(SNAP, mode="saved_area", saved_area_id=3, saved_area_name="Lehi")
+    snap["saved_area_bounds"] = [-112, 40.3, -111.8, 40.5]
+    line = scope.context_line(snap)
+    assert line["default_scope"] == "area"
+    assert line["saved_area"] == {"id": 3, "name": "Lehi", "bbox": [-112, 40.3, -111.8, 40.5]}
+    assert line["view_bounds"] == [-111.95, 40.3, -111.7, 40.5]
+    # A bad area box is left out.
+    bad = scope.context_line(dict(snap, saved_area_bounds=[1, 2]))
+    assert "bbox" not in bad["saved_area"]
 
 
 # ---------------------------------------------------------------- request builder
@@ -551,6 +677,23 @@ def test_aif_saves_a_polygon_area_and_the_map_gets_an_event(monkeypatch: pytest.
     assert emitted == [(1, "area", {"area_id": 9, "name": "Daybreak"})]
 
 
+def test_aif_saves_a_multipolygon_from_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, fake, _ = _area_ctx(monkeypatch, mode="chat", file_id=5)
+    second = [[-111.8, 40.5], [-111.7, 40.5], [-111.7, 40.6]]
+    multi = {"type": "MultiPolygon", "coordinates": [[RING], [second]]}
+    args = _save(geometry=json.dumps(multi), polygon=RING, note="City GIS")
+    out = asyncio.run(tools.saved_areas_tool(ctx, None, args))  # type: ignore[arg-type]
+    assert out["area_id"] == 9 and fake.saved["geometry"] == multi
+
+
+def test_saved_areas_polygon_has_a_point_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, _, _ = _area_ctx(monkeypatch, mode="chat")
+    many = [[-112 + i * 1e-4, 40.5 + (i % 2) * 1e-4] for i in range(tools.MAX_AREA_POINTS + 5)]
+    with pytest.raises(tools.ToolRefused) as exc:
+        asyncio.run(tools.saved_areas_tool(ctx, None, _save(polygon=many, note="x")))  # type: ignore[arg-type]
+    assert exc.value.code == "bad_shape"
+
+
 def test_air_saves_a_bbox_area(monkeypatch: pytest.MonkeyPatch) -> None:
     ctx, fake, _ = _area_ctx(monkeypatch, mode="main")
     out = asyncio.run(
@@ -567,6 +710,7 @@ def test_air_saves_a_bbox_area(monkeypatch: pytest.MonkeyPatch) -> None:
         (_save(note="x"), "bad_shape"),
         (_save(polygon=RING), "no_note"),
         (_save(polygon=[[1, 2, 3]], note="x"), "bad_shape"),
+        (_save(geometry="[1, 2]", note="x"), "bad_shape"),
         (_save(name="Taken", polygon=RING, note="x"), "bad_area"),
     ],
 )
@@ -579,7 +723,7 @@ def test_saved_areas_save_refuses_bad_input(
     assert exc.value.code == code and not emitted
 
 
-def test_favorite_listing_marks_as_aif_and_tells_the_map(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rate_listing_rates_as_aif_and_tells_the_map(monkeypatch: pytest.MonkeyPatch) -> None:
     from scout.core import marks
 
     calls: list[dict[str, Any]] = []
@@ -591,18 +735,47 @@ def test_favorite_listing_marks_as_aif_and_tells_the_map(monkeypatch: pytest.Mon
         return {}
 
     ctx, _, emitted = _area_ctx(monkeypatch, mode="chat", file_id=5)
-    monkeypatch.setattr(marks, "set_ai_favorite", fake_set)
-    out = asyncio.run(
-        tools.favorite_listing(ctx, None, {"listing_ids": [3, 4, 99], "favorite": True})  # type: ignore[arg-type]
-    )
-    assert out == {"favorited_by": "AiF", "favorite": True, "listing_ids": [3, 4], "missing": [99]}
-    assert [c["actor"] for c in calls] == ["aif", "aif"]
+    monkeypatch.setattr(marks, "set_ai_rating", fake_set)
+    args = {"listing_ids": [3, 4, 99], "rating": "down", "level": 4}
+    out = asyncio.run(tools.rate_listing(ctx, None, args))  # type: ignore[arg-type]
+    assert out == {
+        "rated_by": "AiF",
+        "rating": "down",
+        "level": 4,
+        "listing_ids": [3, 4],
+        "missing": [99],
+        "emoji": "\U0001f623",
+    }
+    assert [(c["actor"], c["rating"]) for c in calls] == [("aif", -4), ("aif", -4)]
     assert emitted == [(1, "marks", {"listing_ids": [3, 4]})]
+    calls.clear()
+    out = asyncio.run(tools.rate_listing(ctx, None, {"listing_ids": [3], "rating": "clear", "level": 0}))  # type: ignore[arg-type]
+    assert out["level"] == 0 and "emoji" not in out and calls[0]["rating"] is None
+    out = asyncio.run(tools.rate_listing(ctx, None, {"listing_ids": [3], "rating": "up", "level": 5}))  # type: ignore[arg-type]
+    assert out["emoji"] == "\U0001f929" and calls[-1]["rating"] == 5
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"listing_ids": [], "rating": "up", "level": 3},
+        {"listing_ids": [3], "rating": "meh", "level": 3},
+        {"listing_ids": [3], "rating": "up", "level": 0},
+        {"listing_ids": [3], "rating": "down", "level": 6},
+        {"listing_ids": [3], "rating": "up", "level": True},
+    ],
+)
+def test_rate_listing_refuses_bad_input(monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]) -> None:
+    ctx, _, emitted = _area_ctx(monkeypatch, mode="chat")
     with pytest.raises(tools.ToolRefused):
-        asyncio.run(tools.favorite_listing(ctx, None, {"listing_ids": [], "favorite": True}))  # type: ignore[arg-type]
+        asyncio.run(tools.rate_listing(ctx, None, args))  # type: ignore[arg-type]
+    assert not emitted
 
 
-def test_favorite_listing_is_in_main_and_chat_only() -> None:
-    assert "favorite_listing" in {t.name for t in tools.tools_for("main")}
-    assert "favorite_listing" in {t.name for t in tools.tools_for("chat")}
-    assert "favorite_listing" not in {t.name for t in tools.tools_for("research")}
+def test_rate_listing_is_in_main_and_chat_only_and_not_strict() -> None:
+    assert "rate_listing" in {t.name for t in tools.tools_for("main")}
+    assert "rate_listing" in {t.name for t in tools.tools_for("chat")}
+    assert "rate_listing" not in {t.name for t in tools.tools_for("research")}
+    assert "favorite_listing" not in tools.BY_NAME
+    assert "rate_listing" not in tools.STRICT_TOOLS
+    assert all(len(tools.tool_params(m)) <= 20 for m in tools.MODES)

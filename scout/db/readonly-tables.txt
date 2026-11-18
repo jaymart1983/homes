@@ -88,3 +88,7 @@ core.area_research_report
 
 # Round 4 (1303). Garage, parking and view facts of each listing (a view).
 core.listing_features
+
+# Place location check (1350). Moved points and address point lookups.
+core.place_location_fix
+core.place_address_check

@@ -1,7 +1,7 @@
 """Database tests of the keep job (work package L10b). Set SCOUT_TEST_PG_URL (see tests/jobs/conftest.py).
 
 Acceptance checks (PLAN.md section 13.3 row L10b):
-- A favorite queues keep fetches at 1 each second (design value) through scout.egress (class photo).
+- A favorite queues keep fetches through scout.egress (class photo). All workers share one pace.
 - The server signs keep URLs only for a favorite, a core.candidate row or the photo filter set
   (OWNER-DECISIONS.md replaces "favorites and candidates only" with the filter set).
 - Mock origin only: an httpx.MockTransport plays the photo Worker. No request leaves the process.
@@ -245,10 +245,11 @@ def test_a_favorite_queues_keep_fetches_through_egress_class_photo(
     report = run_tick(keep_db["worker"], worker)
     # Listing 1 has photos 0 and 2 (photo 1 is gone). Each photo gets a medium and a large keep request.
     assert report.requests == 4 and report.kept == 4 and report.stopped is None
-    assert [(c["method"], c["host"], c["size"]) for c in worker.calls] == [
+    # The keep workers run at the same time, so the order of the requests can change. The set cannot.
+    assert sorted((c["method"], c["host"], c["size"]) for c in worker.calls) == [
+        ("HEAD", "img.scoutguide.net", "l"),
         ("HEAD", "img.scoutguide.net", "l"),
         ("HEAD", "img.scoutguide.net", "m"),
-        ("HEAD", "img.scoutguide.net", "l"),
         ("HEAD", "img.scoutguide.net", "m"),
     ]
     assert all(c["path"].startswith("/photo/48/") for c in worker.calls)
@@ -270,10 +271,8 @@ def test_a_favorite_queues_keep_fetches_through_egress_class_photo(
     assert len(worker.calls) == 4
 
 
-def test_the_pace_is_1_each_second_with_the_install_gap(
-    keep_db: dict[str, str], su: psycopg.Connection
-) -> None:
-    """Real waits: the job pace (1.0 each second) and the egress gap of migration 0060 (1000 ms)."""
+def test_the_install_gap_holds_for_all_workers(keep_db: dict[str, str], su: psycopg.Connection) -> None:
+    """Real waits: 3 workers at 2 each second. The egress gap of migration 0060 (1000 ms) still holds."""
     su.execute("UPDATE jobs.provider SET min_gap_ms = 1000 WHERE key = %s", (PROVIDER_KEY,))
     favorite(su, 2)
     worker = MockWorker()
@@ -419,7 +418,7 @@ def test_a_missing_photo_waits_7_days_and_a_403_halves_the_rate(
     state = KeepState()
     report = run_tick(keep_db["worker"], worker, state=state)
     assert report.missing == 4 and report.kept == 0
-    assert state.pacer.rate == 1.0 / 16
+    assert state.pacer.rate == photos.DEFAULT_KEEP_RATE / 16
     rows = su.execute(
         "SELECT state, last_status, next_try_at - now() FROM ops.photo_keep ORDER BY seq, size"
     ).fetchall()
@@ -435,7 +434,7 @@ def test_an_open_breaker_stops_the_job_for_the_retry_time(
     paused = {"X-Scout-Cache": "miss", "X-Scout-Origin": "paused", "Retry-After": "3600"}
     worker = MockWorker(lambda size, path: (503, paused))
     state = KeepState()
-    report = run_tick(keep_db["worker"], worker, state=state)
+    report = run_tick(keep_db["worker"], worker, state=state, concurrency=1)
     assert report.requests == 1 and report.stopped == "breaker_open"
     assert state.paused_until is not None
     assert timedelta(minutes=59) < state.paused_until - datetime.now(UTC) <= timedelta(hours=1)
@@ -459,7 +458,9 @@ def test_a_refused_keep_url_stops_the_tick(keep_db: dict[str, str], su: psycopg.
         await pool.open(wait=True)
         client = EgressHttpClient(pool, transport=httpx.MockTransport(MockWorker()))
         try:
-            return await keep_tick(pool, client, state=state, config=other_key, sleep=_no_sleep)
+            return await keep_tick(
+                pool, client, state=state, config=other_key, sleep=_no_sleep, concurrency=1
+            )
         finally:
             await client.aclose()
             await pool.close()
@@ -473,7 +474,7 @@ def test_a_refused_keep_url_stops_the_tick(keep_db: dict[str, str], su: psycopg.
 def test_a_worker_with_no_bucket_stops_the_tick(keep_db: dict[str, str], su: psycopg.Connection) -> None:
     favorite(su, 1)
     worker = MockWorker(lambda size, path: (200, {"X-Scout-Cache": "miss", "X-Scout-Kept": "no_bucket"}))
-    report = run_tick(keep_db["worker"], worker)
+    report = run_tick(keep_db["worker"], worker, concurrency=1)
     assert report.requests == 1 and report.stopped == "no_bucket"
     assert keep_rows(su) == []
 
@@ -508,17 +509,84 @@ def test_the_tick_budget_stops_the_tick_and_the_next_tick_resumes(
     assert len({(c["size"], c["path"]) for c in worker.calls}) == 4
 
 
+# Order and resume with 3 workers ------------------------------------------------------------------
+
+
+def thumb_up(conn: psycopg.Connection, listing_id: int, level: int = 2, user: str = "anna") -> None:
+    """A thumb up (rating 1 to 5) of the listing panel. The trigger of migration 1310 sets is_favorite."""
+    conn.execute(
+        """
+        INSERT INTO core.note (entity_type, entity_id, author_user_id, via, rating)
+        SELECT 'listing', %s, id, 'ui', %s FROM auth.app_user WHERE username = %s
+        """,
+        (listing_id, level, user),
+    )
+
+
+def test_a_thumb_up_goes_before_the_filter_set_with_3_workers(
+    keep_db: dict[str, str], su: psycopg.Connection
+) -> None:
+    """Each favorite photo starts before the first photo of the filter set. Real waits at 5 each second."""
+    set_keep(su, {**OWNER_FILTER, "rate_per_second": 5, "concurrency": 3})
+    thumb_up(su, 5)
+    assert su.execute("SELECT is_favorite FROM core.note WHERE entity_id = 5").fetchone() == (True,)
+    worker = MockWorker()
+    report = run_tick(keep_db["worker"], worker, sleep=asyncio.sleep)
+    assert report.kept == 6
+    order = [c["path"].split("/")[4] for c in worker.calls]
+    # Listing 5 (thumb up, 2 photos in 2 sizes) first. Then listing 2 (filter set, large photos only).
+    assert order == ["005"] * 4 + ["002"] * 2, order
+    assert {(r[0], r[3]) for r in keep_rows(su)} == {(5, "favorite"), (2, "filter_set")}
+    # A thumb down is not a favorite. The job keeps no more photos of the listing.
+    su.execute("UPDATE core.note SET rating = -2 WHERE entity_id = 5")
+    assert run_tick(keep_db["worker"], worker).requests == 0
+
+
+def test_3_workers_resume_at_the_next_photo_after_the_breaker(
+    keep_db: dict[str, str], su: psycopg.Connection
+) -> None:
+    set_keep(su, {**OWNER_FILTER, "concurrency": 3})
+    favorite(su, 1)
+    favorite(su, 5)
+    calls = {"n": 0}
+    paused = {"X-Scout-Cache": "miss", "X-Scout-Origin": "paused", "Retry-After": "60"}
+    worker = MockWorker()
+
+    def reply(size: str, path: str) -> tuple[int, dict[str, str]]:
+        calls["n"] += 1
+        return (503, paused) if calls["n"] == 3 else worker.store(size, path)
+
+    worker.reply = reply
+    state = KeepState()
+    first = run_tick(keep_db["worker"], worker, state=state)
+    assert first.stopped == "breaker_open" and first.kept < 10
+    assert state.paused_until is not None
+    # During the pause the pass sends nothing.
+    assert run_tick(keep_db["worker"], worker, state=state).stopped == "paused"
+    # After the pause the pass sends each photo with no row, and no photo that has a copy.
+    state.paused_until = datetime.now(UTC) - timedelta(seconds=1)
+    worker.reply = worker.store
+    second = run_tick(keep_db["worker"], worker, state=state)
+    assert second.stopped is None
+    # Listing 1: 2 photos in 2 sizes. Listing 5: 2 in 2 sizes. Listing 2 (filter set): 2 large photos.
+    assert first.kept + second.kept == 10 and len(worker.r2) == 10
+    assert second.requests == 10 - first.kept
+    rows = keep_rows(su)
+    assert len(rows) == 10 and {r[4] for r in rows} == {"kept"}
+
+
 # Worker runtime -----------------------------------------------------------------------------------
 
 
-def test_the_keep_step_does_not_delay_the_queue_start(
+def test_the_keep_loop_runs_beside_the_queues_and_stops_with_the_worker(
     keep_db: dict[str, str], su: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Review finding: the first maintenance step runs before the queues start. It must skip keep_tick."""
+    """The keep job is its own task. It starts after the queues and is not a step of the maintenance tick."""
     from scout.jobs import runtime
     from tests.jobs.test_runtime import run_worker
 
     seen: list[bool] = []
+    stopped: list[bool] = []
     holder: dict[str, runtime.WorkerRuntime] = {}
     original_init = runtime.WorkerRuntime.__init__
 
@@ -526,17 +594,25 @@ def test_the_keep_step_does_not_delay_the_queue_start(
         original_init(self, *args, **kwargs)
         holder["rt"] = self
 
-    async def fake_keep_tick(_pool: Any, _egress: Any) -> TickReport:
+    async def fake_keep_loop(_pool: Any, _egress: Any, *, stop: asyncio.Event) -> None:
         seen.append(holder["rt"].ready.is_set())
-        return TickReport()
+        await stop.wait()
+        stopped.append(True)
+
+    async def no_keep_tick(*_args: Any, **_kwargs: Any) -> TickReport:
+        raise AssertionError("The maintenance step must not call keep_tick.")
 
     monkeypatch.setattr(runtime.WorkerRuntime, "__init__", init)
-    monkeypatch.setattr(runtime, "keep_tick", fake_keep_tick)
+    monkeypatch.setattr(runtime, "keep_loop", fake_keep_loop)
+    monkeypatch.setattr("scout.jobs.photo_keep.keep_tick", no_keep_tick)
 
-    async def body(_rt: runtime.WorkerRuntime) -> None:
+    async def body(rt: runtime.WorkerRuntime) -> None:
         deadline = time.monotonic() + 20
         while not seen and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
+        # Two maintenance steps run while the keep loop runs.
+        await asyncio.sleep(0.7)
+        assert any(t.get_name() == "photo keep" and not t.done() for t in asyncio.all_tasks())
 
     asyncio.run(
         run_worker(
@@ -549,8 +625,9 @@ def test_the_keep_step_does_not_delay_the_queue_start(
             run_push=False,
         )
     )
-    # The maintenance loop calls keep_tick. Each call comes after the worker is ready.
-    assert seen and all(seen), seen
+    # The loop started once, after the worker was ready. The stop of the worker ended it.
+    assert seen == [True]
+    assert stopped == [True]
 
 
 # Switches -----------------------------------------------------------------------------------------

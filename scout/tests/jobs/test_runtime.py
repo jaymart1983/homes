@@ -89,12 +89,12 @@ def status_counts(conn: psycopg.Connection, task: str) -> dict[str, int]:
 def test_report_job_starts_within_5_s_while_long_jobs_run(
     db: dict[str, str], superuser: psycopg.Connection
 ) -> None:
-    """The queue "interactive" has one reserved slot. A long job never takes it."""
+    """The queue "interactive" has its reserved slots. A long job never takes one."""
 
     async def body(rt: WorkerRuntime) -> float:
         assert rt.app is not None
         long_task = rt.app.configure_task("test0:long_job", queue="default")
-        # Three long jobs for two default slots. The third waits. It does not take the interactive slot.
+        # Three long jobs for two default slots. The third waits. It does not take an interactive slot.
         for _ in range(3):
             await long_task.defer_async(seconds=30)
         await wait_until(lambda: status_counts(superuser, "test0:long_job").get("doing", 0) == 2)
@@ -143,7 +143,12 @@ def test_heartbeat_row_each_interval(
         "SELECT extract(epoch FROM at - lag(at) OVER (ORDER BY at)) "
         "FROM jobs.worker_heartbeat ORDER BY at OFFSET 1"
     ).fetchall()
-    assert all(0.3 < float(g[0]) < 1.5 for g in gaps), gaps
+    # The heartbeat keeps a fixed time grid. After a slow step the next beat comes sooner, so one gap can
+    # be short.
+    # Each gap is under 1.5 s, and the mean gap stays near the interval.
+    values = [float(g[0]) for g in gaps]
+    assert all(0.05 < v < 1.5 for v in values), gaps
+    assert 0.35 < sum(values) / len(values) < 0.8, gaps
     assert alive.exists()
     assert health.check()[0] is True
     # Old rows go away. Rows of the last 7 days stay.

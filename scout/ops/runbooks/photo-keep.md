@@ -13,8 +13,9 @@ The owner does each step in this runbook. An agent does not make the bucket, doe
 - The app signs a "keep" URL only for these listings. Each other listing gets a normal "view" URL.
 - The Worker reads R2 first for each request. A keep request then reads the Cloudflare cache, then the image host, and writes the image to R2. A view request never writes R2.
 - The keep job in the worker sends one HEAD request for each photo to `img.scoutguide.net`. The Worker does the copy on the Cloudflare network. The home IP address never contacts the image host. HEAD gives no image body, so the home line downloads no photo.
-- Pace: 1 request each second (install value). The code ceiling is 5 each second. Each 403 or 429 halves the rate. When the block breaker of the Worker is open, the job stops for 1 hour and then resumes at the next photo.
-- The job writes one row in `ops.photo_keep` for each photo size. A new start resumes at the first photo with no row.
+- The keep job is a task of its own in the worker (`photo keep`). It is not a step of the maintenance tick. It runs one pass of 250 photos after the other, and waits 60 s when no photo is due.
+- Pace: see section 8. Each 403 or 429 halves the rate of all workers. When the block breaker of the Worker is open, the job stops for the Retry-After time (1 hour at most) and then resumes at the next photo.
+- The job writes one row in `ops.photo_keep` for each photo size. A new start resumes at the first photo with no row. Favorites (thumb up) go first, then candidates, then the filter set. A new favorite goes first at the next pass (about 2 minutes at most).
 
 Code:
 
@@ -23,7 +24,7 @@ Code:
 | `scout/ops/cloudflare/img-proxy/lib/handler.js` | R2 read and write rules of the Worker |
 | `scout/ops/cloudflare/img-proxy/wrangler.toml` | R2 binding `PHOTOS` to the bucket `scout-photos` |
 | `scout/scout/api/photos.py` | Keep rules and keep URL signing (`KeepSettings`, `keep_reason`) |
-| `scout/scout/jobs/photo_keep.py` | Keep job (maintenance step of the worker) |
+| `scout/scout/jobs/photo_keep.py` | Keep job (task `photo keep` of the worker) |
 | `scout/db/migrations/0110_l10b_photo_keep.sql` | Table `ops.photo_keep` and the setting `photos.keep` |
 
 ## 2. Safety rules
@@ -139,14 +140,48 @@ Do these checks only after test T6 passed (package L0b, `img-proxy.md` section 8
    q "select count(*), max(at) from jobs.request_log where provider_key = 'img-proxy-keep'"
    ```
 
-4. At 1 request each second, the filter set of 2026-11-14 (about 60,326 large photos) takes about 17 hours (estimate). New favorites go first.
+4. New favorites go first.
 
-To make the job faster, you can raise the pace up to 5 each second. Change both values:
+### Pace
+
+Each keep request takes 1 to 3 s, because the Worker downloads the image and writes R2. So the job sends a few requests at the same time.
+
+| Value | Where | Code default | Code ceiling |
+|---|---|---|---|
+| `rate_per_second`: requests each second, in total for all workers | setting `photos.keep` | 2 | 5 |
+| `concurrency`: requests in flight at the same time | setting `photos.keep` | 3 | 6 |
+| `min_gap_ms`: smallest time between two request starts | `jobs.provider` row `img-proxy-keep` | install value 1000 | none |
+
+- A key that is not in the setting gets the code default. The install value of the setting has `"rate_per_second": 1.0`, so it overrides the default of 2.
+- `min_gap_ms` also limits the pace. After each answer, the next start waits `min_gap_ms`. Keep it below `1000 / rate_per_second`. At 1000 ms the job does about 1 request each second, whatever the setting.
+- The workers also limit the pace: at most `concurrency` / (time of one answer) each second. With answers of 1.5 s, 3 workers give 2 each second. With answers of 2 s, 3 workers give 1.5 each second. Then set `concurrency` to 4.
+
+Expected time for the filter set of 2026-11-14 (about 60,326 large photos), estimates:
+
+| `rate_per_second` | `concurrency` | `min_gap_ms` | Photos each hour | Time |
+|---|---|---|---|---|
+| 1 | 1 (old job, 40 s of each minute) | 1000 | about 700 | about 5 days |
+| 2 | 3 | 250 | 5,400 to 7,200 | 8 to 11 hours |
+| 2 | 4 | 250 | about 7,200 | 8 to 9 hours |
+| 4 | 6 | 150 | about 10,000 to 14,000 | 4 to 6 hours |
+
+Set the target pace (2 each second, 3 workers):
 
 ```sh
-q "update ops.setting set value = jsonb_set(value, '{rate_per_second}', '5'), updated_by = 'owner', updated_at = now() where key = 'photos.keep'"
-q "update jobs.provider set min_gap_ms = 200, updated_at = now() where key = 'img-proxy-keep'"
+q "update ops.setting set value = value || '{\"rate_per_second\": 2, \"concurrency\": 3}'::jsonb, updated_by = 'owner', updated_at = now() where key = 'photos.keep'"
+q "update jobs.provider set min_gap_ms = 250, updated_at = now() where key = 'img-proxy-keep'"
 ```
+
+The job reads the setting at each pass (about each 2 minutes). No worker restart is necessary.
+
+Watch the pace for 10 minutes after a change:
+
+```sh
+q "select count(*) filter (where kept_at > now() - interval '10 minutes') / 600.0 as kept_each_second from ops.photo_keep"
+q "select status_code, count(*) from jobs.request_log where provider_key = 'img-proxy-keep' and at > now() - interval '10 minutes' group by 1 order by 1"
+```
+
+A rise of 403 or 429 answers, or a worker log line "The keep rate of all workers is now", means that the image host slows the Worker. Then set a lower `rate_per_second`. Do not go above 5 each second (OWNER-DECISIONS.md).
 
 To stop the job, turn the provider off: `q "update jobs.provider set enabled = false, updated_at = now() where key = 'img-proxy-keep'"`.
 
@@ -159,7 +194,7 @@ To stop the job, turn the provider off: `q "update jobs.provider set enabled = f
    q "update ops.setting set value = jsonb_set(value, '{min_price_usd}', '650000'), updated_by = 'owner', updated_at = now() where key = 'photos.keep'"
    ```
 
-3. Keys: `filter_set` (true or false), `min_price_usd`, `max_price_usd`, `min_beds`, `max_beds`, `min_baths`, `max_baths`, `min_sqft`, `max_sqft`, `filter_sizes` (`["l"]`, `["m"]` or `["m", "l"]`), `rate_per_second` (more than 0, 5 at most).
+3. Keys: `filter_set` (true or false), `min_price_usd`, `max_price_usd`, `min_beds`, `max_beds`, `min_baths`, `max_baths`, `min_sqft`, `max_sqft`, `filter_sizes` (`["l"]`, `["m"]` or `["m", "l"]`), `rate_per_second` (more than 0, 5 at most, default 2), `concurrency` (1 to 6, default 3).
 4. A bad value turns the filter set off. The worker log then shows "The setting photos.keep is not valid". Favorites and candidates still get copies.
 5. Copies that exist stay in R2 when a listing leaves the filter set.
 

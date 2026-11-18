@@ -1,15 +1,18 @@
-"""Scope of an AiR question (AIR-PLAN 3.2): the visible map, the selected Saved Area or all areas.
+"""Scope of an AiR question (AIR-PLAN 3.2): the visible map, a Saved Area, a polygon or all areas.
 
 The web app sends the map scope (MapScope of lib/scope/scope.svelte.ts) with each message. The server
-stores it on the message. A tool gets a simple scope argument ("view", "saved_area" or "all"). This module
-resolves that argument from the stored snapshot.
+stores it on the message. A tool gets a simple scope argument ("area", "view" or "all") and optionally an
+area_id or a polygon. This module resolves that argument from the stored snapshot.
 
-Rules:
+Rules (owner, 2026-11-18): AiR and AiF always have all the data. The focus of the user is the selected
+Saved Area, else the visible map. The tools use that focus by default.
+- "area": the listings inside a Saved Area (scout.core.saved_areas), and its shape for places, events and
+  clusters. The area is area_id, else the selected area. A polygon of the tool input wins over both.
+  With no area, the scope falls back to "view" and the result says so.
 - "view": the filtered listings in view (visible_listing_ids, 500 or fewer). With no ids, the map bounds.
   Places and events always use the bounds.
-- "saved_area": the listings of the selected Saved Area (scout.core.saved_areas of stream S5) and its
-  bounds. With no selected area, the scope falls back to "view" and the result says so.
 - "all": no area limit.
+The old value "saved_area" means "area".
 The snapshot comes from the browser. Each value is checked here. A bad value is ignored.
 """
 
@@ -26,8 +29,12 @@ from psycopg import AsyncConnection
 
 log = logging.getLogger("scout.air.scope")
 
-MODES = ("view", "saved_area", "all")
+MODES = ("area", "view", "all")
+#: Old names of a mode. A stored message or an old reply can use them.
+ALIASES = {"saved_area": "area"}
 MAX_IDS = 500
+#: The listings of an area scope, at most.
+MAX_AREA_IDS = 5000
 SAVED_AREAS_MODULE = "scout.core.saved_areas"
 
 Bounds = tuple[float, float, float, float]
@@ -42,9 +49,14 @@ class Resolved:
     bounds: Bounds | None = None
     area_name: str | None = None
     notes: list[str] = field(default_factory=list)
+    #: The GeoJSON Polygon or MultiPolygon of an area scope. Places, events and clusters use it.
+    geometry: dict[str, Any] | None = None
+    area_id: int | None = None
 
     def describe(self) -> dict[str, Any]:
         out: dict[str, Any] = {"mode": self.mode}
+        if self.area_id:
+            out["area_id"] = self.area_id
         if self.area_name:
             out["saved_area"] = self.area_name
         if self.bounds is not None:
@@ -89,10 +101,18 @@ def clean_ids(value: Any, limit: int = MAX_IDS) -> list[int]:
     return out
 
 
+def norm_mode(value: Any) -> str | None:
+    """Return the mode of a scope argument ("saved_area" becomes "area"), or None for an unknown value."""
+    if not isinstance(value, str):
+        return None
+    value = ALIASES.get(value, value)
+    return value if value in MODES else None
+
+
 def clean_snapshot(raw: Any) -> dict[str, Any]:
     """Return a checked copy of a MapScope snapshot with only the known keys."""
     snap = raw if isinstance(raw, Mapping) else {}
-    mode = snap.get("mode") if snap.get("mode") in MODES else "view"
+    mode = norm_mode(snap.get("mode")) or "view"
     area_id = snap.get("saved_area_id")
     if isinstance(area_id, bool) or not isinstance(area_id, int) or area_id <= 0:
         area_id = None
@@ -114,12 +134,14 @@ def clean_snapshot(raw: Any) -> dict[str, Any]:
         if isinstance(sid, int | str) and not isinstance(sid, bool) and len(str(sid)) <= 40:
             sel = {"type": selected["type"], "id": sid}
     bounds = clean_bounds(snap.get("bounds"))
+    area_bounds = clean_bounds(snap.get("saved_area_bounds")) if area_id else None
     return {
         "mode": mode,
         "bounds": list(bounds) if bounds else None,
         "zoom": zoom,
         "saved_area_id": area_id,
         "saved_area_name": name,
+        "saved_area_bounds": list(area_bounds) if area_bounds else None,
         "visible_listing_ids": clean_ids(snap.get("visible_listing_ids")),
         "visible_listing_total": total,
         "layers": layers,
@@ -128,11 +150,11 @@ def clean_snapshot(raw: Any) -> dict[str, Any]:
 
 
 def default_mode(snapshot: Mapping[str, Any]) -> str:
-    """Return the mode of the snapshot. A saved_area mode without an area becomes view."""
-    mode = snapshot.get("mode") or "view"
-    if mode == "saved_area" and not snapshot.get("saved_area_id"):
+    """Return the mode of the snapshot. An area mode without an area becomes view."""
+    mode = norm_mode(snapshot.get("mode")) or "view"
+    if mode == "area" and not snapshot.get("saved_area_id"):
         return "view"
-    return str(mode)
+    return mode
 
 
 def _saved_areas() -> Any:
@@ -142,27 +164,64 @@ def _saved_areas() -> Any:
         return None
 
 
-async def resolve(conn: AsyncConnection, snapshot: Mapping[str, Any] | None, mode: str) -> Resolved:
-    """Resolve a scope argument against the stored snapshot of the user message."""
+def _box_of(geometry: Mapping[str, Any]) -> Bounds | None:
+    """Return the box (west, south, east, north) of a GeoJSON Polygon or MultiPolygon."""
+    coords = geometry.get("coordinates") or []
+    parts = [coords] if geometry.get("type") == "Polygon" else coords
+    xs = [float(p[0]) for part in parts for ring in part for p in ring]
+    ys = [float(p[1]) for part in parts for ring in part for p in ring]
+    return clean_bounds([min(xs), min(ys), max(xs), max(ys)]) if xs else None
+
+
+async def resolve(
+    conn: AsyncConnection,
+    snapshot: Mapping[str, Any] | None,
+    mode: str,
+    *,
+    area_id: int = 0,
+    polygon: Mapping[str, Any] | None = None,
+) -> Resolved:
+    """Resolve a scope argument against the stored snapshot of the user message.
+
+    area_id: a Saved Area for the mode "area" (0: the selected area). polygon: a GeoJSON Polygon or
+    MultiPolygon of the tool input. It makes the mode "area". Raise ValueError for a bad polygon.
+    """
     snap = clean_snapshot(snapshot or {})
-    if mode not in MODES:
-        mode = default_mode(snap)
-    if mode == "all":
+    picked = norm_mode(mode) or default_mode(snap)
+    module = _saved_areas()
+    if polygon and module is not None:
+        try:
+            geometry = await module.clean_geometry(conn, dict(polygon), allow_multi=True)
+        except module.SavedAreaError as exc:
+            raise ValueError(str(exc)) from None
+        return Resolved(
+            "area",
+            listing_ids=await module.ids_in_geometry(conn, geometry, MAX_AREA_IDS),
+            bounds=_box_of(geometry),
+            area_name="polygon of the request",
+            geometry=geometry,
+        )
+    if picked == "all":
         return Resolved("all")
-    if mode == "saved_area":
-        area_id = snap["saved_area_id"]
-        module = _saved_areas()
-        if area_id and module is not None:
-            area = await module.get_area(conn, area_id)
+    if picked == "area":
+        wanted = area_id if isinstance(area_id, int) and area_id > 0 else snap["saved_area_id"]
+        if wanted and module is not None:
+            area = await module.get_area(conn, wanted)
             if area is not None:
-                ids = clean_ids(list(await module.listing_ids(conn, area_id)), limit=5000)
+                ids = clean_ids(list(await module.listing_ids(conn, wanted)), limit=MAX_AREA_IDS)
                 return Resolved(
-                    "saved_area",
+                    "area",
                     listing_ids=ids,
                     bounds=clean_bounds(area.get("bounds")),
                     area_name=str(area.get("name") or snap["saved_area_name"] or ""),
+                    geometry=area.get("geometry"),
+                    area_id=int(wanted),
                 )
-        note = "No Saved Area is selected. AiR used the visible map."
+        note = (
+            f"Saved Area {wanted} does not exist. AiR used the visible map."
+            if area_id and area_id > 0
+            else "No Saved Area is selected. AiR used the visible map."
+        )
         resolved = _view(snap)
         resolved.notes.append(note)
         return resolved
@@ -183,11 +242,18 @@ def _view(snap: Mapping[str, Any]) -> Resolved:
 
 
 def context_line(snapshot: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Return the short scope context for the model: no id list, rounded bounds."""
+    """Return the short scope context for the model: no id list, rounded bounds.
+
+    default_scope is the focus of the user: "area" when a Saved Area is selected, else "view".
+    The context has both the selected area and the visible map bounds.
+    """
     snap = clean_snapshot(snapshot or {})
     out: dict[str, Any] = {"default_scope": default_mode(snap)}
     if snap["saved_area_id"]:
-        out["saved_area"] = {"id": snap["saved_area_id"], "name": snap["saved_area_name"]}
+        area: dict[str, Any] = {"id": snap["saved_area_id"], "name": snap["saved_area_name"]}
+        if snap["saved_area_bounds"]:
+            area["bbox"] = [round(v, 4) for v in snap["saved_area_bounds"]]
+        out["saved_area"] = area
     if snap["bounds"]:
         out["view_bounds"] = [round(v, 4) for v in snap["bounds"]]
     if snap["zoom"] is not None:

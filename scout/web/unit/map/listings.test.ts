@@ -134,10 +134,23 @@ describe('price pills', () => {
 	});
 
 	it('name each pill image by style, flags and text', () => {
-		assert.equal(pillId('r', true, false, '729K'), 'lp|r|n|729K');
-		assert.deepEqual(parsePillId('lp|p|nf|1.05M'), { style: 'p', isNew: true, fav: true, ai: false, label: '1.05M' });
+		assert.equal(pillId('r', true, false, '729K'), 'lp|r|n||729K');
+		assert.deepEqual(parsePillId('lp|p|nf||1.05M'), { style: 'p', isNew: true, fav: true, ai: false, emojis: [], tabs: [], label: '1.05M' });
+		assert.equal(pillId('r', false, true, '750K', true, ['😍', '🙂']), 'lp|r|fa|😍,🙂|750K');
+		assert.deepEqual(parsePillId('lp|r|fa|😍,🙂|750K')!.emojis, ['😍', '🙂']);
+		assert.equal(parsePillId('lp|r|n|729K'), null);
 		assert.equal(parsePillId('other'), null);
 		assert.equal(parsePillId('lp|x||1M'), null);
+	});
+
+	it('add one File tab for each File, at most two, without a change of the other flags', () => {
+		assert.equal(pillId('r', true, false, '750K', false, [], [188, 42, 300]), 'lp|r|nt188t42||750K');
+		const p = parsePillId('lp|r|nft188t42|😍|750K')!;
+		assert.deepEqual([p.isNew, p.fav, p.ai, p.tabs, p.emojis], [true, true, false, [188, 42], ['😍']]);
+		const out = prepareListings(FC, new Set(), new Set(), TODAY, new Set(), new Map([[1, [188]]]));
+		const one = out.features.find((f) => f.id === 1)!.properties!;
+		assert.equal(one.pill, 'lp|r|nt188||725K');
+		assert.equal(one.file_tabs, 1);
 	});
 
 	it('stack New above the price and make room for the icons', () => {
@@ -148,6 +161,7 @@ describe('price pills', () => {
 		assert.equal(plain.body, PILL.line);
 		assert.equal(fresh.body, PILL.twoLine);
 		assert.ok(fav.w > plain.w);
+		assert.ok(pillSize('750K', false, true, measure, 2).w > pillSize('750K', false, true, measure, 1).w);
 		assert.equal(plain.h, plain.body + PILL.pointer);
 	});
 });
@@ -168,7 +182,7 @@ describe('new and viewed listings', () => {
 		const p = out.features.find((f) => f.id === 1)!.properties!;
 		assert.equal(p.viewed, true);
 		assert.equal(p.style, 'p');
-		assert.equal(p.pill, 'lp|p|n|725K');
+		assert.equal(p.pill, 'lp|p|n||725K');
 	});
 });
 
@@ -182,7 +196,7 @@ describe('stacks', () => {
 		assert.equal(byId.get(3)!.stack_rank, 1);
 		assert.equal(byId.get(1)!.stack_n, 1);
 		assert.equal(byId.get(1)!.price_label, '725K');
-		assert.equal(byId.get(1)!.pill, 'lp|r|n|725K');
+		assert.equal(byId.get(1)!.pill, 'lp|r|n||725K');
 		assert.equal(byId.get(5)!.price_label, '');
 		assert.equal(byId.get(5)!.pill, '');
 		assert.equal(byId.get(4)!.fav, true);

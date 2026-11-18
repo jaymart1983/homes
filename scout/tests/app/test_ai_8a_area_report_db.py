@@ -421,7 +421,7 @@ def test_favorite_of_a_place_or_another_mark_creates_no_report(
 ) -> None:
     c, _, _ = member
     favorite(c, world["place"], entity="place")
-    r = c.put(f"/api/marks/listing/{world['listings']['main']}", json={"visited": True}, headers=_csrf(c))
+    r = c.put(f"/api/marks/listing/{world['listings']['main']}", json={"rating": -2}, headers=_csrf(c))
     assert r.status_code == 200
     assert one(su, "SELECT count(*) FROM core.listing_report") == 0 and jobs(su) == []
 

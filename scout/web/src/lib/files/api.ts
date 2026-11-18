@@ -38,6 +38,14 @@ export interface FileTile {
 	updated_at: string;
 	review: ReviewRef | null;
 	unread: boolean;
+	/** The time of the visit to the place of the File. Null: not visited. Absent: the server has no visit field. */
+	visited_at?: string | null;
+	/** The listings of the File: its own listing, then the listing chips of its text. Absent on an older server. */
+	listing_ids?: number[];
+	/** The executive summary of the File (owner, 2026-11-18). Empty: none yet. Absent on an older server. */
+	summary_md?: string;
+	/** A research run of the File finished after the last open of this person (owner, 2026-11-18). */
+	research_new?: boolean;
 }
 
 export interface FileDoc {
@@ -53,6 +61,10 @@ export interface FileDoc {
 	status: 'active' | 'archived';
 	version: number;
 	updated_at: string;
+	/** See FileTile.visited_at. */
+	visited_at?: string | null;
+	/** See FileTile.summary_md. */
+	summary_md?: string;
 }
 
 export interface FileNote {
@@ -131,6 +143,8 @@ export interface FileLive {
 	body_md: string | null;
 	refs: FileRef[] | null;
 	run: FileRun | null;
+	/** The executive summary now. Absent on an older server. */
+	summary_md?: string;
 }
 
 export function getFileLive(id: number, since: number): Promise<FileLive> {
@@ -169,6 +183,16 @@ export async function patchFile(
 		throw new ApiError(res.status, detail);
 	}
 	return data as { version: number; updated_at: string };
+}
+
+/** Mark the File visited or not visited: PATCH /api/files/<id> with {"visited": true|false}. */
+export function setVisited(id: number, visited: boolean): Promise<unknown> {
+	return api<unknown>(`/api/files/${id}`, { method: 'PATCH', body: { visited } });
+}
+
+/** True when the server sends the visit field of a File. The UI hides the visit badge when it does not. */
+export function hasVisit(f: { visited_at?: string | null } | null | undefined): f is { visited_at: string | null } {
+	return !!f && (f.visited_at === null || typeof f.visited_at === 'string');
 }
 
 export function deleteFile(id: number): Promise<void> {

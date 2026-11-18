@@ -1,0 +1,71 @@
+/*
+ * File tile patterns (owner, 2026-11-18). An element with the class "fpat" and the data attribute
+ * data-pattern gets the color of its File and the pattern. The element sets --h (the hue, tileLook.ts).
+ * The light theme uses a bright base with dark ink. The dark theme uses a deep base with light ink.
+ */
+.fpat {
+	--fbase: hsl(var(--h) 62% 60%);
+	--fink: hsl(var(--h) 75% 24% / 0.3);
+	--fsoft: hsl(var(--h) 70% 94%);
+	--fline: hsl(var(--h) 55% 42%);
+	background-color: var(--fbase);
+}
+:root[data-theme='dark'] .fpat {
+	--fbase: hsl(var(--h) 42% 36%);
+	--fink: hsl(var(--h) 80% 82% / 0.22);
+	--fsoft: hsl(var(--h) 30% 20%);
+	--fline: hsl(var(--h) 60% 66%);
+}
+.fpat[data-pattern='stripes'] {
+	background-image: repeating-linear-gradient(45deg, var(--fink) 0 5px, transparent 5px 13px);
+}
+.fpat[data-pattern='dots'] {
+	background-image: radial-gradient(var(--fink) 2.3px, transparent 2.8px);
+	background-size: 11px 11px;
+}
+.fpat[data-pattern='grid'] {
+	background-image:
+		linear-gradient(var(--fink) 1.6px, transparent 1.6px),
+		linear-gradient(90deg, var(--fink) 1.6px, transparent 1.6px);
+	background-size: 13px 13px;
+}
+.fpat[data-pattern='waves'] {
+	background-image:
+		radial-gradient(circle at 50% 0, transparent 5px, var(--fink) 5.5px 7.5px, transparent 8px),
+		radial-gradient(circle at 50% 100%, transparent 5px, var(--fink) 5.5px 7.5px, transparent 8px);
+	background-size: 20px 12px;
+	background-position:
+		0 0,
+		10px 6px;
+}
+.fpat[data-pattern='chevrons'] {
+	background-image:
+		linear-gradient(135deg, var(--fink) 25%, transparent 25%),
+		linear-gradient(225deg, var(--fink) 25%, transparent 25%);
+	background-size: 16px 16px;
+	background-position:
+		-8px 0,
+		-8px 0;
+}
+.fpat[data-pattern='checks'] {
+	background-image: conic-gradient(var(--fink) 25%, transparent 0 50%, var(--fink) 0 75%, transparent 0);
+	background-size: 14px 14px;
+}
+.fpat[data-pattern='hatch'] {
+	background-image:
+		repeating-linear-gradient(45deg, var(--fink) 0 1.5px, transparent 1.5px 8px),
+		repeating-linear-gradient(-45deg, var(--fink) 0 1.5px, transparent 1.5px 8px);
+}
+.fpat[data-pattern='rings'] {
+	background-image: radial-gradient(circle, transparent 2.6px, var(--fink) 3px 4.6px, transparent 5px);
+	background-size: 14px 14px;
+}
+.fpat[data-pattern='bars'] {
+	background-image: repeating-linear-gradient(0deg, var(--fink) 0 3px, transparent 3px 9px);
+}
+.fpat[data-pattern='diamonds'] {
+	background-image:
+		linear-gradient(45deg, var(--fink) 25%, transparent 25% 75%, var(--fink) 75%),
+		linear-gradient(-45deg, var(--fink) 25%, transparent 25% 75%, var(--fink) 75%);
+	background-size: 14px 14px;
+}

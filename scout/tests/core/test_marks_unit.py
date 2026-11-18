@@ -25,8 +25,35 @@ def test_a_rating_clear_on_a_place_or_an_event_is_refused(entity_type: str) -> N
 
 
 def test_a_rating_on_a_listing_is_accepted() -> None:
-    assert planned_values("listing", MarkChange(rating=5)) == {"rating": 5}
-    assert planned_values("listing", MarkChange(clear_rating=True)) == {"rating": None}
+    # Up sets the favorite. Down sets "not for us". Clear clears both (rule 2).
+    assert planned_values("listing", MarkChange(rating=5)) == {
+        "rating": 5,
+        "is_favorite": True,
+        "dismissed": False,
+    }
+    assert planned_values("listing", MarkChange(rating=-2)) == {
+        "rating": -2,
+        "is_favorite": False,
+        "dismissed": True,
+    }
+    assert planned_values("listing", MarkChange(clear_rating=True)) == {
+        "rating": None,
+        "is_favorite": False,
+        "dismissed": False,
+    }
+
+
+def test_visited_on_a_listing_is_refused_and_stays_on_a_place() -> None:
+    with pytest.raises(MarkRefused, match="Visited"):
+        planned_values("listing", MarkChange(visited=True))
+    assert planned_values("place", MarkChange(visited=True)) == {"visited": True}
+
+
+def test_a_rating_with_the_favorite_flags_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        MarkChange(rating=3, is_favorite=True)
+    with pytest.raises(ValidationError):
+        MarkChange(clear_rating=True, dismissed=False)
 
 
 def test_a_favorite_on_a_place_is_accepted() -> None:
@@ -58,8 +85,8 @@ def test_an_empty_change_is_refused() -> None:
         MarkChange()
 
 
-@pytest.mark.parametrize("rating", [0, 6, "5", 4.5, True])
-def test_a_rating_outside_1_to_5_or_not_an_integer_is_refused(rating: object) -> None:
+@pytest.mark.parametrize("rating", [0, 6, -6, "5", 4.5, True])
+def test_a_rating_outside_minus_5_to_5_zero_or_not_an_integer_is_refused(rating: object) -> None:
     with pytest.raises(ValidationError):
         MarkChange(rating=rating)  # type: ignore[arg-type]
 
@@ -91,7 +118,7 @@ def test_a_hidden_row_comes_back_with_no_old_mark() -> None:
         "want_to_go": False,
         "rating": None,
     }
-    revived = marks.revive_values(planned_values("listing", MarkChange(is_favorite=True, rating=3)))
+    revived = marks.revive_values(planned_values("listing", MarkChange(rating=3)))
     assert revived["is_favorite"] is True and revived["dismissed"] is False and revived["rating"] == 3
     assert set(revived) == set(marks.MARK_FIELDS)
 

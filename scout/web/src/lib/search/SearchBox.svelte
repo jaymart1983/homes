@@ -1,6 +1,6 @@
 <!--
-	Map search field (PLAN.md section 9.4). It searches the local index only: listing addresses and area names.
-	No keystroke sends a request.
+	The master search of the map (owner, 2026-11-18). It searches the local index only: listing addresses, areas,
+	places and File titles. No keystroke sends a request.
 -->
 <script lang="ts">
 	import { dismiss } from '../components/dismiss';
@@ -46,8 +46,8 @@
 <div class="search" use:dismiss={{ onclose: () => (open = false), enabled: open }}>
 	<input
 		type="search"
-		placeholder="Search address or area"
-		aria-label="Search address or area"
+		placeholder="Search addresses, places, Files"
+		aria-label="Search the map and Files"
 		role="combobox"
 		aria-expanded={open && hits.length > 0}
 		aria-controls={listId}
@@ -65,11 +65,11 @@
 				<li role="option" aria-selected={i === active}>
 					<button type="button" class:active={i === active} onmousedown={(e) => e.preventDefault()} onclick={() => pick(hit)}>
 						<span class="label">{hit.label}</span>
-						<span class="detail">{hit.kind === 'area' ? hit.detail : `Listing · ${hit.detail}`}</span>
+						<span class="detail">{hit.kind === 'listing' ? `Listing · ${hit.detail}` : hit.detail}</span>
 					</button>
 				</li>
 			{:else}
-				<li class="none muted">No listing address or area matches.</li>
+				<li class="none muted">No match</li>
 			{/each}
 		</ul>
 	{/if}

@@ -1,6 +1,6 @@
 // Test helpers: API answers, network guard, CSP violation record, map waits.
 // No test sends a request to a host outside the test server. The guard aborts each other request.
-import { expect, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { expect, type BrowserContext, type Locator, type Page, type Route } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -133,6 +133,9 @@ export async function mockApi(ctx: BrowserContext, opts: ApiOptions = {}) {
 		}
 		if (path === '/api/listings.geojson') return json(200, opts.listings ?? LISTINGS);
 		if (path === '/api/places.geojson') return json(200, CAMPGROUNDS);
+		if (path === '/api/files') return json(200, { files: [] });
+		if (path === '/api/prefs') return json(200, { prefs: {} });
+		if (path.startsWith('/api/prefs/') && method === 'PUT') return json(200, { key: path.slice(11), value: null });
 		if (path === '/api/notifications') return json(200, { items: [], unread_count: 0 });
 		if (path === '/api/notifications/read') return json(200, { unread_count: 0 });
 		if (path === '/api/air/spend') return json(200, SPEND);
@@ -260,4 +263,79 @@ export function expectOnlyAllowedHosts(record: { hosts: Set<string>; external: s
 	const app = new URL(baseURL).host;
 	expect(record.external).toEqual([]);
 	for (const h of record.hosts) expect([app, OFM]).toContain(h);
+}
+
+interface CameraMap {
+	getCenter(): { lng: number; lat: number };
+	getPadding(): { left: number; right: number; top: number; bottom: number };
+}
+
+/** The map center [lng, lat]. With the panel padding, this is the center of the free part of the map. */
+export async function mapCenter(page: Page): Promise<[number, number]> {
+	return page.evaluate(() => {
+		const m = (window as unknown as { __scoutMap: { map: CameraMap } }).__scoutMap.map;
+		const c = m.getCenter();
+		return [c.lng, c.lat] as [number, number];
+	});
+}
+
+/** The map padding: the map edges that the floating panels cover. Null before the map exists. */
+export async function mapPadding(page: Page): Promise<{ left: number; right: number; top: number; bottom: number } | null> {
+	return page.evaluate(() => {
+		const m = (window as unknown as { __scoutMap?: { map: CameraMap | null } }).__scoutMap?.map;
+		if (!m) return null;
+		const p = m.getPadding();
+		return { left: Math.round(p.left), right: Math.round(p.right), top: Math.round(p.top), bottom: Math.round(p.bottom) };
+	});
+}
+
+/** Record one side of the map padding on each frame for ms milliseconds. Start it before the action. */
+export function samplePadding(page: Page, side: 'left' | 'right' | 'top' | 'bottom', ms: number): Promise<number[]> {
+	return page.evaluate(
+		([s, d]) =>
+			new Promise<number[]>((done) => {
+				const m = (window as unknown as { __scoutMap: { map: CameraMap } }).__scoutMap.map;
+				const out: number[] = [];
+				const t0 = performance.now();
+				const step = () => {
+					out.push(m.getPadding()[s as 'left']);
+					if (performance.now() - t0 < (d as number)) requestAnimationFrame(step);
+					else done(out);
+				};
+				requestAnimationFrame(step);
+			}),
+		[side, ms] as const
+	);
+}
+
+/** Open the Layers popover (owner, 2026-11-18: the Saved Areas and the pills of the layers that are on are in it). */
+export async function openLayers(page: Page) {
+	const sheet = page.getByTestId('layer-sheet');
+	if (!(await sheet.isVisible())) await page.getByTestId('layers-chip').click();
+	await expect(sheet).toBeVisible();
+}
+
+/** The Saved Areas button, in the open Layers popover. */
+export async function areasButton(page: Page): Promise<Locator> {
+	await openLayers(page);
+	return page.getByTestId('saved-areas');
+}
+
+/** The pill of a layer that is on, in the open Layers popover. */
+export async function pillOf(page: Page, key: string): Promise<Locator> {
+	await openLayers(page);
+	return page.locator(`[data-pill="${key}"]`);
+}
+
+/** The pills of the layers that are on, in the open Layers popover. */
+export async function pillBar(page: Page): Promise<Locator> {
+	await openLayers(page);
+	return page.getByTestId('pill-bar');
+}
+
+/** Close the Layers popover when it is open, so that a later tap lands on the map. */
+export async function closeLayers(page: Page) {
+	const sheet = page.getByTestId('layer-sheet');
+	if (await sheet.isVisible()) await sheet.getByRole('button', { name: 'Close the layer list' }).click();
+	await expect(sheet).toHaveCount(0);
 }

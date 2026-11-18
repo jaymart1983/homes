@@ -146,6 +146,7 @@ def _iso(value: Any) -> Any:
 _STATUS_SQL = """
 SELECT p.id, p.status, p.status_user, p.status_user_by, p.status_user_at, p.status_osm, p.status_osm_at,
        p.fsq_date_closed, p.status_overture, p.status_overture_src, p.status_overture_at,
+       p.location_class, p.location_reason, p.hidden_at,
        u.display_name AS status_user_name
   FROM core.place p
   LEFT JOIN auth.app_user u
@@ -189,6 +190,13 @@ def status_payload(row: Mapping[str, Any], *, viewer_user_id: int | None = None)
         "reason": reason.reason,
         "reason_text": reason.text,
         "votes": {"person": person, "osm": osm, "foursquare": foursquare, "overture": overture},
+        # The location check (scout.core.location_check). The card shows "Location unverified" for suspect.
+        "location": {
+            "class": row.get("location_class"),
+            "reason": row.get("location_reason"),
+            "hidden": row.get("hidden_at") is not None,
+            "report_change_set_id": row.get("report_change_set_id"),
+        },
     }
 
 
@@ -199,7 +207,12 @@ async def get_place_status(
     cur = conn.cursor(row_factory=dict_row)
     await cur.execute(_STATUS_SQL, (place_id,))
     row = await cur.fetchone()
-    return None if row is None else status_payload(row, viewer_user_id=viewer_user_id)
+    if row is None:
+        return None
+    from scout.core import location_check
+
+    row["report_change_set_id"] = await location_check.last_report(conn, place_id)
+    return status_payload(row, viewer_user_id=viewer_user_id)
 
 
 async def _user_source_id(conn: AsyncConnection) -> int:

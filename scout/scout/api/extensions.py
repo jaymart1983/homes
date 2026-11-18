@@ -22,6 +22,8 @@ ROUTER_MODULES: tuple[str, ...] = (
     "scout.api.files",
     "scout.api.notifications",
     "scout.api.air",
+    "scout.api.place_photos",
+    "scout.api.prefs",
 )
 
 _STATE_KEY = "extension_modules"

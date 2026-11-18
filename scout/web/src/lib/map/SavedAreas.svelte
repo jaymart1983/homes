@@ -153,7 +153,7 @@
 <!-- A press outside or Escape closes the menu. A drawn area that waits for its name keeps the menu open. -->
 <div class="areas" use:dismiss={{ onclose: close, enabled: open && form?.kind !== 'drawn' }}>
 	<button class="trigger" class:on={!!selected} aria-haspopup="true" aria-expanded={open} onclick={toggle} data-testid="saved-areas">
-		<span class="label">{selected?.name ?? 'Areas'}</span>
+		<span class="label">{selected?.name ?? 'All areas'}</span>
 		<span class="caret" aria-hidden="true">▾</span>
 	</button>
 	{#if open}
@@ -200,7 +200,7 @@
 				<div class="actions">
 					{#if selected}<AddToFiles link={{ saved_area_id: selected.id }} title={selected.name} kind="neighborhood" />{/if}
 					<button onclick={() => startForm({ kind: 'view' })} disabled={!viewBounds}>Save current view…</button>
-					<button onclick={draw} title="Click to add points. Double-click to finish.">Draw area…</button>
+					<button onclick={draw} title="Click to add points. Segments snap to nearby roads and rivers. Click the first point or double-click to finish.">Draw area…</button>
 				</div>
 			{/if}
 			{#if error}<p class="error" role="alert">{error}</p>{/if}

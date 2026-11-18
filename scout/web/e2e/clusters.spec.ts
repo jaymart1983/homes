@@ -8,7 +8,7 @@
 // - A stored choice of a rule or a preset gets the server values at the page start (review fix).
 // The tests answer each API request. No test sends a request to a host outside the test server.
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
-import { expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp, rendered, waitForMap } from './helpers';
+import { closeLayers, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, openLayers, pillOf, recordCsp, rendered, waitForMap } from './helpers';
 
 const CENTER: [number, number] = [-111.9, 40.75];
 const YOUR_RULE = {
@@ -158,15 +158,15 @@ async function tapAt(page: Page, at: [number, number], zoom: number) {
 
 /** S5: Layers turns the cluster layer on. Then the Clusters pill opens the cluster controls. */
 async function turnOnClusters(page: Page) {
-	await page.getByTestId('layers-chip').click();
+	await openLayers(page);
 	await page.getByTestId('layer-sheet').locator('[data-layer="clusters"]').click();
 	await page.getByTestId('layer-sheet').getByRole('button', { name: 'Close the layer list' }).click();
-	await expect(page.locator('[data-pill="clusters"]')).toBeVisible();
+	await expect((await pillOf(page, 'clusters'))).toBeVisible();
 }
 
 async function openClusters(page: Page) {
-	if ((await page.locator('[data-pill="clusters"]').count()) === 0) await turnOnClusters(page);
-	await page.locator('[data-pill="clusters"]').click();
+	if ((await (await pillOf(page, 'clusters')).count()) === 0) await turnOnClusters(page);
+	await (await pillOf(page, 'clusters')).click();
 	await expect(page.getByTestId('cluster-sheet')).toBeVisible();
 	await expect(page.getByTestId('cluster-presets').locator('button').first()).toBeVisible();
 }
@@ -193,13 +193,14 @@ test('presets: "Your rule" is first with the design values', async ({ page, cont
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
 	// The layer is off at the start. No query goes out before the person turns it on in Layers.
-	await expect(page.locator('[data-pill="clusters"]')).toHaveCount(0);
+	await expect((await pillOf(page, 'clusters'))).toHaveCount(0);
 	await page.waitForTimeout(500);
 	expect(rec.queries).toEqual([]);
 	await openClusters(page);
 	await expect.poll(() => rec.queries.length).toBe(1);
 	expect(rec.queries[0].body).toEqual(YOUR_RULE);
-	await expect(page.locator('[data-pill="clusters"]')).toHaveText('Clusters (1)');
+	await expect((await pillOf(page, 'clusters'))).toHaveText('Clusters (1)');
+	await openClusters(page);
 	const sheet = page.getByTestId('cluster-sheet');
 	await expect(page.getByTestId('cluster-presets').locator('button')).toHaveText(['Your rule', 'Suggested']);
 	await expect(page.getByTestId('cluster-presets').locator('button').first()).toHaveAttribute('aria-pressed', 'true');
@@ -263,8 +264,8 @@ test('cluster card: counts, homes, homes per acre and place statuses', async ({ 
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
 	await openClusters(page);
-	await expect(page.locator('[data-pill="clusters"]')).toHaveText('Clusters (1)');
-	await page.getByTestId('cluster-sheet').getByRole('button', { name: 'Close' }).click();
+	await expect((await pillOf(page, 'clusters'))).toHaveText('Clusters (1)');
+	await closeLayers(page);
 	await page.evaluate((c) => (window as unknown as MapHandle).__scoutMap.map.jumpTo({ center: c, zoom: 15 }), CENTER);
 	await expect.poll(() => rendered(page, ['amenity-clusters-fill'])).toBeGreaterThan(0);
 	await tapAt(page, CENTER, 15);
@@ -347,21 +348,22 @@ test('the filter sheet filters by cluster', async ({ page, context, baseURL }) =
 	await waitForMap(page, 'openfreemap');
 	// Listings 1 and 3 show. Listing 1 is 320 m from a Live-near cluster and inside an Avoid cluster.
 	// Listing 3 is 150 m from an Avoid cluster.
-	const pill = page.locator('[data-pill="listings"]');
+	const pill = (await pillOf(page, 'listings'));
 	await expect(pill).toHaveText('Listings (2)');
 	await pill.click();
 	const sheet = page.getByTestId('filter-sheet');
 	expect(rec.distanceLoads).toBe(0);
 	await sheet.getByLabel('Near a Live-near cluster').selectOption('400');
-	await expect(pill).toHaveText('Listings (1)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('1 listings');
 	await sheet.getByLabel('Near a Live-near cluster').selectOption('200');
-	await expect(pill).toHaveText('Listings (0)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('0 listings');
 	await sheet.getByLabel('Near a Live-near cluster').selectOption('');
 	await sheet.getByLabel('Not near an Avoid cluster').selectOption('0');
-	await expect(pill).toHaveText('Listings (1)');
+	await expect(page.getByTestId('filter-shown')).toHaveText('1 listings');
 	await sheet.getByLabel('Not near an Avoid cluster').selectOption('200');
-	await expect(pill).toHaveText('Listings (0)');
-	await expect(pill).toHaveAttribute('data-changed', '1');
+	await expect(page.getByTestId('filter-shown')).toHaveText('0 listings');
+	await page.keyboard.press('Escape');
+	await expect((await pillOf(page, 'listings'))).toHaveAttribute('data-changed', '1');
 	expect(rec.distanceLoads).toBe(1);
 });
 

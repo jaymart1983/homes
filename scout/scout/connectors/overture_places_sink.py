@@ -28,6 +28,8 @@ A release end candidate (one for each region, after the records of the region):
    confidence, the lower id.
    The other place gets duplicate_of and, when it is visible, hidden_at with hidden_by
    'rule:duplicate'. The merge runs again after each load. It removes its own old marks.
+4. Location check: scout.core.location_check classifies the places of the region box and moves a point
+   to its address point when the rules permit (place-quality, 2026-11-18).
 
 A reprocess run does not write the status vote of an old record: a record of a release that is
 not the newest loaded release of its region, or a record of a place with the vote 'gone'.
@@ -644,6 +646,11 @@ async def release_end(conn: AsyncConnection, ctx: RunContext, d: Mapping[str, An
             if unhide:
                 await _audit(conn, pid, "unhide", "hidden_by", RULE_DUPLICATE, None)
             cleared += 1
+    # The location check (scout.core.location_check) runs after each release of a region. It sends no
+    # request. A failure of the check logs a warning and keeps the load.
+    from scout.core import location_check
+
+    await location_check.apply_after_load(conn, (x0, y0, x1, y1), ctx.run_id)
     log.info(
         "Overture release %s, region %s: %s places gone, %s duplicate marks set, %s cleared.",
         d["release"],

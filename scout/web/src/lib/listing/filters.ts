@@ -1,6 +1,7 @@
 // Listing filters of the map (work package UI-01). The server model is ListingFilters in
 // scout/scout/core/saved_search.py. Keep the rules of the two in step:
-// - Out-of-band rows (in_band false), builder plans and "not for us" rows show only when the filter includes them.
+// - Out-of-band rows (in_band false), builder plans and the rows that a person rated down ("not for us" before)
+//   show only when the filter includes them. A rating filter for down ratings shows them too.
 // - A bound on price, beds, baths or size excludes a listing with no value for that field.
 // - "Listed within N days" excludes a listing with no list date.
 // - An area filter keeps a listing whose point is inside one of the areas (ids from the server).
@@ -8,10 +9,11 @@
 //   not_near_avoid_m removes a listing within that distance of a stored cluster of an "Avoid" rule.
 //   The value 0 means inside the cluster. The distances come from GET /api/clusters/listing-distances.
 import type { Feature, FeatureCollection } from '../map/layers/listings';
-import type { FavoritedBy } from './favorites';
+import { RATERS, type Rater } from './ratings';
 
-/** The choices of the "Favorited by" filter (round 4). Empty: any listing. */
-export const FAVORITED_BY: FavoritedBy[] = ['me', 'other', 'air', 'aif'];
+/** The direction choices of the rating filter (2026-11-18). any: up or down. */
+export type RatingFilter = 'any' | 'up' | 'down';
+export const RATING_FILTERS: RatingFilter[] = ['any', 'up', 'down'];
 
 export type Status = 'active' | 'coming_soon' | 'pending' | 'off_market' | 'sold' | 'unknown';
 export const STATUSES: { id: Status; label: string }[] = [
@@ -40,8 +42,13 @@ export interface ListingFilters {
 	include_dismissed: boolean;
 	near_live_m: number | null;
 	not_near_avoid_m: number | null;
-	/** Web only: keep the listings that one of these favorited. Empty: any. A saved search does not keep it. */
-	favorited_by: FavoritedBy[];
+	/**
+	 * Web only: keep the listings that one of these rated (in the direction of `rating`).
+	 * Empty: anyone. A saved search does not keep it. It replaces "Favorited by" (round 4).
+	 */
+	rated_by: Rater[];
+	/** Web only: the direction of the rating filter. "any" with no rater: no rating filter. */
+	rating: RatingFilter;
 }
 
 export const DEFAULT_FILTERS: ListingFilters = {
@@ -59,7 +66,8 @@ export const DEFAULT_FILTERS: ListingFilters = {
 	include_dismissed: false,
 	near_live_m: null,
 	not_near_avoid_m: null,
-	favorited_by: []
+	rated_by: [],
+	rating: 'any'
 };
 
 const NUMBER_KEYS = ['price_min', 'price_max', 'beds_min', 'baths_min', 'sqft_min', 'sqft_max', 'listed_within_days'] as const;
@@ -76,7 +84,7 @@ function num(v: unknown): number | null {
 /** Make a valid filter value from any input (browser storage, a saved search). Bad parts get the default. */
 export function normalizeFilters(v: unknown): ListingFilters {
 	const src = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-	const out: ListingFilters = { ...DEFAULT_FILTERS, statuses: [...DEFAULT_STATUSES], area_ids: [], favorited_by: [] };
+	const out: ListingFilters = { ...DEFAULT_FILTERS, statuses: [...DEFAULT_STATUSES], area_ids: [], rated_by: [] };
 	for (const k of NUMBER_KEYS) {
 		const v = num(src[k]);
 		// The server takes whole numbers for each field except baths.
@@ -94,7 +102,13 @@ export function normalizeFilters(v: unknown): ListingFilters {
 	if (Array.isArray(src.area_ids)) {
 		out.area_ids = [...new Set(src.area_ids.filter((x): x is number => Number.isInteger(x) && (x as number) > 0))].slice(0, 20);
 	}
-	if (Array.isArray(src.favorited_by)) out.favorited_by = FAVORITED_BY.filter((w) => (src.favorited_by as unknown[]).includes(w));
+	if (Array.isArray(src.rated_by)) out.rated_by = RATERS.filter((w) => (src.rated_by as unknown[]).includes(w));
+	if (RATING_FILTERS.includes(src.rating as RatingFilter)) out.rating = src.rating as RatingFilter;
+	// A stored "Favorited by" filter (round 4) becomes a rating filter for up ratings.
+	if (Array.isArray(src.favorited_by) && !Array.isArray(src.rated_by)) {
+		out.rated_by = RATERS.filter((w) => (src.favorited_by as unknown[]).includes(w));
+		if (out.rated_by.length) out.rating = 'up';
+	}
 	if (out.listed_within_days !== null && out.listed_within_days < 1) out.listed_within_days = null;
 	if (out.price_min !== null && out.price_max !== null && out.price_min > out.price_max) out.price_max = null;
 	if (out.sqft_min !== null && out.sqft_max !== null && out.sqft_min > out.sqft_max) out.sqft_max = null;
@@ -124,7 +138,7 @@ export function changedCount(f: ListingFilters): number {
 	for (const k of BOOL_KEYS) if (f[k]) n++;
 	for (const k of CLUSTER_KEYS) if (f[k] !== null) n++;
 	if (f.area_ids.length) n++;
-	if (f.favorited_by.length) n++;
+	if (ratingFilterOn(f)) n++;
 	const def = new Set(DEFAULT_STATUSES);
 	if (f.statuses.length !== def.size || f.statuses.some((s) => !def.has(s))) n++;
 	return n;
@@ -133,14 +147,14 @@ export function changedCount(f: ListingFilters): number {
 export interface FilterContext {
 	/** Ids inside the selected areas. Null when the filter has no area. */
 	areaIds: ReadonlySet<number> | null;
-	/** Ids that a person marked "not for us". */
+	/** Ids that a person rated down ("not for us" before). */
 	dismissed: ReadonlySet<number>;
 	/** Today as YYYY-MM-DD in the local time zone. */
 	today: string;
 	/** Distance in meters from a listing id to the nearest stored cluster of each intent. Null until loaded. */
 	clusterDistances?: ClusterDistances | null;
-	/** Who favorited each listing (marks.svelte.ts favoritedBy). */
-	favoritedBy?: ReadonlyMap<number, ReadonlySet<FavoritedBy>>;
+	/** The rating of each rater on each listing (ratings.ts ratedBy). The old key name stays for the map page. */
+	favoritedBy?: ReadonlyMap<number, ReadonlyMap<Rater, number>>;
 }
 
 export interface ClusterDistances {
@@ -166,13 +180,32 @@ function atMost(v: unknown, max: number | null): boolean {
 	return max === null || (typeof v === 'number' && Number.isFinite(v) && v <= max);
 }
 
+/** True when the rating filter is on: a rater is checked, or the direction is not "any". */
+export function ratingFilterOn(f: ListingFilters): boolean {
+	return f.rated_by.length > 0 || f.rating !== 'any';
+}
+
+/** True when the ratings of a listing pass the rating filter. No rater checked: anyone. */
+export function passesRating(by: ReadonlyMap<Rater, number> | undefined, flt: ListingFilters): boolean {
+	if (!ratingFilterOn(flt)) return true;
+	if (!by) return false;
+	const raters = flt.rated_by.length ? flt.rated_by : RATERS;
+	return raters.some((r) => {
+		const v = by.get(r);
+		if (v === undefined) return false;
+		return flt.rating === 'any' || (flt.rating === 'up' ? v > 0 : v < 0);
+	});
+}
+
 /** True when the listing passes each filter part. */
 export function passes(f: Feature, flt: ListingFilters, ctx: FilterContext, firstDay: string | null): boolean {
 	const p = f.properties ?? {};
 	const id = Number(f.id ?? p.id);
 	if (!flt.include_out_of_band && p.in_band === false) return false;
 	if (!flt.include_builder_plans && p.is_builder_plan === true) return false;
-	if (!flt.include_dismissed && ctx.dismissed.has(id)) return false;
+	// A rating filter that asks for down ratings shows the rows that a person rated down.
+	const wantsDown = ratingFilterOn(flt) && flt.rating !== 'up';
+	if (!flt.include_dismissed && !wantsDown && ctx.dismissed.has(id)) return false;
 	const status = typeof p.status === 'string' ? (p.status as Status) : 'unknown';
 	if (!flt.statuses.includes(status)) return false;
 	if (!atLeast(p.list_price, flt.price_min) || !atMost(p.list_price, flt.price_max)) return false;
@@ -180,10 +213,7 @@ export function passes(f: Feature, flt: ListingFilters, ctx: FilterContext, firs
 	if (!atLeast(p.sqft, flt.sqft_min) || !atMost(p.sqft, flt.sqft_max)) return false;
 	if (firstDay !== null && !(typeof p.list_date === 'string' && p.list_date.slice(0, 10) >= firstDay)) return false;
 	if (ctx.areaIds !== null && !ctx.areaIds.has(id)) return false;
-	if (flt.favorited_by.length) {
-		const who = ctx.favoritedBy?.get(id);
-		if (!who || !flt.favorited_by.some((w) => who.has(w))) return false;
-	}
+	if (!passesRating(ctx.favoritedBy?.get(id), flt)) return false;
 	if (flt.near_live_m !== null) {
 		// No listing passes before the distances arrive.
 		const d = ctx.clusterDistances?.live_near[String(id)];
@@ -196,10 +226,10 @@ export function passes(f: Feature, flt: ListingFilters, ctx: FilterContext, firs
 	return true;
 }
 
-/** The filters of a saved search: the server model has no favorited_by. */
-export function serverFilters(f: ListingFilters): Omit<ListingFilters, 'favorited_by'> {
+/** The filters of a saved search: the server model has no rating filter. */
+export function serverFilters(f: ListingFilters): Omit<ListingFilters, 'rated_by' | 'rating'> {
 	// eslint-disable-next-line @typescript-eslint/no-unused-vars
-	const { favorited_by, ...rest } = f;
+	const { rated_by, rating, ...rest } = f;
 	return rest;
 }
 
