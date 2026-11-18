@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import logging
 import time
 import uuid
@@ -35,6 +36,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import StreamingResponse
 
+from scout.ai import budget
 from scout.air import events, spend, store
 from scout.api.db import conninfo
 from scout.api.output_filter import scrub
@@ -185,6 +187,45 @@ async def cancel_run(request: Request, session: Person, run_id: int) -> dict[str
 async def get_spend(request: Request, session: Person) -> dict[str, Any]:
     async with get_pools(request).app.connection() as conn:
         return (await spend.cap_state(conn)).as_json()
+
+
+# Labels of the AI usage tracker. A feature that is not in this map counts as "Other".
+_USAGE_GROUPS = {
+    "air_chat": "Chat",
+    "air_summary": "Chat",
+    "air_research": "Research",
+    "air_web": "Web search",
+}
+
+
+@router.get("/usage")
+async def get_usage(request: Request, session: Person) -> dict[str, Any]:
+    """Return the AI cost of this cycle in dollars: the total, the cost by kind, today, and each day."""
+    async with get_pools(request).app.connection() as conn:
+        state = await spend.cap_state(conn)
+        since = dt.datetime.combine(state.period_start, dt.time(0), budget.LOCAL_TZ)
+        cur = await conn.execute(
+            "SELECT feature, coalesce(sum(cost_usd), 0) FROM ops.ai_usage"
+            " WHERE created_at >= %s GROUP BY feature",
+            (since,),
+        )
+        groups: dict[str, float] = {}
+        for feature, usd in await cur.fetchall():
+            label = _USAGE_GROUPS.get(str(feature), "Other")
+            groups[label] = groups.get(label, 0.0) + float(usd)
+        cur = await conn.execute(
+            "SELECT (created_at AT TIME ZONE %s)::date AS day, sum(cost_usd)"
+            "  FROM ops.ai_usage WHERE created_at >= %s GROUP BY day ORDER BY day",
+            (str(budget.LOCAL_TZ), since),
+        )
+        days = [{"day": d.isoformat(), "usd": round(float(u), 2)} for d, u in await cur.fetchall()]
+    today = dt.datetime.now(budget.LOCAL_TZ).date().isoformat()
+    return {
+        "spend": state.as_json(),
+        "by_kind": [{"kind": k, "usd": round(v, 2)} for k, v in sorted(groups.items(), key=lambda g: -g[1])],
+        "today_usd": next((d["usd"] for d in days if d["day"] == today), 0.0),
+        "days": days,
+    }
 
 
 # ---------------------------------------------------------------- server-sent events

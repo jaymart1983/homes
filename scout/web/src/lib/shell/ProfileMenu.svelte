@@ -45,6 +45,24 @@
 	let listUnread = $state(0);
 	let notesFailed = $state(false);
 
+	interface Usage {
+		spend: { cap_usd: number; spent_usd: number; resets_on: string };
+		by_kind: { kind: string; usd: number }[];
+		today_usd: number;
+	}
+	let usage = $state<Usage | null>(null);
+	const usedPct = $derived(usage && usage.spend.cap_usd > 0 ? Math.min(100, (usage.spend.spent_usd / usage.spend.cap_usd) * 100) : 0);
+	const usd = (n: number) => `$${n.toFixed(2)}`;
+
+	async function loadUsage() {
+		try {
+			usage = await api<Usage>('/api/air/usage');
+		} catch {
+			// The popup then shows no usage block.
+			usage = null;
+		}
+	}
+
 	const unread = $derived(Math.max(notify.unread, listUnread));
 	const badge = $derived(unread > 99 ? '99+' : String(unread));
 
@@ -86,7 +104,10 @@
 
 	function toggle() {
 		open = !open;
-		if (open) void loadNotes();
+		if (open) {
+			void loadNotes();
+			void loadUsage();
+		}
 	}
 
 	function outside(e: Event) {
@@ -147,6 +168,24 @@
 					<button type="button" role="radio" aria-checked={theme.pref === t.id} class:on={theme.pref === t.id} onclick={() => theme.set(t.id)}>{t.label}</button>
 				{/each}
 			</div>
+
+			{#if usage}
+				<section class="usage" aria-label="AI usage" data-testid="ai-usage">
+					<div class="usage-head">
+						<span class="label">AI usage</span>
+						<span class="usage-total" title={`Resets ${usage.spend.resets_on}`}>{usd(usage.spend.spent_usd)} / {usd(usage.spend.cap_usd)}</span>
+					</div>
+					<div class="bar" role="meter" aria-valuemin="0" aria-valuemax={usage.spend.cap_usd} aria-valuenow={usage.spend.spent_usd} aria-label="Spent this month">
+						<span class:warn={usedPct >= 80} style:width={`${usedPct}%`}></span>
+					</div>
+					<ul class="usage-rows">
+						<li><span>Today</span><span>{usd(usage.today_usd)}</span></li>
+						{#each usage.by_kind as k (k.kind)}
+							<li><span>{k.kind}</span><span>{usd(k.usd)}</span></li>
+						{/each}
+					</ul>
+				</section>
+			{/if}
 
 			<section class="notes" aria-label="Notifications">
 				<div class="notes-head">
@@ -281,6 +320,47 @@
 		color: var(--accent);
 		font-weight: 600;
 		box-shadow: var(--shadow);
+	}
+	.usage {
+		padding: 8px 12px;
+		border-top: 1px solid var(--border, #ddd);
+	}
+	.usage-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		font-size: 0.85rem;
+	}
+	.usage-total {
+		font-variant-numeric: tabular-nums;
+		font-weight: 600;
+	}
+	.bar {
+		height: 6px;
+		margin: 6px 0;
+		border-radius: 3px;
+		background: var(--surface-2, #e8e8e8);
+		overflow: hidden;
+	}
+	.bar span {
+		display: block;
+		height: 100%;
+		background: var(--accent, #2563eb);
+	}
+	.bar span.warn {
+		background: #d97706;
+	}
+	.usage-rows {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		font-size: 0.8rem;
+	}
+	.usage-rows li {
+		display: flex;
+		justify-content: space-between;
+		font-variant-numeric: tabular-nums;
+		padding: 1px 0;
 	}
 	.notes {
 		border-top: 1px solid var(--border);
