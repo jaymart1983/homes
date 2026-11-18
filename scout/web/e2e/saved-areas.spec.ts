@@ -271,5 +271,6 @@ test('with no Saved Areas API, the dropdown shows no area and the map works', as
 	await waitForMap(page, 'openfreemap');
 	await page.getByTestId('saved-areas').click();
 	await expect(page.getByTestId('saved-areas-menu').locator('li.item')).toHaveCount(0);
-	await expect(page.getByRole('alert')).toHaveCount(0);
+	// The AiR dock has no mock here (air.spec.ts mocks it) and shows its own alert. The map shows none.
+	await expect(page.locator('[role="alert"]:not([data-testid="air-dock"] *)')).toHaveCount(0);
 });

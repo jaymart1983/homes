@@ -164,7 +164,9 @@ async function mockLayers(ctx: BrowserContext): Promise<Rec> {
 	return rec;
 }
 
-type MapHandle = { __scoutMap: { map: { jumpTo(o: unknown): void; project(c: [number, number]): { x: number; y: number } } } };
+type MapHandle = {
+	__scoutMap: { map: { jumpTo(o: unknown): void; panBy(o: [number, number], a: unknown): void; project(c: [number, number]): { x: number; y: number } } };
+};
 
 /** Tap the map at a coordinate. A zoom of null keeps the camera, so an open card stays in its place. */
 async function tapAt(page: Page, at: [number, number], zoom: number | null) {
@@ -176,7 +178,15 @@ async function tapAt(page: Page, at: [number, number], zoom: number | null) {
 		await waitForMap(page, 'openfreemap');
 	}
 	const box = await page.getByTestId('map').boundingBox();
-	const p = await page.evaluate((c) => (window as unknown as MapHandle).__scoutMap.map.project(c), at);
+	const project = () => page.evaluate((c) => (window as unknown as MapHandle).__scoutMap.map.project(c), at);
+	let p = await project();
+	// On a phone an open card can cover the point. Then move the map so that the point is in the top third.
+	const covered = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName !== 'CANVAS', [box!.x + p.x, box!.y + p.y] as const);
+	if (covered) {
+		await page.evaluate((dy) => (window as unknown as MapHandle).__scoutMap.map.panBy([0, dy], { animate: false }), p.y - box!.height / 3);
+		await waitForMap(page, 'openfreemap');
+		p = await project();
+	}
 	await page.mouse.click(box!.x + p.x, box!.y + p.y);
 }
 

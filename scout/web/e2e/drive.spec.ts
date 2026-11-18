@@ -159,8 +159,9 @@ test('on a 375 px phone the drive mode does not cover the open listing panel', a
 			return p && d ? d.y - (p.y + p.height) : -1;
 		})
 		.toBeGreaterThanOrEqual(0);
+	// The AiR sheet (42 % of the height) and the drive status row take the lower part of the phone screen.
 	const box = await panel.boundingBox();
-	expect(box!.height).toBeGreaterThan(300);
+	expect(box!.height).toBeGreaterThan(250);
 	await noHorizontalScroll(page);
 	// The cards come back when the panel closes.
 	await panel.getByRole('button', { name: 'Close' }).click();

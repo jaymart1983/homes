@@ -4,6 +4,10 @@
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { guardNetwork, mockApi, USER } from './helpers';
 
+/** True in the phone project. Below 800 px the File is one panel at a time, and its parts are tabs (FileView.svelte). */
+const isPhone = () => test.info().project.name === 'phone-375';
+const DESKTOP_ONLY = 'Desktop layout. On a phone the File parts are tabs, and a listing replaces the File.';
+
 const PARTNER = { id: 2, username: 'partner', display_name: 'Partner', role: 'member', totp_enrolled: true };
 
 interface MockFile {
@@ -164,6 +168,7 @@ async function openMap(page: Page, ctx: BrowserContext, baseURL: string, server:
 }
 
 test('the tiles stay, a tile opens the File to their left with AiF below, and Close returns', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), DESKTOP_ONLY);
 	const server = new FilesServer();
 	await openMap(page, context, baseURL!, server);
 	await page.getByTestId('files-tab').click();
@@ -278,6 +283,7 @@ test('?file=<id> opens the File on load', async ({ page, context, baseURL }) => 
 });
 
 test('expand shows AiF, the File and the tiles side by side, and the File keeps its place', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), DESKTOP_ONLY);
 	const server = new FilesServer();
 	server.files[0].body_md = 'Intro line.\n\n## Schools\n\nGood schools.\n\n## Commute\n\nShort drive.';
 	await openMap(page, context, baseURL!, server);
@@ -313,6 +319,8 @@ test('/file/<id> shows the File in its own tab with the tiles, and a tile switch
 	await expect(page.getByTestId('file-title')).toHaveValue('Boise house');
 	await expect(page).toHaveTitle(/Boise house/);
 	await expect(page.getByTestId('page-frame')).toHaveCount(0);
+	// On a phone the tiles are in the Map tab.
+	if (isPhone()) await view.getByRole('tab', { name: 'Map' }).click();
 	await view.getByTestId('file-tile').nth(1).click();
 	await expect(page).toHaveURL(/\/file\/2$/);
 	await expect(page.getByTestId('file-title')).toHaveValue('North End');
@@ -320,6 +328,7 @@ test('/file/<id> shows the File in its own tab with the tiles, and a tile switch
 });
 
 test('a listing link in a File opens the listing panel and the File stays with its scroll', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), DESKTOP_ONLY);
 	const server = new FilesServer();
 	const filler = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the intro.`).join('\n\n');
 	server.files[0].body_md = `${filler}\n\nThe pick: [[listing:1]].`;
@@ -362,5 +371,6 @@ test('3 or more picked listings show as cards, and a card opens the listing', as
 	await expect(shown.first()).toContainText('3 bd · 2 ba · 1,800 sq ft');
 	await shown.first().click();
 	await expect(page.getByTestId('listing-panel')).toBeVisible();
-	await expect(page.getByTestId('file-view')).toBeVisible();
+	// On a desktop the File stays next to the listing. On a phone the listing replaces it.
+	await expect(page.getByTestId('file-view')).toHaveCount(isPhone() ? 0 : 1);
 });

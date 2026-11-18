@@ -312,9 +312,18 @@ test('pills follow Layers, a pill opens its filters, no Plan notes chip', async 
 	await sheet.locator('[data-layer="campgrounds"]').click();
 	await expect(bar.locator('[data-pill]')).toHaveText(['Listings (2)', 'Campgrounds (1)']);
 	await expect.poll(() => rendered(page, ['campgrounds-points'])).toBeGreaterThan(0);
-	// A press on the map outside the sheet closes it.
-	const m = (await page.getByRole('region', { name: 'Map', exact: true }).boundingBox())!;
-	await page.mouse.click(m.x + m.width - 120, m.y + m.height / 2);
+	// A press on the map outside the sheet closes it. On a phone the sheet and the AiR sheet cover much of the
+	// map, so find a point where the map canvas is on top.
+	const free = await page.evaluate(() => {
+		const r = document.querySelector('canvas.maplibregl-canvas')!.getBoundingClientRect();
+		for (let y = r.bottom - 20; y > r.top + 20; y -= 10) {
+			const x = r.right - 60;
+			if (document.elementFromPoint(x, y)?.tagName === 'CANVAS') return { x, y };
+		}
+		return null;
+	});
+	expect(free).not.toBeNull();
+	await page.mouse.click(free!.x, free!.y);
 	await expect(sheet).toHaveCount(0);
 	// The Listings pill opens the listing filters. Escape closes them.
 	await page.locator('[data-pill="listings"]').click();
