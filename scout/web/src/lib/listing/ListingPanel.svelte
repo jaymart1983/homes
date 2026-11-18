@@ -16,6 +16,7 @@
 	import ResearchStatus from '../candidates/ResearchStatus.svelte';
 	import ListingClusters from '../cluster/ListingClusters.svelte';
 	import MortgageSection from '../mortgage/MortgageSection.svelte';
+	import { taxRatePct } from '../mortgage/calc';
 	import { count, date, price } from '../format';
 	import AreaReport from './AreaReport.svelte';
 	import Gallery from './Gallery.svelte';
@@ -184,7 +185,8 @@
 			{#if l.hoa_fee_monthly}<dt>HOA</dt><dd>{price(l.hoa_fee_monthly)} each month</dd>{/if}
 			{#if l.mls_number}<dt>MLS</dt><dd>{text(l.mls_name)} {text(l.mls_number)}</dd>{/if}
 			{#if l.listing_office || l.listing_agent}<dt>Listed by</dt><dd>{[text(l.listing_agent), text(l.listing_office)].filter(Boolean).join(', ')}</dd>{/if}
-			{#if l.detail?.property_tax_rate}<dt>Tax rate</dt><dd>{l.detail.property_tax_rate}%</dd>{/if}
+			<!-- The source stores a percent. A value outside 0.1 to 3 is not a rate (owner, 2026-11-18). 1.11 is a state placeholder. -->
+			{#if taxRatePct(l.detail?.property_tax_rate) !== null}<dt>Tax rate</dt><dd>{taxRatePct(l.detail?.property_tax_rate)}%{Number(l.detail?.property_tax_rate) === 1.11 ? ' (state estimate)' : ''}</dd>{/if}
 			{#if l.detail?.parcel_apn}<dt>Parcel</dt><dd class="mono">{l.detail.parcel_apn}</dd>{/if}
 		</dl>
 		{#if l.detail?.description}

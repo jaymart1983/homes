@@ -1,7 +1,7 @@
 // Unit tests of the web mortgage calculator. The numbers match scout/tests/core/test_mortgage_unit.py.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buydownYears, dollars, insurancePct, lines, loanFor, monthlyIncome, monthlyPi, parseNumber, pct, ratio, type Basis } from '../../src/lib/mortgage/calc.ts';
+import { buydownYears, dollars, explainRelative, relativeYears, taxRatePct, insurancePct, lines, loanFor, monthlyIncome, monthlyPi, parseNumber, pct, ratio, type Basis } from '../../src/lib/mortgage/calc.ts';
 
 const BASIS: Basis = {
 	price: 500_000,
@@ -87,5 +87,31 @@ describe('helpers', () => {
 		assert.equal(dollars(2911.6), '$2,912');
 		assert.equal(dollars(null), '–');
 		assert.equal(pct(6.125), '6.125%');
+	});
+});
+
+describe('relative buydowns and tax rates', () => {
+	it('gives the years below the base and the server explanation', () => {
+		assert.deepEqual(relativeYears(6.4, [2, 1]), [
+			{ year: '1', rate: 4.4 },
+			{ year: '2', rate: 5.4 },
+			{ year: '3+', rate: 6.4 }
+		]);
+		assert.deepEqual(relativeYears(6.4, [1, 0]), [
+			{ year: '1', rate: 5.4 },
+			{ year: '2+', rate: 6.4 }
+		]);
+		assert.equal(
+			explainRelative(6.4, [2, 1], 'lender offer, Ivory Homes'),
+			'Temporary discounted rate: 2 points below the estimated market rate (6.4%) in year 1, 1 point below in year 2, then 6.4% from year 3. Source: lender offer, Ivory Homes.'
+		);
+	});
+
+	it('keeps only a plausible listing tax rate in percent', () => {
+		assert.equal(taxRatePct(0.48), 0.48);
+		assert.equal(taxRatePct('1.11'), 1.11);
+		assert.equal(taxRatePct(0.0002), null);
+		assert.equal(taxRatePct(4), null);
+		assert.equal(taxRatePct(null), null);
 	});
 });

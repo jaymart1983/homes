@@ -87,7 +87,7 @@ export function lines(basis: Basis, loan: Loan, ratePct: number): Lines {
 	return { ...out, total: round2(out.principal_interest + out.tax + out.insurance + out.hoa + out.pmi) };
 }
 
-/** The rate of each year of a temporary buydown ("2-1" at 6.5 gives 4.5, 5.5, then 6.5). */
+/** The rate of each year of a relative buydown schedule ("2-1" at 6.5 gives 4.5, 5.5, then 6.5). */
 export function buydownYears(noteRate: number, schedule: string): { year: string; rate: number }[] {
 	if (!/^[0-9](\.[0-9]{1,2})?(-[0-9](\.[0-9]{1,2})?){1,3}$/.test(schedule)) return [];
 	const cuts = schedule.split('-').map(Number);
@@ -95,6 +95,30 @@ export function buydownYears(noteRate: number, schedule: string): { year: string
 	const rows = cuts.map((cut, i) => ({ year: String(i + 1), rate: Math.round(Math.max(noteRate - cut, 0) * 1000) / 1000 }));
 	rows.push({ year: `${cuts.length + 1}+`, rate: noteRate });
 	return rows;
+}
+
+/** The years of a relative buydown: steps in points below the base, then the base ("3+"). */
+export function relativeYears(base: number, steps: number[]): { year: string; rate: number }[] {
+	const s = steps.slice(0, 3);
+	while (s.length && s[s.length - 1] === 0) s.pop();
+	const rows = s.map((cut, i) => ({ year: String(i + 1), rate: Math.round(Math.max(base - cut, 0) * 1000) / 1000 }));
+	rows.push({ year: `${s.length + 1}+`, rate: base });
+	return rows;
+}
+
+const g = (n: number) => String(Math.round(n * 1000) / 1000);
+const pts = (n: number) => `${g(n)} point${n === 1 ? '' : 's'}`;
+
+/** The hover text of a relative buydown. The same words as explain_relative() of the server. */
+export function explainRelative(base: number, steps: number[], source: string): string {
+	const parts = steps.map((s, i) => (i === 0 ? `${pts(s)} below the estimated market rate (${g(base)}%) in year 1` : `${pts(s)} below in year ${i + 1}`));
+	return `Temporary discounted rate: ${parts.join(', ')}, then ${g(base)}% from year ${steps.length + 1}. Source: ${source}.`;
+}
+
+/** The listing tax rate in percent, or null when it is not plausible (0.1 to 3). The source stores a percent. */
+export function taxRatePct(v: unknown): number | null {
+	const n = typeof v === 'string' ? Number(v) : v;
+	return typeof n === 'number' && Number.isFinite(n) && n >= 0.1 && n <= 3 ? n : null;
 }
 
 /** Parse a number field. Empty or bad text gives null. */

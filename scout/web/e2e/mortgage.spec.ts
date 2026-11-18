@@ -37,10 +37,11 @@ const ESTIMATE = {
 	note_rate_pct: 6.5,
 	scenarios: [
 		{ key: 'market', label: 'Market estimate', rate_pct: 6.5, monthly: LINES, source: 'pmms', as_of: '2026-11-12' },
-		{ key: 'offer:3', label: 'Bonneville', rate_pct: 6.25, monthly: { ...LINES, principal_interest: 2462.87, total: 2846.2 }, points: 0.5, lock_expires: '2026-12-20' }
+		{ key: 'offer:3', label: 'Bonneville', rate_pct: 6.25, monthly: { ...LINES, principal_interest: 2462.87, total: 2846.2 }, points: 0.5, lock_expires: '2026-12-20', kind: 'fixed' },
+		{ key: 'offer:4', label: 'Ivory Homes', rate_pct: 6.5, monthly: LINES, kind: 'relative_buydown', lock_expires: null, temporary: { steps: [2, 1], base_rate_pct: 6.5, years: [], explain: 'x', token: 'x', subsidy_usd: 0 } }
 	],
 	incentives: [
-		{ id: 9, kind: 'temporary_buydown', schedule: '2-1', rate_pct: null, credit_usd: null, conditions: 'With the preferred lender', lender: '', expires_on: null, source: 'photo', source_ref: 'photo 4', label: '2-1 temporary buydown', years: [], effective_rate_pct: null, monthly: null }
+		{ id: 9, kind: 'relative_buydown', schedule: '2-1', steps: [2, 1], points: null, fees_usd: null, temporary: true, explain: null, token: null, rate_pct: null, credit_usd: null, conditions: 'With the preferred lender', lender: '', expires_on: null, source: 'photo', source_ref: 'photo 4', label: '2-1 temporary buydown', years: [], effective_rate_pct: null, monthly: null }
 	],
 	cash_to_close: { down_payment: 100000, closing_costs: 15000, points_cost: 0, credits: 0, total: 115000 },
 	notes: [],
@@ -99,12 +100,21 @@ test('Mortgage opens from the Profile popup, shows the DTI and the rate, and OK 
 	await offer.getByLabel('Lender', { exact: true }).fill('Bonneville');
 	await offer.getByLabel('Rate %').fill('6.25');
 	await offer.getByLabel('Lock expires').fill('2026-12-20');
+	await page.getByTestId('mortgage-add-offer').click();
+	const second = page.getByTestId('mortgage-offer').nth(1);
+	await second.getByRole('radio', { name: 'Temporary buydown' }).click();
+	await second.getByLabel('Lender or builder').fill('Ivory Homes');
+	await second.getByLabel('Year 1 points off').fill('2');
+	await second.getByLabel('Year 2 points off').fill('1');
 	await page.getByTestId('frame-ok').click();
 	await expect(page).toHaveURL(/\/$/);
 	expect(calls.puts).toHaveLength(1);
 	const body = calls.puts[0] as { profile: Record<string, unknown>; offers: Record<string, unknown>[] };
 	expect(body.profile).toMatchObject({ income_amount: 180000, income_period: 'annual', borrower1_score: 771, borrower2_score: 744, monthly_debts: 1500, down_cash: 150000, down_pct: 20, loan_type: 'fha', term_years: 30 });
-	expect(body.offers).toEqual([expect.objectContaining({ lender: 'Bonneville', rate_pct: 6.25, lock_expires: '2026-12-20' })]);
+	expect(body.offers).toEqual([
+		expect.objectContaining({ kind: 'fixed', lender: 'Bonneville', rate_pct: 6.25, lock_expires: '2026-12-20' }),
+		expect.objectContaining({ kind: 'relative_buydown', lender: 'Ivory Homes', rate_pct: null, steps: [2, 1] })
+	]);
 	expect(await cspViolations(page)).toEqual([]);
 });
 
@@ -136,6 +146,17 @@ test('listing panel: the monthly cost section is collapsed, opens with the marke
 	await section.getByTestId('mortgage-toggle').click();
 	await expect(section.getByTestId('mortgage-total-market')).toHaveText('$2,912');
 	await expect(section.getByTestId('mortgage-total-offer:3')).toHaveText('$2,846');
+	// The buydown column total is the year 3+ payment. The years show below with a temp marker and a tip.
+	await expect(section.getByTestId('mortgage-total-offer:4')).toHaveText('$2,912');
+	const years = section.getByTestId('mortgage-years-offer:4');
+	await expect(years).toContainText('Year 1 4.5%temp: $2,410');
+	await expect(years).toContainText('Year 3+ 6.5%: $2,912');
+	await years.getByTestId('temp-rate').first().focus();
+	await expect(years.getByTestId('temp-rate-tip')).toHaveText(
+		'Temporary discounted rate: 2 points below the estimated market rate (6.5%) in year 1, 1 point below in year 2, then 6.5% from year 3. Source: lender offer, Ivory Homes.'
+	);
+	await expect(section.getByTestId('mortgage-src-tax')).toHaveText('(county typical)');
+	await expect(section.getByTestId('mortgage-src-insurance')).toHaveText('(listing estimate)');
 	await expect(section.getByTestId('mortgage-toggle')).toContainText('$2,912/mo');
 	const inc = section.getByTestId('mortgage-incentive');
 	await expect(inc).toContainText('2-1 temporary buydown');

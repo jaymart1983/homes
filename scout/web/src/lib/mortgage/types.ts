@@ -17,11 +17,29 @@ export interface CashToClose {
 	total: number;
 }
 
+export interface YearRow {
+	year: string;
+	rate: number;
+	monthly: Lines;
+}
+
+/** A relative temporary buydown: steps in points below the base rate, then the base rate. */
+export interface Temporary {
+	steps: number[];
+	base_rate_pct: number;
+	years: YearRow[];
+	explain: string;
+	token: string;
+	subsidy_usd: number;
+}
+
 export interface Scenario {
 	key: string;
 	label: string;
 	rate_pct: number;
 	monthly: Lines;
+	kind?: 'fixed' | 'relative_buydown';
+	temporary?: Temporary;
 	source?: string;
 	as_of?: string | null;
 	points?: number;
@@ -31,8 +49,15 @@ export interface Scenario {
 
 export interface Incentive {
 	id: number | null;
-	kind: 'temporary_buydown' | 'permanent_buydown' | 'seller_credit' | 'advertised_rate' | 'other';
+	kind: 'relative_buydown' | 'permanent_buydown' | 'seller_credit' | 'advertised_rate' | 'other';
 	schedule: string | null;
+	steps: number[];
+	points: number | null;
+	fees_usd: number | null;
+	temporary: boolean;
+	explain: string | null;
+	token: string | null;
+	teaser_monthly?: Lines;
 	rate_pct: number | null;
 	credit_usd: number | null;
 	conditions: string;
@@ -41,7 +66,7 @@ export interface Incentive {
 	source: 'description' | 'photo' | 'research';
 	source_ref: string;
 	label: string;
-	years: { year: string; rate: number; monthly: Lines }[];
+	years: YearRow[];
 	effective_rate_pct: number | null;
 	monthly: Lines | null;
 }
@@ -95,6 +120,8 @@ export interface Profile {
 
 export interface Offer {
 	id?: number;
+	kind: 'fixed' | 'relative_buydown';
+	steps: number[];
 	lender: string;
 	rate_pct: number | null;
 	apr_pct: number | null;

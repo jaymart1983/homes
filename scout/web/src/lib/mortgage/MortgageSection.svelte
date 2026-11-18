@@ -2,13 +2,16 @@
 	Monthly cost of a listing (owner, 2026-11-18). Collapsed by default. The first open loads
 	GET /api/mortgage/listings/{id}: the household defaults at the market rate estimate, at each lender offer and with
 	each known financing incentive. Down payment and rate tweaks recompute on the page (./calc.ts). A tweak is never stored.
+	A relative temporary buydown (for example 2-1) shows its year-by-year payments. Its column total is the year 3+
+	payment, the real cost. Each temporary or teaser rate has a marker and an explanation (TempRate).
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import InfoTip from '../admin/InfoTip.svelte';
 	import { api, errorText } from '../api';
+	import TempRate from '../components/TempRate.svelte';
 	import { date } from '../format';
-	import { buydownYears, dollars, lines, loanFor, parseNumber, pct, type Lines } from './calc';
+	import { buydownYears, dollars, explainRelative, lines, loanFor, parseNumber, pct, relativeYears, type Lines } from './calc';
 	import type { Incentive, ListingEstimate } from './types';
 
 	let { listingId }: { listingId: number } = $props();
@@ -51,43 +54,79 @@
 	const downPct = $derived(parseNumber(downText, 0, 100));
 	const ratePct = $derived(parseNumber(rateText, 0.001, 19.999));
 
+	interface YearLine {
+		label: string;
+		rate: number;
+		total: number;
+		temp: boolean;
+	}
+
 	interface Column {
 		key: string;
 		label: string;
 		rate: number;
 		monthly: Lines;
 		note?: string;
+		/** A relative buydown: the explanation and the year rows. The column total is the last row. */
+		explain?: string;
+		years?: YearLine[];
 	}
 
 	const view = $derived.by(() => {
 		if (!est) return null;
-		const loan = loanFor(est.basis, downPct ?? est.down_pct);
+		const basis = est.basis;
+		const loan = loanFor(basis, downPct ?? est.down_pct);
+		const noteRate = ratePct ?? est.note_rate_pct;
 		const cols: Column[] = [];
-		if (ratePct !== null) cols.push({ key: 'custom', label: 'Your rate', rate: ratePct, monthly: lines(est.basis, loan, ratePct) });
+		if (ratePct !== null) cols.push({ key: 'custom', label: 'Your rate', rate: ratePct, monthly: lines(basis, loan, ratePct) });
 		for (const s of est.scenarios) {
 			const note = s.key === 'market' && est.market ? `${est.market.label}, ${date(est.market.as_of) ?? ''}` : s.lock_expires ? `Lock to ${date(s.lock_expires)}` : undefined;
-			cols.push({ key: s.key, label: s.key === 'market' ? 'Market' : s.label, rate: s.rate_pct, monthly: lines(est.basis, loan, s.rate_pct), note });
+			if (s.kind === 'relative_buydown' && s.temporary) {
+				// The base follows a rate tweak: the market estimate, or the rate typed here.
+				const base = noteRate ?? s.temporary.base_rate_pct;
+				const rows = relativeYears(base, s.temporary.steps);
+				const years = rows.map((y, i) => ({ label: `Year ${y.year}`, rate: y.rate, total: lines(basis, loan, y.rate).total, temp: i < rows.length - 1 }));
+				const explain = explainRelative(base, s.temporary.steps, `lender offer, ${s.label}`);
+				cols.push({ key: s.key, label: s.label, rate: base, monthly: lines(basis, loan, base), note, explain, years });
+			} else {
+				cols.push({ key: s.key, label: s.key === 'market' ? 'Market' : s.label, rate: s.rate_pct, monthly: lines(basis, loan, s.rate_pct), note });
+			}
 		}
-		const noteRate = ratePct ?? est.note_rate_pct;
 		const incentives = est.incentives.map((inc) => incentiveRows(inc, noteRate, loan));
 		return { loan, cols, incentives, noteRate };
 	});
 
-	function incentiveRows(inc: Incentive, noteRate: number | null, loan: ReturnType<typeof loanFor>) {
-		if (!est) return { inc, rows: [] as { label: string; rate: number; total: number }[] };
+	function sourceText(inc: Incentive): string {
+		return [`listing ${inc.source}`, inc.source_ref, inc.lender].filter(Boolean).join(', ');
+	}
+
+	function incentiveRows(inc: Incentive, noteRate: number | null, loan: ReturnType<typeof loanFor>): { inc: Incentive; rows: YearLine[]; explain: string | null } {
+		if (!est) return { inc, rows: [], explain: null };
 		const basis = est.basis;
-		if (inc.kind === 'temporary_buydown' && inc.schedule && noteRate !== null) {
-			return { inc, rows: buydownYears(noteRate, inc.schedule).map((y) => ({ label: `Year ${y.year}`, rate: y.rate, total: lines(basis, loan, y.rate).total })) };
+		const total = (rate: number) => lines(basis, loan, rate).total;
+		if (inc.kind === 'relative_buydown' && noteRate !== null) {
+			const steps = inc.steps.length ? inc.steps : buydownYears(noteRate, inc.schedule ?? '').slice(0, -1).map((y) => Math.round((noteRate - y.rate) * 1000) / 1000);
+			const years = relativeYears(noteRate, steps);
+			return {
+				inc,
+				rows: years.map((y, i) => ({ label: `Year ${y.year}`, rate: y.rate, total: total(y.rate), temp: i < years.length - 1 })),
+				explain: explainRelative(noteRate, steps, sourceText(inc))
+			};
 		}
-		if ((inc.kind === 'permanent_buydown' || inc.kind === 'advertised_rate') && inc.rate_pct !== null) {
-			return { inc, rows: [{ label: 'Effective', rate: inc.rate_pct, total: lines(basis, loan, inc.rate_pct).total }] };
+		if (inc.kind === 'advertised_rate' && inc.rate_pct !== null) {
+			const rows: YearLine[] = [{ label: 'Teaser', rate: inc.rate_pct, total: total(inc.rate_pct), temp: true }];
+			if (noteRate !== null) rows.push({ label: 'Market', rate: noteRate, total: total(noteRate), temp: false });
+			return { inc, rows, explain: inc.explain };
+		}
+		if (inc.kind === 'permanent_buydown' && inc.rate_pct !== null) {
+			return { inc, rows: [{ label: 'Effective', rate: inc.rate_pct, total: total(inc.rate_pct), temp: false }], explain: null };
 		}
 		if (inc.kind === 'seller_credit' && inc.credit_usd && noteRate !== null && loan.base_loan > 0) {
 			// The credit buys points: 1 point is 1 % of the loan and lowers the rate by 0.25 (rule of thumb).
-			const rate = Math.max(noteRate - (inc.credit_usd / loan.base_loan) * 100 * 0.25, 0);
-			return { inc, rows: [{ label: 'As points', rate: Math.round(rate * 1000) / 1000, total: lines(basis, loan, rate).total }] };
+			const rate = Math.round(Math.max(noteRate - (inc.credit_usd / loan.base_loan) * 100 * 0.25, 0) * 1000) / 1000;
+			return { inc, rows: [{ label: 'As points', rate, total: total(rate), temp: false }], explain: null };
 		}
-		return { inc, rows: [] };
+		return { inc, rows: [], explain: null };
 	}
 
 	const ROWS: [keyof Lines, string][] = [
@@ -98,7 +137,22 @@
 		['pmi', 'PMI / MI']
 	];
 
+	/** Short source tag of a line and its hover note. */
+	function lineSource(key: keyof Lines): { tag: string; note: string } | null {
+		if (!est) return null;
+		if (key === 'tax') {
+			const tag = est.tax.source.startsWith('listing') || est.tax.source === 'parcel estimate' ? est.tax.source.replace('listing tax ', 'listing ') : est.tax.source;
+			return { tag, note: `Tax ${dollars(est.tax.annual)} a year, ${est.tax.rate_pct}% of the price. Source: ${est.tax.source}. Your profile value applies only when the listing has none.` };
+		}
+		if (key === 'insurance') {
+			return { tag: est.insurance.source, note: `Insurance ${dollars(est.insurance.annual)} a year. Source: ${est.insurance.source}. Your profile value applies only when the listing has none.` };
+		}
+		if (key === 'hoa') return { tag: est.hoa.known ? 'listing' : 'not given', note: est.hoa.known ? 'HOA from the listing.' : 'The listing gives no HOA fee.' };
+		return null;
+	}
+
 	const SOURCE: Record<string, string> = { description: 'description', photo: 'photo', research: 'research' };
+	// The headline is the first column: your rate or the market estimate. A buydown column shows its year 3+ total.
 	const headline = $derived(view && view.cols.length ? `${dollars(view.cols[0].monthly.total)}/mo` : '');
 	const cashHelp = $derived(
 		est
@@ -146,24 +200,31 @@
 							<tr>
 								<th></th>
 								{#each view.cols as c (c.key)}
-									<th title={c.note}>{c.label}<span class="rate">{pct(c.rate)}</span></th>
+									<th title={c.note}>{c.label}<span class="rate">{#if c.explain}<TempRate text={`${pct(c.years?.[0]?.rate)} yr 1`} tip={c.explain} />{:else}{pct(c.rate)}{/if}</span></th>
 								{/each}
 							</tr>
 						</thead>
 						<tbody>
 							{#each ROWS as [key, label] (key)}
+								{@const src = lineSource(key)}
 								<tr>
-									<th scope="row">{label}</th>
+									<th scope="row" title={src?.note}>{label}{#if src}<span class="src" data-testid={`mortgage-src-${key}`}>({src.tag})</span>{/if}</th>
 									{#each view.cols as c (c.key)}<td>{dollars(c.monthly[key])}</td>{/each}
 								</tr>
 							{/each}
 							<tr class="total">
 								<th scope="row">Total</th>
-								{#each view.cols as c (c.key)}<td data-testid={`mortgage-total-${c.key}`}>{dollars(c.monthly.total)}</td>{/each}
+								{#each view.cols as c (c.key)}<td data-testid={`mortgage-total-${c.key}`} title={c.years ? 'From year ' + c.years[c.years.length - 1].label.slice(5) + ': the real cost' : undefined}>{dollars(c.monthly.total)}</td>{/each}
 							</tr>
 						</tbody>
 					</table>
 				</div>
+				{#each view.cols.filter((c) => c.years) as c (c.key)}
+					<p class="years small" data-testid={`mortgage-years-${c.key}`}>
+						<strong>{c.label}:</strong>
+						{#each c.years ?? [] as y (y.label)}<span>{y.label} {#if y.temp}<TempRate text={pct(y.rate)} tip={c.explain ?? ''} />{:else}{pct(y.rate)}{/if}: <b>{dollars(y.total)}</b></span>{/each}
+					</p>
+				{/each}
 			{:else}
 				<p class="muted">No market rate yet. Enter a rate.</p>
 			{/if}
@@ -171,7 +232,7 @@
 			{#if view.incentives.length}
 				<h4>Financing incentives</h4>
 				<ul class="incentives">
-					{#each view.incentives as { inc, rows }, i (inc.id ?? i)}
+					{#each view.incentives as { inc, rows, explain }, i (inc.id ?? i)}
 						<li data-testid="mortgage-incentive">
 							<strong>{inc.label}</strong>
 							<span class="muted small">
@@ -180,7 +241,7 @@
 							{#if inc.conditions || inc.lender}<span class="small">{[inc.lender, inc.conditions].filter(Boolean).join(' · ')}</span>{/if}
 							{#if rows.length}
 								<span class="years">
-									{#each rows as r (r.label)}<span>{r.label} {pct(r.rate)}: <b>{dollars(r.total)}</b></span>{/each}
+									{#each rows as r (r.label)}<span>{r.label} {#if r.temp && explain}<TempRate text={pct(r.rate)} tip={explain} tag={inc.kind === 'advertised_rate' ? 'teaser' : 'temp'} />{:else}{pct(r.rate)}{/if}: <b>{dollars(r.total)}</b></span>{/each}
 								</span>
 							{/if}
 						</li>
@@ -197,11 +258,6 @@
 					<dt>DTI <InfoTip text="Front end: housing over gross income. Back end: housing and debts over gross income. At the first column, with the default down payment." /></dt>
 					<dd data-testid="mortgage-dti">{est.ratios.front_end}% / {est.ratios.back_end}%</dd>
 				{/if}
-				<dt>Tax</dt>
-				<dd>{dollars(est.tax.annual)}/yr · {est.tax.rate_pct}% {est.tax.source}</dd>
-				<dt>Insurance</dt>
-				<dd>{dollars(est.insurance.annual)}/yr · {est.insurance.source}</dd>
-				{#if !est.hoa.known}<dt>HOA</dt><dd class="muted">Not given</dd>{/if}
 			</dl>
 			<p class="muted small" data-testid="mortgage-source">
 				{est.market ? `${est.market.label}, ${date(est.market.as_of) ?? 'date unknown'}${est.market.stale ? ' (old)' : ''}.` : 'No market rate yet.'}
@@ -234,6 +290,11 @@
 		margin-left: auto;
 		font-variant-numeric: tabular-nums;
 		font-weight: 600;
+	}
+	.src {
+		margin-left: 4px;
+		font-size: 0.72rem;
+		color: var(--text-2);
 	}
 	.chev {
 		color: var(--text-2);

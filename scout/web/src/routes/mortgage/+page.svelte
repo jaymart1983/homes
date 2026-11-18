@@ -13,6 +13,11 @@
 	import { pageFrame } from '../../lib/shell/frame.svelte';
 
 	interface OfferRow {
+		kind: 'fixed' | 'relative_buydown';
+		/** Points below the market estimate in year 1, 2 and 3 of a temporary buydown. */
+		s1: string;
+		s2: string;
+		s3: string;
 		lender: string;
 		rate: string;
 		apr: string;
@@ -49,6 +54,10 @@
 			closing: str(p.closing_cost_pct)
 		};
 		offers = v.offers.map((o) => ({
+			kind: o.kind ?? 'fixed',
+			s1: str(o.steps?.[0]),
+			s2: str(o.steps?.[1]),
+			s3: str(o.steps?.[2]),
 			lender: o.lender,
 			rate: str(o.rate_pct),
 			apr: str(o.apr_pct),
@@ -97,11 +106,19 @@
 			closing_cost_pct: num(t.closing, 'Closing costs', 0, 10) ?? 3
 		};
 		const list: Offer[] = offers
-			.filter((o) => o.lender.trim() || o.rate.trim())
+			.filter((o) => o.lender.trim() || o.rate.trim() || o.s1.trim())
 			.map((o, i) => {
-				const rate = num(o.rate, `Offer ${i + 1} rate`, 0.001, 19.999);
-				if (!o.lender.trim() || rate === null) throw new Error(`Offer ${i + 1}: enter the lender and the rate.`);
+				const relative = o.kind === 'relative_buydown';
+				const rate = relative ? null : num(o.rate, `Offer ${i + 1} rate`, 0.001, 19.999);
+				const steps = relative
+					? [o.s1, o.s2, o.s3].map((v, y) => num(v, `Offer ${i + 1} year ${y + 1} points off`, 0, 5)).filter((v): v is number => v !== null)
+					: [];
+				if (!o.lender.trim()) throw new Error(`Offer ${i + 1}: enter the lender or builder.`);
+				if (!relative && rate === null) throw new Error(`Offer ${i + 1}: enter the rate.`);
+				if (relative && !steps.some((v) => v > 0)) throw new Error(`Offer ${i + 1}: enter the points off in year 1.`);
 				return {
+					kind: o.kind,
+					steps,
 					lender: o.lender.trim(),
 					rate_pct: rate,
 					apr_pct: num(o.apr, `Offer ${i + 1} APR`, 0.001, 19.999),
@@ -122,7 +139,7 @@
 	}
 
 	function addOffer() {
-		offers.push({ lender: '', rate: '', apr: '', points: '0', credits: null, lockDays: '', lockExpires: '', fees: null, notes: '' });
+		offers.push({ kind: 'fixed', s1: '', s2: '', s3: '', lender: '', rate: '', apr: '', points: '0', credits: null, lockDays: '', lockExpires: '', fees: null, notes: '' });
 	}
 
 	const income = $derived(monthlyIncome(p.income_amount, p.income_period));
@@ -260,20 +277,43 @@
 			{#each offers as o, i (i)}
 				<fieldset class="offer" data-testid="mortgage-offer">
 					<legend>Offer {i + 1}</legend>
+					<div class="kind" role="radiogroup" aria-label={`Offer ${i + 1} kind`}>
+						<button type="button" role="radio" aria-checked={o.kind === 'fixed'} class:on={o.kind === 'fixed'} onclick={() => (o.kind = 'fixed')}>Fixed rate</button>
+						<button type="button" role="radio" aria-checked={o.kind === 'relative_buydown'} class:on={o.kind === 'relative_buydown'} onclick={() => (o.kind = 'relative_buydown')}>Temporary buydown</button>
+						<InfoTip text="Temporary buydown: points off the estimated market rate of each listing in the first years, for example 2 in year 1 and 1 in year 2. Then the market rate." />
+					</div>
 					<div class="row">
 						<div>
-							<label for={`o-lender-${i}`}>Lender</label>
+							<label for={`o-lender-${i}`}>{o.kind === 'fixed' ? 'Lender' : 'Lender or builder'}</label>
 							<input id={`o-lender-${i}`} bind:value={o.lender} maxlength="80" />
 						</div>
-						<div class="narrow">
-							<label for={`o-rate-${i}`}>Rate %</label>
-							<input id={`o-rate-${i}`} inputmode="decimal" bind:value={o.rate} />
-						</div>
-						<div class="narrow">
-							<label for={`o-apr-${i}`}>APR %</label>
-							<input id={`o-apr-${i}`} inputmode="decimal" bind:value={o.apr} />
-						</div>
+						{#if o.kind === 'fixed'}
+							<div class="narrow">
+								<label for={`o-rate-${i}`}>Rate %</label>
+								<input id={`o-rate-${i}`} inputmode="decimal" bind:value={o.rate} />
+							</div>
+							<div class="narrow">
+								<label for={`o-apr-${i}`}>APR %</label>
+								<input id={`o-apr-${i}`} inputmode="decimal" bind:value={o.apr} />
+							</div>
+						{/if}
 					</div>
+					{#if o.kind === 'relative_buydown'}
+						<div class="row three">
+							<div>
+								<label for={`o-s1-${i}`}>Year 1 points off</label>
+								<input id={`o-s1-${i}`} inputmode="decimal" placeholder="2" bind:value={o.s1} />
+							</div>
+							<div>
+								<label for={`o-s2-${i}`}>Year 2 points off</label>
+								<input id={`o-s2-${i}`} inputmode="decimal" placeholder="1" bind:value={o.s2} />
+							</div>
+							<div>
+								<label for={`o-s3-${i}`}>Year 3 points off</label>
+								<input id={`o-s3-${i}`} inputmode="decimal" placeholder="0" bind:value={o.s3} />
+							</div>
+						</div>
+					{/if}
 					<div class="row">
 						<div class="narrow">
 							<label for={`o-points-${i}`}>Points</label>
@@ -331,6 +371,21 @@
 	}
 	.calc {
 		margin: 10px 0 0;
+	}
+	.kind {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		margin: 4px 0;
+	}
+	.kind button {
+		padding: 0 10px;
+		font-size: 0.9rem;
+	}
+	.kind button.on {
+		border-color: var(--accent);
+		color: var(--accent);
+		font-weight: 600;
 	}
 	.offer {
 		border: 1px solid var(--border);
