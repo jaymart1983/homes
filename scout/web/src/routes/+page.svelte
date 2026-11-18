@@ -22,6 +22,7 @@
 	import AirBubble from '../lib/air/AirBubble.svelte';
 	import { airBubble } from '../lib/air/bubble.svelte';
 	import FileStack from '../lib/files/FileStack.svelte';
+	import FilesFilter from '../lib/files/FilesFilter.svelte';
 	import FileView from '../lib/files/FileView.svelte';
 	import { filesStore } from '../lib/files/files.svelte';
 	import { filesByListing, tabHues } from '../lib/files/listingFiles';
@@ -123,6 +124,8 @@
 	});
 	let counts = $derived(listingCounts(shown));
 	let changed = $derived(changedCount(filters));
+	/** The badge of the Filter button: the listing filters and the Files filter choices that are not the default. */
+	let filterCount = $derived(changed + filesStore.filterCount);
 	// MOB-01: "Drive with me". The mode uses the filtered listings that the map shows.
 	let driving = $state(false);
 	// The height of the Drive overlay. An open panel stays above the overlay (CSS variable --drive-h).
@@ -806,16 +809,9 @@
 	/>
 
 	<div class="bar">
+		<!-- Owner, 2026-11-18: the layer and area controls at the left, the Filter button and the search at the right. -->
 		<div class="top">
-			<div class="pills" role="group" aria-label="Layers" data-testid="pill-bar">
-				<button class="chip layers" aria-expanded={layersOpen} onclick={() => ((layersOpen = !layersOpen), (openPill = null))} data-testid="layers-chip">
-					<span aria-hidden="true">≡</span> Layers
-				</button>
-				{#each pills as p (p.key)}
-					<LayerPill key={p.key} label={p.label} count={p.count} color={p.color} changed={p.changed} title={p.title} open={openPill === p.key} onclick={() => togglePill(p.key)} />
-				{/each}
-			</div>
-			<div class="row">
+			<div class="left" data-testid="layer-row">
 				<button class="chip drive" class:on={driving} aria-pressed={driving} onclick={() => (driving = !driving)} data-testid="drive-chip" title="Drive with me">Drive</button>
 				<SavedAreas
 					areas={savedAreas}
@@ -827,6 +823,28 @@
 					ondraw={startDraw}
 					oncancelpending={() => (pendingArea = null)}
 				/>
+				<div class="pills" role="group" aria-label="Layers" data-testid="pill-bar">
+					<button class="chip layers" aria-expanded={layersOpen} onclick={() => ((layersOpen = !layersOpen), (openPill = null))} data-testid="layers-chip">
+						<span aria-hidden="true">≡</span> Layers
+					</button>
+					{#each pills as p (p.key)}
+						<LayerPill key={p.key} label={p.label} count={p.count} color={p.color} changed={p.changed} title={p.title} open={openPill === p.key} onclick={() => togglePill(p.key)} />
+					{/each}
+				</div>
+			</div>
+			<div class="row">
+				<button
+					class="chip filter"
+					class:on={filterCount > 0}
+					aria-expanded={openPill === 'listings'}
+					onclick={() => togglePill('listings')}
+					data-testid="filter-button"
+					title="Filter listings and Files"
+				>
+					<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2 3.5h12l-4.6 5.4v4.2l-2.8 1.4V8.9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /></svg>
+					<span class="flabel">Filter</span>
+					{#if filterCount > 0}<span class="fcount" data-testid="filter-count">{filterCount}</span>{/if}
+				</button>
 				<SearchBox {index} {onpick} />
 			</div>
 		</div>
@@ -883,7 +901,9 @@
 	{/if}
 
 	{#if openPill === 'listings'}
-		<FilterSheet {filters} {areas} shown={counts.shown} onchange={setFilters} onclose={() => (openPill = null)} onhide={() => hideLayer('listings')} />
+		<!-- One Filter panel: the listing filters, then the Files filter. -->
+		{#snippet filesPart()}<FilesFilter />{/snippet}
+		<FilterSheet {filters} {areas} shown={counts.shown} onchange={setFilters} onclose={() => (openPill = null)} onhide={visible.listings ? () => hideLayer('listings') : undefined} files={filesPart} />
 	{/if}
 
 	{#if layersOpen}
@@ -990,7 +1010,7 @@
 	.bar > :global(*) {
 		pointer-events: auto;
 	}
-	/* One top row: the pills from the left (after the Profile button), Drive, Saved Areas and the search at the right. */
+	/* One top row: Drive, Areas, Layers and the pills at the left (after the Profile button). Filter and search at the right. */
 	.top {
 		display: flex;
 		gap: 8px;
@@ -998,6 +1018,18 @@
 		width: 100%;
 		padding-left: calc(46px + var(--safe-left));
 		pointer-events: none;
+	}
+	.left {
+		flex: 1 1 auto;
+		min-width: 0;
+		display: flex;
+		gap: 8px;
+		flex-wrap: wrap;
+		align-items: flex-start;
+		pointer-events: none;
+	}
+	.left > :global(*) {
+		pointer-events: auto;
 	}
 	.row {
 		flex: none;
@@ -1014,8 +1046,6 @@
 		width: 300px;
 	}
 	.pills {
-		flex: 1 1 auto;
-		min-width: 0;
 		display: flex;
 		gap: 6px;
 		flex-wrap: wrap;
@@ -1024,11 +1054,29 @@
 	.pills > :global(*) {
 		pointer-events: auto;
 	}
+	.filter {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 0 12px;
+	}
+	.fcount {
+		min-width: 18px;
+		height: 18px;
+		padding: 0 5px;
+		border-radius: 9px;
+		background: var(--accent);
+		color: var(--accent-text);
+		font-size: 0.72rem;
+		font-weight: 700;
+		line-height: 18px;
+		text-align: center;
+	}
 	/* The zoom buttons stay left of the tile stack. */
 	.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
 		right: calc(var(--peek) + 4px);
 	}
-	/* Phone: Drive, Saved Areas and the search on the first row, then one row of pills that scrolls sideways. */
+	/* Phone: Filter and the search on the first row, then Drive, Areas, Layers and the pills in one row that scrolls. */
 	@media (max-width: 799px) {
 		.top {
 			flex-direction: column;
@@ -1044,19 +1092,25 @@
 			flex: 1 1 100px;
 			width: auto;
 		}
-		.pills {
+		.flabel {
+			display: none;
+		}
+		.left {
 			flex: none;
 			width: 100%;
 			flex-wrap: nowrap;
 			overflow-x: auto;
 			scrollbar-width: none;
-			/* Room for the pill shadow inside the scroll box. */
+			/* Room for the chip shadow inside the scroll box. */
 			padding: 2px 2px 6px;
 			margin: -2px 0 -6px -2px;
 			pointer-events: auto;
 		}
-		.pills::-webkit-scrollbar {
+		.left::-webkit-scrollbar {
 			display: none;
+		}
+		.pills {
+			flex-wrap: nowrap;
 		}
 		.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
 			top: calc(var(--safe-top) + 108px);

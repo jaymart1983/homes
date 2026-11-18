@@ -340,22 +340,48 @@ test('pills follow Layers, a pill opens its filters, no Plan notes chip', async 
 	await expect.poll(() => rendered(page, ['campgrounds-points'])).toBe(0);
 });
 
-test('Drive is left of Saved Areas, and Saved Areas is left of the search', async ({ page, context, baseURL }) => {
+test('the bar has Profile, Drive, Areas and Layers at the left, and Filter just left of the search', async ({ page, context, baseURL }) => {
+	test.skip(test.info().project.name === 'phone-375', 'A phone has two rows. The phone test covers them.');
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
-	const drive = await page.getByTestId('drive-chip').boundingBox();
-	const areas = await page.getByTestId('saved-areas').boundingBox();
-	const search = await page.getByRole('combobox', { name: 'Search the map and Files' }).boundingBox();
-	expect(drive!.x + drive!.width).toBeLessThanOrEqual(areas!.x);
-	expect(areas!.x + areas!.width).toBeLessThanOrEqual(search!.x);
-	expect(Math.abs(drive!.y - areas!.y)).toBeLessThan(4);
+	const box = async (id: string) => (await page.getByTestId(id).boundingBox())!;
+	const profile = await box('profile-button');
+	const drive = await box('drive-chip');
+	const areas = await box('saved-areas');
+	const layers = await box('layers-chip');
+	const filter = await box('filter-button');
+	const search = (await page.getByRole('combobox', { name: 'Search the map and Files' }).boundingBox())!;
+	expect(profile.x + profile.width).toBeLessThanOrEqual(drive.x);
+	expect(drive.x + drive.width).toBeLessThanOrEqual(areas.x);
+	expect(areas.x + areas.width).toBeLessThanOrEqual(layers.x);
+	expect(layers.x + layers.width).toBeLessThanOrEqual(filter.x);
+	expect(filter.x + filter.width).toBeLessThanOrEqual(search.x);
+	expect(search.x - (filter.x + filter.width)).toBeLessThan(16);
+	for (const b of [drive, areas, layers, filter]) expect(Math.abs(b.y - drive.y)).toBeLessThan(4);
 	// No Utah or Boise segment.
 	await expect(page.getByRole('group', { name: 'Region' })).toHaveCount(0);
 });
 
-test('on a 375 px phone the bar fits and the pills scroll sideways', async ({ page, context, baseURL }) => {
+test('one Filter panel holds the listing filters and the Files filter, with a count badge', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await expect(page.getByTestId('filter-count')).toHaveCount(0);
+	await page.getByTestId('filter-button').click();
+	const sheet = page.getByTestId('filter-sheet');
+	await expect(sheet.getByRole('heading', { name: 'Listings' })).toBeVisible();
+	await expect(sheet.getByTestId('files-filter-head')).toHaveText('Files');
+	await sheet.getByRole('radio', { name: 'Visited', exact: true }).click();
+	await sheet.getByTestId('files-sort').selectOption('todo');
+	await expect(page.getByTestId('filter-count')).toHaveText('2');
+	await sheet.getByRole('radio', { name: 'All', exact: true }).click();
+	await expect(page.getByTestId('filter-count')).toHaveText('1');
+});
+
+test('on a 375 px phone the bar fits and the layer row scrolls sideways', async ({ page, context, baseURL }) => {
 	await page.setViewportSize({ width: 375, height: 812 });
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
@@ -372,7 +398,7 @@ test('on a 375 px phone the bar fits and the pills scroll sideways', async ({ pa
 	const search = await page.getByRole('combobox', { name: 'Search the map and Files' }).boundingBox();
 	expect(search!.x + search!.width).toBeLessThanOrEqual(375);
 	expect(search!.width).toBeGreaterThan(100);
-	const bar = await page.getByTestId('pill-bar').evaluate((el) => ({ wrap: getComputedStyle(el).flexWrap, overflow: getComputedStyle(el).overflowX }));
+	const bar = await page.getByTestId('layer-row').evaluate((el) => ({ wrap: getComputedStyle(el).flexWrap, overflow: getComputedStyle(el).overflowX }));
 	expect(bar).toEqual({ wrap: 'nowrap', overflow: 'auto' });
 	// The Listings filter sheet and the Saved Areas menu fit the screen.
 	await page.getByTestId('saved-areas').click();

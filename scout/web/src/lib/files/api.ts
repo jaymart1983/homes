@@ -42,6 +42,8 @@ export interface FileTile {
 	visited_at?: string | null;
 	/** The listings of the File: its own listing, then the listing chips of its text. Absent on an older server. */
 	listing_ids?: number[];
+	/** The executive summary of the File (owner, 2026-11-18). Empty: none yet. Absent on an older server. */
+	summary_md?: string;
 }
 
 export interface FileDoc {
@@ -59,6 +61,8 @@ export interface FileDoc {
 	updated_at: string;
 	/** See FileTile.visited_at. */
 	visited_at?: string | null;
+	/** See FileTile.summary_md. */
+	summary_md?: string;
 }
 
 export interface FileNote {
@@ -137,6 +141,8 @@ export interface FileLive {
 	body_md: string | null;
 	refs: FileRef[] | null;
 	run: FileRun | null;
+	/** The executive summary now. Absent on an older server. */
+	summary_md?: string;
 }
 
 export function getFileLive(id: number, since: number): Promise<FileLive> {

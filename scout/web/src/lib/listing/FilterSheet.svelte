@@ -6,7 +6,7 @@
 	The person can save the filters as a saved search with a notify choice (feed or push).
 -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
 	import { errorText } from '../api';
 	import { dismiss } from '../components/dismiss';
 	import { session } from '../session.svelte';
@@ -23,8 +23,10 @@
 		onclose: () => void;
 		/** S5: "Hide layer" turns the listing layer off. */
 		onhide?: () => void;
+		/** The Files part of the one Filter panel of the map (owner, 2026-11-18). */
+		files?: Snippet;
 	}
-	let { filters, areas, shown, onchange, onclose, onhide }: Props = $props();
+	let { filters, areas, shown, onchange, onclose, onhide, files }: Props = $props();
 
 	let saved = $state<SavedSearch[]>([]);
 	let name = $state('');
@@ -134,7 +136,7 @@
 	}
 </script>
 
-<aside class="sheet" aria-label="Listing filters" data-testid="filter-sheet" use:dismiss={{ onclose, ignore: '[data-testid="pill-bar"]' }}>
+<aside class="sheet" aria-label="Filters" data-testid="filter-sheet" use:dismiss={{ onclose, ignore: '[data-testid="pill-bar"], [data-testid="filter-button"]' }}>
 	<div class="head">
 		<h2>Filters</h2>
 		<span class="muted">{shown} listings</span>
@@ -142,6 +144,7 @@
 		<button class="primary" onclick={onclose}>Done</button>
 	</div>
 
+	<h3 class="group">Listings</h3>
 	<div class="grid2">
 		<div>
 			<label for="f-price-min">Price from (USD)</label>
@@ -275,6 +278,10 @@
 			{/each}
 		</ul>
 	{/if}
+	{#if files}
+		<h3 class="group" data-testid="files-filter-head">Files</h3>
+		{@render files()}
+	{/if}
 	{#if onhide}
 		<div class="foot">
 			<button class="hide" onclick={onhide} data-testid="hide-layer">Hide layer</button>
@@ -297,14 +304,25 @@
 		top: calc(8px + var(--safe-top));
 		border-radius: var(--radius);
 	}
+	/* Desktop: under the Filter button at the right, left of the File tiles (--peek). */
 	@media (min-width: 800px) {
 		.sheet {
-			left: 12px;
-			right: auto;
-			top: 72px;
-			bottom: 12px;
+			left: auto;
+			right: calc(var(--peek, 72px) + 12px);
+			top: calc(64px + var(--safe-top));
+			bottom: 16px;
 			width: 380px;
+			border-radius: 16px;
 		}
+	}
+	.group {
+		margin: 14px 0 6px;
+		padding-top: 10px;
+		border-top: 1px solid var(--border);
+		font-size: 0.8rem;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--text-2);
 	}
 	.head {
 		display: flex;

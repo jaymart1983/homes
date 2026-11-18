@@ -22,6 +22,8 @@ interface MockFile {
 	notes: { author_user_id: number; body: string; updated_at: string }[];
 	/** The visit field of the other agent (contract: visited_at on each File, PATCH {"visited": bool}). Absent: no field. */
 	visited_at?: string | null;
+	/** The executive summary (owner, 2026-11-18). */
+	summary_md?: string;
 }
 
 /** Shared state of the mock server for both persons. */
@@ -56,7 +58,8 @@ class FilesServer {
 			review: f.review ? { id: f.review.id, state: f.review.state, reviewer_user_id: f.review.reviewer_user_id, requested_by: f.review.requested_by } : null,
 			unread: f.id === 2,
 			listing_ids: this.refs(f).map((r) => r.id),
-			...('visited_at' in f ? { visited_at: f.visited_at } : {})
+			...('visited_at' in f ? { visited_at: f.visited_at } : {}),
+			summary_md: f.summary_md ?? ''
 		};
 	}
 
@@ -301,19 +304,18 @@ test('a File shows the visit mark, the toggle sends {"visited": true}, and the f
 	await expect.poll(() => server.patches.at(-1)).toEqual({ id: 1, body: { visited: true } });
 	await expect(page.getByTestId('tile-visited')).toHaveCount(2);
 	await page.getByTestId('file-back').click();
-	// The filter: "Not visited" shows no tile now. "All" shows both.
-	await page.getByTestId('files-filter').click();
+	// The Files part of the Filter panel: "Not visited" shows no tile now. "All" shows both.
+	await page.getByTestId('filter-button').click();
 	await page.getByRole('radio', { name: 'Not visited', exact: true }).click();
 	await expect(page.getByTestId('file-tile')).toHaveCount(0);
 	await page.getByRole('radio', { name: 'All', exact: true }).click();
 	await expect(page.getByTestId('file-tile')).toHaveCount(2);
 });
 
-test('a File with no visit field shows no visit mark and no filter', async ({ page, context, baseURL }) => {
+test('a File with no visit field shows no visit mark', async ({ page, context, baseURL }) => {
 	const server = new FilesServer();
 	await openMap(page, context, baseURL!, server);
 	await expect(page.getByTestId('file-tile')).toHaveCount(2);
-	await expect(page.getByTestId('files-filter')).toHaveCount(0);
 	await page.getByTestId('file-tile').first().click();
 	await expect(page.getByTestId('file-title')).toHaveValue('Boise house');
 	await expect(page.getByTestId('file-visited')).toHaveCount(0);
@@ -618,4 +620,41 @@ test('a drag on the inner edge widens the File window, the map padding follows, 
 	await page.reload();
 	await page.getByTestId('file-tile').first().click();
 	await expect.poll(async () => Math.round((await view.boundingBox())!.width)).toBe(Math.round(w1));
+});
+
+test('Show more opens a tile downward with the executive summary and each listing, and it folds again', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), 'A phone has no hover. The strip opens the File.');
+	const server = new FilesServer();
+	server.files[1].body_md = [1, 2, 3, 4, 5].map((id) => `[[listing:${id}]]`).join(' ');
+	server.files[1].summary_md = 'Five listings. The best pick is [[listing:2]].';
+	const cards = [1, 2, 3, 4, 5].map((id) => ({ id, address: `${id} Test St`, city: 'Lehi', price: 500000, beds: 3, baths: 2, sqft: 1800, status: 'active', lat: 40.7, lon: -111.8, thumb: null }));
+	await openMap(page, context, baseURL!, server);
+	await context.route('**/api/listings/cards?*', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ cards }) }));
+	const tile = page.getByTestId('file-tile').last();
+	const b = (await tile.boundingBox())!;
+	await page.mouse.move(b.x + 20, b.y + 20);
+	const more = page.getByTestId('tile-show-more');
+	await expect(more).toHaveText('Show more (+2)');
+	await more.click();
+	const panel = page.getByTestId('tile-panel');
+	await expect(panel).toBeVisible();
+	await expect(panel.getByTestId('tile-summary')).toContainText('Five listings. The best pick is 2 Test St.');
+	await expect(panel.getByTestId('tile-address')).toHaveCount(5);
+	// The File window does not open.
+	await expect(page.getByTestId('file-view')).toHaveCount(0);
+	await page.getByTestId('tile-show-less').click();
+	await expect(panel).toHaveCount(0);
+	// A pointer that stays away folds the open tile after a short time.
+	await page.mouse.move(b.x + 20, b.y + 20);
+	await page.getByTestId('tile-show-more').click();
+	await expect(page.getByTestId('tile-panel')).toBeVisible();
+	await page.mouse.move(10, 400);
+	await expect(page.getByTestId('tile-panel')).toHaveCount(0);
+	// The File window shows the summary folded at the top.
+	await tile.click();
+	const sum = page.getByTestId('file-summary');
+	await expect(sum).toBeVisible();
+	await expect(sum).not.toHaveAttribute('open', '');
+	await sum.locator('summary').click();
+	await expect(sum).toContainText('Five listings.');
 });

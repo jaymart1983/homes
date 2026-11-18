@@ -90,6 +90,8 @@
 	let busy = $state(false);
 	let refs = $state<FileRef[]>([]);
 	let liveRun = $state<FileRun | null>(null);
+	/** The executive summary (owner, 2026-11-18). It shows folded at the top of the File. */
+	let summary = $state('');
 	let tab = $state<'aif' | 'file' | 'files'>('file');
 	let scroller: HTMLDivElement | undefined = $state();
 	/** The last link or button that the user clicked in the File or in AiF. It stays in view on a mode change. */
@@ -163,6 +165,7 @@
 			editing = false;
 			refs = detail.refs ?? [];
 			liveRun = detail.run ?? null;
+			summary = detail.file.summary_md ?? '';
 			loadError = '';
 			// A handoff from AiR opens AiF: the chat panel, or the AiF tab on a phone.
 			if (filesStore.aifId === id) {
@@ -191,6 +194,7 @@
 		try {
 			const live = await getFileLive(id, version);
 			liveRun = live.run;
+			if (typeof live.summary_md === 'string') summary = live.summary_md;
 			const idle = !editing && fileState === 'saved';
 			if (live.body_md !== null && idle) {
 				applyServer(live.version, live.title, live.body_md);
@@ -448,6 +452,12 @@
 		{#if loadError}
 			<p class="error" role="alert">{loadError}</p>
 		{:else if doc}
+			{#if summary.trim()}
+				<details class="exec" data-testid="file-summary">
+					<summary>Executive summary</summary>
+					<RichText text={summary} refs={textRefs} onref={openRef} />
+				</details>
+			{/if}
 			<div class="meta">
 				<span>{KIND_LABEL[doc.kind] ?? doc.kind}</span>
 				{#if doc.status === 'archived'}<span>Archived</span>{/if}
@@ -853,6 +863,17 @@
 	.section {
 		border-top: 1px solid var(--border);
 		padding: 6px 0;
+	}
+	.exec {
+		border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+		background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+		border-radius: var(--radius);
+		padding: 6px 10px;
+	}
+	.exec summary {
+		cursor: pointer;
+		font-weight: 650;
+		font-size: 0.9rem;
 	}
 	.section summary {
 		cursor: pointer;
