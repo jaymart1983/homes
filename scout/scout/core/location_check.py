@@ -1090,7 +1090,7 @@ def report(checked: Sequence[Checked], *, samples: int = SAMPLES) -> str:
 
     for cls in CLASSES[:4]:
         rows = [c for c in checked if c.verdict.cls == cls]
-        if not rows:
+        if not rows or samples <= 0:
             continue
         lines.append("")
         lines.append(f"Samples: {cls}")
