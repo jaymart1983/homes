@@ -164,8 +164,9 @@ async def list_files(
                         CASE WHEN f.updated_by <> %(actor)s THEN f.updated_at END,
                         (SELECT max(c.created_at) FROM core.file_comment c
                           WHERE c.file_id = f.id AND c.author_user_id <> %(me)s),
-                        (SELECT max(n.updated_at) FROM core.file_note n
-                          WHERE n.file_id = f.id AND n.author_user_id <> %(me)s AND n.body <> '')
+                        (SELECT max(n.updated_at) FROM core.file_note_block n
+                          WHERE n.file_id = f.id AND n.author_user_id IS DISTINCT FROM %(me)s
+                            AND n.body <> '')
                       ) > coalesce(s.seen_at, '-infinity'::timestamptz), false) END AS unread
           FROM core.file f
           LEFT JOIN LATERAL (SELECT id, state, reviewer_user_id, requested_by FROM core.file_review
@@ -366,6 +367,77 @@ async def put_note(conn: AsyncConnection, file_id: int, user_id: int, body: str)
     row = await cur.fetchone()
     assert row is not None
     return row[0]
+
+
+# ---------------------------------------------------------------- note blocks (round 4)
+
+_BLOCK_COLUMNS = "id, author_user_id, actor, seq, body, updated_at"
+
+
+class NotYours(FileError):
+    """A person may change only the note blocks of that person."""
+
+
+async def note_blocks(conn: AsyncConnection, file_id: int) -> list[dict[str, Any]]:
+    """Return the Notes of a File as ordered blocks."""
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        f"SELECT {_BLOCK_COLUMNS} FROM core.file_note_block WHERE file_id = %s ORDER BY seq, id",  # noqa: S608
+        (file_id,),
+    )
+    return await cur.fetchall()
+
+
+async def add_note_block(conn: AsyncConnection, file_id: int, user_id: int, body: str) -> dict[str, Any]:
+    """Add a block of the person at the end of the Notes. Return the block."""
+    if len(body) > MAX_NOTE:
+        raise FileError(f"A note must have {MAX_NOTE} characters or fewer.")
+    if await get_file(conn, file_id) is None:
+        raise FileNotFound(f"The File {file_id} does not exist.")
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        f"""
+        INSERT INTO core.file_note_block (file_id, author_user_id, actor, seq, body)
+        VALUES (%(file)s, %(user)s, 'user',
+                (SELECT coalesce(max(seq), -1) + 1 FROM core.file_note_block WHERE file_id = %(file)s),
+                %(body)s)
+        RETURNING {_BLOCK_COLUMNS}
+        """,  # noqa: S608 - _BLOCK_COLUMNS is a module constant.
+        {"file": file_id, "user": user_id, "body": body},
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row
+
+
+async def edit_note_block(
+    conn: AsyncConnection, file_id: int, block_id: int, user_id: int, body: str
+) -> dict[str, Any] | None:
+    """Change a block of the person. An empty text deletes the block and returns None.
+
+    Raise NotYours for a block of another author and FileNotFound for an unknown block.
+    """
+    if len(body) > MAX_NOTE:
+        raise FileError(f"A note must have {MAX_NOTE} characters or fewer.")
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        "SELECT author_user_id FROM core.file_note_block WHERE id = %s AND file_id = %s FOR UPDATE",
+        (block_id, file_id),
+    )
+    found = await cur.fetchone()
+    if found is None:
+        raise FileNotFound(f"The note block {block_id} does not exist.")
+    if found["author_user_id"] != user_id:
+        raise NotYours("This block belongs to another author. Add your text in a new block.")
+    if not body.strip():
+        await cur.execute("DELETE FROM core.file_note_block WHERE id = %s", (block_id,))
+        return None
+    await cur.execute(
+        f"UPDATE core.file_note_block SET body = %s, updated_at = now() WHERE id = %s"  # noqa: S608
+        f" RETURNING {_BLOCK_COLUMNS}",
+        (body, block_id),
+    )
+    return await cur.fetchone()
 
 
 # ---------------------------------------------------------------- review and comments

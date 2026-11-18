@@ -6,7 +6,9 @@
 - GET    /api/files/{id}                           One File with notes, review and comments. Marks it seen.
 - PATCH  /api/files/{id}                           Change title, text or status. 409 on a stale version.
 - DELETE /api/files/{id}                           Soft delete.
-- PUT    /api/files/{id}/notes/mine                The note of the person.
+- PUT    /api/files/{id}/notes/mine                The note of the person (old, round 3).
+- POST   /api/files/{id}/notes/blocks              Add a Notes block of the person at the end (round 4).
+- PUT    /api/files/{id}/notes/blocks/{block_id}   Change a block of the person. Empty text deletes it.
 - POST   /api/files/{id}/review                    Flag the File for the other person. Notifies the reviewer.
 - POST   /api/files/{id}/review/done               End the review. Notifies the other person.
 - POST   /api/files/{id}/comments                  Add a comment. Notifies the other person.
@@ -179,6 +181,7 @@ async def get_file(file_id: FileId, request: Request, user: User) -> Any:
         result = {
             "file": _file_out(row, names),
             "notes": await files.notes(conn, file_id),
+            "note_blocks": await files.note_blocks(conn, file_id),
             "review": _review_out(await files.current_review(conn, file_id)),
             "comments": await files.comments(conn, file_id),
             "refs": await files.body_refs(conn, row.get("body_md") or ""),
@@ -278,6 +281,35 @@ async def put_note(file_id: FileId, body: NoteBody, request: Request, user: User
             raise _error(exc) from None
         await files.mark_seen(conn, file_id, user.user_id)
     return _out({"updated_at": stamp})
+
+
+@router.post("/files/{file_id}/notes/blocks", status_code=status.HTTP_201_CREATED)
+async def add_note_block(file_id: FileId, body: NoteBody, request: Request, user: User) -> Any:
+    """Add a block of the person at the end of the Notes (round 4)."""
+    async with get_pools(request).app.connection() as conn:
+        try:
+            block = await files.add_note_block(conn, file_id, user.user_id, body.body)
+        except (files.FileError, files.FileNotFound) as exc:
+            raise _error(exc) from None
+        await files.mark_seen(conn, file_id, user.user_id)
+    return _out({"block": block})
+
+
+@router.put("/files/{file_id}/notes/blocks/{block_id}")
+async def put_note_block(
+    file_id: FileId, block_id: Annotated[int, Path(ge=1)], body: NoteBody, request: Request, user: User
+) -> Any:
+    """Change a block of the person. An empty text deletes it. A block of another author gives 403."""
+    async with get_pools(request).app.connection() as conn:
+        try:
+            async with conn.transaction():
+                block = await files.edit_note_block(conn, file_id, block_id, user.user_id, body.body)
+        except files.NotYours as exc:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        except (files.FileError, files.FileNotFound) as exc:
+            raise _error(exc) from None
+        await files.mark_seen(conn, file_id, user.user_id)
+    return _out({"block": block})
 
 
 # ---------------------------------------------------------------- review and comments

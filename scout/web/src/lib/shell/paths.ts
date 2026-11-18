@@ -24,3 +24,8 @@ export function frameTitle(pathname: string): string {
 	}
 	return 'Scout Guide';
 }
+
+/** True for a page with no page frame: the File page /file/<id> (round 4). It fills the whole window. */
+export function isBarePath(pathname: string): boolean {
+	return pathname.startsWith('/file/');
+}

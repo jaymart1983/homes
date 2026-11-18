@@ -14,13 +14,14 @@
 	import PageFrame from '../lib/shell/PageFrame.svelte';
 	import ProfileMenu from '../lib/shell/ProfileMenu.svelte';
 	import { pageFrame } from '../lib/shell/frame.svelte';
-	import { frameTitle, isMapPath } from '../lib/shell/paths';
+	import { frameTitle, isBarePath, isMapPath } from '../lib/shell/paths';
 	import { session } from '../lib/session.svelte';
 	import { theme } from '../lib/theme.svelte';
 
 	let { children }: { children: Snippet } = $props();
 
 	const onMap = $derived(isMapPath(page.url.pathname));
+	const bare = $derived(isBarePath(page.url.pathname));
 
 	onMount(() => {
 		theme.init();
@@ -44,6 +45,8 @@
 	</main>
 {:else if session.phase === 'anonymous'}
 	<Login />
+{:else if bare}
+	{@render children()}
 {:else if onMap}
 	<AirDock />
 	<div class="content map">{@render children()}</div>

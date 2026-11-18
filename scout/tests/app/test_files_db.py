@@ -369,3 +369,30 @@ def test_core_functions_for_air(database: dict, people: dict[str, int]) -> None:
             await pool.close()
 
     asyncio.run(run())
+
+
+def test_note_blocks_belong_to_their_author(client: TestClient, who: Who, people: dict[str, int]) -> None:
+    """Round 4: the Notes are one shared pad of blocks. A person changes only his or her own blocks."""
+    f = new_file(client, "Blocks")
+    base = f"/api/files/{f['id']}/notes/blocks"
+    r = client.post(base, json={"body": "Anna first"})
+    assert r.status_code == 201, r.text
+    mine = r.json()["block"]
+    assert mine["author_user_id"] == people["anna"] and mine["actor"] == "user" and mine["seq"] == 0
+    assert client.put(f"{base}/{mine['id']}", json={"body": "Anna edited"}).status_code == 200
+    be(who, people, "ben")
+    ben = client.post(base, json={"body": "Ben adds"}).json()["block"]
+    assert ben["seq"] == 1
+    # Ben cannot change the block of Anna.
+    assert client.put(f"{base}/{mine['id']}", json={"body": "Ben was here"}).status_code == 403
+    blocks = client.get(f"/api/files/{f['id']}").json()["note_blocks"]
+    assert [(b["author_user_id"], b["body"]) for b in blocks] == [
+        (people["anna"], "Anna edited"),
+        (people["ben"], "Ben adds"),
+    ]
+    # An empty text deletes the own block.
+    r = client.put(f"{base}/{ben['id']}", json={"body": "  "})
+    assert r.status_code == 200 and r.json()["block"] is None
+    assert len(client.get(f"/api/files/{f['id']}").json()["note_blocks"]) == 1
+    assert client.put(f"{base}/999999", json={"body": "x"}).status_code == 404
+    assert client.post("/api/files/999999999/notes/blocks", json={"body": "x"}).status_code == 404

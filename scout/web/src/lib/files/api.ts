@@ -72,6 +72,7 @@ export interface FileComment {
 export interface FileDetail {
 	file: FileDoc;
 	notes: FileNote[];
+	note_blocks?: NoteBlock[];
 	review: Review | null;
 	comments: FileComment[];
 	refs?: FileRef[];
@@ -195,4 +196,26 @@ export function addComment(id: number, body: string): Promise<{ comment: FileCom
 
 export function listUsers(): Promise<{ users: Person[] }> {
 	return api<{ users: Person[] }>('/api/users');
+}
+
+// Notes as blocks (round 4) ---------------------------------------------------------------------------
+
+/** One block of the shared Notes. A person changes only his or her own blocks. */
+export interface NoteBlock {
+	id: number;
+	/** Null for a block of AiR or AiF. */
+	author_user_id: number | null;
+	actor: 'user' | 'air' | 'aif';
+	seq: number;
+	body: string;
+	updated_at: string;
+}
+
+export function addNoteBlock(id: number, body: string): Promise<{ block: NoteBlock }> {
+	return api<{ block: NoteBlock }>(`/api/files/${id}/notes/blocks`, { method: 'POST', body: { body } });
+}
+
+/** Change an own block. An empty text deletes it (block null). */
+export function putNoteBlock(id: number, blockId: number, body: string): Promise<{ block: NoteBlock | null }> {
+	return api<{ block: NoteBlock | null }>(`/api/files/${id}/notes/blocks/${blockId}`, { method: 'PUT', body: { body } });
 }

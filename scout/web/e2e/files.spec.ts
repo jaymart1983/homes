@@ -27,6 +27,10 @@ class FilesServer {
 	patches: { id: number; body: Record<string, unknown> }[] = [];
 	notePuts: { id: number; body: string }[] = [];
 	notifications: { user: number; item: Record<string, unknown> }[] = [];
+	/** The Notes blocks of each File (round 4). */
+	blocks: { id: number; file_id: number; author_user_id: number; actor: string; seq: number; body: string; updated_at: string }[] = [
+		{ id: 1, file_id: 1, author_user_id: 2, actor: 'user', seq: 0, body: 'Partner likes the yard.', updated_at: '2026-11-17T09:00:00Z' }
+	];
 	/** The next PATCH answers 409 with this server state. */
 	conflictNext: { title: string; body_md: string; by: string } | null = null;
 
@@ -83,7 +87,8 @@ class FilesServer {
 		const f = m ? this.files.find((x) => x.id === Number(m[1])) : undefined;
 		if (!m || !f) return json(404, { detail: 'The File does not exist.' });
 		const rest = m[2] ?? '';
-		if (rest === '' && method === 'GET') return json(200, { file: this.doc(f), notes: f.notes, review: f.review, comments: f.comments });
+		if (rest === '' && method === 'GET')
+			return json(200, { file: this.doc(f), notes: f.notes, note_blocks: this.blocks.filter((b) => b.file_id === f.id), review: f.review, comments: f.comments });
 		if (rest === '' && method === 'PATCH') {
 			this.patches.push({ id: f.id, body });
 			if (this.conflictNext) {
@@ -103,6 +108,21 @@ class FilesServer {
 		if (rest === '/notes/mine') {
 			this.notePuts.push({ id: f.id, body: body.body });
 			return json(200, { updated_at: '2026-11-17T11:00:00Z' });
+		}
+		if (rest === '/notes/blocks' && method === 'POST') {
+			const b = { id: this.blocks.length + 1, file_id: f.id, author_user_id: viewer, actor: 'user', seq: this.blocks.length, body: body.body, updated_at: '2026-11-17T11:00:00Z' };
+			this.blocks.push(b);
+			this.notePuts.push({ id: f.id, body: body.body });
+			return json(201, { block: b });
+		}
+		const bm = /^\/notes\/blocks\/(\d+)$/.exec(rest);
+		if (bm && method === 'PUT') {
+			const b = this.blocks.find((x) => x.id === Number(bm[1]));
+			if (!b) return json(404, { detail: 'No block.' });
+			if (b.author_user_id !== viewer) return json(403, { detail: 'Not yours.' });
+			b.body = body.body;
+			this.notePuts.push({ id: f.id, body: body.body });
+			return json(200, { block: b });
 		}
 		if (rest === '/review') {
 			f.review = { id: 9, state: 'open', reviewer_user_id: body.reviewer_user_id, requested_by: viewer, note: body.note };
@@ -136,7 +156,7 @@ async function openMap(page: Page, ctx: BrowserContext, baseURL: string, server:
 	test.skip(!mounted, 'The map page does not mount FilesDrawer yet (stream S5).');
 }
 
-test('the drawer shows the tiles, a tile opens the File and Back returns', async ({ page, context, baseURL }) => {
+test('the tiles stay, a tile opens the File to their left with AiF below, and Close returns', async ({ page, context, baseURL }) => {
 	const server = new FilesServer();
 	await openMap(page, context, baseURL!, server);
 	await page.getByTestId('files-tab').click();
@@ -147,8 +167,23 @@ test('the drawer shows the tiles, a tile opens the File and Back returns', async
 	await tiles.first().click();
 	const view = page.getByTestId('file-view');
 	await expect(view).toBeVisible();
+	await expect(view).toHaveAttribute('data-mode', 'panel');
 	await expect(page.getByTestId('file-title')).toHaveValue('Boise house');
-	await expect(view.getByTestId('rich')).toContainText('Big yard.');
+	await expect(view.getByTestId('rich').first()).toContainText('Big yard.');
+	// Round 4: the tiles stay visible to the right of the File. The open tile is marked. AiF is the lower half.
+	await expect(tiles).toHaveCount(2);
+	await expect(tiles.first()).toHaveAttribute('aria-current', 'true');
+	const fileBox = (await view.boundingBox())!;
+	const tileBox = (await tiles.first().boundingBox())!;
+	expect(fileBox.x + fileBox.width).toBeLessThanOrEqual(tileBox.x + 1);
+	const aif = page.getByTestId('file-aif');
+	await expect(aif).toBeVisible();
+	const aifBox = (await aif.boundingBox())!;
+	expect(aifBox.y).toBeGreaterThan(fileBox.y + fileBox.height * 0.4);
+	// No Comments, no Archive and no Delete in the File. Delete and Archive are in the tile menu.
+	await expect(view.getByText('Comments')).toHaveCount(0);
+	await expect(view.getByRole('button', { name: 'Delete' })).toHaveCount(0);
+	await expect(page.getByTestId('file-tile-menu')).toHaveCount(2);
 	// The File covers the full height of the map area.
 	const heights = await view.evaluate((el) => [
 		Math.round(el.getBoundingClientRect().height),
@@ -176,8 +211,15 @@ test('the title, the text and my note save automatically', async ({ page, contex
 	await page.getByTestId('file-body').fill('Big yard. New roof.');
 	await expect.poll(() => server.patches.length).toBe(2);
 	expect(server.patches[1].body).toEqual({ version: 2, title: 'Boise house, east', body_md: 'Big yard. New roof.' });
+	// The Notes: the block of the partner is read only, with initials. A new note is a new block of mine.
+	await expect(page.getByTestId('note-block').first()).toContainText('Partner likes the yard.');
+	await expect(page.getByTestId('note-block').first()).toContainText('P');
 	await page.getByTestId('my-note').fill('I like it');
 	await expect.poll(() => server.notePuts).toEqual([{ id: 1, body: 'I like it' }]);
+	await expect(page.getByTestId('my-note-block')).toHaveValue('I like it');
+	await page.getByTestId('my-note-block').fill('I like it a lot');
+	await expect.poll(() => server.notePuts.length).toBe(2);
+	expect(server.blocks.find((b) => b.id === 2)!.body).toBe('I like it a lot');
 	await expect(page.getByTestId('save-state')).toHaveText('Saved');
 });
 
@@ -190,10 +232,10 @@ test('a change of the other person shows "Updated by" and loads the server text'
 	await page.getByTestId('file-title').fill('Mine');
 	await expect(page.getByTestId('file-notice')).toHaveText('Updated by Partner');
 	await expect(page.getByTestId('file-title')).toHaveValue('Boise house');
-	await expect(page.getByTestId('file-view').getByTestId('rich')).toContainText('Partner text');
+	await expect(page.getByTestId('file-view').getByTestId('rich').first()).toContainText('Partner text');
 });
 
-test('flag for review shows the badge to the other person, and a comment posts', async ({ browser, page, context, baseURL }) => {
+test('"!" flags the File for review and the other person gets the badge', async ({ browser, page, context, baseURL }) => {
 	const server = new FilesServer();
 	await openMap(page, context, baseURL!, server);
 	await page.getByTestId('files-tab').click();
@@ -201,10 +243,11 @@ test('flag for review shows the badge to the other person, and a comment posts',
 	await page.getByTestId('review-flag-button').click();
 	await expect(page.getByTestId('reviewer')).toHaveValue('2');
 	await page.getByTestId('review-send').click();
+	await expect(page.getByTestId('review')).toHaveCount(0);
+	await expect(page.getByTestId('review-flag-button')).toHaveAttribute('aria-label', 'In review');
+	await page.getByTestId('review-flag-button').click();
 	await expect(page.getByTestId('review')).toContainText('Owner asked Partner to review.');
-	await page.getByLabel('Comment').fill('What about the roof?');
-	await page.getByTestId('comment-send').click();
-	await expect(page.getByTestId('comment')).toContainText('What about the roof?');
+	await page.keyboard.press('Escape');
 	await page.getByTestId('file-back').click();
 	await expect(page.getByTestId('review-flag').first()).toBeVisible();
 
@@ -221,4 +264,46 @@ test('?file=<id> opens the File on load', async ({ page, context, baseURL }) => 
 	await openMap(page, context, baseURL!, server, USER.id, '/?file=2');
 	await expect(page.getByTestId('file-view')).toBeVisible();
 	await expect(page.getByTestId('file-title')).toHaveValue('North End');
+});
+
+test('expand shows AiF, the File and the tiles side by side, and the File keeps its place', async ({ page, context, baseURL }) => {
+	const server = new FilesServer();
+	server.files[0].body_md = 'Intro line.\n\n## Schools\n\nGood schools.\n\n## Commute\n\nShort drive.';
+	await openMap(page, context, baseURL!, server);
+	await page.getByTestId('files-tab').click();
+	await page.getByTestId('file-tile').first().click();
+	const view = page.getByTestId('file-view');
+	// The text shows its start. "Show all" opens the folding sections.
+	await expect(page.getByTestId('file-lead')).toContainText('Intro line.');
+	await page.getByTestId('file-show-all').click();
+	await expect(view.locator('details summary')).toHaveText(['Schools', 'Commute']);
+	await page.getByTestId('file-expand').click();
+	await expect(view).toHaveAttribute('data-mode', 'wide');
+	const aif = (await page.getByTestId('file-aif').boundingBox())!;
+	const content = (await page.getByTestId('file-content').boundingBox())!;
+	const tile = (await view.getByTestId('file-tile').first().boundingBox())!;
+	expect(aif.x + aif.width).toBeLessThanOrEqual(content.x + 1);
+	expect(content.x + content.width).toBeLessThanOrEqual(tile.x + 1);
+	// The same File view: the open sections stay open.
+	await expect(view.locator('details summary')).toHaveText(['Schools', 'Commute']);
+	await page.getByTestId('file-expand').click();
+	await expect(view).toHaveAttribute('data-mode', 'panel');
+	await expect(page.getByTestId('file-new-tab')).toHaveAttribute('href', '/file/1');
+});
+
+test('/file/<id> shows the File in its own tab with the tiles, and a tile switches the File', async ({ page, context, baseURL }) => {
+	const server = new FilesServer();
+	await mockApi(context);
+	await server.install(context, USER.id);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/file/1');
+	const view = page.getByTestId('file-view');
+	await expect(view).toHaveAttribute('data-mode', 'page');
+	await expect(page.getByTestId('file-title')).toHaveValue('Boise house');
+	await expect(page).toHaveTitle(/Boise house/);
+	await expect(page.getByTestId('page-frame')).toHaveCount(0);
+	await view.getByTestId('file-tile').nth(1).click();
+	await expect(page).toHaveURL(/\/file\/2$/);
+	await expect(page.getByTestId('file-title')).toHaveValue('North End');
+	await expect(page.getByTestId('file-page-map')).toHaveAttribute('href', '/?file=2');
 });
