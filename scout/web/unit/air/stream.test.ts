@@ -1,0 +1,157 @@
+// Unit tests of the AiR thread state rules. The tests send no request.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+	addDelta,
+	align,
+	backoffMs,
+	capReachedText,
+	chipRefs,
+	effectiveMode,
+	hasGap,
+	lastId,
+	pollAfter,
+	newClientId,
+	newStream,
+	nextMode,
+	progressText,
+	runActive,
+	scopeLabel,
+	shownBody,
+	spendLine,
+	textRefs,
+	upsert
+} from '../../src/lib/air/stream.ts';
+import type { Msg, Run, Spend } from '../../src/lib/air/types.ts';
+
+const SPEND: Spend = { cap_usd: 100, spent_usd: 12.3, reserved_usd: 0.5, period_start: '2026-11-01', resets_on: '2026-12-01', paused: false };
+
+function run(p: Partial<Run>): Run {
+	return { id: 1, kind: 'photo_review', task: 't', state: 'running', progress: { done: 3, total: 10 }, estimate_usd: 2, spent_usd: 0.4, file_id: null, error: null, ...p };
+}
+
+function msg(p: Partial<Msg>): Msg {
+	return { id: 1, role: 'air', author_user_id: null, body: '', state: 'done', refs: [], created_at: '2026-11-17T00:00:00Z', ...p };
+}
+
+describe('deltas', () => {
+	it('joins deltas in order from seq 0', () => {
+		let b = newStream();
+		b = addDelta(b, 0, 'Hel');
+		b = addDelta(b, 1, 'lo');
+		assert.equal(b.body, 'Hello');
+		assert.equal(b.nextSeq, 2);
+	});
+
+	it('waits for a missing delta and ignores a repeat', () => {
+		let b = addDelta(newStream(), 0, 'a');
+		b = addDelta(b, 2, 'c');
+		assert.equal(b.body, 'a');
+		assert.ok(hasGap(b));
+		b = addDelta(b, 1, 'b');
+		assert.equal(b.body, 'abc');
+		assert.ok(!hasGap(b));
+		const same = addDelta(b, 1, 'b');
+		assert.equal(same, b);
+	});
+
+	it('aligns to a known state and keeps later deltas', () => {
+		let b = addDelta(newStream(), 3, 'd');
+		b = align(b, 'abc', 3);
+		assert.equal(b.body, 'abcd');
+		assert.equal(align(b, 'ab', 2), b);
+	});
+
+	it('shows the streamed text only while the reply streams', () => {
+		const b = addDelta(newStream(), 0, 'live text');
+		assert.equal(shownBody(msg({ state: 'streaming', body: '' }), b), 'live text');
+		assert.equal(shownBody(msg({ state: 'done', body: 'final' }), b), 'final');
+		assert.equal(shownBody(msg({ state: 'streaming', body: 'x' }), undefined), 'x');
+	});
+});
+
+describe('lists', () => {
+	it('upserts by id in order', () => {
+		let l = upsert([], { id: 3 });
+		l = upsert(l, { id: 1 });
+		l = upsert(l, { id: 3, x: 1 } as { id: number });
+		assert.deepEqual(l.map((m) => m.id), [1, 3]);
+		assert.equal(lastId(l), 3);
+		assert.equal(lastId([]), 0);
+	});
+
+	it('waits longer after each error, at most 30 s', () => {
+		assert.equal(backoffMs(0), 1000);
+		assert.equal(backoffMs(2), 4000);
+		assert.equal(backoffMs(20), 30_000);
+	});
+});
+
+describe('scope', () => {
+	it('labels the modes', () => {
+		assert.equal(scopeLabel('view', null), 'In view');
+		assert.equal(scopeLabel('saved_area', 'Lehi'), 'Lehi');
+		assert.equal(scopeLabel('saved_area', null), 'In view');
+		assert.equal(scopeLabel('all', 'Lehi'), 'All areas');
+	});
+
+	it('cycles the modes and skips saved_area with no area', () => {
+		assert.equal(nextMode('view', true), 'saved_area');
+		assert.equal(nextMode('view', false), 'all');
+		assert.equal(nextMode('saved_area', true), 'all');
+		assert.equal(nextMode('all', true), 'view');
+	});
+
+	it('uses the override first and never a saved_area with no area', () => {
+		assert.equal(effectiveMode('saved_area', null, true), 'saved_area');
+		assert.equal(effectiveMode('saved_area', 'all', true), 'all');
+		assert.equal(effectiveMode('view', 'saved_area', false), 'view');
+	});
+});
+
+describe('texts', () => {
+	it('writes the spend line and the cap text', () => {
+		assert.equal(spendLine(SPEND), '$12.30 of $100');
+		assert.equal(capReachedText(SPEND), 'AiR reached the monthly limit of $100. It works again on 2026-12-01.');
+	});
+
+	it('shows run progress and the cancel state', () => {
+		assert.equal(progressText(run({})), '3/10');
+		assert.ok(runActive(run({ state: 'queued' })));
+		assert.ok(!runActive(run({ state: 'done' })));
+	});
+
+	it('maps refs for the rich text and the chips', () => {
+		const refs = [
+			{ type: 'listing' as const, id: 4, label: '1 Main St' },
+			{ type: 'file' as const, id: 9, label: 'Mountain views' },
+			{ type: 'place' as const, id: 2, label: null }
+		];
+		assert.deepEqual(textRefs(refs), [
+			{ entity_type: 'listing', entity_id: 4, name: '1 Main St' },
+			{ entity_type: 'place', entity_id: 2, name: null }
+		]);
+		assert.deepEqual(chipRefs(refs).map((r) => r.type), ['listing', 'file']);
+	});
+
+	it('makes distinct client ids', () => {
+		assert.notEqual(newClientId(), newClientId());
+	});
+});
+
+describe('pollAfter', () => {
+	it('starts before the first streaming reply', () => {
+		const list = [
+			{ id: 3, state: 'done' },
+			{ id: 4, state: 'streaming' },
+			{ id: 6, state: 'streaming' },
+			{ id: 7, state: 'done' }
+		];
+		assert.equal(pollAfter(list), 3);
+	});
+
+	it('gives the last id when no reply streams', () => {
+		assert.equal(pollAfter([{ id: 2, state: 'done' }, { id: 9, state: 'failed' }]), 9);
+		assert.equal(pollAfter([]), 0);
+	});
+});
