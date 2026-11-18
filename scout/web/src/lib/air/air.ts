@@ -105,6 +105,8 @@ export interface Handlers {
 	spend(spend: Spend): void;
 	/** AiR or AiF saved a Saved Area. */
 	area?(areaId: number, name: string): void;
+	/** AiR or AiF changed a favorite. */
+	marks?(): void;
 	/** The highest message id that the view has. The poll fallback asks for later messages. */
 	lastId(): number;
 }
@@ -169,6 +171,7 @@ export function connect(threadId: number, h: Handlers): () => void {
 			const d = parse(e as MessageEvent);
 			if (d && Number(d.area_id) > 0) h.area?.(Number(d.area_id), String(d.name ?? ''));
 		});
+		es.addEventListener('marks', () => h.marks?.());
 		es.addEventListener('spend', (e) => {
 			const d = parse(e as MessageEvent);
 			if (d && d.spend) h.spend(d.spend as Spend);

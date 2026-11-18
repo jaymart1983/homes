@@ -7,6 +7,7 @@
 	import { errorText } from '../api';
 	import { filesStore } from '../files/files.svelte';
 	import { mapCommands, mapScope } from '../scope/scope.svelte';
+	import { listingMarks } from '../listing/marks.svelte';
 	import RichText from '../text/RichText.svelte';
 	import { cancelRun, clearThread, connect, loadThread, revertLast, sendMessage, stopTurn } from './air';
 	import {
@@ -136,6 +137,9 @@
 				},
 				area(id) {
 					mapCommands.areaSaved(id);
+				},
+				marks() {
+					listingMarks.load().catch(() => undefined);
 				},
 				spend(s) {
 					spend = s;

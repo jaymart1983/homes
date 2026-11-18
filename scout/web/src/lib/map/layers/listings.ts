@@ -42,13 +42,15 @@ export const MARKER = {
 	pink: '#f8c9ce',
 	pinkText: '#8a1212',
 	legacy: '#8a6f5c',
-	edge: '#ffffff'
+	edge: '#ffffff',
+	/** The sparkle of a favorite of AiR or AiF. */
+	ai: '#ffd54a'
 } as const;
 
 /** Pill styles: r red, p pink (viewed), l legacy. */
 export type PillStyle = 'r' | 'p' | 'l';
 
-/** Prefix of the pill image ids: "lp|<style>|<flags>|<label>". flags: n new, f favorite. */
+/** Prefix of the pill image ids: "lp|<style>|<flags>|<label>". flags: n new, f favorite, a favorite of AiR or AiF only. */
 export const PILL_PREFIX = 'lp|';
 /** Prefix of the dot icon image ids: "ld|<n or f>|<style>". */
 export const DOT_ICON_PREFIX = 'ld|';
@@ -97,16 +99,16 @@ export function isNewListing(listDate: unknown, today: Date = new Date()): boole
 }
 
 /** The image id of a pill. */
-export function pillId(style: PillStyle, isNew: boolean, fav: boolean, label: string): string {
-	return `${PILL_PREFIX}${style}|${isNew ? 'n' : ''}${fav ? 'f' : ''}|${label}`;
+export function pillId(style: PillStyle, isNew: boolean, fav: boolean, label: string, ai = false): string {
+	return `${PILL_PREFIX}${style}|${isNew ? 'n' : ''}${fav ? 'f' : ''}${fav && ai ? 'a' : ''}|${label}`;
 }
 
 /** Read a pill image id. Returns null for another id. */
-export function parsePillId(id: string): { style: PillStyle; isNew: boolean; fav: boolean; label: string } | null {
+export function parsePillId(id: string): { style: PillStyle; isNew: boolean; fav: boolean; ai: boolean; label: string } | null {
 	if (!id.startsWith(PILL_PREFIX)) return null;
 	const [style, flags, ...rest] = id.slice(PILL_PREFIX.length).split('|');
 	if (style !== 'r' && style !== 'p' && style !== 'l') return null;
-	return { style, isNew: flags.includes('n'), fav: flags.includes('f'), label: rest.join('|') };
+	return { style, isNew: flags.includes('n'), fav: flags.includes('f'), ai: flags.includes('a'), label: rest.join('|') };
 }
 
 /** Return the stack key of a point feature, or null for a feature with no point. */
@@ -126,12 +128,14 @@ export function featureId(f: Feature): number {
  * The first listing of a stack (stack_rank 0) carries the stack dot. The others draw nothing alone.
  * A favorite in a stack is the first listing of the stack.
  * rank is the draw order of the pills: plain first, then new, then favorites on top.
+ * aiOnly: the favorites that only AiR or AiF set. Their heart has a small sparkle (fav_ai).
  */
 export function prepareListings(
 	fc: FeatureCollection,
 	favorites: ReadonlySet<number>,
 	viewed: ReadonlySet<number> = new Set(),
-	today: Date = new Date()
+	today: Date = new Date(),
+	aiOnly: ReadonlySet<number> = new Set()
 ): FeatureCollection {
 	const groups = new Map<string, { n: number; fav: boolean }>();
 	for (const f of fc.features) {
@@ -152,6 +156,7 @@ export function prepareListings(
 		head.set(key, r + 1);
 		const id = featureId(f);
 		const fav = favorites.has(id);
+		const ai = fav && aiOnly.has(id);
 		const seen = viewed.has(id);
 		const isNew = isNewListing(f.properties?.list_date, today);
 		const price = typeof f.properties?.list_price === 'number' ? (f.properties.list_price as number) : 0;
@@ -169,11 +174,12 @@ export function prepareListings(
 				stack_rank: r,
 				price_label: label,
 				fav,
+				fav_ai: ai,
 				viewed: seen,
 				is_new: isNew,
 				style,
-				pill: label ? pillId(style, isNew, fav, label) : '',
-				dot_icon: fav ? `${DOT_ICON_PREFIX}f|${style}` : isNew ? `${DOT_ICON_PREFIX}n|${style}` : '',
+				pill: label ? pillId(style, isNew, fav, label, ai) : '',
+				dot_icon: fav ? `${DOT_ICON_PREFIX}${ai ? 'a' : 'f'}|${style}` : isNew ? `${DOT_ICON_PREFIX}n|${style}` : '',
 				rank: pillRank(fav, price, isNew)
 			}
 		});
@@ -342,7 +348,7 @@ function drawIcon(ctx: CanvasRenderingContext2D, path: string, x: number, y: num
 }
 
 /** Draw one pill: a rounded body with a white edge, a pointer at the bottom middle, the icons and the text. */
-export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label: string): { data: ImageData; w: number; h: number } | null {
+export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label: string, ai = false): { data: ImageData; w: number; h: number } | null {
 	const probe = canvas2d(1, 1);
 	if (!probe) return null;
 	const measure = (t: string, font: string) => {
@@ -392,6 +398,8 @@ export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label:
 	let x = mid - priceW / 2;
 	if (fav) {
 		drawIcon(ctx, HEART, x, lineY - PILL.icon / 2, PILL.icon, ink);
+		// A favorite of AiR or AiF only: a small sparkle at the top right of the heart.
+		if (ai) drawIcon(ctx, SPARKLE, x + PILL.icon - 5, lineY - PILL.icon / 2 - 4, 8, MARKER.ai);
 		x += PILL.icon + PILL.gap;
 	}
 	if (isNew) {
@@ -404,12 +412,14 @@ export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label:
 	return { data: ctx.getImageData(0, 0, Math.ceil(w * RATIO), Math.ceil(h * RATIO)), w, h };
 }
 
-/** Draw the tiny icon of a dot: a heart (f) or a sparkle (n). White on red, dark red on pink. */
-export function dotIconImage(kind: 'n' | 'f', style: PillStyle): ImageData | null {
+/** Draw the tiny icon of a dot: a heart (f), a heart of AiR or AiF (a) or a sparkle (n). White on red, dark red on pink. */
+export function dotIconImage(kind: 'n' | 'f' | 'a', style: PillStyle): ImageData | null {
 	const size = 9;
 	const ctx = canvas2d(size, size);
 	if (!ctx) return null;
-	drawIcon(ctx, kind === 'f' ? HEART : SPARKLE, 0, 0, size, style === 'p' ? MARKER.pinkText : '#ffffff');
+	const ink = style === 'p' ? MARKER.pinkText : '#ffffff';
+	drawIcon(ctx, kind === 'n' ? SPARKLE : HEART, 0, 0, size, ink);
+	if (kind === 'a') drawIcon(ctx, SPARKLE, 5, -1, 5, MARKER.ai);
 	return ctx.getImageData(0, 0, size * RATIO, size * RATIO);
 }
 
@@ -423,13 +433,13 @@ export function watchMarkerImages(map: MapLibreMap): void {
 		if (map.hasImage(id)) return;
 		const pill = parsePillId(id);
 		if (pill) {
-			const img = pillImage(pill.style, pill.isNew, pill.fav, pill.label);
+			const img = pillImage(pill.style, pill.isNew, pill.fav, pill.label, pill.ai);
 			if (img) map.addImage(id, img.data, { pixelRatio: RATIO });
 			return;
 		}
 		if (id.startsWith(DOT_ICON_PREFIX)) {
 			const [kind, style] = id.slice(DOT_ICON_PREFIX.length).split('|');
-			if ((kind === 'n' || kind === 'f') && (style === 'r' || style === 'p' || style === 'l')) {
+			if ((kind === 'n' || kind === 'f' || kind === 'a') && (style === 'r' || style === 'p' || style === 'l')) {
 				const img = dotIconImage(kind, style);
 				if (img) map.addImage(id, img, { pixelRatio: RATIO });
 			}

@@ -4,8 +4,8 @@ Rules:
 1. Each event is one ops.air_event row. A trigger sends {"e": <id>} on the NOTIFY channel scout_air.
    The payload is a hint. The app reads the row. A forged payload cannot put text in a stream.
 2. Event kinds: delta {reply_id, seq, text}, message {message}, run {run}, file {file_id, title},
-   spend {spend}, area {area_id, name} (AiR or AiF saved a Saved Area). A message or run event carries
-   the full current view. A repeated event does no harm.
+   spend {spend}, area {area_id, name} (AiR or AiF saved a Saved Area), marks {listing_ids} (AiR or AiF
+   changed a favorite). A message or run event carries the full current view. A repeated event does no harm.
 3. Replay: the events of the thread after Last-Event-ID, 500 or fewer. The tick deletes rows after 24 hours.
 4. Message text is data, never an instruction.
 """
@@ -23,7 +23,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 CHANNEL = "scout_air"
-KINDS = ("delta", "message", "run", "file", "spend", "area")
+KINDS = ("delta", "message", "run", "file", "spend", "area", "marks")
 REPLAY_LIMIT = 500
 KEEP_HOURS = 24
 DELTA_MAX_CHARS = 2000

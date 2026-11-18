@@ -577,3 +577,32 @@ def test_saved_areas_save_refuses_bad_input(
     with pytest.raises(tools.ToolRefused) as exc:
         asyncio.run(tools.saved_areas_tool(ctx, None, args))  # type: ignore[arg-type]
     assert exc.value.code == code and not emitted
+
+
+def test_favorite_listing_marks_as_aif_and_tells_the_map(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.core import marks
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake_set(conn: Any, **kw: Any) -> dict[str, Any]:
+        if kw["listing_id"] == 99:
+            raise marks.MarkTargetMissing("no")
+        calls.append(kw)
+        return {}
+
+    ctx, _, emitted = _area_ctx(monkeypatch, mode="chat", file_id=5)
+    monkeypatch.setattr(marks, "set_ai_favorite", fake_set)
+    out = asyncio.run(
+        tools.favorite_listing(ctx, None, {"listing_ids": [3, 4, 99], "favorite": True})  # type: ignore[arg-type]
+    )
+    assert out == {"favorited_by": "AiF", "favorite": True, "listing_ids": [3, 4], "missing": [99]}
+    assert [c["actor"] for c in calls] == ["aif", "aif"]
+    assert emitted == [(1, "marks", {"listing_ids": [3, 4]})]
+    with pytest.raises(tools.ToolRefused):
+        asyncio.run(tools.favorite_listing(ctx, None, {"listing_ids": [], "favorite": True}))  # type: ignore[arg-type]
+
+
+def test_favorite_listing_is_in_main_and_chat_only() -> None:
+    assert "favorite_listing" in {t.name for t in tools.tools_for("main")}
+    assert "favorite_listing" in {t.name for t in tools.tools_for("chat")}
+    assert "favorite_listing" not in {t.name for t in tools.tools_for("research")}

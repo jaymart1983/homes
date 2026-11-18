@@ -7,8 +7,8 @@ Rules:
 2. tool_choice is "auto". Sonnet 5.5 and Opus 5.5 refuse a forced tool choice.
 3. The order of the tool list is fixed. The prompt cache needs byte-identical tools for each request.
 4. A tool reads Scout data with the worker role, or with the role scout_readonly (sql_query and
-   describe_data). A tool never writes data, except create_file, update_file, start_file, start_research
-   and start_file_review.
+   describe_data). A tool never writes data, except create_file, update_file, start_file, start_research,
+   start_file_review, saved_areas (action save) and favorite_listing.
 5. Each call writes one ops.mcp_call row (client kind air). The row holds no argument text.
 6. Each result goes through the portal image filter (scout.api.output_filter.scrub).
 7. Web search and web fetch are Anthropic server tools (decision D3). They run on the Anthropic network.
@@ -696,6 +696,37 @@ async def saved_areas_tool(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any
         "shape": "polygon" if ring else "bbox",
         "bounds": area["bounds"],
         "listing_count": area["listing_count"],
+    }
+
+
+MAX_FAVORITES_PER_CALL = 20
+
+
+async def favorite_listing(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
+    """Set or clear the favorite of this assistant (AiR or AiF) on listings. A person's favorite stays."""
+    from scout.core import marks
+
+    ids = scope.clean_ids(a.get("listing_ids") or [], limit=MAX_FAVORITES_PER_CALL)
+    if not ids:
+        raise ToolRefused("no_listings", f"Give 1 to {MAX_FAVORITES_PER_CALL} listing ids.")
+    favorite = bool(a.get("favorite"))
+    actor = area_actor(ctx)
+    done, missing = [], []
+    for listing_id in ids:
+        try:
+            await marks.set_ai_favorite(conn, actor=actor, listing_id=listing_id, favorite=favorite)
+        except marks.MarkTargetMissing:
+            missing.append(listing_id)
+            continue
+        ctx.ref("listing", listing_id, f"Listing {listing_id}")
+        done.append(listing_id)
+    if done:
+        await events.emit(conn, ctx.thread_id, "marks", {"listing_ids": done})
+    return {
+        "favorited_by": "AiR" if actor == "air" else "AiF",
+        "favorite": favorite,
+        "listing_ids": done,
+        "missing": missing,
     }
 
 
@@ -1464,6 +1495,27 @@ TOOLS: tuple[AirTool, ...] = (
             }
         ),
         saved_areas_tool,
+    ),
+    AirTool(
+        "favorite_listing",
+        "Favorite or unfavorite listings for the users. The map shows your favorite with a sparkle heart and "
+        '"Favorited by AiR" or "AiF". The favorite of a person never changes. Favorite only when the user '
+        "asks, or when a review the user asked for finds a clear standout. Say which listings you marked.",
+        _obj(
+            {
+                "listing_ids": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Listing ids, 20 or fewer.",
+                },
+                "favorite": {
+                    "type": "boolean",
+                    "description": "true: favorite. false: remove your favorite.",
+                },
+            }
+        ),
+        favorite_listing,
+        research=False,
     ),
     AirTool(
         "list_files",

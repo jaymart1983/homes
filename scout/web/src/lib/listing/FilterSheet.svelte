@@ -8,6 +8,8 @@
 	import { onMount } from 'svelte';
 	import { errorText } from '../api';
 	import { dismiss } from '../components/dismiss';
+	import { session } from '../session.svelte';
+	import { actorOf, listingMarks, type FavoritedBy } from './marks.svelte';
 	import type { Area } from '../search/search';
 	import { CLUSTER_DISTANCES, DEFAULT_FILTERS, normalizeFilters, STATUSES, type ListingFilters, type Status } from './filters';
 	import { createSaved, deleteSaved, listSaved, NOTIFY_CHOICES, updateSaved, type Notify, type SavedSearch } from './saved';
@@ -70,6 +72,22 @@
 	function toggleStatus(s: Status) {
 		const next = filters.statuses.includes(s) ? filters.statuses.filter((x) => x !== s) : [...filters.statuses, s];
 		if (next.length) set('statuses', next);
+	}
+
+	/** The name of the other person, from the marks. "Other" when the other person has no mark yet. */
+	let otherName = $derived(
+		listingMarks.rows.find((m) => actorOf(m) === 'user' && m.user_id !== null && m.user_id !== session.user?.id)?.user_name || 'Other'
+	);
+	let favChoices = $derived<{ id: FavoritedBy; label: string }[]>([
+		{ id: 'me', label: 'Me' },
+		{ id: 'other', label: otherName },
+		{ id: 'air', label: 'AiR' },
+		{ id: 'aif', label: 'AiF' }
+	]);
+
+	function toggleFavBy(w: FavoritedBy) {
+		const next = filters.favorited_by.includes(w) ? filters.favorited_by.filter((x) => x !== w) : [...filters.favorited_by, w];
+		set('favorited_by', next);
 	}
 
 	function toggleArea(id: number) {
@@ -162,6 +180,17 @@
 		<div class="checks">
 			{#each STATUSES as s (s.id)}
 				<label class="check"><input type="checkbox" checked={filters.statuses.includes(s.id)} onchange={() => toggleStatus(s.id)} />{s.label}</label>
+			{/each}
+		</div>
+	</fieldset>
+
+	<fieldset data-testid="favorited-by-filter">
+		<legend title="Show only the listings that one of these favorited. None checked: any listing.">
+			Favorited by {filters.favorited_by.length ? '' : '(any)'}
+		</legend>
+		<div class="checks">
+			{#each favChoices as c (c.id)}
+				<label class="check"><input type="checkbox" checked={filters.favorited_by.includes(c.id)} onchange={() => toggleFavBy(c.id)} />{c.label}</label>
 			{/each}
 		</div>
 	</fieldset>

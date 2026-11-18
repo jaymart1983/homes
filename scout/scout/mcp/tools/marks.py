@@ -124,7 +124,8 @@ async def list_marks(
             await cur.execute(
                 f"""
                 SELECT n.id AS mark_id, n.entity_type, n.entity_id, n.author_user_id,
-                       coalesce(pp.display_name, 'user ' || n.author_user_id) AS person,
+                       coalesce(pp.display_name, CASE n.actor WHEN 'air' THEN 'AiR' WHEN 'aif' THEN 'AiF' END,
+                                'user ' || n.author_user_id) AS person,
                        n.is_favorite, n.rating, n.visited, n.want_to_go, n.dismissed, n.tags, n.via,
                        n.updated_at,
                        coalesce(l.address_line, p.name, e.title, ar.name, ni.title) AS name,

@@ -19,7 +19,8 @@
 	import FilterSheet from '../lib/listing/FilterSheet.svelte';
 	import { applyFilters, changedCount, isoDate, loadFilters, saveFilters, type ListingFilters } from '../lib/listing/filters';
 	import ListingPanel from '../lib/listing/ListingPanel.svelte';
-	import { listingMarks } from '../lib/listing/marks.svelte';
+	import { favoritedBy, listingMarks } from '../lib/listing/marks.svelte';
+	import { session } from '../lib/session.svelte';
 	import { viewedListings } from '../lib/listing/viewed.svelte';
 	import StackList from '../lib/listing/StackList.svelte';
 	import type { BasemapKind } from '../lib/map/basemap';
@@ -92,9 +93,9 @@
 	});
 	let clusterDistances = $state<ListingDistances | null>(null);
 	let shown = $derived(
-		applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances })
+		applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) })
 	);
-	let mapData = $derived(prepareListings(shown, listingMarks.favorites, viewedListings.ids));
+	let mapData = $derived(prepareListings(shown, listingMarks.favorites, viewedListings.ids, new Date(), listingMarks.aiOnly));
 	// The map draws an opened listing pink.
 	$effect(() => {
 		const s = selection;

@@ -135,7 +135,7 @@ describe('price pills', () => {
 
 	it('name each pill image by style, flags and text', () => {
 		assert.equal(pillId('r', true, false, '729K'), 'lp|r|n|729K');
-		assert.deepEqual(parsePillId('lp|p|nf|1.05M'), { style: 'p', isNew: true, fav: true, label: '1.05M' });
+		assert.deepEqual(parsePillId('lp|p|nf|1.05M'), { style: 'p', isNew: true, fav: true, ai: false, label: '1.05M' });
 		assert.equal(parsePillId('other'), null);
 		assert.equal(parsePillId('lp|x||1M'), null);
 	});

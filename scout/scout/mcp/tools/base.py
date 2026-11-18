@@ -684,7 +684,8 @@ async def marks_for(
         await cur.execute(
             """
             SELECT n.entity_type, n.entity_id, n.author_user_id,
-                   coalesce(p.display_name, 'user ' || n.author_user_id) AS person,
+                   coalesce(p.display_name, CASE n.actor WHEN 'air' THEN 'AiR' WHEN 'aif' THEN 'AiF' END,
+                            'user ' || n.author_user_id) AS person,
                    n.is_favorite, n.rating, n.visited, n.want_to_go, n.dismissed, n.tags, n.via, n.updated_at
               FROM core.note n
               JOIN unnest(%s::text[], %s::bigint[]) AS k(t, i) ON k.t = n.entity_type AND k.i = n.entity_id
