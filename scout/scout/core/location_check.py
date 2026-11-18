@@ -939,11 +939,13 @@ def needs_lookup(c: Checked, checked_at: datetime | None, now: datetime) -> bool
     return age_days >= LOOKUP_MAX_AGE_DAYS
 
 
-def lookup_order(c: Checked) -> tuple[int, float, int]:
-    """Suspect and unknown places first, then the low confidence first."""
-    rank = {"suspect": 0, "unknown": 1, "moved": 2}.get(c.verdict.cls, 3)
-    conf = c.row.get("confidence")
-    return rank, float(conf) if conf is not None else 0.0, c.id
+def lookup_order(c: Checked, checked_at: datetime | None) -> tuple[int, float, int]:
+    """Places with no lookup first (oldest place first), then a changed address, then the oldest lookup."""
+    if c.row.get("address_key") is None or checked_at is None:
+        return 0, 0.0, c.id
+    if c.address is not None and c.row.get("address_key") != c.address.key(c.state):
+        return 1, 0.0, c.id
+    return 2, checked_at.timestamp(), c.id
 
 
 @dataclass
@@ -952,6 +954,10 @@ class LookupResult:
     sent: int = 0
     outcomes: Counter[str] = field(default_factory=Counter)
     stopped: str | None = None
+    #: Places that needed a lookup before this call (all of them, not only the planned ones).
+    pending: int = 0
+    #: Places with a stored result of this call.
+    ids: list[int] = field(default_factory=list)
 
 
 async def lookup_addresses(
@@ -959,8 +965,9 @@ async def lookup_addresses(
 ) -> LookupResult:
     """Ask the address point layers for the street address of up to limit places.
 
-    client is an ArcgisClient (scout.connectors.arcgis) over scout.egress. A refusal (provider off,
-    budget, block) stops the loop. Each result goes to core.place_address_check in its own statement.
+    client is an ArcgisClient (scout.connectors.arcgis) over scout.egress. A refusal (provider off, global
+    pause, budget, block) stops the lookups of that layer. The other layer goes on. Each result goes to
+    core.place_address_check in its own statement, so a stopped run loses nothing (resumable).
     """
     from scout.connectors.arcgis import ArcgisLayer, envelope_around, envelope_query
 
@@ -969,10 +976,12 @@ async def lookup_addresses(
         cur = await conn.execute("SELECT place_id, checked_at FROM core.place_address_check")
         when = {int(p): t for p, t in await cur.fetchall()}
     now = datetime.now(UTC)
-    todo = sorted((c for c in checked if needs_lookup(c, when.get(c.id), now)), key=lookup_order)[
-        : max(0, limit)
-    ]
-    result = LookupResult(planned=len(todo))
+    pending = sorted(
+        (c for c in checked if needs_lookup(c, when.get(c.id), now)),
+        key=lambda c: lookup_order(c, when.get(c.id)),
+    )
+    todo = pending[: max(0, limit)]
+    result = LookupResult(planned=len(todo), pending=len(pending))
     if dry_run:
         return result
     layers = {
@@ -985,17 +994,23 @@ async def lookup_addresses(
         )
         for name, spec in LAYERS.items()
     }
+    off: dict[str, str] = {}
     for c in todo:
         assert c.address is not None
         name = layer_of(c.state)
+        if name in off:
+            continue
         spec, layer = LAYERS[name], layers[name]
         lat, lon = float(c.row["lat"]), float(c.row["lon"])
         query = envelope_query(envelope_around(lon, lat, LOOKUP_HALF_M), where=lookup_where(spec, c.address))
         res = await client.query(layer, query)
         if res.outcome in ("off", "budget", "blocked", "denied"):
-            result.stopped = res.outcome
-            log.warning("The address point lookup stopped: %s. %s", res.outcome, res.error_text or "")
-            break
+            off[name] = res.outcome
+            result.stopped = ", ".join(f"{k} {v}" for k, v in sorted(off.items()))
+            log.warning("The address point lookup of layer %s stopped: %s.", name, res.outcome)
+            if len(off) == len(LAYERS):
+                break
+            continue
         result.sent += 1
         if res.outcome in ("ok", "empty"):
             hits = [h for f in res.features if (h := hit_of(name, f.attributes, f.geometry)) is not None]
@@ -1019,6 +1034,7 @@ async def lookup_addresses(
                     "n": min(n, 32767),
                 },
             )
+        result.ids.append(c.id)
     return result
 
 
