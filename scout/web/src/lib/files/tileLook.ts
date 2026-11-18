@@ -7,6 +7,8 @@
 export const TILE_W = 300;
 export const TILE_H = 204;
 export const TILE_PEEK = 72;
+/** A half-pulled tile (its File holds the selected listing) shows this much more than the peek. */
+export const TILE_HALF = (TILE_W - TILE_PEEK) / 2;
 
 export const PATTERNS = ['stripes', 'dots', 'grid', 'waves', 'chevrons', 'checks', 'hatch', 'rings', 'bars', 'diamonds'] as const;
 export type Pattern = (typeof PATTERNS)[number];

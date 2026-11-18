@@ -34,3 +34,12 @@ describe('floating map layout', () => {
 		assert.equal(812 - p.top - p.bottom, 120);
 	});
 });
+
+describe('half-pulled tiles', () => {
+	it('move the File window and the listing panel left by the pull', () => {
+		const base = mapInsets({ ...desk, fileOpen: true, listingOpen: true });
+		const pulled = mapInsets({ ...desk, fileOpen: true, listingOpen: true, pull: 114 });
+		assert.equal(pulled.right - base.right, 114);
+		assert.equal(filesWidth(1440, false, 114), 72 + 114);
+	});
+});

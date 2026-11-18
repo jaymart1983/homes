@@ -209,6 +209,7 @@
 			onview?.([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], m.getZoom());
 		};
 		m.on('moveend', () => {
+			aim = null;
 			const c = m.getCenter();
 			writeSessionCamera({ center: [c.lng, c.lat], zoom: m.getZoom() });
 			report();
@@ -520,22 +521,40 @@
 			const pad = insets;
 			const from = padding;
 			padding = pad;
+			aim = null;
 			if (c.bounds) {
 				const fit = m.cameraForBounds(c.bounds, { padding: grow(pad, 48), absolutePadding: true, maxZoom: 15 });
-				if (fit?.center) m.flyTo({ center: fit.center, zoom: fit.zoom, padding: pad, essential: true });
+				if (fit?.center) {
+					const center = maplibregl.LngLat.convert(fit.center).toArray() as [number, number];
+					aimAt(m, { center, zoom: fit.zoom ?? m.getZoom() }, pad);
+				}
 			} else if (c.center && c.reveal) reveal(m, c.center, from, pad);
-			else if (c.center) m.flyTo({ center: c.center, zoom: c.zoom ?? m.getZoom(), padding: pad, essential: true });
+			else if (c.center) aimAt(m, { center: c.center, zoom: c.zoom ?? m.getZoom() }, pad);
 		});
 	});
 
+	/** The target of the camera move in progress. A panel change during the move keeps this target. */
+	let aim: { center: [number, number]; zoom: number; ease?: boolean } | null = null;
+
+	function aimAt(m: maplibregl.Map, target: { center: [number, number]; zoom: number; ease?: boolean }, pad: Insets): void {
+		if (target.ease) m.easeTo({ center: target.center, zoom: target.zoom, padding: pad, duration: MOVE_MS, easing: moveEase, essential: true });
+		else m.flyTo({ center: target.center, zoom: target.zoom, padding: pad, essential: true });
+		// A new move stops the old one. MapLibre then sends moveend, which clears aim. Set it after the call.
+		aim = target;
+	}
+
 	// Owner, 2026-11-18: a panel opens or closes. The point at the center of the free part of the map stays at the
 	// center of the new free part. MapLibre keeps the center point and eases the padding. Never a jump.
+	// During a camera move (for example to a selected listing) the move keeps its target with the new padding.
 	$effect(() => {
 		const pad = insets;
 		if (!map || sameInsets(pad, padding)) return;
 		padding = pad;
 		const m = map;
-		untrack(() => m.easeTo({ padding: pad, center: m.getCenter(), duration: MOVE_MS, easing: moveEase }));
+		untrack(() => {
+			if (aim && m.isMoving()) aimAt(m, { ...aim, ease: true }, pad);
+			else m.easeTo({ padding: pad, center: m.getCenter(), duration: MOVE_MS, easing: moveEase });
+		});
 	});
 
 	function grow(p: Insets, by: number): Insets {
@@ -551,7 +570,7 @@
 		const a = freeCenter(size, from);
 		const b = freeCenter(size, pad);
 		const shift = revealShift([p.x + b[0] - a[0], p.y + b[1] - a[1]], size, pad);
-		if (shift) m.easeTo({ center, padding: pad, duration: MOVE_MS, easing: moveEase, essential: true });
+		if (shift) aimAt(m, { center, zoom: m.getZoom(), ease: true }, pad);
 		else if (!sameInsets(from, pad)) m.easeTo({ padding: pad, center: m.getCenter(), duration: MOVE_MS, easing: moveEase });
 	}
 

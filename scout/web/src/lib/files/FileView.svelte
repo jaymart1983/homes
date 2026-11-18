@@ -568,6 +568,8 @@
 		top: calc(64px + var(--safe-top));
 		bottom: 16px;
 		right: var(--file-right, 84px);
+		/* The window moves left for half-pulled tiles, with the same curve as the tiles. */
+		transition: right 0.45s cubic-bezier(0.22, 0.8, 0.24, 1);
 		width: var(--file-w, 50%);
 		border: 1px solid var(--border);
 		border-radius: 16px;
@@ -901,6 +903,7 @@
 		font-size: 0.9rem;
 	}
 	@media (prefers-reduced-motion: reduce) {
+		.file[data-mode='panel'],
 		.file[data-mode='panel'] .col-aif,
 		.file[data-mode='panel'] .col-aif.open,
 		.aif-bubble {

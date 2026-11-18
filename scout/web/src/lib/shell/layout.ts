@@ -30,9 +30,12 @@ export function fileWidth(width: number): number {
 	return Math.round(Math.max(Math.min(width * 0.5, max), Math.min(360, max)));
 }
 
-/** The width that the Files parts take at the right edge (CSS --files-w). Map panels keep clear of it. */
-export function filesWidth(width: number, fileOpen: boolean): number {
-	return fileOpen ? TILE_PEEK + FILE_GAP + fileWidth(width) : TILE_PEEK;
+/**
+ * The width that the Files parts take at the right edge (CSS --files-w). Map panels keep clear of it.
+ * pull: the extra width of half-pulled tiles (TILE_HALF while a selected listing is in a File).
+ */
+export function filesWidth(width: number, fileOpen: boolean, pull = 0): number {
+	return (fileOpen ? TILE_PEEK + FILE_GAP + fileWidth(width) : TILE_PEEK) + pull;
 }
 
 export interface Shell {
@@ -42,13 +45,16 @@ export interface Shell {
 	fileOpen: boolean;
 	listingOpen: boolean;
 	airOpen: boolean;
+	/** The extra width of half-pulled tiles at the right edge. The File window and the panels move left. */
+	pull?: number;
 }
 
 /** Return the map edges that the floating panels cover. */
 export function mapInsets(s: Shell): Insets {
 	let out: Insets;
 	if (s.width >= DESK_MIN) {
-		const right = s.listingOpen ? 8 + filesWidth(s.width, s.fileOpen) + LISTING_W : filesWidth(s.width, s.fileOpen);
+		const files = filesWidth(s.width, s.fileOpen, s.pull ?? 0);
+		const right = s.listingOpen ? 8 + files + LISTING_W : files;
 		out = { left: s.airOpen ? AIR_LEFT + AIR_W + 8 : 0, right, top: BAR_DESK, bottom: 0 };
 	} else {
 		let bottom = PHONE_STRIP;

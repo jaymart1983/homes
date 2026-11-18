@@ -25,7 +25,7 @@
 	import FileView from '../lib/files/FileView.svelte';
 	import { filesStore } from '../lib/files/files.svelte';
 	import { filesByListing, tabHues } from '../lib/files/listingFiles';
-	import { TILE_PEEK } from '../lib/files/tileLook';
+	import { TILE_HALF, TILE_PEEK } from '../lib/files/tileLook';
 	import { DESK_MIN, FILE_GAP, fileWidth, filesWidth, mapInsets } from '../lib/shell/layout';
 	import FilterSheet from '../lib/listing/FilterSheet.svelte';
 	import { applyFilters, changedCount, isoDate, loadFilters, saveFilters, type ListingFilters } from '../lib/listing/filters';
@@ -276,9 +276,11 @@
 		camera = fromFile && fileOpen() ? { center: c, reveal: true, nonce: Date.now() } : { center: c, zoom: Math.max(15, mapZoom()), nonce: Date.now() };
 	}
 
+	/** Half-pulled tiles take more room at the right edge. The File window and the listing panel move left for them. */
+	let pull = $derived(desk && filesStore.pulled.length ? TILE_HALF : 0);
 	/** The map edges that the floating panels cover. A change eases the map and keeps its center point. */
 	let insets = $derived(
-		mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open })
+		mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open, pull })
 	);
 
 	function mapZoom(): number {
@@ -758,9 +760,9 @@
 	class="wrap"
 	data-basemap={basemapKind ?? ''}
 	style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}
-	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown)}px` : '0px'}
+	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown, pull)}px` : '0px'}
 	style:--file-w={`${fileWidth(winW)}px`}
-	style:--file-right={`${TILE_PEEK + FILE_GAP}px`}
+	style:--file-right={`${TILE_PEEK + pull + FILE_GAP}px`}
 	style:--peek={`${TILE_PEEK}px`}
 >
 	<MapView
