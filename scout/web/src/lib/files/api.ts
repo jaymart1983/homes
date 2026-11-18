@@ -40,6 +40,8 @@ export interface FileTile {
 	unread: boolean;
 	/** The time of the visit to the place of the File. Null: not visited. Absent: the server has no visit field. */
 	visited_at?: string | null;
+	/** The listings of the File: its own listing, then the listing chips of its text. Absent on an older server. */
+	listing_ids?: number[];
 }
 
 export interface FileDoc {

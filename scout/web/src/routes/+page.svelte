@@ -24,6 +24,7 @@
 	import FileStack from '../lib/files/FileStack.svelte';
 	import FileView from '../lib/files/FileView.svelte';
 	import { filesStore } from '../lib/files/files.svelte';
+	import { filesByListing, tabHues } from '../lib/files/listingFiles';
 	import { TILE_PEEK } from '../lib/files/tileLook';
 	import { DESK_MIN, FILE_GAP, fileWidth, filesWidth, mapInsets } from '../lib/shell/layout';
 	import FilterSheet from '../lib/listing/FilterSheet.svelte';
@@ -105,7 +106,14 @@
 	let shown = $derived(
 		applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) })
 	);
-	let mapData = $derived(prepareListings(shown, listingMarks.favorites, viewedListings.ids, new Date(), listingMarks.aiOnly));
+	// The Files of each listing: a File tab on its pill, and a half-pulled tile while it is selected.
+	let byListing = $derived(filesByListing(filesStore.tiles));
+	let mapData = $derived(prepareListings(shown, listingMarks.favorites, viewedListings.ids, new Date(), listingMarks.aiOnly, tabHues(byListing)));
+	$effect(() => {
+		const s = selection;
+		const ids = s?.kind === 'listing' ? (byListing.get(s.id) ?? []) : [];
+		untrack(() => (filesStore.pulled = ids));
+	});
 	// The map draws an opened listing pink.
 	$effect(() => {
 		const s = selection;
@@ -664,12 +672,22 @@
 		else filesStore.expanded = false;
 	}
 
+	/** True when the open File holds the listing. */
+	function inOpenFile(id: number): boolean {
+		const open = filesStore.openId;
+		return open !== null && (byListing.get(id) ?? []).includes(open);
+	}
+
 	function select(s: Selection | null) {
-		// Round 4: an open File stays open on a desktop. The listing panel opens left of it.
-		// A tap on an empty part of the map closes the AiR chat (an outside click closes a pop-up).
+		// Owner, 2026-11-18: a tap on an empty part of the map closes the File window and the AiR chat.
+		// A tap on a listing that is not in the open File closes the File too. Its listing panel opens as usual.
+		// A listing of the open File opens left of the File, and the File stays.
 		pickedArea = null;
 		makeRoom();
-		if (s === null) airBubble.set(false);
+		if (s === null) {
+			airBubble.set(false);
+			filesStore.close();
+		} else if (s.kind === 'listing' && !inOpenFile(s.id)) filesStore.close();
 		if (s?.kind !== 'place') {
 			selection = s;
 			return;

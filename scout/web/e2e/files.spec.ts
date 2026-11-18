@@ -55,6 +55,7 @@ class FilesServer {
 			updated_at: '2026-11-17T10:00:00Z',
 			review: f.review ? { id: f.review.id, state: f.review.state, reviewer_user_id: f.review.reviewer_user_id, requested_by: f.review.requested_by } : null,
 			unread: f.id === 2,
+			listing_ids: this.refs(f).map((r) => r.id),
 			...('visited_at' in f ? { visited_at: f.visited_at } : {})
 		};
 	}
@@ -479,4 +480,69 @@ test('3 or more picked listings show as cards, and a card opens the listing', as
 	await expect(page.getByTestId('listing-panel')).toBeVisible();
 	// On a desktop the File stays next to the listing. On a phone the listing replaces it.
 	await expect(page.getByTestId('file-view')).toHaveCount(isPhone() ? 0 : 1);
+});
+
+/** Move the map, then click the point of a listing (a dot below the price zoom). */
+async function clickListing(page: Page, lngLat: [number, number]) {
+	await page.evaluate((c) => (window as unknown as { __scoutMap: { map: { jumpTo(o: unknown): void } } }).__scoutMap.map.jumpTo({ center: c, zoom: 10.5 }), lngLat);
+	await waitForMap(page);
+	const box = (await page.getByTestId('map').boundingBox())!;
+	const p = await page.evaluate((c) => (window as unknown as { __scoutMap: { map: { project(c: [number, number]): { x: number; y: number } } } }).__scoutMap.map.project(c), lngLat);
+	await page.mouse.click(box.x + p.x, box.y + p.y);
+}
+
+test('a click on empty map or on a listing of no open File closes the File window', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), DESKTOP_ONLY);
+	const server = new FilesServer();
+	await openMap(page, context, baseURL!, server);
+	await waitForMap(page);
+	const view = page.getByTestId('file-view');
+	await page.getByTestId('file-tile').first().click();
+	await expect(view).toBeVisible();
+	await page.mouse.click(200, 650);
+	await expect(view).toHaveCount(0);
+	// Listing 1 is not in File 1. Its click closes the File and opens the listing panel.
+	await page.getByTestId('file-tile').first().click();
+	await expect(view).toBeVisible();
+	await clickListing(page, [-111.88, 40.76]);
+	await expect(page.getByTestId('listing-panel')).toBeVisible();
+	await expect(view).toHaveCount(0);
+});
+
+test('a listing of the open File keeps the File, and the tiles of its Files slide half out', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), DESKTOP_ONLY);
+	const server = new FilesServer();
+	server.files[0].body_md = 'Pick: [[listing:1]].';
+	server.files[1].body_md = 'Also [[listing:1]].';
+	await openMap(page, context, baseURL!, server);
+	await waitForMap(page);
+	const half = page.locator('li[data-pulled="half"]');
+	await page.getByTestId('file-tile').first().click();
+	await page.mouse.move(400, 400);
+	await clickListing(page, [-111.88, 40.76]);
+	await expect(page.getByTestId('listing-panel')).toBeVisible();
+	await expect(page.getByTestId('file-view')).toBeVisible();
+	// Both Files hold listing 1. Each tile slides half out, not fully.
+	await expect(half).toHaveCount(2);
+	const width = page.viewportSize()!.width;
+	await expect.poll(async () => (await half.nth(1).boundingBox())!.x).toBeLessThan(width - 150);
+	expect((await half.nth(1).boundingBox())!.x).toBeGreaterThan(width - 260);
+	// The listing panel closes: the tiles slide back.
+	await page.getByTestId('listing-panel').getByRole('button', { name: /close/i }).first().click();
+	await expect(half).toHaveCount(0);
+});
+
+test('the map pill of a listing in a File gets a File tab in the File color', async ({ page, context, baseURL }) => {
+	const server = new FilesServer();
+	server.files[0].body_md = 'Pick: [[listing:1]].';
+	server.files[1].body_md = 'Also [[listing:1]].';
+	await openMap(page, context, baseURL!, server);
+	await waitForMap(page);
+	const pills = () =>
+		page.evaluate(() => {
+			const m = (window as unknown as { __scoutMap: { map: { querySourceFeatures(s: string): { properties: Record<string, unknown> }[] } } }).__scoutMap.map;
+			return Object.fromEntries(m.querySourceFeatures('listings').map((f) => [String(f.properties.id), String(f.properties.pill)]));
+		});
+	// File 1 has hue 156, File 2 has hue 293 (tileLook.ts).
+	await expect.poll(async () => (await pills())['1']).toContain('t156t293|');
 });

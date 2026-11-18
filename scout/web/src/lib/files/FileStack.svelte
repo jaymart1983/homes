@@ -6,6 +6,7 @@
 	  the addresses of its listings, the "!" review flag, the visit mark and the "⋮" menu (Archive, Delete).
 	- An address shows a card with the photo on hover. A click opens the listing and centers the map on it.
 	- A click on a tile opens the File window. A click on the open tile closes it.
+	- The tiles of the Files that hold the selected listing slide half out (filesStore.pulled).
 	- Phone: a strip of tile tabs at the bottom edge that scrolls sideways.
 	The "+" button makes a new File. The filter button shows and sorts the Files by visit.
 	?file=<id> opens a File on load.
@@ -240,6 +241,8 @@
 				class="tile"
 				class:open
 				class:rest={rest === t.id}
+				class:half={filesStore.pulled.includes(t.id)}
+				data-pulled={filesStore.pulled.includes(t.id) ? 'half' : undefined}
 				style:top={`${i * step}px`}
 				style:z-index={i + 1}
 				onpointerenter={() => want(t)}
@@ -454,6 +457,18 @@
 		box-shadow:
 			0 0 0 2px var(--accent),
 			-2px 3px 10px rgba(0, 0, 0, 0.2);
+	}
+	/* The selected listing is in this File: the tile slides half out, so the user sees which File holds it. */
+	.tile.half {
+		z-index: 300 !important;
+		transform: translateX(calc((var(--tile-w) - var(--peek)) / 2));
+		box-shadow:
+			0 0 0 2px var(--accent),
+			-4px 6px 18px rgba(0, 0, 0, 0.26);
+		transition:
+			transform 0.45s cubic-bezier(0.22, 0.8, 0.24, 1),
+			box-shadow 0.45s ease,
+			z-index 0s 0s;
 	}
 	.tile:not(.rest):hover,
 	.tile:has(:focus-visible) {
@@ -732,6 +747,7 @@
 		}
 		.tile,
 		.tile.open,
+		.tile.half,
 		.tile:hover,
 		.tile:has(:focus-visible) {
 			position: relative;
@@ -744,7 +760,8 @@
 			transform: none;
 			transition: none;
 		}
-		.tile.open {
+		.tile.open,
+		.tile.half {
 			margin-top: 0;
 			height: 50px;
 		}

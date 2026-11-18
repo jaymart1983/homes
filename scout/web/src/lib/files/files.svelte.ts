@@ -11,6 +11,7 @@ let hidden = $state(false);
 let aifId = $state<number | null>(null);
 let expanded = $state(false);
 let tiles = $state<FileTile[]>([]);
+let pulled = $state<number[]>([]);
 /** The File page (/file/<id>) opens a File in its own tab by a URL change. null: the map. */
 let opener: ((id: number) => void) | null = null;
 
@@ -42,6 +43,13 @@ export const filesStore = {
 	},
 	set expanded(value: boolean) {
 		expanded = value;
+	},
+	/** The Files of the selected listing. Their tiles slide half out of the stack. */
+	get pulled(): number[] {
+		return pulled;
+	},
+	set pulled(value: number[]) {
+		if (value.length !== pulled.length || value.some((v, i) => v !== pulled[i])) pulled = value;
 	},
 	get tiles(): FileTile[] {
 		return tiles;

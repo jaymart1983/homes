@@ -121,10 +121,28 @@ export function isNewListing(listDate: unknown, today: Date = new Date()): boole
 	return age >= 0 && age <= NEW_DAYS;
 }
 
-/** The image id of a pill. ai marks an AI-only rating: with emojis, or with a favorite heart. */
-export function pillId(style: PillStyle, isNew: boolean, fav: boolean, label: string, ai = false, emojis: readonly string[] = []): string {
+/** The most File tabs on one pill. */
+export const MAX_TABS = 2;
+
+/**
+ * The image id of a pill. ai marks an AI-only rating: with emojis, or with a favorite heart.
+ * tabs: the hues of the Files that hold the listing (owner, 2026-11-18). Each one adds "t<hue>" to the flags.
+ */
+export function pillId(
+	style: PillStyle,
+	isNew: boolean,
+	fav: boolean,
+	label: string,
+	ai = false,
+	emojis: readonly string[] = [],
+	tabs: readonly number[] = []
+): string {
 	const showAi = ai && (fav || emojis.length > 0);
-	return `${PILL_PREFIX}${style}|${isNew ? 'n' : ''}${fav ? 'f' : ''}${showAi ? 'a' : ''}|${emojis.join(',')}|${label}`;
+	const t = tabs
+		.slice(0, MAX_TABS)
+		.map((h) => `t${Math.round(h)}`)
+		.join('');
+	return `${PILL_PREFIX}${style}|${isNew ? 'n' : ''}${fav ? 'f' : ''}${showAi ? 'a' : ''}${t}|${emojis.join(',')}|${label}`;
 }
 
 export interface PillParts {
@@ -133,6 +151,8 @@ export interface PillParts {
 	fav: boolean;
 	ai: boolean;
 	emojis: string[];
+	/** The hues of the File tabs, at most MAX_TABS. */
+	tabs: number[];
 	label: string;
 }
 
@@ -142,12 +162,15 @@ export function parsePillId(id: string): PillParts | null {
 	const [style, flags, emojis, ...rest] = id.slice(PILL_PREFIX.length).split('|');
 	if (style !== 'r' && style !== 'p' && style !== 'l') return null;
 	if (flags === undefined || emojis === undefined || !rest.length) return null;
+	const tabs = [...flags.matchAll(/t(\d{1,3})/g)].map((m) => Number(m[1]) % 360).slice(0, MAX_TABS);
+	const letters = flags.replace(/t\d{1,3}/g, '');
 	return {
 		style,
-		isNew: flags.includes('n'),
-		fav: flags.includes('f'),
-		ai: flags.includes('a'),
+		isNew: letters.includes('n'),
+		fav: letters.includes('f'),
+		ai: letters.includes('a'),
 		emojis: emojis.split(',').filter(Boolean).slice(0, 2),
+		tabs,
 		label: rest.join('|')
 	};
 }
@@ -171,13 +194,15 @@ export function featureId(f: Feature): number {
  * rank is the draw order of the pills: plain first, then new, then up-rated listings on top.
  * ratings: the rating marks of each listing (ratings.ts pillRatings), or a plain set of favorite ids.
  * aiOnly: with a plain set, the favorites that only AiR or AiF set. Their heart has a small sparkle (fav_ai).
+ * fileTabs: the hues of the Files that hold each listing (lib/files/listingFiles.ts). The pill gets a tab for each.
  */
 export function prepareListings(
 	fc: FeatureCollection,
 	ratings: ReadonlySet<number> | ReadonlyMap<number, PillRating>,
 	viewed: ReadonlySet<number> = new Set(),
 	today: Date = new Date(),
-	aiOnly: ReadonlySet<number> = new Set()
+	aiOnly: ReadonlySet<number> = new Set(),
+	fileTabs: ReadonlyMap<number, readonly number[]> = new Map()
 ): FeatureCollection {
 	const marks = ratings instanceof Map ? (ratings as ReadonlyMap<number, PillRating>) : null;
 	const isFav = (id: number) => (marks ? marks.get(id)?.up === true : (ratings as ReadonlySet<number>).has(id));
@@ -225,7 +250,8 @@ export function prepareListings(
 				is_new: isNew,
 				style,
 				rating_emojis: emojis.join(''),
-				pill: label ? pillId(style, isNew, fav, label, ai, emojis) : '',
+				file_tabs: (fileTabs.get(id) ?? []).length,
+				pill: label ? pillId(style, isNew, fav, label, ai, emojis, fileTabs.get(id) ?? []) : '',
 				dot_icon: fav ? `${DOT_ICON_PREFIX}${ai ? 'a' : 'f'}|${style}` : isNew ? `${DOT_ICON_PREFIX}n|${style}` : '',
 				rank: pillRank(fav, price, isNew)
 			}
@@ -439,6 +465,35 @@ function drawIcon(ctx: CanvasRenderingContext2D, path: string, x: number, y: num
 	ctx.restore();
 }
 
+/** The File tab of a pill: out is the part left of the body, h the height, step the offset of a second tab. */
+export const TAB = { out: 6, under: 6, h: 10, step: 7, top: 2 } as const;
+
+/**
+ * Draw the File tabs: small folder-tab notches in the File colors at the left of the pill body.
+ * The first File is the front tab. A second File shows as a tab below and behind it.
+ */
+function drawTabs(ctx: CanvasRenderingContext2D, hues: readonly number[]): void {
+	for (let i = hues.length - 1; i >= 0; i--) {
+		const y = TAB.top + i * TAB.step;
+		const x = 0.75;
+		const wTab = TAB.out + TAB.under;
+		const r = 3;
+		ctx.beginPath();
+		ctx.moveTo(x + wTab, y);
+		ctx.lineTo(x + r, y);
+		ctx.arcTo(x, y, x, y + r, r);
+		ctx.lineTo(x, y + TAB.h - r);
+		ctx.arcTo(x, y + TAB.h, x + r, y + TAB.h, r);
+		ctx.lineTo(x + wTab, y + TAB.h);
+		ctx.closePath();
+		ctx.fillStyle = `hsl(${hues[i]} 62% 52%)`;
+		ctx.fill();
+		ctx.lineWidth = 1.25;
+		ctx.strokeStyle = MARKER.edge;
+		ctx.stroke();
+	}
+}
+
 /** Draw one pill: a rounded body with a white edge, a pointer at the bottom middle, the icons and the text. */
 export function pillImage(
 	style: PillStyle,
@@ -446,7 +501,8 @@ export function pillImage(
 	fav: boolean,
 	label: string,
 	ai = false,
-	emojis: readonly string[] = []
+	emojis: readonly string[] = [],
+	tabs: readonly number[] = []
 ): { data: ImageData; w: number; h: number } | null {
 	const probe = canvas2d(1, 1);
 	if (!probe) return null;
@@ -455,8 +511,15 @@ export function pillImage(
 		return probe.measureText(t).width;
 	};
 	const { w, h, body } = pillSize(label, isNew, fav, measure, emojis.length);
-	const ctx = canvas2d(w, h);
+	// The File tabs stick out at the left. The image grows on both sides, so the pointer stays in the middle.
+	const ox = tabs.length ? TAB.out : 0;
+	const full = w + 2 * ox;
+	const ctx = canvas2d(full, h);
 	if (!ctx) return null;
+	if (ox) {
+		drawTabs(ctx, tabs.slice(0, MAX_TABS));
+		ctx.translate(ox, 0);
+	}
 	const fill = style === 'p' ? MARKER.pink : style === 'l' ? MARKER.legacy : style === 's' ? MARKER.selected : MARKER.red;
 	const ink = style === 'p' ? MARKER.pinkText : '#ffffff';
 	const inset = 1;
@@ -519,7 +582,7 @@ export function pillImage(
 	ctx.font = FONT;
 	ctx.textAlign = 'left';
 	ctx.fillText(label, x, lineY + 0.5);
-	return { data: ctx.getImageData(0, 0, Math.ceil(w * RATIO), Math.ceil(h * RATIO)), w, h };
+	return { data: ctx.getImageData(0, 0, Math.ceil(full * RATIO), Math.ceil(h * RATIO)), w: full, h };
 }
 
 /** Draw the tiny icon of a dot: a heart (f), a heart of AiR or AiF (a) or a sparkle (n). White on red, dark red on pink. */
@@ -548,7 +611,7 @@ export function watchMarkerImages(map: MapLibreMap): void {
 		}
 		const pill = parsePillId(id);
 		if (pill) {
-			const img = pillImage(pill.style, pill.isNew, pill.fav, pill.label, pill.ai, pill.emojis);
+			const img = pillImage(pill.style, pill.isNew, pill.fav, pill.label, pill.ai, pill.emojis, pill.tabs);
 			if (img) map.addImage(id, img.data, { pixelRatio: RATIO });
 			return;
 		}
