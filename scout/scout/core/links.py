@@ -1,15 +1,12 @@
 """One builder for each Scout deep link (PLAN.md section 7.5).
 
-MCP results, push payloads, mail templates and chat chips get each Scout URL from this module.
+MCP results and push payloads get each Scout URL from this module.
 Do not write a Scout URL by hand in another module. DL-01 checks this rule with a grep test.
 
 URL forms. Each URL is on the public origin of the app (default https://app.scoutguide.net):
 - /l/<listing id>, /l/<listing id>?view=photos (the photo gallery of the listing)
 - /p/<place id>, /e/<event id>, /a/<area slug>
-- /n/<note id> (a Scouting plan note), /s/<submission id> (a send_to_scout submission)
 - /map?c=<lat>,<lon>,<zoom>&layers=<list>&sel=<type>:<id>
-- /plan/journal, /plan/journal?entry=<journal entry id>, /plan/profile (JRN-02)
-- /plan (the Scouting plan notes), /plan/threads/<thread id> (one chat thread, CH-8 and CH-10)
 
 The functions do not read the database. The caller gives the id or the slug.
 """
@@ -28,12 +25,10 @@ RECORD_PATHS = {
     "place": "/p/",
     "event": "/e/",
     "area": "/a/",
-    "note": "/n/",
-    "submission": "/s/",
 }
 # Record types that the map can select with sel=<type>:<id>.
-MAP_SELECT_TYPES = frozenset({"listing", "place", "event", "area", "note", "news_item"})
-MAP_LAYERS = frozenset({"listings", "places", "events", "notes", "areas", "clusters", "campgrounds"})
+MAP_SELECT_TYPES = frozenset({"listing", "place", "event", "area", "news_item"})
+MAP_LAYERS = frozenset({"listings", "places", "events", "areas", "clusters", "campgrounds"})
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,79}$")
 _LAYER_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -103,14 +98,6 @@ def area_url(slug: str, origin: str | None = None) -> str:
     return record_url("area", slug, origin)
 
 
-def note_url(note_id: int, origin: str | None = None) -> str:
-    return record_url("note", note_id, origin)
-
-
-def submission_url(submission_id: int, origin: str | None = None) -> str:
-    return record_url("submission", submission_id, origin)
-
-
 def home_url(origin: str | None = None) -> str:
     """Return the start page of the app."""
     return clean_origin(origin) + "/"
@@ -119,27 +106,6 @@ def home_url(origin: str | None = None) -> str:
 def feed_url(origin: str | None = None) -> str:
     """Return the URL of the Feed page (the new listings of the saved searches)."""
     return clean_origin(origin) + "/feed"
-
-
-def journal_url(entry_id: int | None = None, origin: str | None = None) -> str:
-    """Return the URL of Plan > Journal. With an entry id, the page opens at that entry."""
-    base = clean_origin(origin) + "/plan/journal"
-    return base if entry_id is None else f"{base}?entry={_positive_id(entry_id)}"
-
-
-def profile_url(origin: str | None = None) -> str:
-    """Return the URL of Plan > Profile (the preference profile)."""
-    return clean_origin(origin) + "/plan/profile"
-
-
-def plan_url(origin: str | None = None) -> str:
-    """Return the URL of Plan > Notes (the Scouting plan)."""
-    return clean_origin(origin) + "/plan"
-
-
-def thread_url(thread_id: int, origin: str | None = None) -> str:
-    """Return the URL of one chat thread in Plan > Threads (CH-10). The page opens at that thread."""
-    return f"{clean_origin(origin)}/plan/threads/{_positive_id(thread_id)}"
 
 
 def app_path(url: str) -> str:
@@ -220,14 +186,10 @@ __all__ = [
     "event_url",
     "feed_url",
     "home_url",
-    "journal_url",
     "listing_gallery_url",
     "listing_url",
     "map_url",
-    "note_url",
     "place_url",
-    "profile_url",
     "record_url",
-    "submission_url",
     "zoom_for_radius",
 ]

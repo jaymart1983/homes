@@ -1,12 +1,11 @@
 """Read routes for the deep link views of the web app (PLAN.md section 7.5, work package DL-01).
 
 The web app routes each URL form of scout.core.links. Most forms open a view that exists:
-/l/<id> the map with the listing panel, /n/<id> the Plan page with the note, /a/<slug> and /map the map.
-Three forms need a small read route:
+/l/<id> the map with the listing panel, /a/<slug> and /map the map.
+Two forms need a small read route:
 
 - GET /api/links/place/{id}       One place. on_map tells the web app that the map layer shows it.
 - GET /api/links/event/{id}       One event (phase 2 has no event layer, so the link page shows it).
-- GET /api/links/submission/{id}  One send_to_scout submission with its state and item results.
 
 Rules:
 - Each route needs a full session of a person (admin or member). An agent user gets 403.
@@ -101,46 +100,3 @@ async def event(request: Request, event_id: RecordId) -> dict:
     if row is None:
         raise _not_found("event", event_id)
     return _out({"event": row})
-
-
-@router.get("/submission/{submission_id}")
-async def submission(request: Request, submission_id: RecordId) -> dict:
-    """Return one submission: person, AI client, state, item results and the notes that it gave.
-
-    Both persons can open each submission. The Scouting plan is shared (PLAN.md section 7.4 item 6).
-    The text that the AI client sent is in untrusted_summary. The web app shows it as plain text.
-    """
-    async with get_pools(request).app.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(
-            """
-            SELECT s.id, s.client, s.state, s.outcome_code, s.kind_hint, s.created_at, s.processed_at,
-                   s.author_user_id, u.display_name AS author_name,
-                   s.untrusted_text AS untrusted_summary,
-                   jsonb_array_length(s.sources) AS source_count
-              FROM core.submission s
-              JOIN auth.app_user u ON u.id = s.author_user_id
-             WHERE s.id = %s
-            """,
-            (submission_id,),
-        )
-        row = await cur.fetchone()
-        if row is None:
-            raise _not_found("submission", submission_id)
-        await cur.execute(
-            """
-            SELECT i.seq, i.action, i.decision, i.result, i.target_type, i.target_id, i.review_item_id,
-                   r.state AS review_state
-              FROM core.submission_item i
-              LEFT JOIN ops.review_item r ON r.id = i.review_item_id
-             WHERE i.submission_id = %s
-             ORDER BY i.seq
-            """,
-            (submission_id,),
-        )
-        items = await cur.fetchall()
-        await cur.execute(
-            "SELECT n.id, n.kind, n.title FROM core.scouting_note n WHERE n.submission_id = %s ORDER BY n.id",
-            (submission_id,),
-        )
-        notes = await cur.fetchall()
-    return _out({"submission": {**row, "items": items, "notes": notes}})

@@ -24,7 +24,7 @@ The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) us
 | Path | Content | Mode |
 |---|---|---|
 | `/mnt/user/appdata/scout/ops/` | Scripts and the compose file of one release (from the image) | `755` |
-| `/mnt/user/appdata/scout/env/` | `app.env`, `db.env`, `migrate.env`, `worker.env`, `mail.env`, `host.env` | `700`, files `600` |
+| `/mnt/user/appdata/scout/env/` | `app.env`, `db.env`, `migrate.env`, `worker.env`, `host.env` | `700`, files `600` |
 | `/mnt/user/appdata/scout/secrets/` | `backup_passphrase`, later the worker keys | `700`, files `400` |
 | `/mnt/user/appdata/scout/state/` | `release.env`, `release.previous.env`, `deploy.log` | `700` |
 | `/mnt/user/appdata/scout/tiles/` | PMTiles file and the map fallback files (read-only in `app`) | `755` |
@@ -58,7 +58,7 @@ The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) us
 
    The list shows `compose.yml`, `deploy.sh`, `rollback.sh`, `dc.sh`, `capture.sh`, `app-entry.sh`, `backup/`, `env/`, `lib/` and `runbooks/`.
 
-3. Make each env file from its template. Do these steps for `app`, `db`, `migrate`, `worker`, `mail` and `host`:
+3. Make each env file from its template. Do these steps for `app`, `db`, `migrate`, `worker` and `host`:
 
    ```
    cp /mnt/user/appdata/scout/ops/env/app.env.example /mnt/user/appdata/scout/env/app.env
@@ -72,7 +72,7 @@ The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) us
    - `migrate.env`: the `scout_owner` URL. Use a password of letters and digits only (`openssl rand -hex 24`).
    - `db.env`: the superuser name and password. The cutover sets them.
    - `host.env`: set `SCOUT_DB_SUPERUSER=scout` after the cutover of the old data folder. Set `SCOUT_BACKUP_REMOTE=r2:scout-backups/scout`.
-   - `worker.env` and `mail.env`: leave the values empty in phase 0.
+   - `worker.env`: leave the values empty in phase 0.
 
 4. Make the backup passphrase:
 
@@ -190,12 +190,12 @@ Do this only if the database itself must go back, for example after a migration 
    ```
 
 2. Stop each service that connects to the database. From phase 1 the worker also holds connections to `scoutguide`.
-   The command stops `worker` and `mail` only if the profile is on in `COMPOSE_PROFILES`:
+   The command stops `worker` only if the profile is on in `COMPOSE_PROFILES`:
 
    ```
    cd /mnt/user/appdata/scout/ops
    ./dc.sh stop app
-   for s in worker mail; do ./dc.sh config --services | grep -qx "$s" && ./dc.sh stop "$s"; done
+   for s in worker; do ./dc.sh config --services | grep -qx "$s" && ./dc.sh stop "$s"; done
    ```
 
    Then check that no session uses the database. In each command, `<su>` is the superuser name of `host.env` (`scout` after the cutover):
@@ -231,7 +231,6 @@ Do this only if the database itself must go back, for example after a migration 
 
 6. Start the release that belongs to the dump: `/mnt/user/appdata/scout/ops/rollback.sh <older ref>`.
    `rollback.sh` starts the app again. It also starts the worker again if `COMPOSE_PROFILES` has `worker`.
-   If the profile `mail` is on, start mail again: `/mnt/user/appdata/scout/ops/dc.sh up -d mail`.
 7. Check the app. After 7 days with no problem, remove the old database:
 
    ```

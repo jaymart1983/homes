@@ -39,7 +39,7 @@ ANDROID_ENV = "SCOUT_ANDROID_CERT_SHA256"
 ANDROID_PACKAGE = "net.scoutguide.app"
 
 # The path forms of section 7.5 that the app opens. Each other path stays in the browser.
-LINK_PATTERNS = ("/l/*", "/p/*", "/e/*", "/a/*", "/n/*", "/s/*", "/map")
+LINK_PATTERNS = ("/l/*", "/p/*", "/e/*", "/a/*", "/map")
 
 _IOS_APP_ID_RE = re.compile(r"^[A-Z0-9]{10}\.[A-Za-z0-9][A-Za-z0-9.-]{0,154}$")
 _HEX_PAIR_RE = re.compile(r"^[0-9A-F]{64}$")

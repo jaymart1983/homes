@@ -67,7 +67,6 @@ DECLARE
 BEGIN
   FOR r IN SELECT * FROM (VALUES
     ('jobs', 'agent_job', 'origin', 'text'), ('jobs', 'agent_job', 'params', 'jsonb'),
-    ('jobs', 'agent_job_watch', 'thread_id', 'bigint'), ('jobs', 'agent_job_watch', 'message_id', 'bigint'),
     ('core', 'listing_photo', 'photo_key', 'text'), ('core', 'listing_photo', 'room_tag', 'text'))
     AS v(sch, tab, col, typ) LOOP
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns
@@ -394,14 +393,17 @@ SELECT pg_temp.ag1_expect_error(
      SELECT (SELECT min(id) FROM core.research_report), u1, 'wrong' FROM ag1_ids$q$,
   'Feedback on a report without an item key is refused');
 
--- 12. jobs.agent_job_watch. CH-1 adds the foreign keys to the chat tables.
---     After the CH-1 migration, the watch rows need a real thread and real messages of that thread.
+-- 12. jobs.agent_job_watch. CH-1 added the foreign keys to the chat tables. AIR-PLAN S1 (1200) removed the
+--     chat columns thread_id and message_id. The primary key is then (job_id, created_by).
 CREATE TEMP TABLE ag1_watch (t bigint, m1 bigint, m2 bigint);
 DO $$
 DECLARE
   t bigint;
 BEGIN
-  IF to_regclass('core.chat_message') IS NULL THEN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'jobs' AND table_name = 'agent_job_watch' AND column_name = 'thread_id') THEN
+    NULL;
+  ELSIF to_regclass('core.chat_message') IS NULL THEN
     INSERT INTO ag1_watch VALUES (7, 70, 71);
   ELSE
     EXECUTE $q$INSERT INTO core.chat_thread (title, created_by) SELECT 'ag1 thread', u1 FROM ag1_ids RETURNING id$q$
@@ -413,12 +415,24 @@ BEGIN
                SELECT $1, min(id), max(id) FROM core.chat_message WHERE thread_id = $1$q$ USING t;
   END IF;
 END $$;
-INSERT INTO jobs.agent_job_watch (job_id, thread_id, message_id, created_by)
-SELECT (SELECT id FROM jobs.agent_job WHERE kind = 'candidate_screen'), t, m1, u1 FROM ag1_ids, ag1_watch;
-SELECT pg_temp.ag1_expect_error(
-  $q$INSERT INTO jobs.agent_job_watch (job_id, thread_id, message_id, created_by)
-     SELECT (SELECT id FROM jobs.agent_job WHERE kind = 'candidate_screen'), t, m2, u1 FROM ag1_ids, ag1_watch$q$,
-  'A second watch of one thread on one job is refused');
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM ag1_watch) THEN
+    EXECUTE $q$INSERT INTO jobs.agent_job_watch (job_id, thread_id, message_id, created_by)
+      SELECT (SELECT id FROM jobs.agent_job WHERE kind = 'candidate_screen'), t, m1, u1 FROM ag1_ids, ag1_watch$q$;
+    PERFORM pg_temp.ag1_expect_error(
+      $q$INSERT INTO jobs.agent_job_watch (job_id, thread_id, message_id, created_by)
+         SELECT (SELECT id FROM jobs.agent_job WHERE kind = 'candidate_screen'), t, m2, u1 FROM ag1_ids, ag1_watch$q$,
+      'A second watch of one thread on one job is refused');
+  ELSE
+    EXECUTE $q$INSERT INTO jobs.agent_job_watch (job_id, created_by)
+      SELECT (SELECT id FROM jobs.agent_job WHERE kind = 'candidate_screen'), u1 FROM ag1_ids$q$;
+    PERFORM pg_temp.ag1_expect_error(
+      $q$INSERT INTO jobs.agent_job_watch (job_id, created_by)
+         SELECT (SELECT id FROM jobs.agent_job WHERE kind = 'candidate_screen'), u1 FROM ag1_ids$q$,
+      'A second watch of one person on one job is refused');
+  END IF;
+END $$;
 
 -- 13. Grants. The app roles cannot change or delete a finding. No role deletes agent results.
 --     scout_readonly reads the result tables only. No role other than the owner has a right on auth.

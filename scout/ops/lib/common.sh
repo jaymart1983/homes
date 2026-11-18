@@ -15,7 +15,7 @@ shopt -s inherit_errexit
 OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export OPS_DIR
 
-# Portal host names that must resolve to 0.0.0.0 in app, worker and mail (check E-4).
+# Portal host names that must resolve to 0.0.0.0 in app and worker (check E-4).
 # Keep this list equal to the list x-portal-hosts in scout/ops/compose.yml.
 PORTAL_HOSTS=(
   redfin.com www.redfin.com ssl.cdn-redfin.com cdn-redfin.com
@@ -86,8 +86,9 @@ worker_profile_on() {
   [[ ",${profiles// /}," == *",worker,"* ]]
 }
 
-# Token files of the cloud tasks. compose.yml mounts each one in the worker as a file secret.
-AGENT_TRIGGER_FILES=(agent_trigger_favorite agent_trigger_candidates agent_trigger_area)
+# Token files of the cloud tasks and of the email sender (AIR-PLAN S4, cf_email_token).
+# compose.yml mounts each one in the worker as a file secret.
+AGENT_TRIGGER_FILES=(agent_trigger_favorite agent_trigger_candidates agent_trigger_area cf_email_token)
 # The worker runs as this uid and gid (user scout of the image, scout/ops/runbooks/worker.md).
 WORKER_UID_GID="10001:10001"
 

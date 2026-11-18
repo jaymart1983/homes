@@ -1,9 +1,9 @@
 """Database tests of native push (work package M8b). Run with scout/ops/ci/egress.sh.
 
 Acceptance checks (design subsystem-mail.md, row M8b and section 9.6):
-- A mail notification goes to the iPhone app through APNs and to the Android app through FCM.
-  The test queues the payload of the mail listener (M8a) and runs the push sender.
-- The badge equals the count of unread Inbox threads: aps.badge for APNs, notification_count for FCM.
+- A notification goes to the iPhone app through APNs and to the Android app through FCM.
+  The test queues a payload with a badge count and runs the push sender. The mail is gone (AIR-PLAN S1).
+- The badge is aps.badge for APNs and notification_count for FCM.
 - Each request goes through scout.egress: one jobs.request_log row for each push (provider apns or fcm)
   and one row for the FCM access token.
 
@@ -225,8 +225,10 @@ def app_phones(dsn: str) -> None:
 async def queue_mail(
     pool: AsyncConnectionPool, dsn: str, username: str, *, badge: int = 3, n: int = 1
 ) -> int:
-    """Queue the pushes of one new message, as the mail listener does (scout.mail.listener)."""
-    payload = push.mail_payload("Carla Agent", "Offer for 9 New St", f"T{n}", hide=False, badge=badge)
+    """Queue the pushes of one notification with a badge count, as a notification sender does."""
+    payload = push._with_badge(
+        push.make_payload("Carla Agent", "Offer for 9 New St", f"/?file={n}", f"file-{n}"), badge
+    )
     async with pool.connection() as conn:
         return await push.queue_messages(
             conn, payload, f"push:mail:test:n:{n}", user_id=user_id(dsn, username)
@@ -298,10 +300,10 @@ async def test_mail_goes_to_the_iphone_app_and_the_android_app_with_the_badge(
                 "aps": {
                     "alert": {"title": "Carla Agent", "body": "Offer for 9 New St"},
                     "sound": "default",
-                    "thread-id": "mail-T1",
+                    "thread-id": "file-1",
                     "badge": 3,
                 },
-                "link": "/mail/T1",
+                "link": "/?file=1",
             },
         }
     ]
@@ -309,10 +311,10 @@ async def test_mail_goes_to_the_iphone_app_and_the_android_app_with_the_badge(
     message = keys.services.fcm[0]["body"]["message"]
     assert message["token"] == FCM_ANNA
     assert message["notification"] == {"title": "Carla Agent", "body": "Offer for 9 New St"}
-    assert message["data"] == {"link": "/mail/T1"}
+    assert message["data"] == {"link": "/?file=1"}
     assert message["android"]["notification"] == {
-        "channel_id": "scout_mail",
-        "tag": "mail-T1",
+        "channel_id": "scout_alerts",
+        "tag": "file-1",
         "notification_count": 3,
     }
     assert ledger(m8b["dsn"]) == [

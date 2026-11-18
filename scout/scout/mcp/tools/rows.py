@@ -4,7 +4,7 @@ Rules (PLAN.md sections 7.2 and 7.5, E-8):
 - Each record has type, id and scout_url.
 - No record has a portal URL or a portal photo URL. The SQL selects no such column.
 - External free text is in fields whose names start with untrusted_.
-- Each record carries the marks of both persons and the couple's notes on it (plan_notes).
+- Each record carries the marks of both persons.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Any
 
 from scout.api.read import LEGACY_NOTE
 from scout.core import links
-from scout.mcp.tools.base import Call, add_plan_notes, direct_plan_notes, marks_for, photo_block
+from scout.mcp.tools.base import Call, marks_for, photo_block
 
 # SQL parts. Each part is a constant. The alias of core.listing is l, of core.place is p, of core.event is e.
 LISTING_COLUMNS = """
@@ -176,15 +176,13 @@ def event_item(row: dict[str, Any], origin: str) -> dict[str, Any]:
 
 
 async def decorate(call: Call, items: list[dict[str, Any]], *, include_photos: bool = False) -> None:
-    """Add the marks, the plan_notes and (on request) the photos to each record in the list."""
+    """Add the marks and (on request) the photos to each record in the list."""
     pairs = [
         (i["type"], int(i["id"])) for i in items if i.get("type") in ("listing", "place", "event", "area")
     ]
     marks = await marks_for(call.conn, call.user_id, pairs)
-    notes = await direct_plan_notes(call.conn, pairs)
     for item in items:
         key = (item["type"], int(item["id"]))
         item["marks"] = marks.get(key, [])
-        add_plan_notes(item, key, notes, call.origin)
         if include_photos and item["type"] == "listing":
             item.update(await photo_block(call, int(item["id"])))

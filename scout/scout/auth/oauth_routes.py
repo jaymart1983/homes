@@ -271,7 +271,7 @@ async def validate_auth_request(conn, public_origin: str, params: dict[str, str]
     target = res.for_url(public_origin, resource)
     if target is None:
         raise fail("invalid_target", "The resource is not a Scout MCP endpoint.")
-    # Scout drops each scope that a token for this resource cannot hold (mail:read on /mcp/agent).
+    # Scout drops each scope that a token for this resource cannot hold.
     requested = res.granted_scopes(target, requested) or target.challenge_scopes
     kept = {name: params[name] for name in _AUTH_PARAMS if params.get(name)}
     return AuthRequest(
@@ -509,8 +509,6 @@ async def authorize_decision(request: Request) -> Response:
             scopes = [cfg.SCOPE_READ]
             if form.get("grant_write") == "1":
                 scopes.append(cfg.SCOPE_WRITE)
-            if form.get("grant_mail") == "1":
-                scopes.append(cfg.SCOPE_MAIL)
             # Keep only the scopes that the requested resource permits.
             scopes = list(res.granted_scopes(req.target, tuple(scopes)))
             code = await create_code(

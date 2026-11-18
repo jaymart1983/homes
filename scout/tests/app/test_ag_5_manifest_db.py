@@ -143,21 +143,12 @@ def check_agent_url(url: str, size: str, source: str, lease_until: datetime) -> 
 
 
 def test_candidate_manifest_40_listings(client: TestClient, agent: Agent, su) -> None:  # noqa: F811
-    su.execute(
-        """
-        INSERT INTO core.preference_item (topic, statement, polarity, strength, created_by, updated_by)
-        SELECT key, 'They like a quiet street.', 'likes', 2, 'test', 'test' FROM core.note_topic LIMIT 1
-        """
-    )
-    try:
-        c = candidate_claim(agent, su, main=30, backlog=10)
-        r = client.get(path_of(c["url"]))
-        assert r.status_code == 200, r.text
-        # A 40-listing manifest is under 1 MB. Each listing has 60 photos and a text of 6,000 characters.
-        assert len(r.content) < 1_000_000
-        m = get_manifest(client, c["url"])
-    finally:
-        su.execute("DELETE FROM core.preference_item WHERE created_by = 'test'")
+    c = candidate_claim(agent, su, main=30, backlog=10)
+    r = client.get(path_of(c["url"]))
+    assert r.status_code == 200, r.text
+    # A 40-listing manifest is under 1 MB. Each listing has 60 photos and a text of 6,000 characters.
+    assert len(r.content) < 1_000_000
+    m = get_manifest(client, c["url"])
     assert m["contract_version"] == 1 and m["kind"] == "candidate_screen"
     assert m["job_id"] == c["job"] and m["run_id"] == c["run_id"] and m["photo_path"] == "P-A"
     assert datetime.fromisoformat(m["lease_until"]) == c["lease_until"]
@@ -226,16 +217,8 @@ def test_candidate_manifest_40_listings(client: TestClient, agent: Agent, su) ->
     ).fetchone()
     # The listing manifest has its own count. It does not use a manifest download.
     assert counts_row == (2, 1)
-    assert m["household_preferences"] == [
-        {
-            "id": m["household_preferences"][0]["id"],
-            "person_user_id": None,
-            "topic": m["household_preferences"][0]["topic"],
-            "statement": "They like a quiet street.",
-            "polarity": "likes",
-            "strength": 2,
-        }
-    ]
+    # The preference profile is gone (AIR-PLAN S1). The manifest has no household_preferences.
+    assert "household_preferences" not in m
 
 
 def test_small_manifest_has_each_photo(client: TestClient, agent: Agent, su) -> None:  # noqa: F811

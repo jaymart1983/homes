@@ -8,7 +8,6 @@ import pytest
 
 from scout.core import area_reports as ar
 from scout.core import marks
-from scout.core import submission_handlers as H
 from scout.jobs import area_report as job
 from scout.mcp.tools import area_report as tool
 from scout.mcp.tools import read_tools
@@ -50,9 +49,6 @@ def test_refused_texts() -> None:
 def test_favorite_hooks_are_installed() -> None:
     # UI favorite: the AI-8a hook in core/marks.py replaces the no-op.
     assert marks._area_report_hook in marks.FAVORITE_HOOKS
-    # send_to_scout favorite: one review item and no job.
-    assert H.FAVORITE_HOOKS == [H.favorite_review]
-    assert H.RESEARCH_ACTIONS["request_area_report"] is H.request_area_report
 
 
 def test_mcp_tool_is_a_read_tool_and_no_tool_requests_a_report() -> None:

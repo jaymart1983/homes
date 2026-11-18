@@ -128,3 +128,16 @@ This section replaces all earlier statements about MCP write tools, the activity
 - Mail: mailboxes `jason@` and `emily@`. Inbound mail waits in Cloudflare R2 (30 days) while the server is down. No Gmail copy.
 - Listings: the global pause is off. RealtyAPI PRO plan. The lead reads plan facts (credits, extra credit price) from the provider, not from the owner.
 - Amenity clusters for research areas: "Coffee + drinks" = 2 or more places in 1 block with a coffee shop and a bar, brewery or wine bar. "Food + coffee" = 3 or more places in 1 block with a restaurant and a coffee shop.
+
+## Decisions of 2026-11-17 (AiR rebuild)
+
+These decisions replace the sections "Mail" and "Shared AI chat" above, the mail line of the section "AI", the mail parts of "Architecture" and the mail line of "Decisions of 2026-11-16", and each rule that the chat never requests Opus. The plan is `docs/rebuild/AIR-PLAN.md` (decisions D1 to D7, accepted with their defaults).
+
+- Planning, Compare and Mail are removed: the code, the tables and the web pages. The old shared chat, the plan notes, the journal and the preference profile go with them. The data goes with no export. The lead runs a database backup before the deploy. (D4)
+- The Stalwart mail server is removed. Scout has three containers: db, app and worker. `scout/ops/runbooks/stalwart-teardown.md` gives the steps. Inbound mail (Email Routing to the Worker `scout-mail-edge`, the R2 bucket `scout-mail-inbound`) is removed. The Cloudflare Email Sending domain stays.
+- Notification email: the worker sends each notification email through the Cloudflare Email Sending REST API with the file secret `cf_email_token`. (D5)
+- AiR replaces the old chat: a Sonnet chat with tools in a dock beside the map, and Opus researcher runs in the worker queue. A hard cap of 100 USD each month covers all Scout AI features. AiR can request Opus for researcher runs. The main AiR thread belongs to each user. A File thread is shared by both users. (D6)
+- AiR uses the Anthropic server tools web search and web fetch, with the portal deny list as blocked domains. (D3)
+- The MCP endpoint `/mcp` is read-only. The tool `send_to_scout`, the submission parser and its review handlers are removed. The tables `core.submission` and `core.submission_item` stay. Claude and Gemini cannot read mail any more. (D1)
+- The cloud-agent stack (`/mcp/agent`, the agent jobs, the candidates, `scout-agents/`) stays for now. Only its ties to the old chat are removed. A later change can remove it. (D2)
+- CLAUDE.md changes are left to the owner. (D7)

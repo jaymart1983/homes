@@ -34,9 +34,7 @@ from scout.auth import oauth_config as cfg
 from scout.auth import oauth_resources as res
 from scout.auth.oauth_store import Caller, token_role, verify_access_token
 from scout.core import links
-from scout.mcp import compare_tools
 from scout.mcp import instructions as mcp_instructions
-from scout.mcp import prompts as mcp_prompts
 from scout.mcp.tools import base as tool_base
 from scout.mcp.tools import read_tools
 from scout.mcp.tools.base import RequestContext, ScoutMcpServer, current, request_var  # noqa: F401
@@ -52,7 +50,7 @@ _request = request_var
 
 
 def build_server() -> MCPServer:
-    """Make the MCP server with the read tools, the prompts and (from SUB-01) send_to_scout."""
+    """Make the MCP server with the read tools. /mcp has no write tool and no prompt (AIR-PLAN D1)."""
     server: MCPServer = ScoutMcpServer(
         name="scout",
         title="Scout Guide",
@@ -62,37 +60,14 @@ def build_server() -> MCPServer:
     )
     # MCP-02: the read tools of phase 2 (PLAN.md section 7.2).
     read_tools.register(server)
-    # CMP-01: compare_areas and get_market_trend (phase 7 read tools).
-    compare_tools.register(server)
-    # CH-6: the Scouting plan read tools and the three prompts. The plan module imports this module.
-    from scout.mcp.tools import plan as plan_tools
-
-    plan_tools.register(server)
-    mcp_prompts.register(server)
-    # SUB-01: send_to_scout, the only write tool on /mcp.
-    from scout.mcp.tools import send_to_scout
-
-    send_to_scout.register(server)
     # AG-12: the agent result read tools. The import is local, because the tool module imports this module.
     from scout.mcp.tools import candidates
 
     candidates.register(server)
-    # CH-6b: the thread read tools, with the gate of the Gemini rule.
-    from scout.mcp.tools import threads
-
-    threads.register(server)
-    # JRN-02: the preference profile and the journal read tools.
-    from scout.mcp.tools import preferences
-
-    preferences.register(server)
     # OPT-SNAP: the optional map snapshot tool. Its gate hides it until the owner turns the switch on.
     from scout.mcp.tools import map_snapshot
 
     map_snapshot.register(server)
-    # M10: the mail read tools. Each one needs the scope mail:read.
-    from scout.mcp.tools import mail as mail_tools
-
-    mail_tools.register(server)
     return server
 
 

@@ -1028,14 +1028,13 @@ UPDATE core.event e
  WHERE e.id = %(id)s
 """
 
-# Data of the couple on one event: marks, a link from a Scouting plan note, or a locked field.
+# Data of the couple on one event: marks or a locked field.
 _PERSON_DATA_SQL = """
 SELECT e.source_id,
        e.locked_fields <> '{}'
        OR EXISTS (SELECT 1 FROM core.note n
                    WHERE n.entity_type = 'event' AND n.entity_id = e.id AND n.deleted_at IS NULL)
-       OR EXISTS (SELECT 1 FROM core.scouting_note_link l
-                   WHERE l.entity_type = 'event' AND l.entity_id = e.id) AS has_person_data
+       AS has_person_data
   FROM core.event e WHERE e.id = %s FOR UPDATE
 """
 
@@ -1046,8 +1045,8 @@ async def purge_expired(conn: AsyncConnection, *, actor: str = "job:events.purge
     Steps for each such source (Ticketmaster: 30 days after the event end):
     1. An event with no current record of a source that keeps data, and with no data of a person:
        delete the event row.
-    2. An event that another source also supplies, or an event with data of a person (marks, a link
-       from a Scouting plan note, a locked field): keep the row and remove the content of the expired
+    2. An event that another source also supplies, or an event with data of a person (marks or a
+       locked field): keep the row and remove the content of the expired
        source. The content is the description, the event URL, the image and the ticket links.
        The fact columns (title, date, venue, point, status) stay. field_source names the other source
        for them, or the source "user" when no other source exists. A locked column does not change.

@@ -28,7 +28,7 @@ BEGIN
     'core.source', 'jobs.run', 'raw.record', 'jobs.request_log', 'ops.audit_log', 'ops.mcp_call',
     'core.area', 'core.area_external_id', 'core.listing', 'core.listing_event',
     'core.place', 'core.place_category', 'core.event', 'core.news_item', 'core.note',
-    'core.ref_layer', 'core.ref_feature', 'core.metric_def', 'core.market_stat', 'core.area_metric',
+    'core.ref_layer', 'core.ref_feature', 'core.metric_def', 'core.area_metric',
     'ops.change_set', 'ops.review_item', 'core.submission', 'core.submission_item',
     'jobs.provider', 'jobs.schedule', 'ops.notification', 'ops.push_subscription', 'ops.outbox',
     'ops.setting', 'ops.backup_log', 'ops.home_ip_log', 'ops.geocode_cache', 'ops.table_meta', 'ops.ai_usage',
