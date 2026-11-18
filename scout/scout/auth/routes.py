@@ -66,7 +66,9 @@ def _too_many() -> HTTPException:
 
 
 class LoginBody(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
+    # AIR-PLAN S4: the login name can be an email address (254 characters at most).
+    # The trigger app_user_contact_sync copies an address to ops.user_contact (migration 1241).
+    username: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1, max_length=passwords.MAX_PASSWORD_LENGTH)
     device_label: str | None = Field(default=None, max_length=120)
 

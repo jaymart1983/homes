@@ -60,8 +60,6 @@
                 <data android:pathPrefix="/p/" />
                 <data android:pathPrefix="/e/" />
                 <data android:pathPrefix="/a/" />
-                <data android:pathPrefix="/n/" />
-                <data android:pathPrefix="/s/" />
                 <data android:path="/map" />
             </intent-filter>
         </activity>

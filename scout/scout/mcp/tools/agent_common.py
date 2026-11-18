@@ -49,8 +49,17 @@ WRITE_TOOLS: tuple[str, ...] = (
     "finish_agent_run",
     # OPT-RESEARCH
     "save_area_research_report",
+    # AiR cloud research
+    "save_air_research_progress",
+    "finish_air_research",
 )
-READ_TOOLS: tuple[str, ...] = ("get_listing_for_review", "get_listing_photos", "get_area_research_request")
+READ_TOOLS: tuple[str, ...] = (
+    "get_listing_for_review",
+    "get_listing_photos",
+    "get_area_research_request",
+    "get_air_research_run",
+    "get_air_run_listings",
+)
 SOURCE_SLUG = "ai-agent"
 PHOTO_PATH_KEY = "agents.photo_path"
 PHOTO_PATHS = ("P-A", "P-B", "P-D", "P-C")
@@ -395,6 +404,11 @@ async def claim_listing_ids(conn: AsyncConnection, claim: Claim) -> set[int]:
     """Return the listing ids of the claim: the job listing, or the listings of the claimed items."""
     if claim.kind == "favorite_research":
         return {claim.listing_id} if claim.listing_id is not None else set()
+    if claim.kind == "air_research":
+        # The import is local, because agent_air imports this module.
+        from scout.mcp.tools import agent_air
+
+        return await agent_air.run_listing_ids(conn, claim.job_id)
     cur = await conn.execute(
         "SELECT DISTINCT listing_id FROM core.screen_item WHERE run_id = %s", (claim.run_id,)
     )

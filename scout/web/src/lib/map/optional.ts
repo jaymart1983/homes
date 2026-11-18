@@ -225,7 +225,7 @@ export class OptionalLayers {
 			}
 			if (!m.getLayer(circle)) {
 				// Put the points under the listing layers, so a listing pin stays on top.
-				const before = ['campgrounds-points', 'listings-clusters'].find((id) => m.getLayer(id));
+				const before = ['campgrounds-points', 'listings-dots'].find((id) => m.getLayer(id));
 				m.addLayer(
 					{
 						id: circle,

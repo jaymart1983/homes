@@ -144,14 +144,6 @@ INSERT INTO core.note (entity_type, entity_id, author_user_id, via, want_to_go)
 SELECT 'place', p.id, u.id, 'ui', true
   FROM core.place p, auth.app_user u WHERE u.username = 'otto' AND p.name = 'Center Coffee';
 
--- A note of Otto on listing A.
-INSERT INTO core.scouting_note (author_user_id, client, origin, kind, stance, title, body)
-SELECT u.id, 'gemini', 'ai_saved', 'opinion', 'likes', 'Center St has a great yard', 'Big trees.'
-  FROM auth.app_user u WHERE u.username = 'otto';
-INSERT INTO core.scouting_note_link (note_id, entity_type, entity_id)
-SELECT max(n.id), 'listing', (SELECT id FROM core.listing WHERE address_line = '1 Center St')
-  FROM core.scouting_note n;
-
 -- Submissions: one of Mia, one of Otto.
 INSERT INTO core.submission (author_user_id, client, untrusted_text, state)
 SELECT u.id, 'claude', 'Mia likes Center St. ' || repeat('More text. ', 60), 'in_review'
@@ -300,12 +292,7 @@ def test_tool_list_over_http(client: TestClient, mia: str) -> None:
     tools = {t["name"]: t for t in r.json()["result"]["tools"]}
     assert read_tools.READ_TOOL_NAMES <= set(tools)
     # The optional tools are not in this set. A gate hides each one until its switch is on.
-    allowed = (
-        read_tools.PHASE_2_READ_TOOLS
-        | read_tools.PHASE_5_READ_TOOLS
-        | read_tools.PHASE_7_READ_TOOLS
-        | read_tools.WRITE_TOOLS
-    )
+    allowed = read_tools.PHASE_2_READ_TOOLS | read_tools.PHASE_5_READ_TOOLS
     assert set(tools) <= allowed
     assert "write_note" not in tools and "submit_to_scout" not in tools
     for name in read_tools.READ_TOOL_NAMES:
@@ -382,8 +369,8 @@ def test_search_listings_defaults_location_and_scout_url(client: TestClient, mia
     assert first["scout_url"] == f"{ORIGIN}/l/{listing_id(db, '1 Center St')}"
     assert first["distance_m"] == 0
     assert {m["person"] for m in first["marks"]} == {"Mia", "Otto"}
-    assert first["plan_notes"][0]["summary_line"]
-    assert first["plan_notes"][0]["scout_url"].startswith(ORIGIN + "/n/")
+    # The Scouting plan notes are gone (AIR-PLAN S1).
+    assert "plan_notes" not in first
     assert "photos" not in first
     out = call(
         client, mia, "search_listings", {"location": {**POINT, "radius_m": 500}, "include_out_of_band": True}
@@ -461,7 +448,7 @@ def test_get_record_listing_has_no_portal_url(client: TestClient, mia: str, db) 
     assert rec["detail"]["schools"][0]["name"] == "Oak Elementary"
     assert "untrusted_description" in rec["detail"]
     assert rec["history"][0]["kind"] == "listed"
-    assert rec["plan_notes"] and rec["plan_notes"][0]["scout_url"].startswith(ORIGIN + "/n/")
+    assert "plan_notes" not in rec
     text = json.dumps(out)
     for host in ("redfin.com", "cdn-redfin", "zillow"):
         assert host not in text
@@ -505,7 +492,6 @@ def test_each_record_has_scout_url(client: TestClient, mia: str, db) -> None:
         ("nearby", {"location": POINT}),
         ("list_marks", {"mark": "any"}),
         ("list_areas", {}),
-        ("get_submission_status", {}),
         ("get_record", {"type": "listing", "id": listing_id(db, "1 Center St")}),
     ]
     for tool, args in calls:
@@ -516,22 +502,11 @@ def test_each_record_has_scout_url(client: TestClient, mia: str, db) -> None:
             assert str(r.get("scout_url", "")).startswith(ORIGIN + "/"), (tool, r)
 
 
-# get_submission_status ----------------------------------------------------------------------------------
+# get_submission_status is gone with send_to_scout (AIR-PLAN D1) ---------------------------------------
 
 
-def test_submission_status_shows_only_own_submissions(client: TestClient, mia: str, db) -> None:
-    out = call(client, mia, "get_submission_status", {})
-    assert len(out["submissions"]) == 1
-    sub = out["submissions"][0]
-    assert sub["state"] == "in_review" and sub["client"] == "claude"
-    assert sub["scout_url"] == f"{ORIGIN}/s/{sub['id']}"
-    assert sub["items"][0]["review_state"] == "open"
-    assert len(sub["untrusted_summary_start"]) <= 301
-    other = db.execute(
-        "SELECT s.id FROM core.submission s JOIN auth.app_user u ON u.id = s.author_user_id"
-        " WHERE u.username = 'otto'"
-    ).fetchone()[0]
-    bad = call_raw(client, mia, "get_submission_status", {"submission_id": other})
+def test_submission_status_tool_is_gone(client: TestClient, mia: str) -> None:
+    bad = call_raw(client, mia, "get_submission_status", {})
     assert bad["isError"] is True
 
 
@@ -648,7 +623,6 @@ def test_each_call_writes_one_audit_row_and_no_job(client: TestClient, mia: str,
         ("nearby", {"location": POINT}),
         ("get_record", {"type": "listing", "id": a, "include_photos": True}),
         ("list_marks", {}),
-        ("get_submission_status", {}),
         ("describe_data", {}),
         ("query_data", {"sql": "SELECT 1"}),
         ("query_data", {"sql": "SELECT * FROM auth.app_user"}),

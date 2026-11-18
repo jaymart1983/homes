@@ -64,7 +64,6 @@ MAX_MANIFEST_BYTES = 1_000_000
 MAX_LISTINGS = 40
 MAX_SEARCHES = 3
 MAX_SCREEN_ITEMS = 3
-MAX_PREFERENCES = 20
 MAX_PHOTOS = 200
 MAX_SEQ = 999
 # A listing ID in the path of the listing manifest: digits with no leading zero.
@@ -223,41 +222,6 @@ async def passes_detail_filter(
     return row is not None and photos.check_filter(photos.ListingFacts(**row), flt) is None
 
 
-async def household_preferences(conn: AsyncConnection) -> list[dict[str, Any]]:
-    """Return the active preference items of the couple, the strongest first, 20 or fewer.
-
-    The items are context for the verify step only. They are never a filter (PLAN.md section 4.5).
-    """
-    async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(
-            """
-            SELECT id, person_user_id, topic, statement, polarity, strength
-              FROM core.preference_item
-             WHERE status = 'active' AND hidden_at IS NULL
-             ORDER BY strength DESC, last_seen_at DESC, id
-             LIMIT %s
-            """,
-            (MAX_PREFERENCES * 2,),
-        )
-        rows = await cur.fetchall()
-    out = []
-    for r in rows:
-        statement = (r["statement"] or "").strip()
-        if not statement or not _KEY_RE.fullmatch(r["topic"] or ""):
-            continue
-        out.append(
-            {
-                "id": int(r["id"]),
-                "person_user_id": int(r["person_user_id"]) if r["person_user_id"] is not None else None,
-                "topic": r["topic"],
-                "statement": statement[:200],
-                "polarity": r["polarity"],
-                "strength": int(r["strength"]),
-            }
-        )
-    return out[:MAX_PREFERENCES]
-
-
 async def _screen_items(conn: AsyncConnection, run_id: int) -> dict[int, list[dict[str, Any]]]:
     """Return the claimed screen items of a run for each listing, in item order."""
     out: dict[int, list[dict[str, Any]]] = {}
@@ -378,10 +342,7 @@ async def build_manifest(
         "listings": listings,
         "searches": searches,
     }
-    if kind == "candidate_screen":
-        preferences = await household_preferences(conn)
-        if preferences:
-            manifest["household_preferences"] = preferences
+    # The preference profile is gone (AIR-PLAN S1). The optional field household_preferences stays out.
     return manifest
 
 

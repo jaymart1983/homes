@@ -97,9 +97,11 @@ KIND_FAVORITE = "favorite_research"
 KIND_CANDIDATES = "candidate_screen"
 # OPT-RESEARCH: free-text area research. The gate rules are in scout/jobs/agents_area.py.
 KIND_AREA = "area_research"
+# AiR cloud research: one AiR research run (core.air_run). The gate rules are in scout/jobs/agents_air.py.
+KIND_AIR = "air_research"
 # The task name of each job kind. The task name is also the name of the trigger and of the token file.
-KIND_TASK = {KIND_FAVORITE: "favorite", KIND_CANDIDATES: "candidates", KIND_AREA: "area"}
-TASKS = ("favorite", "candidates", "area")
+KIND_TASK = {KIND_FAVORITE: "favorite", KIND_CANDIDATES: "candidates", KIND_AREA: "area", KIND_AIR: "air"}
+TASKS = ("favorite", "candidates", "area", "air")
 ORIGINS = frozenset({"favorite", "schedule", "chat", "mcp", "button"})
 # Candidate runs: one scheduled run and one run that a person started, each local day.
 SCHEDULED_ORIGINS = frozenset({"schedule"})
@@ -401,12 +403,14 @@ async def queue_agent_job(
     params: Mapping[str, Any] | None = None,
     not_before: datetime | None = None,
     now: datetime | None = None,
+    air_run_id: int | None = None,
 ) -> QueueResult:
-    """Write one "queued" agent job, or return the open job for the same kind and listing.
+    """Write one "queued" agent job, or return the open job for the same kind and listing (or AiR run).
 
     - A favorite job (origin "favorite") gets not_before = now + 10 minutes.
     - Each other origin gets not_before = now, because a person or the schedule asked.
-    - The unique index agent_job_open_ux allows one open job for each kind and listing.
+    - The unique index agent_job_open_ux allows one open job for each kind, listing and AiR run.
+    - An air_research job needs air_run_id. The other kinds have no air_run_id.
       For a candidate job, an open job gives the log key "candidate_job_open" and no error.
     The caller owns the transaction.
     """
@@ -418,18 +422,30 @@ async def queue_agent_job(
         raise ValueError("A favorite_research job needs a listing id.")
     if kind != KIND_FAVORITE and listing_id is not None:
         raise ValueError(f"A {kind} job has no listing id.")
+    if (kind == KIND_AIR) != (air_run_id is not None):
+        raise ValueError("Only an air_research job has an AiR run id, and it needs one.")
     now = now or utcnow()
     if not_before is None:
         not_before = now + FAVORITE_DELAY if origin == "favorite" else now
+    # The two unique indexes of migration 1291: agent_job_air_open_ux for an AiR run, agent_job_open_ux
+    # for each other kind. The conflict target must repeat the index predicate.
+    if kind == KIND_AIR:
+        target = "(air_run_id) WHERE state IN ('queued', 'fired', 'claimed') AND kind = 'air_research'"
+    else:
+        target = (
+            "(kind, coalesce(listing_id, 0)) WHERE state IN ('queued', 'fired', 'claimed')"
+            " AND kind <> 'air_research'"
+        )
     cur = await conn.execute(
-        """
-        INSERT INTO jobs.agent_job (kind, listing_id, requested_by, origin, params, not_before, created_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (kind, coalesce(listing_id, 0)) WHERE state IN ('queued', 'fired', 'claimed')
+        f"""
+        INSERT INTO jobs.agent_job (kind, listing_id, air_run_id, requested_by, origin, params, not_before,
+                                    created_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT {target}
         DO NOTHING
         RETURNING id
-        """,
-        (kind, listing_id, requested_by, origin, Jsonb(dict(params or {})), not_before, now),
+        """,  # noqa: S608 - target is one of two constant texts.
+        (kind, listing_id, air_run_id, requested_by, origin, Jsonb(dict(params or {})), not_before, now),
     )
     row = await cur.fetchone()
     if row is not None:
@@ -439,9 +455,10 @@ async def queue_agent_job(
         """
         SELECT id FROM jobs.agent_job
          WHERE kind = %s AND coalesce(listing_id, 0) = coalesce(%s::bigint, 0)
+           AND coalesce(air_run_id, 0) = coalesce(%s::bigint, 0)
            AND state IN ('queued', 'fired', 'claimed')
         """,
-        (kind, listing_id),
+        (kind, listing_id, air_run_id),
     )
     open_row = await cur.fetchone()
     if open_row is None:
@@ -646,6 +663,11 @@ async def _gate_job(
         from scout.jobs import agents_area
 
         return await agents_area.gate_area_job(conn, job, now, report)
+    if job.kind == KIND_AIR:
+        # The import is local, because agents_air imports this module.
+        from scout.jobs import agents_air
+
+        return await agents_air.gate_air_job(conn, job, now, report)
     if job.kind == KIND_FAVORITE:
         assert job.listing_id is not None
         if job.origin == "favorite":

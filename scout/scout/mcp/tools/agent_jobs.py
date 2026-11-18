@@ -30,6 +30,7 @@ from scout.core import area_research
 from scout.core.agent_rules import AgentError
 from scout.jobs.agents_fire import day_start, read_caps
 from scout.mcp.agent_server import AgentContext
+from scout.mcp.tools import agent_air
 from scout.mcp.tools.agent_common import (
     AuditRow,
     Claim,
@@ -149,7 +150,7 @@ async def start_agent_job(job_id: int, task: str) -> Any:
     async def body(ctx: AgentContext, conn: AsyncConnection, now: datetime) -> ToolOutput:
         if task not in rules.TASK_KIND:
             raise AgentError(
-                "validation_failed", "task must be favorite, candidates or area.", details=["task"]
+                "validation_failed", "task must be favorite, candidates, area or air.", details=["task"]
             )
         if not isinstance(job_id, int) or isinstance(job_id, bool) or job_id < 1:
             raise AgentError("validation_failed", "job_id must be a positive integer.", details=["job_id"])
@@ -179,6 +180,10 @@ async def start_agent_job(job_id: int, task: str) -> Any:
             raise AgentError(
                 "not_claimable", f"The job is in the state {job['state']}. It cannot be claimed."
             )
+        air_run_id = None
+        if kind == agent_air.KIND:
+            # AiR cloud research: the AiR run must be open. The run state becomes "running".
+            air_run_id = await agent_air.on_claim(conn, job_id)
         token = rules.new_claim_token()
         lease_until = now + rules.LEASE[task]
         await conn.execute(
@@ -222,6 +227,10 @@ async def start_agent_job(job_id: int, task: str) -> Any:
         elif kind == area_research.KIND:
             # An area research run has no listing, no criteria and no manifest.
             result["criteria_versions"] = []
+        elif kind == agent_air.KIND:
+            # An AiR run has no criteria and no manifest. get_air_research_run gives the run spec.
+            result["criteria_versions"] = []
+            result["air_run_id"] = air_run_id
         else:
             ids = await live_searches(conn)
             versions = await criteria_versions(conn, ids)

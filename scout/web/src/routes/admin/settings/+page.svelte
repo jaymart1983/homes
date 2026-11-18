@@ -1,11 +1,12 @@
 <!--
 	Admin > Settings: sessions, connected devices (push, MOB-01), car app (AA-01), AI agents (AG-9), OAuth clients,
-	client registration, AI service and backups (admin only), basemap, drive in the background.
+	client registration, AI cost, AI service and backups (admin only), basemap, drive in the background.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import AiService from '../../../lib/admin/AiService.svelte';
+	import AiSpend from '../../../lib/admin/AiSpend.svelte';
 	import Backups from '../../../lib/admin/Backups.svelte';
 	import ClientRegistration from '../../../lib/admin/ClientRegistration.svelte';
 	import InfoTip from '../../../lib/admin/InfoTip.svelte';
@@ -77,6 +78,8 @@
 		{#if sessionsError}<p class="error" role="alert">{sessionsError}</p>{/if}
 	</section>
 
+	<AiSpend />
+
 	<PushSettings />
 
 	<!-- AA-01: the car code of the Android Auto app. -->
@@ -89,7 +92,6 @@
 			<li><a href={resolve('/settings/candidates')}>Photo criteria</a></li>
 			<li><a href={resolve('/settings/agents')}>Agent status</a></li>
 			<li><a href={resolve('/settings/agents/research')}>Area research</a></li>
-			<li><a href={resolve('/settings/ai/mail')}>Mail for AI</a></li>
 		</ul>
 	</section>
 

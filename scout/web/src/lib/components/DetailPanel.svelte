@@ -1,15 +1,14 @@
 <!--
-	Detail panel for a campground or Plan note pins. Text only: no photo and no portal link.
-	ListingPanel (lib/listing) shows a listing. CH-9: the place panel has a Plan section with the notes of the context function.
+	Detail panel for a campground. Text only: no photo and no portal link.
+	ListingPanel (lib/listing) shows a listing.
 -->
 <script lang="ts">
+	import AddToFiles from '../files/AddToFiles.svelte';
 	import { LEGACY_NOTE } from '../map/config';
 	import type { Selection } from '../map/types';
-	import PlanPins from '../plan/PlanPins.svelte';
-	import PlanSection from '../plan/PlanSection.svelte';
 
 	interface Props {
-		selection: Extract<Selection, { kind: 'campground' | 'plan_notes' }>;
+		selection: Extract<Selection, { kind: 'campground' }>;
 		onclose: () => void;
 	}
 	let { selection, onclose }: Props = $props();
@@ -29,9 +28,7 @@
 		{#if p.phone}<p>Phone: {text(p.phone)}</p>{/if}
 		{#if p.website}<p class="mono small">Website: {text(p.website)}</p>{/if}
 		{#if p.legacy}<p class="note">{LEGACY_NOTE}</p>{/if}
-		{#if typeof p.id === 'number'}<PlanSection type="place" id={p.id} />{/if}
-	{:else}
-		<PlanPins notes={selection.notes} />
+		{#if Number(p.id) > 0}<AddToFiles link={{ place_id: Number(p.id) }} title={text(p.name) || 'Campground'} kind="note" />{/if}
 	{/if}
 </aside>
 
@@ -53,7 +50,7 @@
 	@media (min-width: 800px) {
 		.panel {
 			left: auto;
-			right: 12px;
+			right: calc(8px + var(--files-w, 0px));
 			top: 72px;
 			bottom: calc(12px + var(--drive-h, 0px));
 			width: 360px;

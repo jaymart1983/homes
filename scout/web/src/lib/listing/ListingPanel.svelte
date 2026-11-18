@@ -9,13 +9,12 @@
 	  A status line under the marks shows the state of the research.
 -->
 <script lang="ts">
+	import AddToFiles from '../files/AddToFiles.svelte';
 	import { tick } from 'svelte';
 	import { api, errorText } from '../api';
 	import ResearchStatus from '../candidates/ResearchStatus.svelte';
 	import ListingClusters from '../cluster/ListingClusters.svelte';
 	import { count, date, price } from '../format';
-	import MailLinks from '../mail/MailLinks.svelte';
-	import PlanSection from '../plan/PlanSection.svelte';
 	import AreaReport from './AreaReport.svelte';
 	import Gallery from './Gallery.svelte';
 	import { outsideLinks, subtypeBadge } from './links';
@@ -141,6 +140,7 @@
 		<h2>{price(l.list_price)}</h2>
 		<p class="addr">{[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city), [text(l.state), text(l.postal_code)].filter(Boolean).join(' ')].filter(Boolean).join(', ')}</p>
 		<p>{facts(l).join(' · ')}</p>
+		<div class="filebar"><AddToFiles link={{ listing_id: l.id }} title={[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city)].filter(Boolean).join(', ') || price(l.list_price)} kind="house" /></div>
 		{#if badge}<p class="badges"><span class="badge" data-testid="subtype-badge" data-subtype={badge.key} title={badge.title}>{badge.label}</span></p>{/if}
 		{#if l.is_builder_plan}<p class="note">Builder plan: not a built home.</p>{/if}
 		{#if l.in_band === false}<p class="note">Outside the price band (225,000 to 1,200,000 USD).</p>{/if}
@@ -208,8 +208,6 @@
 			</ul>
 		{/if}
 
-		<!-- M9: the mail threads that are linked to this listing. -->
-		<MailLinks entityType="listing" entityId={l.id} />
 
 		<!-- PC-9: insurance estimate, tax lines, hazards and the permit portal link. Stored values only. -->
 		<PropertyContext listingId={l.id} />
@@ -218,14 +216,15 @@
 		<AreaReport listingId={l.id} />
 
 		<Provenance listingId={l.id} />
-		<!-- CH-9: the Plan section shows the notes of the context function for this listing. -->
-		<PlanSection type="listing" id={l.id} />
 		{/if}
 		{#if l.detail?.mls_disclaimer}<p class="muted fine">{l.detail.mls_disclaimer}</p>{/if}
 	{/if}
 </aside>
 
 <style>
+	.filebar {
+		margin: 4px 0 8px;
+	}
 	.panel {
 		position: absolute;
 		z-index: 15;
@@ -244,11 +243,23 @@
 	@media (min-width: 800px) {
 		.panel {
 			left: auto;
-			right: 12px;
+			right: calc(8px + var(--files-w, 0px));
 			top: 72px;
 			bottom: calc(12px + var(--drive-h, 0px));
 			width: 380px;
 			max-height: none;
+			animation: panel-in 0.2s ease-out;
+		}
+		@keyframes panel-in {
+			from {
+				transform: translateX(32px);
+				opacity: 0.6;
+			}
+		}
+	}
+	@media (min-width: 800px) and (prefers-reduced-motion: reduce) {
+		.panel {
+			animation: none;
 		}
 	}
 	.close {

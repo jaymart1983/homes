@@ -4,7 +4,13 @@
 	- a change to the local file when the primary tile host fails during use,
 	- a new map after a lost WebGL context (phones drop the context in the background),
 	- the listing and campground overlays (lib/map/layers.ts). No layer draws a photo.
+	S5: no listing clusters, the outline of the selected Saved Area, the area draw mode,
+	the camera of this tab (sessionStorage) and a view callback after each move.
 -->
+<script lang="ts" module>
+	const EMPTY_FC: { type: 'FeatureCollection'; features: [] } = { type: 'FeatureCollection', features: [] };
+</script>
+
 <script lang="ts">
 	import * as maplibregl from 'maplibre-gl';
 	import type { GeoJSONSource, MapLayerMouseEvent, StyleSpecification } from 'maplibre-gl';
@@ -18,9 +24,12 @@
 		EXTRACT_BOUNDS,
 		FAILOVER_ERRORS,
 		FAILOVER_WINDOW_MS,
-		OPENFREEMAP_HOST,
-		REGIONS
+		OPENFREEMAP_HOST
 	} from './config';
+	import { DEFAULT_VIEW, readSessionCamera, revealShift, writeSessionCamera } from './camera';
+	import { DrawController } from './draw';
+	import type { Bounds, PolygonGeometry } from './savedAreas';
+	import { addSavedAreaLayers, readSavedAreaColor, SAVED_AREA, setSavedAreaData } from './layers/savedArea';
 	import { emptyStyle, fallbackStyle } from './fallback-style';
 	import {
 		addOverlays,
@@ -40,17 +49,8 @@
 	import { addAreaReportLayers, AREA_REPORT, readAreaReportColors, setAreaReportData } from './layers/areaReport';
 	import { addClusterLayers, AMENITY_CLUSTER_CLICK_LAYERS, AMENITY_CLUSTER_LAYERS, AMENITY_CLUSTERS, setClusterColor, setClusterData } from './layers/clusters';
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
-	import { CLUSTER_MAX_ZOOM, stackIds } from './layers/listings';
+	import { SELECTED_LAYERS, selectedFilter, stackIds } from './layers/listings';
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
-	import {
-		addPlanNotesLayer,
-		notesAt,
-		PLAN_NOTE_CLICK_LAYERS,
-		PLAN_NOTE_LAYERS,
-		PLAN_NOTES,
-		readPlanNoteColors,
-		setPlanNotesData
-	} from './layers/planNotes';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
 
@@ -65,9 +65,15 @@
 		clusters: FeatureCollection;
 		clustersOn: boolean;
 		clusterColor: string;
-		visible: { listings: boolean; campgrounds: boolean; planNotes?: boolean };
-		/** CH-9: the "Plan notes" layer data (GeoJSON from /api/plan/notes.geojson). */
-		planNotes?: unknown;
+		visible: { listings: boolean; campgrounds: boolean };
+		/** S5: the outline of the selected Saved Area. */
+		areaOutline?: FeatureCollection;
+		/** S5: the draw mode of a new Saved Area. */
+		drawing?: boolean;
+		ondrawn?: (g: PolygonGeometry) => void;
+		ondrawpoints?: (n: number) => void;
+		/** S5: called after each move with the view bounds (west, south, east, north) and the zoom. */
+		onview?: (bounds: Bounds, zoom: number) => void;
 		flavor: 'light' | 'dark';
 		basemapPref: BasemapPref;
 		camera: CameraRequest | null;
@@ -80,6 +86,8 @@
 		optional?: OptionalLayer[];
 		optionalOn?: string[];
 		onoptional?: OptionalListener;
+		/** Round 4: the selected listing. Its marker is a large dark pill on top, with a short pulse. */
+		selectedListing?: number | null;
 	}
 
 	let {
@@ -92,7 +100,11 @@
 		clustersOn,
 		clusterColor,
 		visible,
-		planNotes = null,
+		areaOutline = EMPTY_FC,
+		drawing = false,
+		ondrawn,
+		ondrawpoints,
+		onview,
 		flavor,
 		basemapPref,
 		camera,
@@ -102,14 +114,14 @@
 		onheat,
 		optional = [],
 		optionalOn = [],
-		onoptional
+		onoptional,
+		selectedListing = null
 	}: Props = $props();
 	let heatCtl: PriceHeat | null = null;
 	let optionalCtl: OptionalLayers | null = null;
 
-	/** Each layer that takes a tap, top layer first: plan notes, listings, events, places, then cluster polygons. */
+	/** Each layer that takes a tap, top layer first: listings, events, places, then cluster polygons. */
 	const TAP_LAYERS = [
-		...PLAN_NOTE_CLICK_LAYERS,
 		...CLICK_LAYERS,
 		...EVENT_CLICK_LAYERS,
 		...PLACE_CLICK_LAYERS,
@@ -125,7 +137,7 @@
 	let failingOver = false;
 	const stats = { rebuilds: 0, failovers: 0, contextLosses: 0 };
 
-	const EMPTY_FC = { type: 'FeatureCollection', features: [] };
+	let draw: DrawController | null = null;
 
 	maplibregl.setWorkerUrl(workerUrl);
 
@@ -151,7 +163,9 @@
 		return { listings, campgrounds };
 	}
 
-	function create(style: StyleSpecification, view: { center: [number, number]; zoom: number; bearing: number; pitch: number }) {
+	type View = { center: [number, number]; zoom: number; bearing: number; pitch: number; bounds?: [[number, number], [number, number]] };
+
+	function create(style: StyleSpecification, view: View) {
 		const m = new maplibregl.Map({
 			container,
 			style,
@@ -159,6 +173,7 @@
 			zoom: view.zoom,
 			bearing: view.bearing,
 			pitch: view.pitch,
+			...(view.bounds ? { bounds: view.bounds, fitBoundsOptions: { padding: 48, maxZoom: 15 } } : {}),
 			maxBounds: [
 				[EXTRACT_BOUNDS[0][0] - 4, EXTRACT_BOUNDS[0][1] - 3],
 				[EXTRACT_BOUNDS[1][0] + 4, EXTRACT_BOUNDS[1][1] + 3]
@@ -171,15 +186,26 @@
 		m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 		m.on('style.load', () => {
 			// The cluster polygons come first, then the place and event layers. The listing layers draw above them.
-			// The Plan notes layer draws on top.
+			// The outline of the selected Saved Area draws below the places and the listings.
 			addClusterLayers(m, clusters, clustersOn, clusterColor);
+			addSavedAreaLayers(m, areaOutline, readSavedAreaColor());
 			addPlaceLayers(m, places, readPlaceColors());
 			addEventLayers(m, events, eventsOn, readEventColors());
 			// AI-8b: the parcel polygon and the report items of the open listing. They draw below the listing pins.
 			addAreaReportLayers(m, areaReportOverlay.data, readAreaReportColors());
 			addOverlays(m, overlayData(), visible, readColors());
-			addPlanNotesLayer(m, planNotes ?? EMPTY_FC, !!visible.planNotes, readPlanNoteColors());
+			applySelected(m, selectedListing, false);
 		});
+		const report = () => {
+			const b = m.getBounds();
+			onview?.([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], m.getZoom());
+		};
+		m.on('moveend', () => {
+			const c = m.getCenter();
+			writeSessionCamera({ center: [c.lng, c.lat], zoom: m.getZoom() });
+			report();
+		});
+		m.once('load', report);
 		m.on('error', onMapError);
 		m.on('webglcontextlost', onContextLost);
 		m.on('webglcontextrestored', onContextRestored);
@@ -189,6 +215,9 @@
 			m.on('mouseleave', id, () => (m.getCanvas().style.cursor = ''));
 		}
 		map = m;
+		draw?.stop();
+		draw = null;
+		if (drawing) startDraw(m);
 		heatCtl?.destroy();
 		heatCtl = new PriceHeat(m, (legend, error) => onheat?.(legend, error));
 		heatCtl.setMeasure(heat);
@@ -198,12 +227,17 @@
 		exposeDebug();
 	}
 
-	function currentView() {
+	function currentView(): View {
 		if (!map) {
 			// A camera request before the first map (for example a deep link) sets the start view.
-			const r = REGIONS[0];
-			if (camera?.center) return { center: camera.center, zoom: camera.zoom ?? r.zoom, bearing: 0, pitch: 0 };
-			return { center: r.center, zoom: r.zoom, bearing: 0, pitch: 0 };
+			// Then the camera of this tab (a return from another page), then the default view.
+			const start = readSessionCamera() ?? DEFAULT_VIEW;
+			if (camera?.center) return { center: camera.center, zoom: camera.zoom ?? start.zoom, bearing: 0, pitch: 0 };
+			if (camera?.bounds) {
+				const [[w, s], [e, n]] = camera.bounds;
+				return { center: [(w + e) / 2, (s + n) / 2], zoom: start.zoom, bearing: 0, pitch: 0, bounds: camera.bounds };
+			}
+			return { center: start.center, zoom: start.zoom, bearing: 0, pitch: 0 };
 		}
 		const c = map.getCenter();
 		return { center: [c.lng, c.lat] as [number, number], zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() };
@@ -256,7 +290,8 @@
 			!!id &&
 			id !== LISTINGS &&
 			id !== CAMPGROUNDS &&
-			id !== PLAN_NOTES &&
+			id !== SAVED_AREA &&
+			id !== 'draw-area' &&
 			id !== HEAT &&
 			!isOptionalSource(id) &&
 			id !== PLACES &&
@@ -288,7 +323,7 @@
 
 	async function onClick(e: MapLayerMouseEvent) {
 		const m = map;
-		if (!m) return;
+		if (!m || draw) return;
 		const layers = TAP_LAYERS.filter((id) => m.getLayer(id));
 		// A tap target of 44 pixels: query a box around the point, not only the point.
 		const r = 10;
@@ -305,25 +340,13 @@
 			onselect(null);
 			return;
 		}
-		if (PLAN_NOTE_CLICK_LAYERS.includes(hit.layer.id)) {
-			const found = await notesAt(m, hit);
-			if ('zoom' in found) m.easeTo({ center: found.center, zoom: found.zoom });
-			else onselect({ kind: 'plan_notes', notes: found.notes });
-			return;
-		}
-		if (hit.layer.id === 'listings-clusters') {
-			const source = m.getSource(LISTINGS) as GeoJSONSource;
-			const zoom = await source.getClusterExpansionZoom(hit.properties.cluster_id as number);
-			const geom = hit.geometry as unknown as { coordinates: [number, number] };
-			m.easeTo({ center: geom.coordinates, zoom: Math.min(zoom, CLUSTER_MAX_ZOOM + 1) });
-			return;
-		}
-		if (hit.layer.id === 'listings-stacks') {
+		const isListing = hit.layer.id === 'listings-stacks' || hit.layer.id === 'listings-dots' || hit.layer.id === 'listings-price';
+		if (isListing && Number(hit.properties.stack_n) > 1) {
 			const key = String(hit.properties.stack_key);
 			onselect({ kind: 'stack', key, ids: stackIds(listings, key) });
 			return;
 		}
-		if (hit.layer.id === 'listings-points') {
+		if (isListing) {
 			onselect({ kind: 'listing', id: Number(hit.id ?? hit.properties.id) });
 			return;
 		}
@@ -375,6 +398,8 @@
 		optionalCtl?.destroy();
 		optionalCtl = null;
 		destroyed = true;
+		draw?.stop();
+		draw = null;
 		if (restoreTimer) clearTimeout(restoreTimer);
 		document.removeEventListener('visibilitychange', onVisibility);
 		map?.remove();
@@ -437,11 +462,37 @@
 		if (map) setAreaReportData(map, data);
 	});
 
-	// Plan notes data (CH-9).
+	// S5: the outline of the selected Saved Area.
 	$effect(() => {
-		const data = planNotes;
-		if (map && data) setPlanNotesData(map, data);
+		const data = areaOutline;
+		if (map) setSavedAreaData(map, data);
 	});
+
+	// S5: the area draw mode.
+	function startDraw(m: maplibregl.Map) {
+		draw = new DrawController(m, {
+			color: readSavedAreaColor(),
+			ondone: (g) => {
+				draw = null;
+				ondrawn?.(g);
+			},
+			onpoints: (n) => ondrawpoints?.(n)
+		});
+	}
+	$effect(() => {
+		const on = drawing;
+		if (!map) return;
+		if (on && !draw) startDraw(map);
+		if (!on && draw) {
+			draw.stop();
+			draw = null;
+		}
+	});
+
+	/** Close the drawn polygon. Returns false when it has fewer than three points. */
+	export function finishDraw(): boolean {
+		return draw?.finish() ?? false;
+	}
 
 	// Layer chips.
 	$effect(() => {
@@ -449,15 +500,51 @@
 		if (!map) return;
 		setGroupVisible(map, LISTING_LAYERS, v.listings);
 		setGroupVisible(map, CAMPGROUND_LAYERS, v.campgrounds);
-		setGroupVisible(map, PLAN_NOTE_LAYERS, !!v.planNotes);
 	});
 
-	// Region switch, search result and a listing from a link.
+	// Saved area, search result, map command and a listing from a link.
 	$effect(() => {
 		const c = camera;
 		if (!c || !map) return;
 		if (c.bounds) map.fitBounds(c.bounds, { padding: 48, maxZoom: 15, essential: true });
+		else if (c.center && c.reveal) reveal(map, c.center, c.reveal);
 		else if (c.center) map.flyTo({ center: c.center, zoom: c.zoom ?? map.getZoom(), essential: true });
+	});
+
+	/** Round 4: ease the map only when the point is outside the free part. The zoom stays. */
+	function reveal(m: maplibregl.Map, center: [number, number], pad: { left: number; right: number; top: number; bottom: number }): void {
+		const canvas = m.getCanvas();
+		const size: [number, number] = [canvas.clientWidth, canvas.clientHeight];
+		const p = m.project(center);
+		const shift = revealShift([p.x, p.y], size, pad);
+		if (!shift) return;
+		const to = m.unproject([size[0] / 2 + shift[0], size[1] / 2 + shift[1]]);
+		m.easeTo({ center: to, duration: 400, essential: true });
+	}
+
+	let pulseFrame = 0;
+	/** Show the selected listing on top. A pulse ring of 1.5 s marks a new selection. */
+	function applySelected(m: maplibregl.Map, id: number | null, pulse: boolean): void {
+		for (const l of SELECTED_LAYERS) if (m.getLayer(l)) m.setFilter(l, selectedFilter(id) as never);
+		cancelAnimationFrame(pulseFrame);
+		if (!pulse || id === null || !m.getLayer('listings-selected-pulse')) return;
+		if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+		const start = performance.now();
+		const step = (t: number) => {
+			if (!m.getLayer('listings-selected-pulse')) return;
+			const k = (t - start) / 1500;
+			const phase = k >= 1 ? 1 : (k * 2) % 1;
+			m.setPaintProperty('listings-selected-pulse', 'circle-radius', 10 + 30 * phase);
+			m.setPaintProperty('listings-selected-pulse', 'circle-stroke-opacity', k >= 1 ? 0 : 0.8 * (1 - phase));
+			m.setPaintProperty('listings-selected-pulse', 'circle-opacity', k >= 1 ? 0 : 0.15 * (1 - phase));
+			if (k < 1) pulseFrame = requestAnimationFrame(step);
+		};
+		pulseFrame = requestAnimationFrame(step);
+	}
+
+	$effect(() => {
+		const id = selectedListing;
+		if (map) applySelected(map, id, true);
 	});
 
 	// Theme change: the fallback style has a dark flavor. The overlays take new colors.

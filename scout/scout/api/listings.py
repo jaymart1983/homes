@@ -233,6 +233,64 @@ async def listings_geojson(
     )
 
 
+MAX_CARDS = 30
+
+
+@router.get("/listings/cards")
+async def listing_cards(
+    request: Request, ids: Annotated[str, Query(max_length=400, pattern=r"^[0-9]+(,[0-9]+)*$")]
+) -> dict:
+    """Return small cards of visible listings (round 4): the facts and one signed thumbnail.
+
+    The File view and AiF show a list of 3 or more listings as cards. ids: 30 or fewer, in the asked order.
+    The thumbnail is the cover photo as a signed proxy URL (E-7). A listing that fails the detail filter
+    gets no thumbnail.
+    """
+    wanted = list(dict.fromkeys(int(v) for v in ids.split(",")))[:MAX_CARDS]
+    config = photos.proxy_config(request)
+    now = datetime.now(UTC)
+    async with get_pools(request).app.connection() as conn:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """
+                SELECT l.id, l.address_line, l.city, l.list_price, l.beds, l.baths, l.sqft, l.status,
+                       l.in_band,
+                       round(ST_Y(l.geom::geometry)::numeric, 6) AS lat,
+                       round(ST_X(l.geom::geometry)::numeric, 6) AS lon
+                  FROM core.listing l
+                 WHERE l.id = ANY(%s) AND l.hidden_at IS NULL
+                """,
+                (wanted,),
+            )
+            rows = {int(r["id"]): r for r in await cur.fetchall()}
+        cards = []
+        for listing_id in wanted:
+            r = rows.get(listing_id)
+            if r is None:
+                continue
+            facts = photos.ListingFacts(
+                in_band=r["in_band"], sqft=r["sqft"], beds=r["beds"], baths=r["baths"]
+            )
+            summary, _ = await photo_summary(conn, facts, listing_id, config, now)
+            cover = summary.get("cover") or {}
+            cards.append(
+                {
+                    "id": listing_id,
+                    "address": r["address_line"],
+                    "city": r["city"],
+                    "price": r["list_price"],
+                    "beds": r["beds"],
+                    "baths": float(r["baths"]) if r["baths"] is not None else None,
+                    "sqft": r["sqft"],
+                    "status": r["status"],
+                    "lat": float(r["lat"]) if r["lat"] is not None else None,
+                    "lon": float(r["lon"]) if r["lon"] is not None else None,
+                    "thumb": cover.get("medium"),
+                }
+            )
+    return scrub({"cards": cards})
+
+
 @router.get("/listings/{listing_id}")
 async def listing_detail(listing_id: int, request: Request) -> dict:
     """Return one visible listing with its detail data, events, portal links and photo summary."""

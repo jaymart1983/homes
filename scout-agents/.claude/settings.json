@@ -4,6 +4,7 @@
     "allow": [
       "Bash(python3 tools/fetch_manifest.py:*)",
       "Bash(python3 tools/fetch_photos.py:*)",
+      "Bash(python3 tools/fetch_air_photos.py:*)",
       "Bash(python3 tools/contact_sheet.py:*)",
       "Bash(python3 tools/briefs.py:*)",
       "Read(work/**)"

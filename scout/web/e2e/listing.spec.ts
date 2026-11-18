@@ -220,10 +220,13 @@ function layerFeatures(page: Page, layer: string) {
 
 test('filters: builder plans and out-of-band rows hidden by default, each filter changes the map', async ({ page, context, baseURL }) => {
 	await setup(page, context, baseURL!);
-	const chip = page.getByRole('button', { name: /^Listings \(/ });
+	const chip = page.locator('[data-pill="listings"]');
 	await expect(chip).toHaveText('Listings (6)');
-	await expect(page.getByTestId('hidden-note')).toContainText('1 builder plans, 1 outside the price band');
-	await page.getByTestId('filters-chip').click();
+	// The map shows no hidden-listings note (owner, 2026-11-17). The filter sheet has the choices.
+	await expect(page.getByTestId('hidden-note')).toHaveCount(0);
+	// The Listings pill opens the listing filters (S5: no separate Filters chip).
+	await expect(page.getByTestId('filters-chip')).toHaveCount(0);
+	await chip.click();
 	const sheet = page.getByTestId('filter-sheet');
 	await sheet.getByLabel('Beds').selectOption('4');
 	await expect(chip).toHaveText('Listings (2)');
@@ -247,25 +250,26 @@ test('filters: builder plans and out-of-band rows hidden by default, each filter
 	await expect(chip).toHaveText('Listings (3)');
 	await sheet.getByRole('button', { name: 'Reset' }).click();
 	await expect(chip).toHaveText('Listings (6)');
-	await expect(page.getByTestId('filters-chip')).toHaveText('Filters');
+	await expect(chip).toHaveAttribute('data-changed', '0');
 	await noHorizontalScroll(page);
 	await sheet.getByRole('button', { name: 'Done' }).click();
 	await expect(sheet).toHaveCount(0);
 });
 
-test('each cluster and each stack shows its count, price labels at street zoom', async ({ page, context, baseURL }) => {
+test('no clusters: a dot for each listing, a count for each stack, price pills at street zoom', async ({ page, context, baseURL }) => {
 	await setup(page, context, baseURL!);
 	await jump(page, [-111.86, 40.68], 8);
-	const clusters = await layerFeatures(page, 'listings-clusters');
-	const labels = await layerFeatures(page, 'listings-cluster-count');
-	expect(clusters.length).toBeGreaterThan(0);
-	expect(new Set(labels.map((l) => l.cluster_id))).toEqual(new Set(clusters.map((c) => c.cluster_id)));
-	// Three listings share one point. Above the cluster zoom they stay one circle with the count 3.
+	// S5: zoomed out, each listing is a small dot with no number and no price.
+	expect(await page.evaluate(() => (window as unknown as { __scoutMap: { map: { getLayer(id: string): unknown } } }).__scoutMap.map.getLayer('listings-clusters'))).toBeUndefined();
+	await expect.poll(async () => (await layerFeatures(page, 'listings-dots')).length).toBeGreaterThan(1);
+	expect((await layerFeatures(page, 'listings-price')).length).toBe(0);
+	expect((await layerFeatures(page, 'listings-stack-count')).length).toBe(0);
+	// Three listings share one point. They stay one dot with the count 3.
 	await jump(page, STACK, 17);
 	const stacks = await layerFeatures(page, 'listings-stacks');
 	expect(stacks.map((s) => s.stack_n)).toEqual([3]);
 	expect((await layerFeatures(page, 'listings-stack-count')).length).toBe(1);
-	expect((await layerFeatures(page, 'listings-points')).length).toBe(0);
+	expect((await layerFeatures(page, 'listings-price')).length).toBe(0);
 	await clickAt(page, STACK);
 	const list = page.getByTestId('stack-list');
 	await expect(list).toContainText('3 listings at this point');
@@ -273,9 +277,10 @@ test('each cluster and each stack shows its count, price labels at street zoom',
 	await expect(page.getByTestId('listing-panel')).toContainText('400 Tower Ave');
 	// Street zoom: a price label for a single listing.
 	await jump(page, [-111.88, 40.76], 15);
-	await expect.poll(async () => (await layerFeatures(page, 'listings-price')).map((p) => p.price_label)).toContain('$450k');
-	await jump(page, [-111.88, 40.76], 12.5);
+	await expect.poll(async () => (await layerFeatures(page, 'listings-price')).map((p) => p.price_label)).toContain('450K');
+	await jump(page, [-111.88, 40.76], 11.4);
 	expect((await layerFeatures(page, 'listings-price')).length).toBe(0);
+	expect((await layerFeatures(page, 'listings-dots')).length).toBeGreaterThan(0);
 });
 
 test('map search over local data: a listing address and an area name', async ({ page, context, baseURL }) => {
@@ -320,9 +325,9 @@ test('listing panel: marks, proxy gallery, tap-only portal links, provenance, no
 	await expect(panel.getByRole('button', { name: '4 of 5' })).toHaveAttribute('aria-pressed', 'true');
 	expect(calls.puts.map((p) => p.body)).toEqual([{ is_favorite: true }, { rating: 4 }]);
 	expect(calls.puts.every((p) => p.csrf !== null)).toBe(true);
-	await expect.poll(async () => (await layerFeatures(page, 'listings-points')).find((p) => p.id === 1)?.fav).toBe(true);
+	await expect.poll(async () => (await layerFeatures(page, 'listings-dots')).find((p) => p.id === 1)?.fav).toBe(true);
 	await panel.getByRole('button', { name: 'Not for us' }).click();
-	await expect(page.getByRole('button', { name: /^Listings \(/ })).toHaveText('Listings (5)');
+	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (5)');
 
 	// Gallery: the cover and the other photos come from the signed proxy only.
 	const cover = panel.getByTestId('gallery').locator('img');
@@ -421,7 +426,7 @@ test('a link /?listing=<id> opens the listing', async ({ page, context, baseURL 
 
 test('saved search: save the filters with the notify choice push', async ({ page, context, baseURL }) => {
 	const { calls } = await setup(page, context, baseURL!);
-	await page.getByTestId('filters-chip').click();
+	await page.locator('[data-pill="listings"]').click();
 	const sheet = page.getByTestId('filter-sheet');
 	await sheet.getByLabel('Beds').selectOption('3');
 	await sheet.getByLabel('Name').fill('Three beds');

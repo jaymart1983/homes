@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import secrets
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +33,7 @@ from psycopg_pool import AsyncConnectionPool
 from scout.api.app import create_app
 from scout.api.config import Settings, load_settings
 from scout.core import area_reports as ar
-from scout.core import marks, review
-from scout.core import submission_handlers as H
+from scout.core import marks
 from scout.jobs.area_report import AREA_REPORT_TASK, run_report
 from scout.mcp.tools import read_tools
 from tests.app.conftest import ORIGIN, ROLE_PASSWORD, apply_migrations, make_env, make_user
@@ -567,114 +565,6 @@ def test_hidden_listing_gets_no_report_and_shows_none(
         assert one(su, "SELECT count(*) FROM core.listing_report WHERE id <> %s", rid) == 0 and jobs(su) == []
     finally:
         su.execute("UPDATE core.listing SET hidden_at = NULL WHERE id = %s", (lid,))
-
-
-# Review list ---------------------------------------------------------------------------------------------
-
-
-def _research_item(su: psycopg.Connection, listing_id: int) -> int:
-    return int(
-        one(
-            su,
-            "INSERT INTO ops.review_item (kind, refs, summary)"
-            " VALUES ('needs_research', %s, %s) RETURNING id",
-            Jsonb(
-                {
-                    "handler": H.HANDLER_RESEARCH,
-                    "action": "mark",
-                    "code": "favorite",
-                    "target": {"type": "listing", "id": listing_id},
-                }
-            ),
-            "Anna (Gemini) marked listing review 8a St as a favorite.",
-        )
-    )
-
-
-def test_request_area_report_accept_queues_one_full_report(
-    world: dict[str, Any], su: psycopg.Connection, member: tuple[TestClient, int, str]
-) -> None:
-    c, uid, _ = member
-    lid = world["listings"]["review"]
-    item = _research_item(su, lid)
-    items = c.get("/api/review").json()
-    listed = next(i for i in items["items"] if i["id"] == item)
-    assert [ch["label"] for ch in listed["choices"]] == ["Start house research", "Request area report"]
-    r = c.post(f"/api/review/{item}/accept", json={"choice": "request_area_report"}, headers=_csrf(c))
-    assert r.status_code == 200, r.text
-    rows = su.execute(
-        "SELECT id, parts, radius_m, trigger, requested_by, state FROM core.listing_report"
-    ).fetchall()
-    assert [r[1:] for r in rows] == [
-        (["house_permit", "activity", "plan", "parcel"], 1609, "ai", f"user:{uid}", "queued")
-    ]
-    assert jobs(su) == [("interactive", AREA_REPORT_TASK, rows[0][0], "todo")]
-    assert one(su, "SELECT state FROM ops.review_item WHERE id = %s", item) == "accepted"
-
-
-def test_request_area_report_accept_over_the_daily_limit_keeps_the_item_open(
-    world: dict[str, Any], su: psycopg.Connection, member: tuple[TestClient, int, str]
-) -> None:
-    c, _, _ = member
-    fill_day(su, world["listings"]["filler"])
-    item = _research_item(su, world["listings"]["review"])
-    r = c.post(f"/api/review/{item}/accept", json={"choice": "request_area_report"}, headers=_csrf(c))
-    assert r.status_code == 400 and "daily limit" in r.json()["detail"]
-    assert one(su, "SELECT state FROM ops.review_item WHERE id = %s", item) == "open"
-    assert (
-        one(su, "SELECT count(*) FROM core.listing_report WHERE listing_id = %s", world["listings"]["review"])
-        == 0
-    )
-    assert jobs(su) == []
-
-
-def test_submission_favorite_hook_adds_one_review_item_and_no_job(
-    world: dict[str, Any], su: psycopg.Connection
-) -> None:
-    lid = world["listings"]["review"]
-    uid = int(one(su, "SELECT min(id) FROM auth.app_user"))
-    sub = H.Submission(
-        id=1,
-        author_user_id=uid,
-        client="gemini",
-        text="x",
-        sources=[],
-        about=[],
-        location=None,
-        kind_hint=None,
-        created_at=datetime.now(UTC),
-        state="parsing",
-        person="Anna",
-    )
-
-    async def go() -> None:
-        async with await psycopg.AsyncConnection.connect(world["dsn"], autocommit=True) as conn:
-            async with conn.transaction():
-                from scout.core import changesets
-
-                cs = changesets.create(conn, f"ai:{uid}:scout_parser", "parser")
-                for _ in range(2):
-                    await H.favorite_review(cs, sub, "listing", lid)
-                await H.favorite_review(cs, sub, "place", world["place"])
-
-    asyncio.run(go())
-    rows = su.execute("SELECT kind, refs -> 'target', summary FROM ops.review_item").fetchall()
-    assert len(rows) == 1
-    assert rows[0][0] == "needs_research" and rows[0][1] == {"type": "listing", "id": lid}
-    assert "favorite" in rows[0][2]
-    assert one(su, "SELECT count(*) FROM core.listing_report") == 0 and jobs(su) == []
-    item = asyncio.run(_get_item(world["dsn"], int(one(su, "SELECT id FROM ops.review_item"))))
-    assert [c["id"] for c in review.describe(item)["choices"]] == [
-        "start_house_research",
-        "request_area_report",
-    ]
-
-
-async def _get_item(dsn: str, item_id: int) -> review.ReviewItem:
-    async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
-        item = await review.get(conn, item_id)
-    assert item is not None
-    return item
 
 
 # Stored report --------------------------------------------------------------------------------------------

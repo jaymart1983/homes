@@ -91,7 +91,20 @@ PRICES: dict[str, Price] = {
 HAIKU_LONG = _p("0.50", "2.50", "0.05")
 UNKNOWN_MODEL_ROW = OPUS_5_5
 
-FEATURES = frozenset({"chat", "chat_summary", "parser", "parser_summary", "journal"})
+FEATURES = frozenset(
+    {
+        "chat",
+        "chat_summary",
+        "parser",
+        "parser_summary",
+        "journal",
+        # AiR (AIR-PLAN stream S3). The AiR monthly cap (scout.air.spend) counts the rows of all features.
+        "air_chat",
+        "air_summary",
+        "air_research",
+        "air_web",
+    }
+)
 
 
 @dataclass(frozen=True)

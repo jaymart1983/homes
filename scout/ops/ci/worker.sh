@@ -79,7 +79,6 @@ run_compose() {
   printf 'DATABASE_URL=postgres://scout_owner:%s@db:5432/scoutguide?sslmode=disable\n' "$pw_owner" >"$work/env/migrate.env"
   printf 'SCOUT_DB_WORKER_PASSWORD=%s\nSCOUT_DB_BACKUP_PASSWORD=%s\n' "$pw_worker" "$pw_backup" >"$work/env/worker.env"
   : >"$work/env/app.env"
-  : >"$work/env/mail.env"
   : >"$work/secrets/realtyapi_key"
   : >"$work/secrets/anthropic_key"
   openssl rand -base64 48 >"$work/secrets/backup_passphrase"
@@ -106,7 +105,7 @@ run_compose() {
   services="$(COMPOSE_PROFILES=worker dc config --services)" || fail "C1: compose config failed with the profile worker."
   grep -qx worker <<<"$services" || fail "C1: the profile worker has no worker service."
   worker_profile_on && fail "C1: worker_profile_on is true with no COMPOSE_PROFILES."
-  COMPOSE_PROFILES="mail, worker" worker_profile_on || fail "C1: worker_profile_on does not find the worker profile."
+  COMPOSE_PROFILES="tools, worker" worker_profile_on || fail "C1: worker_profile_on does not find the worker profile."
 
   log "C2: start db, apply the migrations, start the worker with the profile."
   dc up -d db >/dev/null

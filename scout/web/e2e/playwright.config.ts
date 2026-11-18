@@ -1,4 +1,4 @@
-// Browser tests of the web shell and the map (P0-07). Run with e2e/run.sh.
+// Browser tests of the web shell and the map (P0-07). Run with e2e/run.sh. The phone project is 375 px wide (AIR-PLAN S2).
 // The test server (e2e/server.py) uses the E-7 policy of the app. The tests answer each API request.
 import { defineConfig, devices } from '@playwright/test';
 
@@ -26,10 +26,10 @@ export default defineConfig({
 	projects: [
 		{ name: 'desktop', use: { ...devices['Desktop Chrome'], launchOptions } },
 		{
-			name: 'phone-390',
+			name: 'phone-375',
 			use: {
 				...devices['Desktop Chrome'],
-				viewport: { width: 390, height: 844 },
+				viewport: { width: 375, height: 812 },
 				deviceScaleFactor: 3,
 				isMobile: true,
 				hasTouch: true,

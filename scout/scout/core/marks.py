@@ -28,6 +28,9 @@ Rules:
    A failed hook is logged and does not stop the mark change.
    A favorite from a send_to_scout mark item does not use this path. It queues no job
    (scout.core.submission_handlers adds one needs_research review item).
+8. AI favorites (round 4, owner 2026-11-17): AiR and AiF favorite listings with set_ai_favorite().
+   Each one has its own row (actor air or aif, no person). A person's row is never changed by it.
+   It runs no favorite hook. The role scout_worker can use it. list_marks() returns the actor of each row.
 """
 
 from __future__ import annotations
@@ -58,8 +61,12 @@ CLEAR_STATE: dict[str, Any] = {
     "want_to_go": False,
     "rating": None,
 }
+#: The owners of a mark row: a person (user), AiR or AiF.
+AI_ACTORS = ("air", "aif")
+AI_NAMES = {"air": "AiR", "aif": "AiF"}
 # Value of core.note.via, and the audit channel of each value.
 VIA_CHANNEL = {
+    "air": "agent",
     "ui": "ui",
     "claude": "mcp",
     "gemini": "mcp",
@@ -192,10 +199,12 @@ def revive_values(values: Mapping[str, Any]) -> dict[str, Any]:
 
 
 _SELECT = """
-    SELECT n.id, n.entity_type, n.entity_id, n.author_user_id AS user_id, u.display_name AS user_name,
-           n.is_favorite, n.dismissed, n.visited, n.want_to_go, n.rating, n.via, n.updated_at
+    SELECT n.id, n.entity_type, n.entity_id, n.author_user_id AS user_id,
+           coalesce(u.display_name,
+                    CASE n.actor WHEN 'air' THEN 'AiR' WHEN 'aif' THEN 'AiF' END) AS user_name,
+           n.actor, n.is_favorite, n.dismissed, n.visited, n.want_to_go, n.rating, n.via, n.updated_at
       FROM core.note n
-      JOIN auth.app_user u ON u.id = n.author_user_id
+      LEFT JOIN auth.app_user u ON u.id = n.author_user_id
 """
 
 
@@ -396,6 +405,71 @@ async def list_marks(
         where += " AND n.entity_id = ANY(%s)"
         params.append(entity_ids)
     async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(_SELECT + where + " ORDER BY n.entity_id, n.author_user_id", params)
+        await cur.execute(
+            _SELECT + where + " ORDER BY n.entity_id, n.author_user_id NULLS LAST, n.actor", params
+        )
         rows = await cur.fetchall()
     return [_public(r) for r in rows]
+
+
+async def set_ai_favorite(
+    conn: psycopg.AsyncConnection, *, actor: str, listing_id: int, favorite: bool
+) -> dict[str, Any]:
+    """Set or clear the favorite of AiR or AiF on one listing (rule 8). Return the row as list_marks has it.
+
+    Raise MarkRefused for an unknown actor and MarkTargetMissing for a listing that does not exist.
+    The function does not read the schema auth, so the role scout_worker can use it.
+    """
+    if actor not in AI_ACTORS:
+        raise MarkRefused(f"The AI actor {actor!r} is not known.")
+    try:
+        async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """
+                INSERT INTO core.note (entity_type, entity_id, author_user_id, actor, via)
+                VALUES ('listing', %s, NULL, %s, 'air')
+                ON CONFLICT (entity_type, entity_id, actor) WHERE author_user_id IS NULL DO NOTHING
+                """,
+                (listing_id, actor),
+            )
+            await cur.execute(
+                "SELECT id, is_favorite, deleted_at FROM core.note"
+                " WHERE entity_type = 'listing' AND entity_id = %s AND actor = %s AND author_user_id IS NULL"
+                " FOR UPDATE",
+                (listing_id, actor),
+            )
+            old = await cur.fetchone()
+            assert old is not None
+            was = bool(old["is_favorite"]) and old["deleted_at"] is None
+            if was != favorite or old["deleted_at"] is not None:
+                await cur.execute(
+                    "UPDATE core.note SET is_favorite = %s, via = 'air', updated_at = now(),"
+                    " deleted_at = NULL"
+                    " WHERE id = %s",
+                    (favorite, old["id"]),
+                )
+                await _audit(
+                    cur,
+                    f"ai:{actor}",
+                    VIA_CHANNEL["air"],
+                    None,
+                    old["id"],
+                    "update",
+                    "is_favorite",
+                    was,
+                    favorite,
+                    None,
+                )
+            await cur.execute(
+                """
+                SELECT n.entity_type, n.entity_id, NULL::int AS user_id, %s AS user_name, n.actor,
+                       n.is_favorite, n.dismissed, n.visited, n.want_to_go, n.rating, n.via, n.updated_at
+                  FROM core.note n WHERE n.id = %s
+                """,
+                (AI_NAMES[actor], old["id"]),
+            )
+            row = await cur.fetchone()
+    except psycopg.errors.ForeignKeyViolation:
+        raise MarkTargetMissing(f"The listing with id {listing_id} does not exist.") from None
+    assert row is not None
+    return dict(row)

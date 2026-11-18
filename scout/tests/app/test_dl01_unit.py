@@ -77,7 +77,7 @@ def test_documents_with_app_values(client: TestClient, monkeypatch: pytest.Monke
     aasa = client.get(wellknown.AASA_PATH).json()
     detail = aasa["applinks"]["details"][0]
     assert detail["appIDs"] == [TEAM_APP_ID]
-    assert [c["/"] for c in detail["components"]] == ["/l/*", "/p/*", "/e/*", "/a/*", "/n/*", "/s/*", "/map"]
+    assert [c["/"] for c in detail["components"]] == ["/l/*", "/p/*", "/e/*", "/a/*", "/map"]
     statements = client.get(wellknown.ASSETLINKS_PATH).json()
     assert statements == [
         {
@@ -124,8 +124,6 @@ def test_the_documents_cover_each_link_form() -> None:
         links.place_url(3, ORIGIN),
         links.event_url(4, ORIGIN),
         links.area_url("millcreek", ORIGIN),
-        links.note_url(5, ORIGIN),
-        links.submission_url(6, ORIGIN),
         links.map_url(
             center=(40.7, -111.9), zoom=14, layers=["listings"], sel=("listing", 12), origin=ORIGIN
         ),

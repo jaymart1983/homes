@@ -156,18 +156,19 @@ def test_merge_keeps_the_end_after_the_start() -> None:
 
 
 def test_review_item_facts_read_the_parser_item_shape() -> None:
-    from scout.ai.parser import ParsedItem
     from scout.connectors.events_maintain import item_facts
 
-    fields = ParsedItem(
-        action="add_event",
-        title="Winter  Market",
-        starts_at="2027-03-12T18:00:00",
-        ends_at="2027-03-12T17:00:00",
-        venue="Gateway Plaza",
-        address="100 S 300 W, Salt Lake City, UT 84101",
-        category="market",
-    ).model_dump(mode="json")
+    # The JSON shape of one item of the old parser (scout.ai.parser is gone, AIR-PLAN D1).
+    fields = {
+        "action": "add_event",
+        "title": "Winter  Market",
+        "starts_at": "2027-03-12T18:00:00",
+        "ends_at": "2027-03-12T17:00:00",
+        "venue": "Gateway Plaza",
+        "address": "100 S 300 W, Salt Lake City, UT 84101",
+        "category": "market",
+        "url": None,
+    }
     facts = item_facts(fields, [{"url": "https://example.org/market"}], 0)
     assert facts is not None
     assert facts.title == "Winter Market" and facts.venue_name == "Gateway Plaza"

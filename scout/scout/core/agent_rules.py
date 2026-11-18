@@ -35,11 +35,24 @@ from scout.egress.deny import is_denied_host
 
 # Lease of a claim (section 3.2 step 10 and section 3.3 step 5).
 # OPT-RESEARCH adds the task area: an area research run has no photo step.
-LEASE = {"favorite": timedelta(hours=2), "candidates": timedelta(hours=3), "area": timedelta(minutes=90)}
+# AiR cloud research adds the task air. Each progress write of the session renews its lease
+# (scout.air.cloud.LEASE_STEP), up to scout.air.cloud.LEASE_MAX after the claim.
+LEASE = {
+    "favorite": timedelta(hours=2),
+    "candidates": timedelta(hours=3),
+    "area": timedelta(minutes=90),
+    "air": timedelta(hours=2),
+}
 # The job kind of each task text.
-TASK_KIND = {"favorite": "favorite_research", "candidates": "candidate_screen", "area": "area_research"}
+TASK_KIND = {
+    "favorite": "favorite_research",
+    "candidates": "candidate_screen",
+    "area": "area_research",
+    "air": "air_research",
+}
 # A job of these kinds is done only with a report. The report tool sets "done".
-REPORT_KINDS = frozenset({"favorite_research", "area_research"})
+# For air_research, finish_air_research is the report tool.
+REPORT_KINDS = frozenset({"favorite_research", "area_research", "air_research"})
 # Expiry of a photo URL from get_listing_photos (section 4.2).
 PHOTO_URL_TTL = timedelta(hours=6)
 # General limits of the agent user (section 4.4).

@@ -17,8 +17,6 @@ export const DEEP_LINK_FORMS: readonly { form: string; pattern: RegExp }[] = [
 	{ form: '/p/<place id>', pattern: /^\/p\/[A-Za-z0-9_-]{1,64}$/ },
 	{ form: '/e/<event id>', pattern: /^\/e\/[A-Za-z0-9_-]{1,64}$/ },
 	{ form: '/a/<area slug>', pattern: /^\/a\/[a-z0-9-]{1,64}$/ },
-	{ form: '/n/<note id>', pattern: /^\/n\/[A-Za-z0-9_-]{1,64}$/ },
-	{ form: '/s/<submission id>', pattern: /^\/s\/[A-Za-z0-9_-]{1,64}$/ },
 	{ form: '/map', pattern: /^\/map$/ }
 ];
 

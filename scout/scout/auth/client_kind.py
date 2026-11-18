@@ -13,12 +13,32 @@ Rules:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from scout.auth.oauth_config import client_kind_for, client_kind_for_redirect
 from scout.auth.oauth_store import Caller
-from scout.core.plan_notes import Actor
 
 # Client values of core.submission.client. The agent token gets 403 on /mcp, so it never sends a submission.
 SUBMISSION_CLIENTS = ("claude", "gemini", "mcp_other")
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Who makes a change. The old Scouting plan notes are gone (AIR-PLAN S1). This is a minimal copy.
+
+    user_id is the person. client is the client kind. ai is True for an AI write.
+    channel is the ops.audit_log channel.
+    """
+
+    user_id: int
+    client: str = "ui"
+    ai: bool = False
+    channel: str = "ui"
+
+    @property
+    def text(self) -> str:
+        """Return the actor text: user:<id> or ai:<user id>:<client>."""
+        return f"ai:{self.user_id}:{self.client}" if self.ai else f"user:{self.user_id}"
 
 
 class ClientKindError(ValueError):
@@ -49,6 +69,7 @@ def actor_for_submission(author_user_id: int, client: str) -> Actor:
 
 
 __all__ = [
+    "Actor",
     "SUBMISSION_CLIENTS",
     "ClientKindError",
     "actor_for_caller",

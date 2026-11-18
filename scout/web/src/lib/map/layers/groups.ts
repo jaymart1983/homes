@@ -1,15 +1,17 @@
 // Layer chips by group (PLAN.md section 9.3, work package UI-02).
 //
-// Groups: Homes, Daily life, Events, Outdoors, Notes, Reference. The place categories come from
+// Groups: Homes, Daily life, Events, Outdoors, Reference. The place categories come from
 // GET /api/place-categories, so a new category gets a chip with no code change.
-// The Notes group (CH-9) and the Reference group (phase 3 and 7 packages) show a note until they exist.
+// S5 (AiR rebuild): the layer sheet is the only place that turns a layer on or off. It also lists the amenity
+// clusters, the price heat and the optional layers. Each layer that is on gets a pill on the map.
+// The Reference group shows a note when the server has no optional layer.
 // The browser keeps the choice of the person (localStorage). Storage can fail. Each read has a default.
 import { checkCustom, dayIn, presetWindow, type EventWindow, type WindowPreset } from '../../place/dates';
 
-export type GroupKey = 'homes' | 'daily_life' | 'events' | 'outdoors' | 'notes' | 'reference';
+export type GroupKey = 'homes' | 'daily_life' | 'events' | 'outdoors' | 'reference';
 
 export interface LayerChip {
-	/** "listings", "campgrounds", "events", or "cat:<category key>". */
+	/** "listings", "campgrounds", "events", "cat:<category key>", "clusters", "heat" or "opt:<layer key>". */
 	key: string;
 	label: string;
 	count: number | null;
@@ -118,6 +120,12 @@ export interface GroupInput {
 	campgrounds: { on: boolean; count: number };
 	events: { count: number | null };
 	colors: (key: string) => string;
+	/** AI-11b amenity clusters. */
+	clusters?: { on: boolean; count: number | null; color?: string };
+	/** OPT-HEAT. Only when the server switch is on. */
+	heat?: { enabled: boolean; on: boolean };
+	/** OPT-LAYERS that the server lists. */
+	optional?: { key: string; label: string; on: boolean }[];
 }
 
 export function buildGroups(i: GroupInput): LayerGroup[] {
@@ -136,12 +144,20 @@ export function buildGroups(i: GroupInput): LayerGroup[] {
 		{
 			key: 'homes',
 			label: 'Homes',
-			chips: [{ key: 'listings', label: 'Listings', count: i.listings.count, on: i.listings.on, disabled: false }]
+			chips: [
+				{ key: 'listings', label: 'Listings', count: i.listings.count, on: i.listings.on, disabled: false },
+				...(i.heat?.enabled ? [{ key: 'heat', label: 'Price heat', count: null, on: i.heat.on, disabled: false }] : [])
+			]
 		},
 		{
 			key: 'daily_life',
 			label: 'Daily life',
-			chips: daily,
+			chips: [
+				...daily,
+				...(i.clusters
+					? [{ key: 'clusters', label: 'Clusters', count: i.clusters.on ? i.clusters.count : null, on: i.clusters.on, disabled: false, color: i.clusters.color }]
+					: [])
+			],
 			note: daily.length ? undefined : 'No places yet',
 			hint: daily.length ? undefined : 'The Overture and OSM place loads fill this group.'
 		},
@@ -158,8 +174,13 @@ export function buildGroups(i: GroupInput): LayerGroup[] {
 				...outdoors
 			]
 		},
-		{ key: 'notes', label: 'Notes', chips: [], note: 'Not built yet', hint: 'Scouting plan pins come with the Plan screen.' },
-		{ key: 'reference', label: 'Reference', chips: [], note: 'Not built yet', hint: 'Parcels, hazards and rail come in a later package.' }
+		{
+			key: 'reference',
+			label: 'Reference',
+			chips: (i.optional ?? []).map((o) => ({ key: `opt:${o.key}`, label: o.label, count: null, on: o.on, disabled: false })),
+			note: i.optional?.length ? undefined : 'Not built yet',
+			hint: i.optional?.length ? undefined : 'Parcels, hazards and rail come in a later package.'
+		}
 	];
 }
 

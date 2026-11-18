@@ -32,7 +32,6 @@ def make_app(conninfo: str, *, blueprints: Iterable[BlueprintFactory] = ()) -> p
     Each extra blueprint gets the namespace "test<n>".
     A factory returns a new blueprint each time, because App.add_tasks_from() changes the blueprint.
     """
-    from scout.jobs.mail import build_blueprint as build_mail_blueprint
     from scout.jobs.tasks import build_blueprint
 
     app = procrastinate.App(
@@ -44,8 +43,6 @@ def make_app(conninfo: str, *, blueprints: Iterable[BlueprintFactory] = ()) -> p
         ),
     )
     app.add_tasks_from(build_blueprint(), namespace=NAMESPACE)
-    # Work package M3: the mail ingest task on the queue "mail".
-    app.add_tasks_from(build_mail_blueprint(), namespace=NAMESPACE)
     for n, factory in enumerate(blueprints):
         app.add_tasks_from(factory(), namespace=f"test{n}")
     return app

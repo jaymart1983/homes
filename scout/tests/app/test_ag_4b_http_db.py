@@ -24,7 +24,13 @@ from tests.app.test_mcp00_oauth_db import claude_tokens, enroll
 
 CONTRACT = Path(__file__).resolve().parents[2] / "contracts" / "agent"
 # OPT-RESEARCH adds the read tool get_area_research_request.
-READ_TOOLS = {"get_listing_for_review", "get_listing_photos", "get_area_research_request"}
+READ_TOOLS = {
+    "get_listing_for_review",
+    "get_listing_photos",
+    "get_area_research_request",
+    "get_air_research_run",
+    "get_air_run_listings",
+}
 
 
 @pytest.fixture(scope="module")

@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { errorText } from '../api';
 	import { session } from '../session.svelte';
-	import { listingMarks, type Mark, type MarkChange } from './marks.svelte';
+	import { actorOf, favoriteNames, listingMarks, type Mark, type MarkChange } from './marks.svelte';
 
 	interface Props {
 		listingId: number;
@@ -16,8 +16,10 @@
 	let error = $state('');
 
 	let all = $derived(listingMarks.of(listingId));
-	let mine = $derived(all.find((m) => m.user_id === session.user?.id) ?? null);
-	let others = $derived(all.filter((m) => m.user_id !== session.user?.id));
+	let mine = $derived(all.find((m) => actorOf(m) === 'user' && m.user_id === session.user?.id) ?? null);
+	let others = $derived(all.filter((m) => actorOf(m) === 'user' && m.user_id !== session.user?.id));
+	/** Round 4: who favorited the listing, people and AiR or AiF. */
+	let favBy = $derived(favoriteNames(listingMarks.rows, listingId));
 
 	async function change(c: MarkChange) {
 		busy = true;
@@ -67,6 +69,9 @@
 			>
 		{/each}
 	</div>
+	{#if favBy.length}
+		<p class="small fav-by" data-testid="favorited-by">♥ Favorited by {favBy.join(', ')}</p>
+	{/if}
 	{#each others as m (m.user_id)}
 		<p class="muted small" data-testid="other-marks">{m.user_name}: {words(m)}</p>
 	{/each}
@@ -105,5 +110,9 @@
 	.small {
 		font-size: 0.85rem;
 		margin: 2px 0;
+	}
+	.fav-by {
+		color: var(--favorite);
+		font-weight: 600;
 	}
 </style>

@@ -1,20 +1,16 @@
-"""Tests for the AI-12, CH-11, E-13, P0-09 and M-GATE kits. Synthetic files only. No network request."""
+"""Tests for the AI-12, E-13 and P0-09 kits. Synthetic files only. No network request."""
 
 from __future__ import annotations
 
 import csv
 import json
-from datetime import date
-from email.message import EmailMessage
 from pathlib import Path
 
 import area_intel_eval as ai
 import calibration as cal
 import capture_check as cap
-import chat_gates_eval as cg
-import mail_checks as mc
 import pytest
-from kit_common import CHECK, FAIL, INFO, PASS, KitError, parse_headers
+from kit_common import CHECK, FAIL, PASS, KitError, parse_headers
 
 # Documentation addresses (RFC 5737). No real address is in a test.
 HOME_IP = "203.0.113.7"
@@ -118,73 +114,6 @@ def test_tc1_checks():
         ai.tc1("other", 3, "count", None, 1, "include", [])
 
 
-# --------------------------------------------------------------------------------------- CH-11
-
-
-def test_gs1():
-    assert cg.gs1(True, 0, False, False, 100).verdict == PASS
-    rep = cg.gs1(True, 10, True, False, 100)
-    assert rep.verdict == FAIL
-    assert any("Haiku fallback" in n for n in rep.notes)
-
-
-def test_gs2_speed_and_projection(tmp_path):
-    rows = [["2027-01-05T10:00:00Z", "chat", "1.00", "9000"]] * 3 + [
-        ["2027-01-06T10:00:00Z", "chat_summary", "0.50", ""]
-    ]
-    rows.append(["2027-01-04T10:00:00Z", "chat", "99", "1000"])  # before the cycle
-    path = _csv(tmp_path / "u.csv", ["created_at", "feature", "cost_usd", "first_token_ms"], rows)
-    rep = cg.gs2(path, date(2027, 1, 5), 30, date(2027, 1, 11), route_b=False)
-    items = _by_item(rep)
-    assert items["Median first_token_ms"].verdict == PASS
-    assert items["Cycle projection"].verdict == PASS  # 3.50 / 7 * 30 = 15
-    rep_b = cg.gs2(path, date(2027, 1, 5), 30, date(2027, 1, 5), route_b=True)
-    assert _by_item(rep_b)["Cycle projection"].verdict == FAIL  # 3.50 * 30 = 105 > 20
-
-
-def _sheet(tmp_path, runs: dict[tuple[str, str], list[str]]) -> Path:
-    rows = []
-    for (client, prompt), values in runs.items():
-        for n, v in enumerate(values, 1):
-            d = "y" if prompt in {"3", "8"} else "na"
-            rows.append([client, prompt, n, v, d, "y"])
-    return _csv(tmp_path / "s.csv", ["client", "prompt", "run", "a", "d", "c"], rows)
-
-
-def test_score_pass_fail_and_incomplete(tmp_path):
-    runs = {
-        ("claude-android", "1"): ["y", "y", "y", "y", "n"],
-        ("claude-android", "3"): ["y"] * 5,
-        ("gemini-iphone", "1"): ["y", "y", "y", "n", "n"],
-        ("gemini-web", "1"): ["y"] * 3,
-    }
-    rep = cg.score(_sheet(tmp_path, runs), ["a", "d"], "T-MCP-B")
-    items = _by_item(rep)
-    assert items["claude-android"].verdict == PASS
-    assert items["gemini-iphone"].verdict == FAIL
-    assert items["gemini-web"].verdict == CHECK
-    assert items["claude-android c"].verdict == INFO
-
-
-def test_score_bad_value(tmp_path):
-    path = _csv(tmp_path / "s.csv", ["client", "prompt", "run", "a"], [["x", "1", "1", "maybe"]])
-    with pytest.raises(KitError):
-        cg.score(path, ["a"], "t")
-
-
-def test_gs5(tmp_path):
-    rows = []
-    for q in range(20):
-        rows.append([q, "owner", "yes"])
-        rows.append([q, "wife", "yes" if q < 16 else "no"])
-    rep = cg.gs5(_csv(tmp_path / "r.csv", ["question", "rater", "acceptable"], rows))
-    assert _by_item(rep)["Acceptable to both persons"].verdict == PASS
-    rows[-3] = [18, "wife", "no"]
-    rows[1] = [0, "wife", "no"]
-    rep = cg.gs5(_csv(tmp_path / "r.csv", ["question", "rater", "acceptable"], rows))
-    assert _by_item(rep)["Acceptable to both persons"].verdict == FAIL
-
-
 # ---------------------------------------------------------------------------------------- E-13
 
 
@@ -274,63 +203,3 @@ def test_ci_minutes(tmp_path):
     assert items["Monthly plan limit"].verdict == CHECK
     with pytest.raises(KitError):
         cal.ci_minutes([path], done=0, total=1, monthly_limit=None)
-
-
-# -------------------------------------------------------------------------------------- M-GATE
-
-
-def _eml(received: list[str], auth: str) -> bytes:
-    msg = EmailMessage()
-    for r in received:
-        msg["Received"] = r
-    msg["Authentication-Results"] = auth
-    msg["From"] = "test@scoutguide.net"
-    msg.set_content("test")
-    return bytes(msg)
-
-
-GOOD_AUTH = (
-    "mx.google.com; dkim=pass header.i=@scoutguide.net header.s=cf; spf=pass; "
-    "dmarc=pass (p=NONE) header.from=scoutguide.net"
-)
-
-
-def test_headers_pass_and_ip_not_printed():
-    raw = _eml(["from smtp.mx.cloudflare.net ([198.51.100.20]) by mx.google.com"], GOOD_AUTH)
-    rep = mc.check_headers(raw, HOME_IP)
-    assert rep.verdict == PASS
-    assert HOME_IP not in rep.markdown()
-
-
-def test_headers_home_ip_and_failed_dkim():
-    raw = _eml([f"from mail.scoutguide.net ([{HOME_IP}]) by relay"], "mx.google.com; dkim=fail; dmarc=fail")
-    rep = mc.check_headers(raw, HOME_IP)
-    items = _by_item(rep)
-    assert items["Home IP in Received headers"].verdict == FAIL
-    assert items["DKIM d=scoutguide.net"].verdict == FAIL
-    assert items["DMARC"].verdict == FAIL
-    assert HOME_IP not in rep.markdown()
-
-
-def test_headers_similar_ip_is_not_a_match():
-    raw = _eml(["from x ([203.0.113.70]) by y"], GOOD_AUTH)
-    assert _by_item(mc.check_headers(raw, HOME_IP))["Home IP in Received headers"].verdict == PASS
-
-
-def test_headers_bad_ip():
-    with pytest.raises(KitError):
-        mc.check_headers(_eml(["x"], GOOD_AUTH), "not-an-ip")
-
-
-def test_hashes(tmp_path):
-    sent, got = tmp_path / "sent", tmp_path / "got"
-    sent.mkdir()
-    got.mkdir()
-    for name, data in (("a.bin", b"1"), ("b.bin", b"2"), ("c.bin", b"3")):
-        (sent / name).write_bytes(data)
-    (got / "a.bin").write_bytes(b"1")
-    (got / "b.bin").write_bytes(b"X")
-    items = _by_item(mc.compare_hashes(sent, got))
-    assert items["Lost files"].value == "c.bin"
-    assert items["Damaged files"].value == "b.bin"
-    assert items["Lost files"].verdict == FAIL

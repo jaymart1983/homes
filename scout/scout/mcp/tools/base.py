@@ -39,7 +39,6 @@ from scout.api.db import Pools
 from scout.auth import oauth_config as cfg
 from scout.auth.oauth_store import Caller
 from scout.core import links
-from scout.core import plan_notes as pn
 from scout.mcp import output_filter
 
 log = logging.getLogger("scout.mcp.tools")
@@ -685,7 +684,8 @@ async def marks_for(
         await cur.execute(
             """
             SELECT n.entity_type, n.entity_id, n.author_user_id,
-                   coalesce(p.display_name, 'user ' || n.author_user_id) AS person,
+                   coalesce(p.display_name, CASE n.actor WHEN 'air' THEN 'AiR' WHEN 'aif' THEN 'AiF' END,
+                            'user ' || n.author_user_id) AS person,
                    n.is_favorite, n.rating, n.visited, n.want_to_go, n.dismissed, n.tags, n.via, n.updated_at
               FROM core.note n
               JOIN unnest(%s::text[], %s::bigint[]) AS k(t, i) ON k.t = n.entity_type AND k.i = n.entity_id
@@ -720,72 +720,6 @@ def mark_view(row: dict[str, Any], viewer_id: int) -> dict[str, Any]:
     if row["tags"]:
         out["tags"] = list(row["tags"])
     return out
-
-
-async def direct_plan_notes(
-    conn: AsyncConnection, pairs: list[tuple[str, int]], per_record: int = 3
-) -> dict[tuple[str, int], dict[str, Any]]:
-    """Return the layer 1 note fields of each record from the notes that link to it directly.
-
-    This is the cheap form for a list of rows. get_record uses the full context match of plan_context.
-    """
-    if not pairs:
-        return {}
-    types = [t for t, _ in pairs]
-    ids = [i for _, i in pairs]
-    async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(
-            """
-            SELECT k.t AS entity_type, k.i AS entity_id, x.note_ids, x.total
-              FROM unnest(%s::text[], %s::bigint[]) AS k(t, i)
-              CROSS JOIN LATERAL (
-                SELECT (array_agg(n.id ORDER BY n.created_at DESC, n.id DESC))[1:%s] AS note_ids,
-                       count(*) AS total
-                  FROM core.scouting_note_link sl
-                  JOIN core.scouting_note n ON n.id = sl.note_id AND n.status = 'active'
-                 WHERE sl.entity_type = k.t AND sl.entity_id = k.i
-              ) x
-             WHERE x.total > 0
-            """,
-            (types, ids, per_record),
-        )
-        rows = await cur.fetchall()
-    all_ids = sorted({int(n) for r in rows for n in (r["note_ids"] or [])})
-    notes = await pn.load_notes(conn, all_ids)
-    out: dict[tuple[str, int], dict[str, Any]] = {}
-    for r in rows:
-        short = []
-        for nid in r["note_ids"] or []:
-            note = notes.get(int(nid))
-            if note is None:
-                continue
-            view = pn.note_view(note, [])
-            short.append(
-                {
-                    "note_id": view["note_id"],
-                    "summary_line": view["summary_line"],
-                    "person": view["person"],
-                    "scout_url": None,
-                }
-            )
-        out[(r["entity_type"], int(r["entity_id"]))] = {
-            "plan_notes": short,
-            "plan_notes_more": max(0, int(r["total"]) - len(short)),
-        }
-    return out
-
-
-def add_plan_notes(
-    row: dict[str, Any], key: tuple[str, int], notes: dict[tuple[str, int], dict[str, Any]], origin: str
-) -> None:
-    """Set plan_notes and plan_notes_more on one result row, with a scout_url for each note."""
-    found = notes.get(key)
-    items = []
-    if found:
-        for n in found["plan_notes"]:
-            items.append({**n, "scout_url": links.note_url(n["note_id"], origin)})
-    row["plan_notes"] = items
-    row["plan_notes_more"] = found["plan_notes_more"] if found else 0
 
 
 async def photo_block(call: Call, listing_id: int) -> dict[str, Any]:

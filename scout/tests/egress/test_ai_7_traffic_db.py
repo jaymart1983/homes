@@ -356,7 +356,17 @@ async def test_an_event_that_left_the_feed_is_not_current(ai7: dict[str, str]) -
     recorder = Recorder((200, events), (200, without_closure))
     async with cache_for(ai7["worker"], UDOT_FEED, recorder) as (cache, pool):
         assert (await cache.ensure_fresh()).outcome == "ok"
-        _sql(ai7, "DELETE FROM jobs.egress_host")
+        # Move the first refresh one hour back. Then the result does not depend on the order of two now()
+        # values of the database. The WSL2 clock can step back a small amount under load.
+        _sql(
+            ai7,
+            """
+            UPDATE core.activity_item SET last_seen_at = last_seen_at - interval '1 hour'
+             WHERE layer_key = 'udot_events';
+            UPDATE core.gis_layer SET last_ok_at = last_ok_at - interval '1 hour' WHERE key = 'udot_events';
+            DELETE FROM jobs.egress_host;
+            """,
+        )
         assert (await cache.ensure_fresh(force=True)).outcome == "ok"
         async with pool.connection() as conn:
             near = await events_near(conn, "udot_events", *SLC, 1609)

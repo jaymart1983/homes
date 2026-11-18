@@ -66,7 +66,7 @@ META_COLUMNS = frozenset({LOCK_COLUMN, SOURCE_COLUMN})
 _BOOK_COLUMNS = frozenset({"updated_at", "updated_by"})
 # Tables with no hidden_at column that hide a row with a status value: table -> (column, value, actor column).
 # An undo of an inserted row sets this value (SUB-01: a note that the submission parser wrote).
-STATUS_HIDE: dict[str, tuple[str, str, str]] = {"core.scouting_note": ("status", "archived", "archived_by")}
+STATUS_HIDE: dict[str, tuple[str, str, str]] = {}
 # Columns that the caller cannot set with update(). Provenance columns change only through this module.
 PROTECTED_COLUMNS = frozenset(
     {
@@ -136,7 +136,6 @@ class NotOwner(ChangeSetError):
 # owner_columns() also finds each other core column with a foreign key to auth.app_user(id).
 OWNER_COLUMNS: dict[str, str] = {
     "core.note": "author_user_id",
-    "core.scouting_note": "author_user_id",
     "core.saved_search": "user_id",
 }
 

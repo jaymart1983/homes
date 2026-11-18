@@ -55,15 +55,22 @@ start_db() {
 
 load_list_sql() {
   # Print SQL that fills the temporary table ci_readonly from the list file $1.
-  local list="$1" name
-  echo "CREATE TEMP TABLE ci_readonly (name text PRIMARY KEY);"
+  # A line "~schema.table" names a table that a later migration drops. The table counts as listed while it
+  # exists. After the last migration it must not exist.
+  local list="$1" name dropped
+  echo "CREATE TEMP TABLE ci_readonly (name text PRIMARY KEY, dropped boolean NOT NULL DEFAULT false);"
   if [[ -f "$list" ]]; then
     while IFS= read -r name || [[ -n "$name" ]]; do
       name="${name%%#*}"
       name="$(echo "$name" | tr -d '[:space:]')"
       [[ -z "$name" ]] && continue
+      dropped=false
+      if [[ "$name" == "~"* ]]; then
+        dropped=true
+        name="${name#\~}"
+      fi
       [[ "$name" =~ ^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$ ]] || fail "Bad line in $list: '$name'. Use schema.table."
-      echo "INSERT INTO ci_readonly VALUES ('$name');"
+      echo "INSERT INTO ci_readonly VALUES ('$name', $dropped);"
     done <"$list"
   fi
 }

@@ -21,6 +21,7 @@ from starlette.types import Scope
 
 from scout import __version__
 from scout.api import (
+    agent_air_photos,
     agent_manifest,
     area_demographics,
     area_report,
@@ -28,39 +29,26 @@ from scout.api import (
     backup,  # Work package DB-BACKUP.
     candidates,
     changes,
-    chat_cards,
-    cloud_jobs,
     clusters,
-    content,
     criteria,
     deeplinks,
-    events,
     extensions,
     heat,
     jobs,
     listing_ui,
     listings,
-    mail,
-    mail_ai,  # Work package M10.
-    mail_compose,
-    mail_events,  # Work package M8a.
-    mail_links,
     map_layers,
     near,  # Work package AA-01.
     news,
     optional_layers,
     photos,
     places,
-    plan,
-    profile,
     property_context,
     pwa,
     read,
     settings_ai,
-    threads,
     wellknown,
 )
-from scout.api import compare as compare_api
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
@@ -147,8 +135,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ):
                 yield
         finally:
-            # CH-3: stop the event listener and end each event stream before the pools close.
-            await events.shutdown(app)
             # AIR-PLAN 3.1: the shutdown of the optional extension routers.
             await extensions.shutdown_extensions(app)
             await pools.close()
@@ -164,14 +150,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = None
     app.state.pools = None
-    # M6: the content origin serves only /content/*. The app origin never serves /content/*.
-    public_origin = settings.public_origin if settings else os.environ.get("SCOUT_PUBLIC_ORIGIN", "")
-    app.state.content = content.load_content_config(public_origin or "https://app.scoutguide.net")
-    app.add_middleware(SecurityHeadersMiddleware, content_host=app.state.content.host)
+    app.add_middleware(SecurityHeadersMiddleware)
     # E-8 last guard: no /api/ response can hold a portal image URL.
     app.add_middleware(OutputGuardMiddleware)
     # AA-01: a device token of the car app gets 403 on each route other than GET /api/near.
-    # This gate is the last middleware in the list. Thus it runs first, before the content host rule.
+    # This gate is the last middleware in the list. Thus it runs first.
     app.add_middleware(device_tokens.DeviceTokenGate)
     # MCP-00: the OAuth routes and the exact route /mcp sit on the root app, before the web app mount.
     mcp_endpoint = mcp_server.McpEndpoint()
@@ -212,14 +195,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(map_layers.router)
     app.include_router(photos.router)
     app.include_router(photos.alert_router)
-    app.include_router(mail.router)
-    app.include_router(mail_ai.router)
-    app.include_router(mail_compose.router)
-    # M9: links between mail threads and listings, places and events.
-    app.include_router(mail_links.router)
-    app.include_router(content.mail_router)
-    app.include_router(content.content_router)
-    app.include_router(mail_events.router)
     app.include_router(explorer_routes.router)
     app.include_router(explorer_write_routes.router)
     # PC-8: the quote entry form and the calibration of the insurance model.
@@ -230,23 +205,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(candidates.router)
     app.include_router(oauth_settings.router)
     app.include_router(oauth_settings.admin_router)
-    app.include_router(plan.router)
-    app.include_router(threads.router)
-    # CH-3: the event stream of the shared chat (SSE).
-    app.include_router(events.router)
-    # CH-7: the Start, Cancel and Try again taps of the cloud job cards.
-    app.include_router(cloud_jobs.router)
-    # CH-4: the Save and Not now taps of the proposal cards of the chat tools.
-    app.include_router(chat_cards.router)
-    # JRN-02: the Journal and Profile tabs of the Plan destination.
-    app.include_router(profile.router)
     # CH-5: Settings > AI cost. The caps of the AI features and their settings.
     app.include_router(settings_ai.router)
     # DB-BACKUP: Admin > Settings > Backups. The settings and the runs of the database backup job.
     app.include_router(backup.router)
     app.include_router(tiles.router)
-    # CMP-01: compare view and market numbers. The routes read the database only.
-    app.include_router(compare_api.router)
     # OPT-HEAT: optional price heat layer and Census demographics. Both are off after install.
     app.include_router(heat.router)
     app.include_router(area_demographics.router)
@@ -262,6 +225,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(near.router)
     # AG-5: the run manifest of the cloud agents. The manifest token is its only credential.
     app.include_router(agent_manifest.router)
+    # AiR cloud research: the photo lists of an air claim. The manifest token is its only credential.
+    app.include_router(agent_air_photos.router)
 
     # AIR-PLAN 3.1: the optional routers (saved areas, files, notifications, AiR). Before the web app mount.
     extensions.include_extensions(app)

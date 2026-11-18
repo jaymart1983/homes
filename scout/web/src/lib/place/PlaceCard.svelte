@@ -1,14 +1,13 @@
 <!--
 	Place card (PLAN.md section 9.4, work package UI-02): category, open status with its reason,
 	"Mark closed" and "Mark open" (the vote of this person, with an audit row on the server),
-	"Open in Google Maps", contact data, the source attribution and the Plan notes of the place (CH-9).
+	"Open in Google Maps", contact data, the source attribution.
 	No rating and no photo (owner decision). Text only. Each outside link opens only on a tap.
 -->
 <script lang="ts">
+	import AddToFiles from '../files/AddToFiles.svelte';
 	import { errorText } from '../api';
-	import MailLinks from '../mail/MailLinks.svelte';
 	import { LEGACY_NOTE } from '../map/config';
-	import PlanSection from '../plan/PlanSection.svelte';
 	import { loadStatus, sendVote } from './api';
 	import { googleMapsUrl, linkHost, safeExternal } from './links';
 	import { isStatus, reasonLine, STATUS_LABEL, voteLines, type PlaceStatus, type StatusPayload } from './status';
@@ -84,6 +83,7 @@
 	<p class="kind">{categoryLabel}</p>
 	<h2>{text(properties.name) || categoryLabel}</h2>
 	{#if address}<p>{address}</p>{/if}
+	<AddToFiles link={{ place_id: placeId }} title={text(properties.name) || categoryLabel} kind="note" />
 
 	<div class="status">
 		<span class="pill {status}" data-testid="place-status">{STATUS_LABEL[status]}</span>
@@ -139,9 +139,6 @@
 	{/if}
 	{#if properties.legacy}<p class="note">{LEGACY_NOTE}</p>{/if}
 	{#if attribution.length}<p class="muted small">{attribution.join(' · ')}</p>{/if}
-	<!-- M9: the mail threads that are linked to this place. -->
-	<MailLinks entityType="place" entityId={placeId} />
-	<PlanSection type="place" id={placeId} />
 </aside>
 
 <style>
@@ -161,7 +158,7 @@
 	@media (min-width: 800px) {
 		.panel {
 			left: auto;
-			right: 12px;
+			right: calc(8px + var(--files-w, 0px));
 			top: 72px;
 			bottom: 12px;
 			width: 360px;

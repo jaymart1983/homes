@@ -17,8 +17,6 @@
 	let busy = $state(false);
 	let message = $state('');
 	let error = $state('');
-	// M8a: "Hide sender and subject" for mail notifications. Null means that the value is not loaded.
-	let hideMail = $state<boolean | null>(null);
 	// M8b: the phone shell. Null in a browser.
 	const app = shellApi();
 	let appState = $state<ShellPushState | null>(null);
@@ -41,24 +39,6 @@
 		}
 	}
 
-	async function loadHide() {
-		try {
-			hideMail = (await api<{ hide_content: boolean }>('/api/mail/push-settings')).hide_content;
-		} catch {
-			hideMail = null;
-		}
-	}
-
-	async function setHide(value: boolean) {
-		error = '';
-		try {
-			hideMail = (await api<{ hide_content: boolean }>('/api/mail/push-settings', { method: 'PUT', body: { hide_content: value } })).hide_content;
-		} catch (err) {
-			error = errorText(err);
-			await loadHide();
-		}
-	}
-
 	async function load() {
 		try {
 			[config, devices] = await Promise.all([
@@ -74,7 +54,6 @@
 
 	onMount(() => {
 		load();
-		loadHide();
 		app?.pushState().then((s) => (appState = s)).catch(() => (appState = 'unavailable'));
 	});
 
@@ -183,23 +162,11 @@
 		</ul>
 		<button onclick={test} data-testid="push-test">Send a test push</button>
 	{/if}
-	{#if hideMail !== null}
-		<label class="hide" title="A mail notification then shows only “New mail”.">
-			<input type="checkbox" checked={hideMail} onchange={(e) => setHide(e.currentTarget.checked)} data-testid="push-hide-mail" />
-			Hide sender and subject
-		</label>
-	{/if}
 	{#if message}<p role="status">{message}</p>{/if}
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 </section>
 
 <style>
-	.hide {
-		display: flex;
-		gap: 8px;
-		align-items: center;
-		margin-top: 8px;
-	}
 	.devices {
 		list-style: none;
 		padding: 0;

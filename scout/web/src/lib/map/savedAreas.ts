@@ -1,0 +1,138 @@
+// Saved Areas of the map (AIR-PLAN section 3.3 and section 4, "S5 Map").
+// The dropdown lists the areas. A click fits the map to the area and selects it.
+// The selection is in localStorage key "scout.savedArea". Storage can fail. Each read and write is in try/catch.
+import { api, ApiError } from '../api';
+import type { FeatureCollection } from './layers/listings';
+import type { CameraRequest } from './types';
+
+export const SELECTED_KEY = 'scout.savedArea';
+export const NAME_MAX = 60;
+
+export type Bounds = [number, number, number, number];
+
+export interface PolygonGeometry {
+	type: 'Polygon';
+	coordinates: number[][][];
+}
+
+export interface SavedArea {
+	id: number;
+	name: string;
+	/** West, south, east, north. */
+	bounds: Bounds;
+	geometry: PolygonGeometry;
+	/** air or aif: AiR or AiF saved the area from research. */
+	source: 'bounds' | 'drawn' | 'seed' | 'air' | 'aif';
+	/** How AiR or AiF found the boundary. Null for an area of a person. */
+	note?: string | null;
+	listing_count: number;
+	created_by: number | null;
+}
+
+/** Return the list of areas. A server with no Saved Areas API (404) gives an empty list. */
+export async function loadAreas(signal?: AbortSignal): Promise<SavedArea[]> {
+	try {
+		const r = await api<{ areas: SavedArea[] }>('/api/saved-areas', { signal });
+		return Array.isArray(r.areas) ? r.areas : [];
+	} catch (err) {
+		if (err instanceof ApiError && err.status === 404) return [];
+		throw err;
+	}
+}
+
+export function createArea(name: string, shape: { bounds: Bounds } | { geometry: PolygonGeometry }): Promise<SavedArea> {
+	return api<SavedArea>('/api/saved-areas', { method: 'POST', body: { name, ...shape } });
+}
+
+export function renameArea(id: number, name: string): Promise<SavedArea> {
+	return api<SavedArea>(`/api/saved-areas/${id}`, { method: 'PATCH', body: { name } });
+}
+
+export async function deleteArea(id: number): Promise<void> {
+	await api<unknown>(`/api/saved-areas/${id}`, { method: 'DELETE' });
+}
+
+/** Return the tooltip of an area row: the listing count, and for an AI area its author and boundary note. */
+export function areaTitle(a: SavedArea, count: string): string {
+	if (a.source !== 'air' && a.source !== 'aif') return `${count} listings`;
+	const who = a.source === 'air' ? 'AiR' : 'AiF';
+	return `${count} listings · Saved by ${who}${a.note ? ` · ${a.note}` : ''}`;
+}
+
+/** Return true when two area lists show the same rows. The map poll then keeps the old list. */
+export function sameAreas(a: SavedArea[], b: SavedArea[]): boolean {
+	if (a.length !== b.length) return false;
+	return a.every((x, i) => {
+		const y = b[i];
+		return x.id === y.id && x.name === y.name && x.listing_count === y.listing_count && x.bounds.join() === y.bounds.join();
+	});
+}
+
+/** Return the clean name, or null when the name is empty or too long. */
+export function cleanName(name: string): string | null {
+	const text = name.split(/\s+/).filter(Boolean).join(' ');
+	return text.length >= 1 && text.length <= NAME_MAX ? text : null;
+}
+
+/** Return true when another area has the same name (case-insensitive). */
+export function nameTaken(areas: SavedArea[], name: string, exceptId: number | null = null): boolean {
+	const low = name.toLowerCase();
+	return areas.some((a) => a.id !== exceptId && a.name.toLowerCase() === low);
+}
+
+export function readSelected(store: Pick<Storage, 'getItem'> | null = safeLocal()): number | null {
+	try {
+		const v = Number(store?.getItem(SELECTED_KEY) ?? '');
+		return Number.isInteger(v) && v > 0 ? v : null;
+	} catch {
+		return null;
+	}
+}
+
+export function writeSelected(id: number | null, store: Pick<Storage, 'setItem' | 'removeItem'> | null = safeLocal()): void {
+	try {
+		if (id === null) store?.removeItem(SELECTED_KEY);
+		else store?.setItem(SELECTED_KEY, String(id));
+	} catch {
+		// The selection applies to this page view only.
+	}
+}
+
+function safeLocal(): Storage | null {
+	try {
+		return typeof localStorage === 'undefined' ? null : localStorage;
+	} catch {
+		return null;
+	}
+}
+
+/** The camera request that fits the map to the area. */
+export function cameraFor(area: Pick<SavedArea, 'bounds'>, nonce = Date.now()): CameraRequest {
+	const [w, s, e, n] = area.bounds;
+	return {
+		bounds: [
+			[w, s],
+			[e, n]
+		],
+		nonce
+	};
+}
+
+/** The outline of the selected area for the map. No area gives an empty collection. */
+export function outline(area: SavedArea | null): FeatureCollection {
+	if (!area) return { type: 'FeatureCollection', features: [] };
+	return {
+		type: 'FeatureCollection',
+		features: [{ type: 'Feature', id: area.id, geometry: area.geometry, properties: { id: area.id, name: area.name } }]
+	};
+}
+
+/** Round the map bounds to 6 decimals and keep them inside the world. */
+export function cleanBounds(b: Bounds): Bounds {
+	const r = (v: number) => Math.round(v * 1e6) / 1e6;
+	const w = Math.max(-180, r(b[0]));
+	const s = Math.max(-90, r(b[1]));
+	const e = Math.min(180, r(b[2]));
+	const n = Math.min(90, r(b[3]));
+	return [w, s, e, n];
+}

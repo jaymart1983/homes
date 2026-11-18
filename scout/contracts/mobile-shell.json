@@ -65,7 +65,7 @@
     "rule": "The shell opens data.link only if it is a safe app path (scout/mobile/src/links.ts safeAppPath). A full URL or a path under /api, /mcp, /oauth or /.well-known is refused."
   },
   "deep_links": {
-    "forms": ["/l/<listing id>", "/p/<place id>", "/e/<event id>", "/a/<area slug>", "/n/<note id>", "/s/<submission id>", "/map?c=<lat>,<lon>,<zoom>&layers=<list>&sel=<type>:<id>"],
+    "forms": ["/l/<listing id>", "/p/<place id>", "/e/<event id>", "/a/<area slug>", "/map?c=<lat>,<lon>,<zoom>&layers=<list>&sel=<type>:<id>"],
     "aasa_route": "GET /.well-known/apple-app-site-association (DL-01, scout/scout/api/wellknown.py). Content-Type application/json. No redirect. The route reads only the setting SCOUT_IOS_APP_IDS, a comma list of <Team ID>.net.scoutguide.app. With no valid value the document lists no app. LINK_PATTERNS in wellknown.py is the source of truth for the paths. The shell holds no copy of the document.",
     "assetlinks_route": "GET /.well-known/assetlinks.json (DL-01, MOB-03 gives the certificate SHA-256)."
   },

@@ -26,9 +26,6 @@ PACKAGE_DIR = Path(__file__).resolve().parents[2] / "scout"
 
 # The only routes that answer with no session. The login route checks the Origin header and the rate limit.
 PUBLIC_ROUTES = {("GET", "/healthz"), ("POST", "/api/auth/login")}
-# M6: the attachment route of the content origin. Its credential is a signed token, not a session.
-# The app host never serves it (404). tests/app/test_m6_content_db.py has the token checks.
-CONTENT_ROUTES = {("GET", "/content/{token}")}
 # MCP-00: the OAuth routes answer with no session. The approval asks for the password and TOTP.
 # /token checks the client and the code or the refresh token. /register is closed (403).
 # /mcp is not an APIRoute. It needs a Bearer token (tests/app/test_mcp00_unit.py).
@@ -60,6 +57,9 @@ PUBLIC_ROUTES |= {
 # AG-5: the run manifest of the cloud agents. The manifest token in the path is its credential.
 # A wrong token gets 403 (tests/app/test_ag_5_unit.py and test_ag_5_manifest_db.py).
 PUBLIC_ROUTES |= {("GET", "/agent/m/{token}"), ("GET", "/agent/m/{token}/{listing}")}
+# AiR cloud research: the photo list of one run listing. The manifest token in the path is its credential.
+# A wrong token gets 403 (tests/app/test_air_cloud_db.py).
+PUBLIC_ROUTES |= {("GET", "/agent/air/{token}/{listing}")}
 
 
 # Start refusal ----------------------------------------------------------------------------------
@@ -191,15 +191,9 @@ def test_each_route_needs_a_session(extra_env: dict[str, str]) -> None:
         if (method, template) in PUBLIC_ROUTES:
             continue
         resp = client.request(method, path, headers={"Origin": ORIGIN}, json={})
-        expected = 404 if (method, template) in CONTENT_ROUTES else 401
-        assert resp.status_code == expected, f"{method} {path} gave {resp.status_code}"
+        assert resp.status_code == 401, f"{method} {path} gave {resp.status_code}"
         checked += 1
     assert checked == len(calls) - len(PUBLIC_ROUTES)
-    # On the content host, each app route gets 404.
-    blob = TestClient(app, base_url="https://content.scoutguide.net")
-    for method, path, template in calls:
-        if (method, template) not in CONTENT_ROUTES:
-            assert blob.request(method, path, json={}).status_code == 404, f"{method} {path}"
 
 
 def test_public_routes_are_only_health_and_login() -> None:

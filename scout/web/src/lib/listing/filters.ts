@@ -8,6 +8,10 @@
 //   not_near_avoid_m removes a listing within that distance of a stored cluster of an "Avoid" rule.
 //   The value 0 means inside the cluster. The distances come from GET /api/clusters/listing-distances.
 import type { Feature, FeatureCollection } from '../map/layers/listings';
+import type { FavoritedBy } from './favorites';
+
+/** The choices of the "Favorited by" filter (round 4). Empty: any listing. */
+export const FAVORITED_BY: FavoritedBy[] = ['me', 'other', 'air', 'aif'];
 
 export type Status = 'active' | 'coming_soon' | 'pending' | 'off_market' | 'sold' | 'unknown';
 export const STATUSES: { id: Status; label: string }[] = [
@@ -36,6 +40,8 @@ export interface ListingFilters {
 	include_dismissed: boolean;
 	near_live_m: number | null;
 	not_near_avoid_m: number | null;
+	/** Web only: keep the listings that one of these favorited. Empty: any. A saved search does not keep it. */
+	favorited_by: FavoritedBy[];
 }
 
 export const DEFAULT_FILTERS: ListingFilters = {
@@ -52,7 +58,8 @@ export const DEFAULT_FILTERS: ListingFilters = {
 	include_out_of_band: false,
 	include_dismissed: false,
 	near_live_m: null,
-	not_near_avoid_m: null
+	not_near_avoid_m: null,
+	favorited_by: []
 };
 
 const NUMBER_KEYS = ['price_min', 'price_max', 'beds_min', 'baths_min', 'sqft_min', 'sqft_max', 'listed_within_days'] as const;
@@ -69,7 +76,7 @@ function num(v: unknown): number | null {
 /** Make a valid filter value from any input (browser storage, a saved search). Bad parts get the default. */
 export function normalizeFilters(v: unknown): ListingFilters {
 	const src = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-	const out: ListingFilters = { ...DEFAULT_FILTERS, statuses: [...DEFAULT_STATUSES], area_ids: [] };
+	const out: ListingFilters = { ...DEFAULT_FILTERS, statuses: [...DEFAULT_STATUSES], area_ids: [], favorited_by: [] };
 	for (const k of NUMBER_KEYS) {
 		const v = num(src[k]);
 		// The server takes whole numbers for each field except baths.
@@ -87,6 +94,7 @@ export function normalizeFilters(v: unknown): ListingFilters {
 	if (Array.isArray(src.area_ids)) {
 		out.area_ids = [...new Set(src.area_ids.filter((x): x is number => Number.isInteger(x) && (x as number) > 0))].slice(0, 20);
 	}
+	if (Array.isArray(src.favorited_by)) out.favorited_by = FAVORITED_BY.filter((w) => (src.favorited_by as unknown[]).includes(w));
 	if (out.listed_within_days !== null && out.listed_within_days < 1) out.listed_within_days = null;
 	if (out.price_min !== null && out.price_max !== null && out.price_min > out.price_max) out.price_max = null;
 	if (out.sqft_min !== null && out.sqft_max !== null && out.sqft_min > out.sqft_max) out.sqft_max = null;
@@ -116,6 +124,7 @@ export function changedCount(f: ListingFilters): number {
 	for (const k of BOOL_KEYS) if (f[k]) n++;
 	for (const k of CLUSTER_KEYS) if (f[k] !== null) n++;
 	if (f.area_ids.length) n++;
+	if (f.favorited_by.length) n++;
 	const def = new Set(DEFAULT_STATUSES);
 	if (f.statuses.length !== def.size || f.statuses.some((s) => !def.has(s))) n++;
 	return n;
@@ -130,6 +139,8 @@ export interface FilterContext {
 	today: string;
 	/** Distance in meters from a listing id to the nearest stored cluster of each intent. Null until loaded. */
 	clusterDistances?: ClusterDistances | null;
+	/** Who favorited each listing (marks.svelte.ts favoritedBy). */
+	favoritedBy?: ReadonlyMap<number, ReadonlySet<FavoritedBy>>;
 }
 
 export interface ClusterDistances {
@@ -169,6 +180,10 @@ export function passes(f: Feature, flt: ListingFilters, ctx: FilterContext, firs
 	if (!atLeast(p.sqft, flt.sqft_min) || !atMost(p.sqft, flt.sqft_max)) return false;
 	if (firstDay !== null && !(typeof p.list_date === 'string' && p.list_date.slice(0, 10) >= firstDay)) return false;
 	if (ctx.areaIds !== null && !ctx.areaIds.has(id)) return false;
+	if (flt.favorited_by.length) {
+		const who = ctx.favoritedBy?.get(id);
+		if (!who || !flt.favorited_by.some((w) => who.has(w))) return false;
+	}
 	if (flt.near_live_m !== null) {
 		// No listing passes before the distances arrive.
 		const d = ctx.clusterDistances?.live_near[String(id)];
@@ -179,6 +194,13 @@ export function passes(f: Feature, flt: ListingFilters, ctx: FilterContext, firs
 		if (d !== undefined && d <= flt.not_near_avoid_m) return false;
 	}
 	return true;
+}
+
+/** The filters of a saved search: the server model has no favorited_by. */
+export function serverFilters(f: ListingFilters): Omit<ListingFilters, 'favorited_by'> {
+	// eslint-disable-next-line @typescript-eslint/no-unused-vars
+	const { favorited_by, ...rest } = f;
+	return rest;
 }
 
 /** Return the listings that pass the filters. */

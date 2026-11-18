@@ -155,7 +155,6 @@ The worker must show `healthy` after about 1 minute.
    and the numbers under "Keep" (default 7 daily, 4 weekly, 6 monthly). Select "Save".
    The card shows "Next:" with the next run.
 2. Open Unraid Settings, then User Scripts. Delete the entry `scout-backup` if it exists.
-   Do not delete `scout-mail-egress`.
 3. The next day, check the table of the Backups card. The new row shows the time, the size and "OK".
 
 ## 7. Restore the database from a set
@@ -184,7 +183,7 @@ In each command, `<su>` is the superuser name (`scout` after the cutover).
    cd /mnt/user/appdata/scout/ops
    ./backup/backup.sh --predeploy
    ./dc.sh stop app
-   for s in worker mail; do ./dc.sh config --services | grep -qx "$s" && ./dc.sh stop "$s"; done
+   for s in worker; do ./dc.sh config --services | grep -qx "$s" && ./dc.sh stop "$s"; done
    docker exec scoutv2-db-1 psql -X -At -U <su> -d postgres -c "SELECT pid, usename FROM pg_stat_activity WHERE datname = 'scoutguide'"
    ```
 

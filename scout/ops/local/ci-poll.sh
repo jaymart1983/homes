@@ -34,7 +34,8 @@ touch "$DONE" "$TREES"
 
 # Remove CI containers and networks that a stopped run left, for example after a WSL restart.
 # A leftover network with a fixed subnet stops the next compose job.
-# The names come from the CI_TAG of local-ci.sh: <short commit>-s<slot>, "m1t..." (mail.sh), "scoutv2-..." (ops, worker).
+# The names come from the CI_TAG of local-ci.sh: <short commit>-s<slot>, "scoutv2-..." (ops, worker).
+# "m1t..." is the old mail job. The cleanup keeps it for leftovers of older commits.
 # An agent can run local-ci.sh with its own slot at this time. Each job of local-ci.sh holds e2e.lock.
 # So remove the names only when this script gets e2e.lock exclusive, that is when no job of any run is active.
 CI_NAME='[0-9a-f]{12}-s[0-9]|^m1t|^scoutv2-|^net-'
@@ -89,8 +90,8 @@ same_tree() {
 
 # select_jobs SHA RUNNER: print the jobs for a pull request commit, from the files that it changes against
 # rebuild/integration. Print "all" for a change that the rules do not cover. main and integration always run all.
-DB_JOBS="python app-db worker plan-db submissions-db chat-db egress records zillow overture-places osm-places
-  place-status parcel-points clusters events news migrations mail-ingest mail-api"
+DB_JOBS="python app-db worker egress records zillow overture-places osm-places
+  place-status parcel-points clusters events news migrations"
 select_jobs() {
   local base files f jobs="secrets no-browser-source"
   base="$(git --git-dir="$MIRROR" merge-base refs/heads/rebuild/integration "$1")" || { echo all; return; }
@@ -108,13 +109,12 @@ select_jobs() {
       scout/mobile/*) jobs+=" mobile" ;;
       scout/ops/cloudflare/img-proxy/*) jobs+=" img-proxy" ;;
       scout/ops/cloudflare/scout-egress/*) jobs+=" egress-relay" ;;
-      scout/ops/cloudflare/mail-edge/*) jobs+=" mail-edge" ;;
       scout/ops/cloudflare/*) ;;
       scout-agents/*) jobs+=" agents-repo" ;;
       scout/ops/ci/pytest-shards.sh) jobs+=" python app-db egress records" ;;
-      scout/ops/ci/*) jobs+=" $(basename "$f" .sh | sed 's/-tests$//; s/^gitleaks$/secrets/; s/^mail-api-live$/mail-api/; s/^mail-ingest-live$\|^mail-alerts$/mail-ingest/')" ;;
+      scout/ops/ci/*) jobs+=" $(basename "$f" .sh | sed 's/-tests$//; s/^gitleaks$/secrets/')" ;;
       scout/ops/local/* | scout/ops/registry/*) ;;
-      scout/ops/*) jobs+=" ops mail worker" ;;
+      scout/ops/*) jobs+=" ops worker" ;;
       *) echo all; return ;;
     esac
   done <<<"$files"

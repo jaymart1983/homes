@@ -22,7 +22,7 @@ JAVA = MAIN / "java/net/scoutguide/app"
 A = "{http://schemas.android.com/apk/res/android}"
 
 # PLAN.md section 7.5: the URL forms that open the app.
-DEEP_LINK_PREFIXES = {"/l/", "/p/", "/e/", "/a/", "/n/", "/s/"}
+DEEP_LINK_PREFIXES = {"/l/", "/p/", "/e/", "/a/"}
 DEEP_LINK_PATHS = {"/map"}
 
 # The old APK (com.scout.app) asked for these. The new shell must not.

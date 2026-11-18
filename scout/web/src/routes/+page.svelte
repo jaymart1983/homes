@@ -1,9 +1,12 @@
 <!--
-	Map (start view): region switch, map search, layer chips, filter sheet, map, listing panel (PLAN.md section 9.2).
+	Map (start view). AiR rebuild, stream S5 (AIR-PLAN section 4, "S5 Map").
+	Row 1: Drive, the Saved Areas dropdown, the map search.
+	Row 2: the Layers pill, then one pill for each layer that is on in Layers. A pill opens the filters of its layer.
 	The listing filters apply in the browser (lib/listing/filters.ts). The search uses local data only.
 	A link /?listing=<id> opens one listing (the Feed uses it).
 	DL-01: the deep links of section 7.5 open this page with ?c=, ?layers= and ?sel=<type>:<id>
 	(lib/links/deeplink.ts). sel=place:<id> selects a campground. sel=area:<slug> fits the map to the area.
+	The page writes the map scope of AiR (lib/scope) and listens to the map commands.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
@@ -11,39 +14,41 @@
 	import { api, errorText } from '../lib/api';
 	import DetailPanel from '../lib/components/DetailPanel.svelte';
 	import DriveMode from '../lib/drive/DriveMode.svelte';
+	import FilesDrawer from '../lib/files/FilesDrawer.svelte';
+	import { filesStore } from '../lib/files/files.svelte';
 	import FilterSheet from '../lib/listing/FilterSheet.svelte';
-	import { applyFilters, changedCount, hiddenByDefault, isoDate, loadFilters, saveFilters, type ListingFilters } from '../lib/listing/filters';
+	import { applyFilters, changedCount, isoDate, loadFilters, saveFilters, type ListingFilters } from '../lib/listing/filters';
 	import ListingPanel from '../lib/listing/ListingPanel.svelte';
-	import { listingMarks } from '../lib/listing/marks.svelte';
+	import { favoritedBy, listingMarks } from '../lib/listing/marks.svelte';
+	import { session } from '../lib/session.svelte';
+	import { viewedListings } from '../lib/listing/viewed.svelte';
 	import StackList from '../lib/listing/StackList.svelte';
 	import type { BasemapKind } from '../lib/map/basemap';
-	import { LEGACY_NOTE, REGIONS, type Region } from '../lib/map/config';
+	import { parseFocus, readSessionCamera } from '../lib/map/camera';
 	import { EMPTY, listingCounts, type FeatureCollection } from '../lib/map/layers';
 	import { prepareListings } from '../lib/map/layers/listings';
 	import MapView from '../lib/map/MapView.svelte';
 	import HeatLegendView from '../lib/map/HeatLegend.svelte';
 	import { HEAT_OFF, loadHeatConfig, type HeatConfig, type HeatLegend, type HeatMeasure } from '../lib/map/heat';
 	import OptionalInfoCard from '../lib/map/OptionalInfo.svelte';
-	import {
-		CHIP_LABELS,
-		getOptionalPrefs,
-		loadOptionalLayers,
-		setOptionalPrefs,
-		type OptionalInfo,
-		type OptionalLayer
-	} from '../lib/map/optional';
+	import { CHIP_LABELS, getOptionalPrefs, loadOptionalLayers, setOptionalPrefs, type OptionalInfo, type OptionalLayer } from '../lib/map/optional';
+	import SavedAreas from '../lib/map/SavedAreas.svelte';
+	import AreaCard from '../lib/map/AreaCard.svelte';
+	import { cameraFor, loadAreas, outline, readSelected, sameAreas, writeSelected, type Bounds, type PolygonGeometry, type SavedArea } from '../lib/map/savedAreas';
 	import type { CameraRequest, Selection } from '../lib/map/types';
-	import type { PinProps } from '../lib/plan/types';
-	import { PLAN_NOTES_URL } from '../lib/map/layers/planNotes';
-	import { parseMapFocus } from '../lib/plan/api';
 	import { parseLayers, parseSel } from '../lib/links/deeplink';
 	import { getBasemapPref, getLayerPrefs, setLayerPrefs } from '../lib/prefs';
 	import { buildIndex, type Area, type SearchHit } from '../lib/search/search';
 	import { syncPush } from '../lib/push/push';
 	import SearchBox from '../lib/search/SearchBox.svelte';
+	import { buildScope } from '../lib/scope/build';
+	import { mapCommands, mapScope } from '../lib/scope/scope.svelte';
 	import { theme } from '../lib/theme.svelte';
-	// UI-02: place, event and campground layers, the layer chips by group, the place and event cards.
-	import { buildGroups, placeLayersOn, readPrefs, windowOf, writePrefs, type PlaceLayerPrefs } from '../lib/map/layers/groups';
+	// UI-02: place, event and campground layers, the layer sheet by group, the place and event cards.
+	import EventDates from '../lib/map/layers/EventDates.svelte';
+	import { buildGroups, chipLabel, readPrefs, windowOf, writePrefs, type PlaceLayerPrefs } from '../lib/map/layers/groups';
+	import LayerPill from '../lib/map/layers/LayerPill.svelte';
+	import LayerPopover from '../lib/map/layers/LayerPopover.svelte';
 	import LayerSheet from '../lib/map/layers/LayerSheet.svelte';
 	import { categoryColor, mergePlaces, withStatus } from '../lib/map/layers/places';
 	import { eventPins, loadCategories, loadEvents, loadPlaces, type PlaceCategory } from '../lib/place/api';
@@ -61,25 +66,25 @@
 	let campgrounds = $state<FeatureCollection>(EMPTY);
 	let areas = $state<Area[]>([]);
 	const saved = getLayerPrefs();
-	let planNotes = $state<FeatureCollection>(EMPTY);
 	// DL-01: a link turns on its layers for this view only. The saved layer choice does not change.
 	const linkSel = parseSel(page.url.searchParams.get('sel'));
 	const linkLayers = parseLayers(page.url.searchParams.get('layers'));
 	let visible = $state({
 		listings: saved.listings !== false || linkLayers.includes('listings'),
-		campgrounds: saved.campgrounds !== false || linkLayers.includes('campgrounds'),
-		planNotes: saved.planNotes !== false || linkLayers.includes('planNotes')
+		campgrounds: saved.campgrounds !== false || linkLayers.includes('campgrounds')
 	});
 	let selection = $state<Selection | null>(null);
 	let camera = $state<CameraRequest | null>(null);
-	let region = $state<Region['id']>('utah');
 	let notice = $state<string | null>(null);
 	let basemapKind = $state<BasemapKind | null>(null);
 	let loadError = $state('');
 	let filters = $state<ListingFilters>(loadFilters());
-	let sheetOpen = $state(false);
 	let areaIds = $state<Record<number, number[]>>({});
 	const basemapPref = getBasemapPref();
+	let mapView = $state<ReturnType<typeof MapView> | null>(null);
+
+	/** The pill whose filters are open: a layer key, or null. */
+	let openPill = $state<string | null>(null);
 
 	/** Ids inside the selected areas. Null when the filter has no area. An area still loading adds no id. */
 	let areaSet = $derived.by(() => {
@@ -88,11 +93,15 @@
 	});
 	let clusterDistances = $state<ListingDistances | null>(null);
 	let shown = $derived(
-		applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances })
+		applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) })
 	);
-	let mapData = $derived(prepareListings(shown, listingMarks.favorites));
+	let mapData = $derived(prepareListings(shown, listingMarks.favorites, viewedListings.ids, new Date(), listingMarks.aiOnly));
+	// The map draws an opened listing pink.
+	$effect(() => {
+		const s = selection;
+		if (s?.kind === 'listing') untrack(() => viewedListings.add(s.id));
+	});
 	let counts = $derived(listingCounts(shown));
-	let hidden = $derived(hiddenByDefault(listings));
 	let index = $derived(buildIndex(listings, areas));
 	let changed = $derived(changedCount(filters));
 	// MOB-01: "Drive with me". The mode uses the filtered listings that the map shows.
@@ -100,7 +109,20 @@
 	// The height of the Drive overlay. An open panel stays above the overlay (CSS variable --drive-h).
 	let driveHeight = $state(0);
 
-	// OPT-HEAT: optional price heat layer. The chip shows only when the server switch is on.
+	// S5: Saved Areas. The selection is in localStorage. The outline of the selected area draws on the map.
+	let savedAreas = $state<SavedArea[]>([]);
+	let savedAreaId = $state<number | null>(readSelected());
+	let savedArea = $derived(savedAreas.find((a) => a.id === savedAreaId) ?? null);
+	let areaOutline = $derived(outline(savedArea));
+	let pendingArea = $state<PolygonGeometry | null>(null);
+	let drawing = $state(false);
+	let drawPoints = $state(0);
+	// The map view after each move (250 ms debounce). The scope and "Save current view" use it.
+	let viewBounds = $state<Bounds | null>(null);
+	let viewZoom = $state<number | null>(null);
+	let viewTimer: ReturnType<typeof setTimeout> | null = null;
+
+	// OPT-HEAT: optional price heat layer. The layer shows in Layers only when the server switch is on.
 	let heatConfig = $state<HeatConfig>(HEAT_OFF);
 	let heatOn = $state(saved.heat === true);
 	let heatKind = $state<HeatMeasure>('price');
@@ -108,7 +130,7 @@
 	let heatError = $state('');
 	let heatMeasure = $derived<HeatMeasure | null>(heatConfig.enabled && heatOn ? heatKind : null);
 
-	// OPT-LAYERS: optional crime, air quality and weather layers. A chip shows only for a layer that is on at the server.
+	// OPT-LAYERS: optional crime, air quality and weather layers. A layer shows in Layers only when it is on at the server.
 	let optLayers = $state<OptionalLayer[]>([]);
 	let optOn = $state<string[]>(getOptionalPrefs());
 	let optInfo = $state<OptionalInfo | null>(null);
@@ -125,19 +147,9 @@
 	const requested: Record<string, true> = {};
 
 	let places = $derived(mergePlaces(loadedPlaces, placePrefs.categories, placePrefs.hideClosed));
-	let groups = $derived(
-		buildGroups({
-			categories,
-			prefs: placePrefs,
-			listings: { on: visible.listings, count: counts.shown },
-			campgrounds: { on: visible.campgrounds, count: campgrounds.features.length },
-			events: { count: events.features.length },
-			colors: categoryColor
-		})
-	);
-	let layersOnCount = $derived(placeLayersOn(placePrefs));
 
 	onMount(() => {
+		viewedListings.load();
 		syncPush().catch(() => {
 			// The next app start tries again. Admin > Settings > Connected devices shows the state.
 		});
@@ -155,15 +167,6 @@
 			.catch((err) => {
 				if (!signal.aborted) loadError = errorText(err);
 			});
-		// CH-9: the "Plan notes" layer loads on its own, so a failure does not stop the other layers.
-		api<FeatureCollection>(PLAN_NOTES_URL, { signal })
-			.then((n) => {
-				planNotes = n;
-				if (focusNote !== null) selectNote(focusNote);
-			})
-			.catch((err) => {
-				if (!signal.aborted) loadError = errorText(err);
-			});
 		loadHeatConfig(signal).then((c) => (heatConfig = c));
 		loadOptionalLayers(signal).then((l) => (optLayers = l));
 		api<{ areas: Area[] }>('/api/areas', { signal })
@@ -174,12 +177,40 @@
 			.catch(() => {
 				// The search then finds listing addresses only. The filter sheet shows no area.
 			});
+		loadAreas(signal)
+			.then((list) => {
+				savedAreas = list;
+				const sel = list.find((a) => a.id === savedAreaId);
+				if (!sel && savedAreaId !== null) selectArea(null, false);
+				// A new map start with no link and no camera of this tab fits the selected area.
+				if (sel && !startsElsewhere) camera = cameraFor(sel);
+			})
+			.catch(() => {
+				// The dropdown then shows no saved area.
+			});
 		listingMarks.load(signal).catch(() => {
 			// The map then shows no favorite color and hides no "not for us" row.
 		});
 		const fromLink = Number(page.url.searchParams.get('listing'));
 		if (Number.isInteger(fromLink) && fromLink > 0) selection = { kind: 'listing', id: fromLink };
-		return () => ctrl.abort();
+		// Read-only handle for the browser tests: a copy of the AiR map scope. It holds no secret.
+		(window as unknown as { __scoutScope?: unknown }).__scoutScope = { snapshot: () => mapScope.snapshot() };
+		// AiR and the Files drawer move the map with these commands.
+		const off = mapCommands.on((cmd) => {
+			if (cmd.kind === 'flyTo') camera = { ...cmd.camera, nonce: Date.now() };
+			else if (cmd.kind === 'areaSaved') void reloadAreas(cmd.id);
+			else showListing(cmd.id, cmd.fromFile === true);
+		});
+		// AiR or AiF can save an area in a thread that is not open. A slow poll shows it with no reload.
+		const areaPoll = setInterval(() => {
+			if (document.visibilityState === 'visible') void reloadAreas(null);
+		}, AREA_POLL_MS);
+		return () => {
+			ctrl.abort();
+			off();
+			clearInterval(areaPoll);
+			if (viewTimer) clearTimeout(viewTimer);
+		};
 	});
 
 	// Fly to a listing that a link opened, after the data arrives.
@@ -188,13 +219,42 @@
 		const s = selection;
 		const data = listings;
 		if (s?.kind !== 'listing' || flewTo === s.id || !data.features.length) return;
-		const f = data.features.find((x) => Number(x.id ?? x.properties?.id) === s.id);
-		const c = f?.geometry?.type === 'Point' ? (f.geometry.coordinates as [number, number]) : null;
+		const c = pointOf(data, s.id);
 		if (c && page.url.searchParams.get('listing') === String(s.id)) {
 			flewTo = s.id;
 			untrack(() => (camera = { center: c, zoom: 15, nonce: Date.now() }));
 		}
 	});
+
+	function pointOf(data: FeatureCollection, id: number): [number, number] | null {
+		const f = data.features.find((x) => Number(x.id ?? x.properties?.id) === id);
+		return f?.geometry?.type === 'Point' ? (f.geometry.coordinates as [number, number]) : null;
+	}
+
+	/** Select a listing and move the map to it (a map command of AiR). */
+	/** The listing panel width and its gaps (ListingPanel.svelte, 380 px from 800 px up). */
+	const PANEL_W = 380 + 16;
+
+	/** True when a File is open next to the map (desktop). The File then stays open for a listing. */
+	function fileOpen(): boolean {
+		return filesStore.drawerOpen && filesStore.openId !== null && window.innerWidth >= 800;
+	}
+
+	function showListing(id: number, fromFile = false) {
+		const c = pointOf(listings, id);
+		if (fromFile && fileOpen()) {
+			// Round 4: the File stays (no fold, no remount, no scroll change). The expanded File goes back to
+			// the panel. The listing panel opens left of the File. The map moves only when the marker is hidden.
+			filesStore.expanded = false;
+			selection = { kind: 'listing', id };
+			const filesW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--files-w')) || 0;
+			if (c) camera = { center: c, reveal: { left: 8, right: filesW + PANEL_W, top: 112, bottom: 16 }, nonce: Date.now() };
+			return;
+		}
+		filesStore.minimize();
+		selection = { kind: 'listing', id };
+		if (c) camera = { center: c, zoom: 15, nonce: Date.now() };
+	}
 
 	// Load the listing ids of each selected area one time.
 	$effect(() => {
@@ -212,13 +272,11 @@
 		saveFilters(f);
 	}
 
-	// A map link (section 7.5 form ?c=<lat>,<lon>,<zoom>&sel=note:<id>) sets the start view and opens a note.
-	const focus = parseMapFocus(page.url);
-	const focusNote = focus?.noteId ?? null;
-	if (focus) {
-		camera = { center: focus.center, zoom: focus.zoom, nonce: Date.now() };
-		if (focusNote !== null) showPlanNotes();
-	}
+	// A map link (section 7.5 form ?c=<lat>,<lon>,<zoom>) sets the start view.
+	const focus = parseFocus(page.url);
+	if (focus) camera = { center: focus.center, zoom: focus.zoom, nonce: Date.now() };
+	/** True when a link or the camera of this tab sets the start view. A selected saved area then does not move the map. */
+	const startsElsewhere = !!focus || !!linkSel || page.url.searchParams.has('listing') || readSessionCamera() !== null;
 
 	function selectPlace(id: number) {
 		const f = campgrounds.features.find((x) => Number(x.id ?? x.properties?.id) === id);
@@ -243,22 +301,53 @@
 		}
 	}
 
-	function showPlanNotes() {
-		visible = { ...visible, planNotes: true };
+	// S5: Saved Areas.
+	const AREA_POLL_MS = 60_000;
+
+	/** Load the Saved Areas again. show: the id of a new area of AiR or AiF. The map selects it and fits it. */
+	async function reloadAreas(show: number | null): Promise<void> {
+		try {
+			const list = await loadAreas();
+			if (!sameAreas(list, savedAreas)) savedAreas = list;
+			const area = show === null ? null : list.find((a) => a.id === show);
+			if (area) selectArea(area);
+		} catch {
+			// The dropdown keeps the old list. The next poll tries again.
+		}
 	}
 
-	function selectNote(id: number) {
-		const f = planNotes.features.find((x) => x.properties?.note_id === id);
-		if (f?.properties) selection = { kind: 'plan_notes', notes: [f.properties as unknown as PinProps] };
+	function selectArea(a: SavedArea | null, fly = true) {
+		savedAreaId = a?.id ?? null;
+		writeSelected(savedAreaId);
+		if (a && fly) camera = cameraFor(a);
 	}
 
-	// UI-02: the category list for the chips. A failure leaves the place groups empty, with no alert.
+	function startDraw() {
+		pendingArea = null;
+		drawPoints = 0;
+		openPill = null;
+		drawing = true;
+	}
+
+	function finishDraw() {
+		mapView?.finishDraw();
+	}
+
+	function onview(b: Bounds, z: number) {
+		if (viewTimer) clearTimeout(viewTimer);
+		viewTimer = setTimeout(() => {
+			viewBounds = b;
+			viewZoom = z;
+		}, 250);
+	}
+
+	// UI-02: the category list for the layer sheet. A failure leaves the place groups empty, with no alert.
 	onMount(() => {
 		const ctrl = new AbortController();
 		loadCategories(ctrl.signal)
 			.then((r) => (categories = r.categories))
 			.catch(() => {
-				// The layer sheet then shows "No place data yet".
+				// The layer sheet then shows "No places yet".
 			});
 		return () => ctrl.abort();
 	});
@@ -307,7 +396,7 @@
 	let clusterControls = $state<Controls | null>(null);
 	let clusterData = $state<FeatureCollection>(EMPTY);
 	let clusterNote = $state('');
-	let clustersOpen = $state(false);
+	let clustersOpen = $derived(openPill === 'clusters');
 	let clusterColor = $derived(clusterChoice.color ?? INTENT_COLOR[clusterChoice.intent]);
 	let clusterCtrl: AbortController | null = null;
 
@@ -346,11 +435,19 @@
 		saveClusterPrefs();
 		if (on) {
 			clusterNote = 'Loading…';
-			clusterQuery.push(clusterChoice.params);
+			if (!clusterControls && clusterChoice.active !== 'custom') {
+				// The first query waits for the server values of the rule.
+				startQueryWaits = true;
+				fetchControls();
+			} else {
+				clusterQuery.push(clusterChoice.params);
+				fetchControls();
+			}
 		} else {
 			clusterQuery.cancel();
 			clusterCtrl?.abort();
 			if (selection?.kind === 'cluster') selection = null;
+			if (openPill === 'clusters') openPill = null;
 		}
 	}
 
@@ -434,18 +531,94 @@
 		return clusterControls?.rules.find((r) => `rule:${r.id}` === a)?.name ?? 'Custom rule';
 	});
 
+	// The layer sheet (the only place that turns a layer on) and the pills of the layers that are on.
+	let groups = $derived(
+		buildGroups({
+			categories,
+			prefs: placePrefs,
+			listings: { on: visible.listings, count: counts.shown },
+			campgrounds: { on: visible.campgrounds, count: campgrounds.features.length },
+			events: { count: events.features.length },
+			colors: categoryColor,
+			clusters: { on: clustersOn, count: clusterData.features.length, color: clusterColor },
+			heat: { enabled: heatConfig.enabled, on: heatOn },
+			optional: optLayers.map((l) => ({ key: l.key, label: CHIP_LABELS[l.kind], on: optOn.includes(l.key) }))
+		})
+	);
+
+	interface Pill {
+		key: string;
+		label: string;
+		count: number | null;
+		color?: string;
+		changed?: number;
+		title?: string;
+	}
+
+	let pills = $derived.by(() => {
+		const out: Pill[] = [];
+		if (visible.listings) out.push({ key: 'listings', label: 'Listings', count: counts.shown, changed });
+		if (visible.campgrounds) out.push({ key: 'campgrounds', label: 'Campgrounds', count: campgrounds.features.length });
+		if (placePrefs.events) out.push({ key: 'events', label: 'Events', count: events.features.length });
+		for (const key of placePrefs.categories) {
+			const c = categories.find((x) => x.key === key);
+			const n = places.features.filter((f) => f.properties?.category === key).length;
+			out.push({ key: `cat:${key}`, label: c ? chipLabel(c) : key, count: n, color: categoryColor(key), changed: placePrefs.hideClosed ? 1 : 0 });
+		}
+		if (clustersOn) out.push({ key: 'clusters', label: 'Clusters', count: clusterData.features.length, color: clusterColor });
+		if (heatConfig.enabled && heatOn) out.push({ key: 'heat', label: 'Price heat', count: null });
+		for (const l of optLayers) if (optOn.includes(l.key)) out.push({ key: `opt:${l.key}`, label: CHIP_LABELS[l.kind], count: null, title: l.name });
+		return out;
+	});
+	let openInfo = $derived(pills.find((p) => p.key === openPill) ?? null);
+
+	/** The layer keys that are on, for the scope of AiR. */
+	let layersOn = $derived(pills.map((p) => p.key));
+
+	// S5: the map scope of AiR. It updates on each move (after the debounce), filter, layer or selection change.
+	$effect(() => {
+		const patch = buildScope({
+				bounds: viewBounds,
+				zoom: viewZoom,
+				savedArea: savedArea ? { id: savedArea.id, name: savedArea.name } : null,
+				shown,
+				listingsOn: visible.listings,
+				layers: layersOn,
+				filters: $state.snapshot(filters) as unknown as Record<string, unknown>,
+			selection: $state.snapshot(selection) as Selection | null
+		});
+		// set() reads the current scope. untrack keeps this effect from a loop.
+		untrack(() => mapScope.set(patch));
+	});
+
 	function setPlacePrefs(p: PlaceLayerPrefs) {
 		placePrefs = p;
 		writePrefs(p);
 	}
 
 	function toggleLayer(key: string) {
-		if (key === 'listings' || key === 'campgrounds') return toggle(key);
-		if (key === 'events') return setPlacePrefs({ ...placePrefs, events: !placePrefs.events });
-		if (!key.startsWith('cat:')) return;
-		const cat = key.slice(4);
-		const on = placePrefs.categories.includes(cat);
-		setPlacePrefs({ ...placePrefs, categories: on ? placePrefs.categories.filter((c) => c !== cat) : [...placePrefs.categories, cat] });
+		if (key === 'listings' || key === 'campgrounds') toggle(key);
+		else if (key === 'events') setPlacePrefs({ ...placePrefs, events: !placePrefs.events });
+		else if (key === 'clusters') setClustersOn(!clustersOn);
+		else if (key === 'heat') toggleHeat();
+		else if (key.startsWith('opt:')) toggleOptional(key.slice(4));
+		else if (key.startsWith('cat:')) {
+			const cat = key.slice(4);
+			const on = placePrefs.categories.includes(cat);
+			setPlacePrefs({ ...placePrefs, categories: on ? placePrefs.categories.filter((c) => c !== cat) : [...placePrefs.categories, cat] });
+		}
+		if (openPill === key && !pills.some((p) => p.key === key)) openPill = null;
+	}
+
+	/** "Hide layer" in a pill popover. */
+	function hideLayer(key: string) {
+		openPill = null;
+		toggleLayer(key);
+	}
+
+	function togglePill(key: string) {
+		openPill = openPill === key ? null : key;
+		if (openPill) layersOpen = false;
 	}
 
 	function setWindow(w: EventWindow) {
@@ -460,6 +633,11 @@
 
 	/** Use the stored feature, because the map turns nested values (for example the attribution list) into text. */
 	function select(s: Selection | null) {
+		// A tap on the map folds the Files drawer, so the map and the panel have room.
+		// Round 4: an open File stays open. The listing panel opens left of it.
+		pickedArea = null;
+		if (!fileOpen()) filesStore.minimize();
+		else filesStore.expanded = false;
 		if (s?.kind !== 'place') {
 			selection = s;
 			return;
@@ -478,7 +656,7 @@
 		campgrounds = withStatus(campgrounds, id, status);
 	}
 
-	function toggle(key: 'listings' | 'campgrounds' | 'planNotes') {
+	function toggle(key: 'listings' | 'campgrounds') {
 		visible = { ...visible, [key]: !visible[key] };
 		setLayerPrefs({ ...visible, heat: heatOn });
 	}
@@ -495,18 +673,21 @@
 		setLayerPrefs({ ...visible, heat: heatOn });
 	}
 
-	function goRegion(r: Region) {
-		region = r.id;
-		camera = { center: r.center, zoom: r.zoom, nonce: Date.now() };
-	}
+	/** The area that the search picked. Its card has "Add to Files". */
+	let pickedArea = $state<{ id: number; name: string; detail: string } | null>(null);
 
 	function onpick(hit: SearchHit) {
+		pickedArea = null;
 		if (hit.kind === 'area') {
+			filesStore.minimize();
+			selection = null;
+			pickedArea = { id: hit.id, name: hit.label, detail: hit.detail };
 			if (hit.bounds) camera = { bounds: hit.bounds, nonce: Date.now() };
 			else if (hit.center) camera = { center: hit.center, zoom: 12, nonce: Date.now() };
 			return;
 		}
 		camera = { center: hit.center, zoom: 16, nonce: Date.now() };
+		filesStore.minimize();
 		selection = { kind: 'listing', id: hit.id };
 	}
 </script>
@@ -515,6 +696,7 @@
 
 <div class="wrap" data-basemap={basemapKind ?? ''} style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}>
 	<MapView
+		bind:this={mapView}
 		listings={mapData}
 		{campgrounds}
 		{places}
@@ -523,8 +705,12 @@
 		clusters={clusterData}
 		{clustersOn}
 		{clusterColor}
-		{planNotes}
 		{visible}
+		{areaOutline}
+		{drawing}
+		ondrawn={(g) => ((drawing = false), (pendingArea = g))}
+		ondrawpoints={(n) => (drawPoints = n)}
+		{onview}
 		flavor={theme.effective}
 		{basemapPref}
 		{camera}
@@ -535,59 +721,62 @@
 		optional={optLayers}
 		optionalOn={optOn}
 		onoptional={(info) => (optInfo = info)}
+		selectedListing={selection?.kind === 'listing' ? selection.id : null}
 	/>
 
 	<div class="bar">
 		<div class="row">
-			<div class="seg" role="group" aria-label="Region">
-				{#each REGIONS as r (r.id)}
-					<button class:on={region === r.id} aria-pressed={region === r.id} onclick={() => goRegion(r)}>{r.label}</button>
-				{/each}
-			</div>
+			<button class="chip drive" class:on={driving} aria-pressed={driving} onclick={() => (driving = !driving)} data-testid="drive-chip" title="Drive with me">Drive</button>
+			<SavedAreas
+				areas={savedAreas}
+				selectedId={savedAreaId}
+				{viewBounds}
+				pending={pendingArea}
+				onareas={(list) => (savedAreas = list)}
+				onselect={(a) => selectArea(a)}
+				ondraw={startDraw}
+				oncancelpending={() => (pendingArea = null)}
+			/>
 			<SearchBox {index} {onpick} />
 		</div>
-		<div class="chips" role="group" aria-label="Layers">
-			<button class="chip" class:on={visible.listings} aria-pressed={visible.listings} onclick={() => toggle('listings')}>
-				Listings ({counts.shown})
+		<div class="pills" role="group" aria-label="Layers" data-testid="pill-bar">
+			<button class="chip layers" aria-expanded={layersOpen} onclick={() => ((layersOpen = !layersOpen), (openPill = null))} data-testid="layers-chip">
+				<span aria-hidden="true">≡</span> Layers
 			</button>
-			<button class="chip" class:on={changed > 0} aria-expanded={sheetOpen} onclick={() => (sheetOpen = !sheetOpen)} data-testid="filters-chip">
-				Filters{changed ? ` (${changed})` : ''}
-			</button>
-			<button class="chip" class:on={visible.campgrounds} aria-pressed={visible.campgrounds} onclick={() => toggle('campgrounds')}>
-				Campgrounds ({campgrounds.features.length})
-			</button>
-			<button class="chip" class:on={visible.planNotes} aria-pressed={visible.planNotes} onclick={() => toggle('planNotes')} data-testid="chip-plan-notes">
-				Plan notes ({planNotes.features.length})
-			</button>
-			{#if heatConfig.enabled}
-				<button class="chip" class:on={heatOn} aria-pressed={heatOn} onclick={toggleHeat} data-testid="heat-chip">
-					Price heat
-				</button>
-			{/if}
-			{#each optLayers as l (l.key)}
-				<button class="chip" class:on={optOn.includes(l.key)} aria-pressed={optOn.includes(l.key)} title={l.name} onclick={() => toggleOptional(l.key)} data-testid={`optional-chip-${l.key}`}>
-					{CHIP_LABELS[l.kind]}
-				</button>
+			{#each pills as p (p.key)}
+				<LayerPill key={p.key} label={p.label} count={p.count} color={p.color} changed={p.changed} title={p.title} open={openPill === p.key} onclick={() => togglePill(p.key)} />
 			{/each}
-			<button class="chip" class:on={driving} aria-pressed={driving} onclick={() => (driving = !driving)} data-testid="drive-chip">Drive</button>
-			<button class="chip" class:on={layersOnCount > 0} aria-expanded={layersOpen} onclick={() => (layersOpen = !layersOpen)} data-testid="layers-chip">
-				Layers{layersOnCount ? ` (${layersOnCount})` : ''}
-			</button>
-			<button class="chip" class:on={clustersOn} aria-expanded={clustersOpen} onclick={() => (clustersOpen = !clustersOpen)} data-testid="clusters-chip">
-				Clusters{clustersOn ? ` (${clusterData.features.length})` : ''}
-			</button>
 		</div>
+		{#if openInfo && openInfo.key !== 'listings' && openInfo.key !== 'clusters'}
+			{@const key = openInfo.key}
+			<LayerPopover title={openInfo.label} {key} onhide={() => hideLayer(key)} onclose={() => (openPill = null)}>
+				{#if key === 'events'}
+					<EventDates window={eventWindow} note={eventsNote} onwindow={setWindow} />
+				{:else if key.startsWith('cat:')}
+					<label class="switch">
+						<input type="checkbox" checked={placePrefs.hideClosed} onchange={(e) => setPlacePrefs({ ...placePrefs, hideClosed: e.currentTarget.checked })} />
+						Hide closed places
+					</label>
+				{:else if key === 'heat'}
+					<div class="seg" role="group" aria-label="Heat measure">
+						<button class:on={heatKind === 'price'} aria-pressed={heatKind === 'price'} onclick={() => (heatKind = 'price')}>Price</button>
+						<button class:on={heatKind === 'ppsf'} aria-pressed={heatKind === 'ppsf'} onclick={() => (heatKind = 'ppsf')}>$/sq ft</button>
+					</div>
+				{:else if openInfo.title}
+					<p class="muted small">{openInfo.title}</p>
+				{/if}
+			</LayerPopover>
+		{/if}
+		{#if drawing}
+			<div class="drawbar" role="group" aria-label="Draw area" data-testid="draw-bar">
+				<span title="Click to add points. Double-click to finish.">Draw area · {drawPoints} points</span>
+				<button class="primary" disabled={drawPoints < 3} onclick={finishDraw}>Finish</button>
+				<button onclick={() => (drawing = false)}>Cancel</button>
+			</div>
+		{/if}
 	</div>
 
 	<div class="notes">
-		{#if counts.legacy > 0 && visible.listings}
-			<p class="note" data-testid="legacy-banner">Listings: {LEGACY_NOTE}</p>
-		{/if}
-		{#if visible.listings && (hidden.outOfBand || hidden.builderPlans) && !(filters.include_out_of_band && filters.include_builder_plans)}
-			<p class="note small" data-testid="hidden-note">
-				Hidden by default: {[!filters.include_builder_plans && hidden.builderPlans ? `${hidden.builderPlans} builder plans` : '', !filters.include_out_of_band && hidden.outOfBand ? `${hidden.outOfBand} outside the price band` : ''].filter(Boolean).join(', ')}
-			</p>
-		{/if}
 		{#if notice}<p class="note" data-testid="basemap-notice">{notice}</p>{/if}
 		{#if loadError}<p class="note error" role="alert">{loadError}</p>{/if}
 		{#if heatMeasure}
@@ -610,21 +799,12 @@
 		/>
 	{/if}
 
-	{#if sheetOpen}
-		<FilterSheet {filters} {areas} shown={counts.shown} onchange={setFilters} onclose={() => (sheetOpen = false)} />
+	{#if openPill === 'listings'}
+		<FilterSheet {filters} {areas} shown={counts.shown} onchange={setFilters} onclose={() => (openPill = null)} onhide={() => hideLayer('listings')} />
 	{/if}
 
 	{#if layersOpen}
-		<LayerSheet
-			{groups}
-			window={eventWindow}
-			hideClosed={placePrefs.hideClosed}
-			{eventsNote}
-			ontoggle={toggleLayer}
-			onwindow={setWindow}
-			onhideclosed={(v) => setPlacePrefs({ ...placePrefs, hideClosed: v })}
-			onclose={() => (layersOpen = false)}
-		/>
+		<LayerSheet {groups} ontoggle={toggleLayer} onclose={() => (layersOpen = false)} />
 	{/if}
 
 	{#if clustersOpen}
@@ -637,8 +817,14 @@
 			ontoggle={setClustersOn}
 			onchange={setClusterChoice}
 			onrules={(rules) => clusterControls && (clusterControls = { ...clusterControls, rules })}
-			onclose={() => (clustersOpen = false)}
+			onclose={() => (openPill = null)}
 		/>
+	{/if}
+
+	{#if pickedArea && !selection}
+		{#key pickedArea.id}
+			<AreaCard areaId={pickedArea.id} name={pickedArea.name} detail={pickedArea.detail} onclose={() => (pickedArea = null)} />
+		{/key}
 	{/if}
 
 	{#if selection?.kind === 'listing'}
@@ -671,10 +857,12 @@
 		{#key selection.pins}
 			<EventCard pins={eventPins(selection.pins)} onclose={() => (selection = null)} />
 		{/key}
-	{:else if selection?.kind === 'campground' || selection?.kind === 'plan_notes'}
-		<!-- CH-9: DetailPanel shows a campground and the notes of a Plan notes pin. -->
+	{:else if selection?.kind === 'campground'}
 		<DetailPanel {selection} onclose={() => (selection = null)} />
 	{/if}
+
+	<!-- S4 owns the Files drawer. It sits at the right edge of the map. -->
+	<FilesDrawer />
 </div>
 
 <style>
@@ -691,42 +879,87 @@
 		right: 8px;
 		display: flex;
 		flex-direction: column;
+		align-items: flex-start;
 		gap: 6px;
 		pointer-events: none;
 	}
-	.bar > * {
+	.bar > :global(*) {
 		pointer-events: auto;
 	}
 	.row {
 		display: flex;
 		gap: 8px;
 		align-items: flex-start;
+		width: 100%;
 		pointer-events: none;
 	}
 	.row > :global(*) {
 		pointer-events: auto;
 	}
-	.seg,
-	.chips {
+	.pills {
 		display: flex;
 		gap: 6px;
 		flex-wrap: wrap;
-	}
-	.chips {
-		align-self: flex-start;
+		align-self: stretch;
 		pointer-events: none;
-		/* Keep the chips clear of the zoom buttons at the right edge (UI-02 added the Layers chip). */
+		/* Keep the pills clear of the zoom buttons at the right edge. */
 		margin-right: 48px;
 	}
-	.chips > * {
+	.pills > :global(*) {
 		pointer-events: auto;
 	}
-	.seg {
-		background: var(--surface);
-		border-radius: var(--radius);
+	/* Phone: one row of pills that scrolls sideways. */
+	@media (max-width: 599px) {
+		.pills {
+			flex-wrap: nowrap;
+			overflow-x: auto;
+			scrollbar-width: none;
+			/* Room for the pill shadow inside the scroll box. */
+			padding: 2px 2px 6px;
+			margin: -2px 48px -6px -2px;
+			pointer-events: auto;
+		}
+		.pills::-webkit-scrollbar {
+			display: none;
+		}
+	}
+	.chip {
 		box-shadow: var(--shadow);
-		padding: 2px;
+		border-radius: 999px;
+		padding: 0 14px;
+		font-size: 0.9rem;
 		flex: none;
+		white-space: nowrap;
+	}
+	.chip.on {
+		border-color: var(--accent);
+		color: var(--accent);
+		font-weight: 600;
+	}
+	.drawbar {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		background: var(--surface);
+		box-shadow: var(--shadow);
+		border-radius: var(--radius);
+		padding: 4px 4px 4px 12px;
+		max-width: 100%;
+	}
+	.drawbar span {
+		font-size: 0.9rem;
+		white-space: nowrap;
+	}
+	.primary {
+		background: var(--accent);
+		color: var(--accent-text);
+		border-color: var(--accent);
+	}
+	.seg {
+		display: inline-flex;
+		background: var(--surface-2);
+		border-radius: var(--radius);
+		padding: 2px;
 	}
 	.seg button {
 		border: none;
@@ -737,16 +970,15 @@
 		background: var(--accent);
 		color: var(--accent-text);
 	}
-	.chip {
-		box-shadow: var(--shadow);
-		border-radius: 999px;
-		padding: 0 14px;
-		font-size: 0.9rem;
+	.switch {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-height: var(--touch);
 	}
-	.chip.on {
-		border-color: var(--accent);
-		color: var(--accent);
-		font-weight: 600;
+	.switch input {
+		width: 22px;
+		height: 22px;
 	}
 	.notes {
 		position: absolute;

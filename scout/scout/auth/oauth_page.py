@@ -26,8 +26,7 @@ KIND_LABELS = {
 
 SCOPE_TEXT = {
     cfg.SCOPE_READ: "Read Scout data: listings, areas, places, notes and reports.",
-    cfg.SCOPE_WRITE: "Send summaries and corrections to Scout with send_to_scout. Scout reviews each one.",
-    cfg.SCOPE_MAIL: "Read the Scout mailbox.",
+    cfg.SCOPE_WRITE: "Use the write tools of this Scout endpoint.",
 }
 
 _STYLE = """
@@ -133,19 +132,11 @@ def consent_page(
     except ValueError:
         host = redirect_uri
     write_checked = " checked" if cfg.SCOPE_WRITE in requested else ""
-    # mail:read is an option that the person selects (PLAN.md section 7.1). It is never preselected.
-    mail_checked = ""
     write_box = ""
     if cfg.SCOPE_WRITE in offered:
         write_box = (
             f'<label class="scope"><input type="checkbox" name="grant_write" value="1"{write_checked}>'
             f"<span>{escape(SCOPE_TEXT[cfg.SCOPE_WRITE])}</span></label>"
-        )
-    mail_box = ""
-    if cfg.SCOPE_MAIL in offered:
-        mail_box = (
-            f'<label class="scope"><input type="checkbox" name="grant_mail" value="1"{mail_checked}>'
-            f"<span>{escape(SCOPE_TEXT[cfg.SCOPE_MAIL])}</span></label>"
         )
     err = f'<p class="err" role="alert">{escape(error)}</p>' if error else ""
     body = f"""
@@ -168,7 +159,6 @@ If you did not start it, select Deny.</div>
   <label class="scope"><input type="checkbox" checked disabled>
     <span>{escape(SCOPE_TEXT[cfg.SCOPE_READ])}</span></label>
   {write_box}
-  {mail_box}
   <label for="username">Scout user name</label>
   <input type="text" id="username" name="username" value="{escape(username, quote=True)}"
     autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64">

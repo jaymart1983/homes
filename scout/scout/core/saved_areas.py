@@ -1,0 +1,355 @@
+"""Saved Areas of the map (AIR-PLAN section 3.3, stream S5).
+
+A person saves the map view (a rectangle) or a drawn polygon with a name. Both persons see each area.
+A delete sets deleted_at. The name of a deleted area is free again.
+
+Functions for other parts (for example the AiR tools of stream S3):
+- list_areas(conn)       each area that is not deleted, in dropdown order.
+- get_area(conn, id)     one area, or None.
+- listing_ids(conn, id)  the ids of the visible listings inside the area.
+- save_ai_area(conn, ...) AiR or AiF saves an area from research (round 4). It replaces an older AI area with
+                          the same name. It never changes an area of a person.
+
+The functions need only SELECT on core.saved_area and core.listing. They do not read the schema auth,
+so the worker role can call them.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from typing import Any
+
+from psycopg import AsyncConnection, errors
+from psycopg.rows import dict_row
+
+NAME_MAX = 60
+NOTE_MAX = 1000
+#: The sources of an area that AiR or AiF saved.
+AI_SOURCES = ("air", "aif")
+#: A drawn polygon has at most this count of points.
+MAX_VERTICES = 500
+
+
+class SavedAreaError(Exception):
+    """Base error of this module."""
+
+
+class AreaNotFound(SavedAreaError):
+    """The area does not exist or is deleted."""
+
+
+class DuplicateName(SavedAreaError):
+    """An area with the same name (case-insensitive) exists."""
+
+
+class BadShape(SavedAreaError):
+    """The bounds or the polygon are not valid."""
+
+
+def clean_name(name: str) -> str:
+    """Return the name with no space at the start or end. Raise BadShape for a bad length."""
+    text = " ".join(str(name).split())
+    if not 1 <= len(text) <= NAME_MAX:
+        raise BadShape(f"The name must have 1 to {NAME_MAX} characters.")
+    return text
+
+
+def check_bounds(bounds: list[float] | tuple[float, ...]) -> tuple[float, float, float, float]:
+    """Return west, south, east, north. Raise BadShape for values that are not a valid box."""
+    if len(bounds) != 4 or not all(isinstance(v, int | float) and math.isfinite(v) for v in bounds):
+        raise BadShape("The bounds must be four numbers: west, south, east, north.")
+    w, s, e, n = (float(v) for v in bounds)
+    if not (-180 <= w < e <= 180 and -90 <= s < n <= 90):
+        raise BadShape("The bounds must have west < east and south < north, inside the world.")
+    return w, s, e, n
+
+
+def bounds_polygon(bounds: list[float] | tuple[float, ...]) -> dict[str, Any]:
+    """Return the GeoJSON Polygon of the bounds (a closed ring, counterclockwise)."""
+    w, s, e, n = check_bounds(bounds)
+    return {"type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}
+
+
+def check_polygon(geometry: dict[str, Any]) -> dict[str, Any]:
+    """Return a GeoJSON Polygon with one closed outer ring. Raise BadShape for another shape."""
+    if not isinstance(geometry, dict) or geometry.get("type") != "Polygon":
+        raise BadShape("The geometry must be a GeoJSON Polygon.")
+    rings = geometry.get("coordinates")
+    if not isinstance(rings, list) or len(rings) != 1 or not isinstance(rings[0], list):
+        raise BadShape("The polygon must have exactly one ring and no holes.")
+    ring: list[list[float]] = []
+    for pt in rings[0]:
+        if (
+            not isinstance(pt, list | tuple)
+            or len(pt) < 2
+            or not all(isinstance(v, int | float) and math.isfinite(v) for v in pt[:2])
+        ):
+            raise BadShape("Each polygon point must be [longitude, latitude].")
+        lon, lat = float(pt[0]), float(pt[1])
+        if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+            raise BadShape("A polygon point is outside the world.")
+        ring.append([lon, lat])
+    if ring and ring[0] != ring[-1]:
+        ring.append(list(ring[0]))
+    if len(ring) < 4:
+        raise BadShape("The polygon must have three or more points.")
+    if len(ring) > MAX_VERTICES + 1:
+        raise BadShape(f"The polygon must have {MAX_VERTICES} points or fewer.")
+    return {"type": "Polygon", "coordinates": [ring]}
+
+
+# The polygon of a request goes in as GeoJSON text (parameter geojson). The database checks that it is valid.
+
+_SELECT = """
+SELECT a.id, a.name, a.source, a.note, a.sort, a.user_id AS created_by, a.created_at, a.updated_at,
+       ST_XMin(g.box) AS west, ST_YMin(g.box) AS south, ST_XMax(g.box) AS east, ST_YMax(g.box) AS north,
+       ST_AsGeoJSON(a.geom, 6) AS geojson,
+       (SELECT count(*) FROM core.listing l
+         WHERE l.hidden_at IS NULL AND ST_Covers(a.geom, l.geom)) AS listing_count
+  FROM core.saved_area a
+  CROSS JOIN LATERAL (SELECT ST_Envelope(a.geom::geometry) AS box) g
+ WHERE a.deleted_at IS NULL
+"""
+_ORDER = " ORDER BY a.sort, a.id"
+
+
+def _view(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "name": row["name"],
+        "bounds": [round(float(row[k]), 6) for k in ("west", "south", "east", "north")],
+        "geometry": json.loads(row["geojson"]),
+        "source": row["source"],
+        "note": row.get("note"),
+        "listing_count": int(row["listing_count"]),
+        "created_by": row["created_by"],
+        "sort": int(row["sort"]),
+    }
+
+
+async def list_areas(conn: AsyncConnection) -> list[dict[str, Any]]:
+    """Return each area that is not deleted, in dropdown order."""
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(_SELECT + _ORDER)  # type: ignore[arg-type]
+    return [_view(r) for r in await cur.fetchall()]
+
+
+async def get_area(conn: AsyncConnection, area_id: int) -> dict[str, Any] | None:
+    """Return one area that is not deleted, or None."""
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(_SELECT + " AND a.id = %s", (area_id,))  # type: ignore[arg-type]
+    row = await cur.fetchone()
+    return _view(row) if row else None
+
+
+async def listing_ids(conn: AsyncConnection, area_id: int) -> list[int]:
+    """Return the ids of the visible listings inside the area. An unknown area gives an empty list."""
+    cur = conn.cursor()
+    await cur.execute(
+        """
+        SELECT coalesce(array_agg(l.id ORDER BY l.id), '{}')
+          FROM core.listing l JOIN core.saved_area a ON a.id = %s AND a.deleted_at IS NULL
+         WHERE l.hidden_at IS NULL AND ST_Covers(a.geom, l.geom)
+        """,
+        (area_id,),
+    )
+    row = await cur.fetchone()
+    return [int(v) for v in row[0]] if row else []
+
+
+def _shape(bounds: Any, geometry: Any) -> tuple[dict[str, Any], str]:
+    if (bounds is None) == (geometry is None):
+        raise BadShape("Send bounds or geometry, not both.")
+    if bounds is not None:
+        return bounds_polygon(bounds), "bounds"
+    return check_polygon(geometry), "drawn"
+
+
+async def _valid_shape(conn: AsyncConnection, polygon: dict[str, Any]) -> None:
+    try:
+        async with conn.transaction():
+            cur = conn.cursor()
+            await cur.execute(
+                """
+                SELECT ST_IsValid(g), ST_Area(g::geography) > 0
+                  FROM (SELECT ST_SetSRID(ST_GeomFromGeoJSON(%(geojson)s::text), 4326) AS g) x
+                """,
+                {"geojson": json.dumps(polygon)},
+            )
+            row = await cur.fetchone()
+    except (errors.DataError, errors.InternalError):
+        raise BadShape("The polygon is not valid.") from None
+    if not row or not row[0] or not row[1]:
+        raise BadShape("The polygon is not valid. Its edges must not cross.")
+
+
+async def create_area(
+    conn: AsyncConnection,
+    *,
+    name: str,
+    user_id: int | None,
+    bounds: Any = None,
+    geometry: Any = None,
+) -> dict[str, Any]:
+    """Save a new area. Raise DuplicateName or BadShape."""
+    clean = clean_name(name)
+    polygon, source = _shape(bounds, geometry)
+    await _valid_shape(conn, polygon)
+    try:
+        async with conn.transaction():
+            cur = conn.cursor()
+            await cur.execute(
+                """
+                INSERT INTO core.saved_area (user_id, name, geom, source, sort)
+                VALUES (%(user_id)s, %(name)s,
+                        ST_SetSRID(ST_GeomFromGeoJSON(%(geojson)s::text), 4326)::geography, %(source)s,
+                        (SELECT coalesce(max(sort), -1) + 1 FROM core.saved_area WHERE deleted_at IS NULL))
+                RETURNING id
+                """,
+                {"user_id": user_id, "name": clean, "geojson": json.dumps(polygon), "source": source},
+            )
+            row = await cur.fetchone()
+    except errors.UniqueViolation:
+        raise DuplicateName(f'An area with the name "{clean}" exists.') from None
+    assert row is not None
+    area = await get_area(conn, int(row[0]))
+    assert area is not None
+    return area
+
+
+async def update_area(
+    conn: AsyncConnection,
+    area_id: int,
+    *,
+    name: str | None = None,
+    bounds: Any = None,
+    geometry: Any = None,
+) -> dict[str, Any]:
+    """Rename an area or change its polygon. Raise AreaNotFound, DuplicateName or BadShape."""
+    params: dict[str, Any] = {"id": area_id, "name": None, "geojson": None, "source": None}
+    if name is not None:
+        params["name"] = clean_name(name)
+    if bounds is not None or geometry is not None:
+        polygon, params["source"] = _shape(bounds, geometry)
+        await _valid_shape(conn, polygon)
+        params["geojson"] = json.dumps(polygon)
+    if params["name"] is not None or params["geojson"] is not None:
+        try:
+            async with conn.transaction():
+                cur = conn.cursor()
+                await cur.execute(
+                    """
+                    UPDATE core.saved_area
+                       SET name = coalesce(%(name)s::text, name),
+                           geom = CASE WHEN %(geojson)s::text IS NULL THEN geom
+                                       ELSE ST_SetSRID(ST_GeomFromGeoJSON(%(geojson)s::text), 4326)::geography
+                                  END,
+                           source = coalesce(%(source)s::text, source),
+                           updated_at = now()
+                     WHERE id = %(id)s AND deleted_at IS NULL
+                    RETURNING id
+                    """,
+                    params,
+                )
+                row = await cur.fetchone()
+        except errors.UniqueViolation:
+            raise DuplicateName(f'An area with the name "{params["name"]}" exists.') from None
+        if row is None:
+            raise AreaNotFound("The saved area does not exist.")
+    area = await get_area(conn, area_id)
+    if area is None:
+        raise AreaNotFound("The saved area does not exist.")
+    return area
+
+
+async def delete_area(conn: AsyncConnection, area_id: int) -> None:
+    """Set deleted_at of the area. Raise AreaNotFound when it does not exist or is deleted."""
+    async with conn.transaction():
+        cur = conn.cursor()
+        await cur.execute(
+            "UPDATE core.saved_area SET deleted_at = now() WHERE id = %s AND deleted_at IS NULL RETURNING id",
+            (area_id,),
+        )
+        row = await cur.fetchone()
+    if row is None:
+        raise AreaNotFound("The saved area does not exist.")
+
+
+def _shape_of(bounds: Any, geometry: Any) -> dict[str, Any]:
+    """Return the polygon of a box or of a GeoJSON Polygon. A polygon wins when both are given."""
+    if geometry is not None:
+        return check_polygon(geometry)
+    if bounds is not None:
+        return bounds_polygon(bounds)
+    raise BadShape("Send a polygon or a box.")
+
+
+async def save_ai_area(
+    conn: AsyncConnection,
+    *,
+    name: str,
+    actor: str,
+    note: str,
+    bounds: Any = None,
+    geometry: Any = None,
+) -> tuple[dict[str, Any], bool]:
+    """Save an area of AiR or AiF. Return the area and True for a new area, False for a replaced one.
+
+    An area of AiR or AiF with the same name (case-insensitive) gets the new polygon and note.
+    An area of a person with the same name raises DuplicateName. Raise BadShape for a bad shape.
+    """
+    if actor not in AI_SOURCES:
+        raise ValueError(f"Unknown actor {actor!r}.")
+    clean = clean_name(name)
+    polygon = _shape_of(bounds, geometry)
+    await _valid_shape(conn, polygon)
+    params = {
+        "name": clean,
+        "geojson": json.dumps(polygon),
+        "source": actor,
+        "note": " ".join(str(note or "").split())[:NOTE_MAX] or None,
+    }
+    try:
+        async with conn.transaction():
+            cur = conn.cursor()
+            await cur.execute(
+                "SELECT id, source FROM core.saved_area"
+                " WHERE lower(name) = lower(%(name)s) AND deleted_at IS NULL"
+                " FOR UPDATE",
+                params,
+            )
+            found = await cur.fetchone()
+            if found is not None and found[1] not in AI_SOURCES:
+                raise DuplicateName(f'An area of a person has the name "{clean}". Use another name.')
+            if found is not None:
+                await cur.execute(
+                    """
+                    UPDATE core.saved_area
+                       SET geom = ST_SetSRID(ST_GeomFromGeoJSON(%(geojson)s::text), 4326)::geography,
+                           source = %(source)s, note = %(note)s, updated_at = now()
+                     WHERE id = %(id)s
+                    RETURNING id
+                    """,
+                    {**params, "id": found[0]},
+                )
+            else:
+                await cur.execute(
+                    """
+                    INSERT INTO core.saved_area (user_id, name, geom, source, note, sort)
+                    VALUES (NULL, %(name)s,
+                            ST_SetSRID(ST_GeomFromGeoJSON(%(geojson)s::text), 4326)::geography, %(source)s,
+                            %(note)s,
+                            (SELECT coalesce(max(sort), -1) + 1 FROM core.saved_area
+                              WHERE deleted_at IS NULL))
+                    RETURNING id
+                    """,
+                    params,
+                )
+            row = await cur.fetchone()
+    except errors.UniqueViolation:
+        raise DuplicateName(f'An area with the name "{clean}" exists.') from None
+    assert row is not None
+    area = await get_area(conn, int(row[0]))
+    assert area is not None
+    return area, found is None

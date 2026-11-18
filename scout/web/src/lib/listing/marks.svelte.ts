@@ -1,12 +1,17 @@
 // Marks of both persons on listings (work package UI-01). The server rules are in scout/scout/core/marks.py.
 // The map reads favorites (gold circles) and "not for us" ids (hidden by default).
 import { api } from '../api';
+import { aiOnlyFavorites, type MarkActor } from './favorites';
+
+export { actorOf, aiOnlyFavorites, favoriteNames, favoritedBy, type FavoritedBy, type MarkActor } from './favorites';
 
 export interface Mark {
 	entity_type: string;
 	entity_id: number;
-	user_id: number;
+	/** Null for a row of AiR or AiF. */
+	user_id: number | null;
 	user_name: string;
+	actor?: MarkActor;
 	is_favorite: boolean;
 	dismissed: boolean;
 	visited: boolean;
@@ -30,6 +35,8 @@ class ListingMarks {
 	error = $state('');
 
 	favorites = $derived(new Set(this.rows.filter((m) => m.is_favorite).map((m) => m.entity_id)));
+	/** Favorites that only AiR or AiF set. The map heart gets a small sparkle. */
+	aiOnly = $derived(aiOnlyFavorites(this.rows));
 	dismissed = $derived(new Set(this.rows.filter((m) => m.dismissed).map((m) => m.entity_id)));
 
 	async load(signal?: AbortSignal): Promise<void> {

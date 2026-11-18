@@ -61,7 +61,7 @@
 		<h1>Scout Guide</h1>
 		{#if step === 'password'}
 			<form onsubmit={submitPassword}>
-				<label for="username">User name</label>
+				<label for="username">Email</label>
 				<input id="username" autocomplete="username" autocapitalize="none" bind:value={username} required />
 				<label for="password">Password</label>
 				<input id="password" type="password" autocomplete="current-password" bind:value={password} required />

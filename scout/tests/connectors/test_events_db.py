@@ -33,7 +33,6 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 
-from scout.ai import parser as P
 from scout.connectors import census_geocoder, events_maintain, nowplayingutah, ticketmaster
 from scout.egress.http import EgressHttpClient
 from scout.ingest import event_match as em
@@ -72,6 +71,45 @@ NPU_SETTING = {
     "permission": "Utah Cultural Alliance email of 2026-12-01",
     "client_name": "ScoutGuide/2 (test)",
 }
+
+# The parser (scout.ai.parser) is gone (AIR-PLAN D1). Old submission items keep its JSON shape.
+_ITEM_FIELDS = (
+    "action",
+    "target_type",
+    "target_id",
+    "confidence",
+    "source_index",
+    "reason",
+    "note_kind",
+    "stance",
+    "title",
+    "body",
+    "field_name",
+    "field_value",
+    "mark",
+    "mark_value",
+    "rating",
+    "starts_at",
+    "ends_at",
+    "category",
+    "venue",
+    "address",
+    "lat",
+    "lon",
+    "url",
+    "status",
+)
+
+
+class ParsedItem:
+    """The JSON shape of one parsed submission item, as the old parser stored it."""
+
+    def __init__(self, **values: Any) -> None:
+        self.values = {name: None for name in _ITEM_FIELDS} | {"confidence": "low", "reason": ""}
+        self.values |= {"topics": [], "links": []} | values
+
+    def model_dump(self, mode: str = "json") -> dict[str, Any]:
+        return dict(self.values)
 
 
 @pytest.fixture(scope="module")
@@ -991,7 +1029,7 @@ def add_review_items(su: psycopg.Connection) -> tuple[int, int, list[int]]:
     assert sub is not None
     start = when(9, 18).isoformat()
     items = [
-        P.ParsedItem(
+        ParsedItem(
             action="add_event",
             target_type="event",
             confidence="high",
@@ -1002,7 +1040,7 @@ def add_review_items(su: psycopg.Connection) -> tuple[int, int, list[int]]:
             address="100 S 300 W, Salt Lake City, UT 84101",
             category="market",
         ),
-        P.ParsedItem(
+        ParsedItem(
             action="add_event",
             target_type="event",
             confidence="high",
@@ -1012,7 +1050,7 @@ def add_review_items(su: psycopg.Connection) -> tuple[int, int, list[int]]:
             address="1 E Main St, Nampa, ID 83651",
             url="https://example.org/nampa",
         ),
-        P.ParsedItem(
+        ParsedItem(
             action="add_event",
             target_type="event",
             confidence="high",
@@ -1167,7 +1205,7 @@ def test_geocoder_outage_stops_after_5_failures_and_decides_the_items(
         "'1 e main st nampa id 83651', ST_SetSRID(ST_MakePoint(-116.56, 43.5794), 4326)::geography)"
     )
     extra = [
-        P.ParsedItem(
+        ParsedItem(
             action="add_event",
             target_type="event",
             title=f"Event {n}",

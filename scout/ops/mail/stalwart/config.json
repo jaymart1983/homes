@@ -1,1 +1,0 @@
-{"@type":"PostgreSql","host":"db","port":5432,"database":"stalwart","authUsername":"stalwart","authSecret":{"@type":"EnvironmentVariable","variableName":"STALWART_DB_PASSWORD"},"useTls":false}
