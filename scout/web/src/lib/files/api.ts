@@ -1,0 +1,158 @@
+// Files API (AIR-PLAN 3.4). Types and calls of /api/files, /api/users and /api/notifications.
+import { api, ApiError, csrfToken } from '../api';
+
+export type FileKind = 'house' | 'neighborhood' | 'research' | 'note';
+export const FILE_KINDS: FileKind[] = ['house', 'neighborhood', 'research', 'note'];
+export const KIND_LABEL: Record<FileKind, string> = {
+	house: 'House',
+	neighborhood: 'Neighborhood',
+	research: 'Research',
+	note: 'Note'
+};
+export const MAX_TITLE = 120;
+
+export interface ReviewRef {
+	id: number;
+	state: 'open' | 'done';
+	reviewer_user_id: number;
+	requested_by: number;
+}
+
+export interface Review extends ReviewRef {
+	note: string | null;
+	created_at: string;
+	done_at: string | null;
+}
+
+export interface FileTile {
+	id: number;
+	title: string;
+	kind: FileKind;
+	listing_id: number | null;
+	saved_area_id: number | null;
+	excerpt: string;
+	created_by: string;
+	updated_by: string;
+	status: 'active' | 'archived';
+	version: number;
+	updated_at: string;
+	review: ReviewRef | null;
+	unread: boolean;
+}
+
+export interface FileDoc {
+	id: number;
+	title: string;
+	kind: FileKind;
+	listing_id: number | null;
+	saved_area_id: number | null;
+	body_md: string;
+	created_by: string;
+	updated_by: string;
+	updated_by_name: string | null;
+	status: 'active' | 'archived';
+	version: number;
+	updated_at: string;
+}
+
+export interface FileNote {
+	author_user_id: number;
+	body: string;
+	updated_at: string;
+}
+
+export interface FileComment {
+	id: number;
+	review_id: number | null;
+	author_user_id: number;
+	body: string;
+	created_at: string;
+}
+
+export interface FileDetail {
+	file: FileDoc;
+	notes: FileNote[];
+	review: Review | null;
+	comments: FileComment[];
+}
+
+export interface Person {
+	id: number;
+	display_name: string;
+}
+
+/** The answer of a PATCH with a stale version: the current state on the server. */
+export interface Conflict {
+	version: number;
+	title: string;
+	body_md: string;
+	updated_by_name: string | null;
+}
+
+export class ConflictError extends Error {
+	current: Conflict;
+	constructor(current: Conflict) {
+		super('Another person changed the File.');
+		this.current = current;
+	}
+}
+
+export function listFiles(q = ''): Promise<{ files: FileTile[] }> {
+	const query = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+	return api<{ files: FileTile[] }>(`/api/files${query}`);
+}
+
+export function getFile(id: number): Promise<FileDetail> {
+	return api<FileDetail>(`/api/files/${id}`);
+}
+
+export function createFile(title: string, kind: FileKind, extra: { listing_id?: number } = {}): Promise<{ file: FileDoc }> {
+	return api<{ file: FileDoc }>('/api/files', { method: 'POST', body: { title, kind, ...extra } });
+}
+
+/** Save the title and the text. Throws ConflictError on HTTP 409. */
+export async function patchFile(
+	id: number,
+	body: { version: number; title?: string; body_md?: string; status?: 'active' | 'archived' }
+): Promise<{ version: number; updated_at: string }> {
+	const res = await fetch(`/api/files/${id}`, {
+		method: 'PATCH',
+		headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken() },
+		body: JSON.stringify(body),
+		credentials: 'same-origin'
+	});
+	const data = await res.json().catch(() => null);
+	if (res.status === 409 && data) throw new ConflictError(data as Conflict);
+	if (!res.ok) {
+		const detail = data && typeof data.detail === 'string' ? data.detail : `The request failed with status ${res.status}.`;
+		throw new ApiError(res.status, detail);
+	}
+	return data as { version: number; updated_at: string };
+}
+
+export function deleteFile(id: number): Promise<void> {
+	return api<void>(`/api/files/${id}`, { method: 'DELETE' });
+}
+
+export function putNote(id: number, body: string): Promise<{ updated_at: string }> {
+	return api<{ updated_at: string }>(`/api/files/${id}/notes/mine`, { method: 'PUT', body: { body } });
+}
+
+export function requestReview(id: number, reviewer: number, note = ''): Promise<{ review: Review }> {
+	return api<{ review: Review }>(`/api/files/${id}/review`, {
+		method: 'POST',
+		body: { reviewer_user_id: reviewer, note: note.trim() || null }
+	});
+}
+
+export function finishReview(id: number): Promise<{ review: Review }> {
+	return api<{ review: Review }>(`/api/files/${id}/review/done`, { method: 'POST' });
+}
+
+export function addComment(id: number, body: string): Promise<{ comment: FileComment }> {
+	return api<{ comment: FileComment }>(`/api/files/${id}/comments`, { method: 'POST', body: { body } });
+}
+
+export function listUsers(): Promise<{ users: Person[] }> {
+	return api<{ users: Person[] }>('/api/users');
+}

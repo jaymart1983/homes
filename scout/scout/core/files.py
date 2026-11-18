@@ -1,0 +1,477 @@
+"""Files: neighborhood, house and research details in Markdown (AIR-PLAN sections 3.4 and 4 "S4 Files").
+
+A person writes a File in the Files drawer. AiR (stream S3) creates and changes Files with the actor "air".
+Each change of the title, the text or the status adds 1 to the version. The autosave of the web app sends the
+version it read. A different version in the database gives VersionConflict (HTTP 409).
+
+Other rows:
+- core.file_note: one note of each person on each File.
+- core.file_review: a review request. One open review for each File.
+- core.file_comment: comments. A comment during an open review gets the review id.
+- core.file_seen: the last open of each person. A change of another actor after it makes the File unread.
+
+The functions run in the transaction of the caller. They do not commit.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from psycopg import AsyncConnection
+from psycopg.errors import CheckViolation
+from psycopg.rows import dict_row
+
+KINDS = ("house", "neighborhood", "research", "note")
+STATUSES = ("active", "archived")
+MAX_TITLE = 120
+MAX_BODY = 200_000
+MAX_NOTE = 20_000
+MAX_COMMENT = 4000
+MAX_REVIEW_NOTE = 2000
+EXCERPT_CHARS = 160
+_ACTOR_RE = re.compile(r"^(user:[0-9]{1,10}|air)$")
+_MD_MARKS = re.compile(r"[#>*_`|\[\]]+")
+
+
+class FileError(ValueError):
+    """A File value is not valid."""
+
+
+class FileNotFound(LookupError):
+    """The File does not exist or is deleted."""
+
+
+class VersionConflict(Exception):
+    """Another actor changed the File after the version that the caller read."""
+
+    def __init__(self, current: dict[str, Any]) -> None:
+        super().__init__("Another person changed the File. Load it again.")
+        self.current = current
+
+
+class ReviewError(Exception):
+    """A review step is not permitted."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def actor_user_id(actor: str) -> int | None:
+    """Return the user id of the actor "user:<id>". Return None for "air"."""
+    if not _ACTOR_RE.fullmatch(actor):
+        raise FileError(f"The actor {actor!r} is not valid. Use user:<id> or air.")
+    return int(actor[5:]) if actor.startswith("user:") else None
+
+
+def clean_title(title: str) -> str:
+    """Return the title on one line. Raise FileError for an empty or a long title."""
+    text = " ".join(str(title).split())
+    if not 1 <= len(text) <= MAX_TITLE:
+        raise FileError(f"The title must have 1 to {MAX_TITLE} characters.")
+    return text
+
+
+def _check_body(body: str) -> str:
+    if len(body) > MAX_BODY:
+        raise FileError(f"The File text must have {MAX_BODY} characters or fewer.")
+    return body
+
+
+def excerpt(body: str, limit: int = EXCERPT_CHARS) -> str:
+    """Return a short plain text start of the Markdown text."""
+    text = " ".join(_MD_MARKS.sub(" ", body[: limit * 4]).split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+# ---------------------------------------------------------------- read
+
+_FILE_COLUMNS = """
+f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.body_md, f.created_by, f.created_by_user_id,
+f.updated_by, f.source_run_id, f.status, f.version, f.created_at, f.updated_at
+"""
+
+
+async def get_file(conn: AsyncConnection, file_id: int) -> dict[str, Any] | None:
+    """Return one File with its text, or None when it does not exist or is deleted.
+
+    The query reads no table of the schema auth, so the worker (stream S3) can call it.
+    """
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        f"SELECT {_FILE_COLUMNS} FROM core.file f WHERE f.id = %s AND f.deleted_at IS NULL",  # noqa: S608
+        (file_id,),
+    )
+    return await cur.fetchone()
+
+
+async def list_files(
+    conn: AsyncConnection,
+    *,
+    q: str | None = None,
+    limit: int = 50,
+    listing_id: int | None = None,
+    status: str | None = "active",
+    user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """Return the Files, newest change first. Each row has an excerpt, the current review and unread.
+
+    q: words in the title or the text. status: "active", "archived" or None for both.
+    user_id: the reader. unread is true when another actor changed the File, wrote a note or a comment after
+    the last open of the reader. With no reader, unread is false.
+    """
+    limit = max(1, min(int(limit), 500))
+    where = ["f.deleted_at IS NULL"]
+    params: dict[str, Any] = {"limit": limit, "me": user_id, "actor": f"user:{user_id}"}
+    if status is not None:
+        if status not in STATUSES:
+            raise FileError("The status must be active or archived.")
+        where.append("f.status = %(status)s")
+        params["status"] = status
+    if listing_id is not None:
+        where.append("f.listing_id = %(listing)s")
+        params["listing"] = listing_id
+    words = (q or "").split()[:8]
+    for i, word in enumerate(words):
+        key = f"w{i}"
+        params[key] = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        where.append(f"(f.title ILIKE %({key})s OR f.body_md ILIKE %({key})s)")
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        f"""
+        SELECT f.id, f.title, f.kind, f.listing_id, f.saved_area_id, left(f.body_md, %(cut)s) AS body_start,
+               f.created_by, f.updated_by, f.status, f.version, f.created_at, f.updated_at,
+               r.id AS review_id, r.state AS review_state, r.reviewer_user_id, r.requested_by,
+               CASE WHEN %(me)s::int IS NULL THEN false
+                    ELSE coalesce(
+                      greatest(
+                        CASE WHEN f.updated_by <> %(actor)s THEN f.updated_at END,
+                        (SELECT max(c.created_at) FROM core.file_comment c
+                          WHERE c.file_id = f.id AND c.author_user_id <> %(me)s),
+                        (SELECT max(n.updated_at) FROM core.file_note n
+                          WHERE n.file_id = f.id AND n.author_user_id <> %(me)s AND n.body <> '')
+                      ) > coalesce(s.seen_at, '-infinity'::timestamptz), false) END AS unread
+          FROM core.file f
+          LEFT JOIN LATERAL (SELECT id, state, reviewer_user_id, requested_by FROM core.file_review
+                              WHERE file_id = f.id ORDER BY (state = 'open') DESC, id DESC LIMIT 1) r ON true
+          LEFT JOIN core.file_seen s ON s.file_id = f.id AND s.user_id = %(me)s
+         WHERE {" AND ".join(where)}
+         ORDER BY f.updated_at DESC, f.id DESC
+         LIMIT %(limit)s
+        """,  # noqa: S608
+        {**params, "cut": EXCERPT_CHARS * 4},
+    )
+    rows = await cur.fetchall()
+    out = []
+    for row in rows:
+        review_id = row.pop("review_id")
+        state = row.pop("review_state")
+        reviewer = row.pop("reviewer_user_id")
+        requested_by = row.pop("requested_by")
+        row["excerpt"] = excerpt(row.pop("body_start") or "")
+        row["review"] = (
+            None
+            if review_id is None
+            else {"id": review_id, "state": state, "reviewer_user_id": reviewer, "requested_by": requested_by}
+        )
+        out.append(row)
+    return out
+
+
+# ---------------------------------------------------------------- write
+
+
+async def create_file(
+    conn: AsyncConnection,
+    *,
+    title: str,
+    kind: str,
+    body_md: str,
+    actor: str,
+    listing_id: int | None = None,
+    saved_area_id: int | None = None,
+    source_run_id: int | None = None,
+) -> int:
+    """Create a File. Return its id."""
+    user_id = actor_user_id(actor)
+    if kind not in KINDS:
+        raise FileError("The kind must be house, neighborhood, research or note.")
+    cur = await conn.execute(
+        """
+        INSERT INTO core.file (title, kind, listing_id, saved_area_id, body_md, created_by,
+                               created_by_user_id, updated_by, source_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id
+        """,
+        (
+            clean_title(title),
+            kind,
+            listing_id or None,
+            saved_area_id or None,
+            _check_body(body_md or ""),
+            actor,
+            user_id,
+            actor,
+            source_run_id,
+        ),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+async def update_file(
+    conn: AsyncConnection,
+    file_id: int,
+    *,
+    actor: str,
+    title: str | None = None,
+    body_md: str | None = None,
+    append_md: str | None = None,
+    status: str | None = None,
+    expected_version: int | None = None,
+) -> int:
+    """Change the title, the text or the status of a File. Return the new version.
+
+    append_md adds a paragraph at the end of the text. expected_version: the version that the caller read.
+    A different version raises VersionConflict with the current version and text.
+    A call with no change returns the current version.
+    """
+    actor_user_id(actor)
+    sets: list[str] = []
+    params: dict[str, Any] = {"id": file_id, "actor": actor, "expected": expected_version}
+    if title is not None:
+        sets.append("title = %(title)s")
+        params["title"] = clean_title(title)
+    if body_md is not None:
+        sets.append("body_md = %(body)s")
+        params["body"] = _check_body(body_md)
+    if append_md:
+        base = "%(body)s" if body_md is not None else "body_md"
+        sets.append(
+            f"body_md = CASE WHEN {base} = '' THEN %(append)s"
+            f" ELSE rtrim({base}, E'\\n') || E'\\n\\n' || %(append)s END"
+        )
+        if body_md is not None:
+            sets.remove("body_md = %(body)s")
+        params["append"] = append_md
+    if status is not None:
+        if status not in STATUSES:
+            raise FileError("The status must be active or archived.")
+        sets.append("status = %(status)s")
+        params["status"] = status
+    if not sets:
+        current = await get_file(conn, file_id)
+        if current is None:
+            raise FileNotFound(f"The File {file_id} does not exist.")
+        if expected_version is not None and current["version"] != expected_version:
+            raise VersionConflict(current)
+        return int(current["version"])
+    try:
+        cur = await conn.execute(
+            f"""
+            UPDATE core.file
+           SET {", ".join(sets)}, updated_by = %(actor)s, updated_at = now(), version = version + 1
+         WHERE id = %(id)s AND deleted_at IS NULL
+           AND (%(expected)s::int IS NULL OR version = %(expected)s::int)
+        RETURNING version
+            """,  # noqa: S608
+            params,
+        )
+    except CheckViolation:
+        raise FileError(f"The File text must have {MAX_BODY} characters or fewer.") from None
+    row = await cur.fetchone()
+    if row is None:
+        current = await get_file(conn, file_id)
+        if current is None:
+            raise FileNotFound(f"The File {file_id} does not exist.")
+        raise VersionConflict(current)
+    return int(row[0])
+
+
+async def delete_file(conn: AsyncConnection, file_id: int, *, actor: str) -> None:
+    """Soft delete a File. Raise FileNotFound when it does not exist."""
+    actor_user_id(actor)
+    cur = await conn.execute(
+        """
+        UPDATE core.file SET deleted_at = now(), updated_by = %s, updated_at = now()
+         WHERE id = %s AND deleted_at IS NULL
+        """,
+        (actor, file_id),
+    )
+    if cur.rowcount != 1:
+        raise FileNotFound(f"The File {file_id} does not exist.")
+
+
+async def mark_seen(conn: AsyncConnection, file_id: int, user_id: int) -> None:
+    """Record that the person opened the File now."""
+    await conn.execute(
+        """
+        INSERT INTO core.file_seen (file_id, user_id) VALUES (%s, %s)
+        ON CONFLICT (file_id, user_id) DO UPDATE SET seen_at = now()
+        """,
+        (file_id, user_id),
+    )
+
+
+# ---------------------------------------------------------------- notes
+
+
+async def notes(conn: AsyncConnection, file_id: int) -> list[dict[str, Any]]:
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        """
+        SELECT author_user_id, body, updated_at FROM core.file_note
+         WHERE file_id = %s ORDER BY author_user_id
+        """,
+        (file_id,),
+    )
+    return await cur.fetchall()
+
+
+async def put_note(conn: AsyncConnection, file_id: int, user_id: int, body: str) -> Any:
+    """Write the note of the person on the File. Return the change time."""
+    if len(body) > MAX_NOTE:
+        raise FileError(f"A note must have {MAX_NOTE} characters or fewer.")
+    if await get_file(conn, file_id) is None:
+        raise FileNotFound(f"The File {file_id} does not exist.")
+    cur = await conn.execute(
+        """
+        INSERT INTO core.file_note (file_id, author_user_id, body) VALUES (%s, %s, %s)
+        ON CONFLICT (file_id, author_user_id) DO UPDATE SET body = EXCLUDED.body, updated_at = now()
+        RETURNING updated_at
+        """,
+        (file_id, user_id, body),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row[0]
+
+
+# ---------------------------------------------------------------- review and comments
+
+_REVIEW_COLUMNS = "id, file_id, state, reviewer_user_id, requested_by, note, created_at, done_at"
+
+
+async def current_review(conn: AsyncConnection, file_id: int) -> dict[str, Any] | None:
+    """Return the open review, else the newest review, else None."""
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        f"""
+        SELECT {_REVIEW_COLUMNS} FROM core.file_review
+         WHERE file_id = %s ORDER BY (state = 'open') DESC, id DESC LIMIT 1
+        """,  # noqa: S608
+        (file_id,),
+    )
+    return await cur.fetchone()
+
+
+async def active_users(conn: AsyncConnection) -> list[dict[str, Any]]:
+    """Return the persons that can log in: roles admin and member, not disabled."""
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        """
+        SELECT id, display_name FROM auth.app_user
+         WHERE role IN ('admin', 'member') AND disabled_at IS NULL
+         ORDER BY id
+        """
+    )
+    return await cur.fetchall()
+
+
+async def request_review(
+    conn: AsyncConnection, file_id: int, *, requested_by: int, reviewer_user_id: int, note: str | None = None
+) -> dict[str, Any]:
+    """Open a review of the File for the reviewer. Return the review."""
+    if await get_file(conn, file_id) is None:
+        raise FileNotFound(f"The File {file_id} does not exist.")
+    if reviewer_user_id == requested_by:
+        raise ReviewError(400, "Pick the other person as the reviewer.")
+    if reviewer_user_id not in {u["id"] for u in await active_users(conn)}:
+        raise ReviewError(400, "The reviewer is not a person of Scout.")
+    note = (note or "").strip() or None
+    if note is not None and len(note) > MAX_REVIEW_NOTE:
+        raise ReviewError(400, f"The review note must have {MAX_REVIEW_NOTE} characters or fewer.")
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        f"""
+        INSERT INTO core.file_review (file_id, requested_by, reviewer_user_id, note)
+        VALUES (%s, %s, %s, %s)
+        ON CONFLICT (file_id) WHERE state = 'open' DO NOTHING
+        RETURNING {_REVIEW_COLUMNS}
+        """,  # noqa: S608
+        (file_id, requested_by, reviewer_user_id, note),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise ReviewError(409, "The File already has an open review.")
+    return row
+
+
+async def finish_review(conn: AsyncConnection, file_id: int, *, user_id: int) -> dict[str, Any]:
+    """Mark the open review done. Only the reviewer or the requester can do it. Return the review."""
+    if await get_file(conn, file_id) is None:
+        raise FileNotFound(f"The File {file_id} does not exist.")
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        f"""
+        UPDATE core.file_review SET state = 'done', done_at = now()
+         WHERE file_id = %s AND state = 'open' AND %s IN (reviewer_user_id, requested_by)
+        RETURNING {_REVIEW_COLUMNS}
+        """,  # noqa: S608
+        (file_id, user_id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        if (review := await current_review(conn, file_id)) is not None and review["state"] == "open":
+            raise ReviewError(403, "Only the reviewer or the requester can end the review.")
+        raise ReviewError(409, "The File has no open review.")
+    return row
+
+
+async def comments(conn: AsyncConnection, file_id: int) -> list[dict[str, Any]]:
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        """
+        SELECT id, review_id, author_user_id, body, created_at FROM core.file_comment
+         WHERE file_id = %s ORDER BY created_at, id
+        """,
+        (file_id,),
+    )
+    return await cur.fetchall()
+
+
+async def add_comment(conn: AsyncConnection, file_id: int, *, user_id: int, body: str) -> dict[str, Any]:
+    """Add a comment. A comment during an open review gets the review id. Return the comment."""
+    text = body.strip()
+    if not 1 <= len(text) <= MAX_COMMENT:
+        raise FileError(f"A comment must have 1 to {MAX_COMMENT} characters.")
+    if await get_file(conn, file_id) is None:
+        raise FileNotFound(f"The File {file_id} does not exist.")
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        """
+        INSERT INTO core.file_comment (file_id, review_id, author_user_id, body)
+        SELECT %(file)s, (SELECT id FROM core.file_review WHERE file_id = %(file)s AND state = 'open'),
+               %(user)s, %(body)s
+        RETURNING id, review_id, author_user_id, body, created_at
+        """,
+        {"file": file_id, "user": user_id, "body": text},
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row
+
+
+async def other_parties(conn: AsyncConnection, file_id: int, user_id: int) -> list[int]:
+    """Return the persons to notify about a comment of the user.
+
+    During an open review: the other person of the review. Else: each other active person.
+    """
+    review = await current_review(conn, file_id)
+    if review is not None and review["state"] == "open":
+        parties = {review["requested_by"], review["reviewer_user_id"]}
+        if user_id in parties:
+            return sorted(parties - {user_id})
+    return [u["id"] for u in await active_users(conn) if u["id"] != user_id]
