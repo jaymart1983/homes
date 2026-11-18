@@ -105,6 +105,10 @@ DELETE FROM ops.setting
  WHERE key LIKE 'mail.%' OR key LIKE 'chat.%' OR key LIKE 'journal.%' OR key LIKE 'compare.%'
     OR key = 'submissions.important_fields';
 
+-- Old runs keep their history. Remove their link to the schedule first (run_schedule_id_fkey).
+UPDATE jobs.run SET schedule_id = NULL
+ WHERE schedule_id IN (SELECT id FROM jobs.schedule
+                        WHERE kind LIKE 'market.%' OR kind LIKE 'mail.%' OR kind LIKE 'journal.%');
 DELETE FROM jobs.schedule WHERE kind LIKE 'market.%' OR kind LIKE 'mail.%' OR kind LIKE 'journal.%';
 
 -- A provider row stays when a ledger row or a source row names it. It is disabled.
