@@ -1,8 +1,17 @@
-// The Files store (AIR-PLAN 3.2 and 3.4). Stub of PR-0. Owner: stream S4 (Files).
+// The Files store (AIR-PLAN 3.2 and 3.4). Owner: stream S4 (Files).
 // openId is the File that shows over the drawer. null: no File is open.
+// drawerOpen: the Files drawer at the right edge of the map is out.
+// A deep link /?file=<id> opens the File (fromLocation).
 
 let openId = $state<number | null>(null);
 let version = $state(0);
+let drawerOpen = $state(false);
+
+/** Return the File id of a ?file=<id> query, or null. */
+export function fileIdFromSearch(search: string): number | null {
+	const match = /[?&]file=([1-9][0-9]{0,15})(?:[&#]|$)/.exec(search);
+	return match ? Number(match[1]) : null;
+}
 
 export const filesStore = {
 	get openId(): number | null {
@@ -12,7 +21,14 @@ export const filesStore = {
 	get version(): number {
 		return version;
 	},
+	get drawerOpen(): boolean {
+		return drawerOpen;
+	},
+	set drawerOpen(value: boolean) {
+		drawerOpen = value;
+	},
 	open(id: number): void {
+		drawerOpen = true;
 		openId = id;
 	},
 	close(): void {
@@ -20,5 +36,10 @@ export const filesStore = {
 	},
 	refresh(): void {
 		version += 1;
+	},
+	/** Open the File of a ?file=<id> query. */
+	fromLocation(search: string = location.search): void {
+		const id = fileIdFromSearch(search);
+		if (id !== null) this.open(id);
 	}
 };
