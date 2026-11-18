@@ -317,6 +317,81 @@ test('place card: status with its reason, Mark open and Mark closed, Google Maps
 	expectOnlyAllowedHosts(net, baseURL!);
 });
 
+// A 1x1 PNG. The tests serve it for each place photo.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+
+/** Answer the photo routes of place 501: a search that waits once, 3 photos, photo 1 loads on an arrow. */
+async function mockPhotos(ctx: BrowserContext) {
+	const rec = { calls: [] as string[], csrf: [] as (string | null)[] };
+	let gets = 0;
+	let asked1 = false;
+	const authors = (i: number) => [{ name: `Ann ${i}`, uri: 'https://maps.google.com/maps/contrib/9' }];
+	const ready = () => ({
+		place_id: 501,
+		state: 'ready',
+		reason: null,
+		attribution: 'Google Maps',
+		photos: [0, 1, 2].map((i) => {
+			const state = i === 0 || (i === 1 && asked1) ? 'ready' : 'idle';
+			return { index: i, state, src: state === 'ready' ? `/api/places/501/photos/${i}/image?v=7` : null, width: 1600, height: 1200, authors: authors(i) };
+		})
+	});
+	await ctx.route(/\/api\/places\/501\/photos/, async (route: Route) => {
+		const req = route.request();
+		const path = new URL(req.url()).pathname;
+		rec.calls.push(`${req.method()} ${path}`);
+		if (req.method() === 'POST') rec.csrf.push(req.headers()['x-csrf-token'] ?? null);
+		const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+		if (path.endsWith('/image')) return route.fulfill({ status: 200, contentType: 'image/png', body: PNG });
+		if (path === '/api/places/501/photos' && req.method() === 'POST') return json({ place_id: 501, state: 'pending', reason: null, photos: [], attribution: null });
+		if (path === '/api/places/501/photos') return json(gets++ === 0 ? { place_id: 501, state: 'pending', photos: [] } : ready());
+		if (path === '/api/places/501/photos/1' && req.method() === 'POST') {
+			asked1 = true;
+			return json(ready());
+		}
+		return route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"No mock."}' });
+	});
+	return rec;
+}
+
+test('place card photos: load on open, arrows, Google attributions, app origin only', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	const net = await guardNetwork(context, baseURL!, 'mock');
+	await mockLayers(context);
+	const photos = await mockPhotos(context);
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await openLayers(page);
+	await page.locator('[data-layer="cat:restaurant"]').click();
+	await page.getByTestId('layer-sheet').getByRole('button', { name: 'Close the layer list' }).click();
+	await hideListings(page);
+	await expect.poll(() => rendered(page, ['places-points', 'places-clusters'])).toBeGreaterThan(0);
+	// The map pins ask for no photo.
+	expect(photos.calls).toEqual([]);
+	await tapAt(page, PLACE_POINT, 16);
+	const card = page.getByTestId('place-card');
+	const img = card.getByTestId('place-photo');
+	await expect(img).toHaveAttribute('src', '/api/places/501/photos/0/image?v=7');
+	await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(1);
+	await expect(card.getByTestId('place-photo-pos')).toHaveText('1 / 3');
+	const credit = card.getByTestId('place-photo-credit');
+	await expect(credit.getByRole('link', { name: 'Ann 0' })).toHaveAttribute('href', 'https://maps.google.com/maps/contrib/9');
+	await expect(credit.getByRole('link', { name: 'Ann 0' })).toHaveAttribute('target', '_blank');
+	await expect(card.getByTestId('google-attribution')).toHaveText('Google Maps');
+	// Photo 1 loads only when the person moves to it.
+	expect(photos.calls).not.toContain('POST /api/places/501/photos/1');
+	await card.getByRole('button', { name: 'Next photo' }).click();
+	await expect(img).toHaveAttribute('src', '/api/places/501/photos/1/image?v=7');
+	await expect(card.getByTestId('place-photo-pos')).toHaveText('2 / 3');
+	await expect(credit.getByRole('link', { name: 'Ann 1' })).toBeVisible();
+	await card.getByRole('button', { name: 'Previous photo' }).click();
+	await expect(card.getByTestId('place-photo-pos')).toHaveText('1 / 3');
+	expect(photos.calls.filter((c) => c === 'POST /api/places/501/photos')).toHaveLength(1);
+	expect(photos.csrf.every((t) => t !== null)).toBe(true);
+	await noHorizontalScroll(page);
+	expectOnlyAllowedHosts(net, baseURL!);
+});
+
 test('a campground opens the place card', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
