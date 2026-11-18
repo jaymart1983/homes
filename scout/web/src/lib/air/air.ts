@@ -100,7 +100,8 @@ export interface Handlers {
 	delta(replyId: number, seq: number, text: string): void;
 	message(msg: Msg): void;
 	run(run: Run): void;
-	file(fileId: number, title: string, open: boolean): void;
+	/** open: the thread opens the File at once. aif: it also opens the AiF thread of the File. */
+	file(fileId: number, title: string, open: boolean, aif: boolean): void;
 	spend(spend: Spend): void;
 	/** The highest message id that the view has. The poll fallback asks for later messages. */
 	lastId(): number;
@@ -160,7 +161,7 @@ export function connect(threadId: number, h: Handlers): () => void {
 		});
 		es.addEventListener('file', (e) => {
 			const d = parse(e as MessageEvent);
-			if (d) h.file(Number(d.file_id), String(d.title ?? ''), d.open === true);
+			if (d) h.file(Number(d.file_id), String(d.title ?? ''), d.open === true, d.aif === true);
 		});
 		es.addEventListener('spend', (e) => {
 			const d = parse(e as MessageEvent);

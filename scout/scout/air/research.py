@@ -579,6 +579,17 @@ async def _create_file(
     if module is None:
         log.error("Run %s: scout.core.files is missing. The run writes no File.", run["id"])
         return None
+    preset = run.get("file_id")
+    if preset:
+        # AiF started the run in its File. The result goes at the end of that File.
+        try:
+            async with pool.connection() as conn, conn.transaction():
+                if await module.get_file(conn, int(preset)) is not None:
+                    text = f"## {title}\n\n{body}"[:100_000]
+                    await module.update_file(conn, int(preset), actor="air", append_md=text)
+                    return int(preset)
+        except module.FileError as exc:
+            log.warning("Run %s: the result does not fit in the File %s (%s).", run["id"], preset, exc)
     async with pool.connection() as conn, conn.transaction():
         return int(
             await module.create_file(

@@ -34,8 +34,12 @@
 	interface Props {
 		fileId?: number;
 		compact?: boolean;
+		/** AiF changed the File of this thread. */
+		onfile?: () => void;
 	}
-	let { fileId, compact = false }: Props = $props();
+	let { fileId, compact = false, onfile }: Props = $props();
+	/** The persona: AiF in a File thread, AiR in the main thread. */
+	let persona = $derived(fileId ? 'AiF' : 'AiR');
 
 	const MAX_TEXT = 4000;
 
@@ -114,10 +118,12 @@
 					touch();
 					runs = upsert(runs, r);
 				},
-				file(id, title, open) {
+				file(id, title, open, aif) {
 					filesStore.refresh();
-					// "Start a File": the new File opens at once. It fills in while AiR works.
-					if (open && !fileId) filesStore.open(id);
+					// AiF wrote the File of this thread: the File view reads the new text.
+					if (fileId && id === fileId) onfile?.();
+					// "Start a File": the new File opens at once, with its AiF thread after a handoff.
+					else if (open && !fileId) filesStore.open(id, aif);
 					else newFile = { id, title };
 				},
 				spend(s) {
@@ -293,7 +299,7 @@
 
 <section class="air-thread" class:compact data-testid="air-thread" data-file-id={fileId ?? ''}>
 	<header class="bar">
-		<span class="title">{fileId ? 'AiR on this File' : 'AiR'}</span>
+		<span class="title" data-testid="air-persona">{persona}</span>
 		{#if spend}
 			<span class="spend" data-testid="air-spend" title="AI cost this month">{spendLine(spend)}</span>
 		{/if}
@@ -321,7 +327,7 @@
 						<RichText text={body} refs={textRefs(m.refs)} onref={openInline} />
 					{/if}
 					{#if m.state === 'streaming' && !(isLast && stale)}
-						<div class="thinking" data-testid="air-thinking" aria-label="AiR is thinking">
+						<div class="thinking" data-testid="air-thinking" aria-label={`${persona} is thinking`}>
 							<span class="dots"><i></i><i></i><i></i></span>
 							{#if !body}<span>Thinking</span>{/if}
 						</div>
@@ -401,8 +407,8 @@
 				onkeydown={onKey}
 				maxlength={MAX_TEXT}
 				rows="1"
-				placeholder="Ask AiR"
-				aria-label="Message to AiR"
+				placeholder={`Ask ${persona}`}
+				aria-label={`Message to ${persona}`}
 			></textarea>
 			<button
 				class="send"

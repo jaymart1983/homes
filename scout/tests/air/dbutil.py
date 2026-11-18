@@ -166,6 +166,37 @@ def make_thread(
     return int(thread), int(reply)
 
 
+def make_file_thread(
+    dsn: str, owner: int, *, text: str = "Hi", scope: dict[str, Any] | None = None, title: str = "Lehi"
+) -> tuple[int, int, int]:
+    """Write a File and its AiF thread with one user message and an empty reply.
+
+    Return (thread id, reply id, File id).
+    """
+    from psycopg.types.json import Jsonb
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        file_id = conn.execute(
+            "INSERT INTO core.file (title, kind, body_md, created_by, updated_by)"
+            " VALUES (%s, 'research', 'Notes.', 'air', 'air') RETURNING id",
+            (title,),
+        ).fetchone()[0]
+        thread = conn.execute(
+            "INSERT INTO core.air_thread (kind, file_id) VALUES ('file', %s) RETURNING id", (file_id,)
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO core.air_message (thread_id, role, author_user_id, author_name, body, scope)"
+            " VALUES (%s, 'user', %s, 'Jason', %s, %s)",
+            (thread, owner, text, Jsonb(scope or {"mode": "view", "visible_listing_ids": [1, 2, 3]})),
+        )
+        reply = conn.execute(
+            "INSERT INTO core.air_message (thread_id, role, body, state) VALUES (%s, 'air', '', 'streaming')"
+            " RETURNING id",
+            (thread,),
+        ).fetchone()[0]
+    return int(thread), int(reply), int(file_id)
+
+
 # ---------------------------------------------------------------- fake Claude client
 
 

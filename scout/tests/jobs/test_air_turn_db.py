@@ -14,6 +14,7 @@ from typing import Any
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from scout.air import turn
@@ -137,7 +138,8 @@ def test_cap_reached_in_the_middle_of_a_turn(adb: dict[str, Any]) -> None:
 
 
 def test_start_research_queues_a_run_and_raises_effort(adb: dict[str, Any]) -> None:
-    thread_id, reply_id = dbutil.make_thread(
+    # AiF starts the big work in its File thread (owner, 2026-11-17).
+    thread_id, reply_id, file_id = dbutil.make_file_thread(
         adb["dsn"],
         adb["users"]["jason"],
         text="Based on this area, find houses with mountain views in their pictures.",
@@ -171,13 +173,20 @@ def test_start_research_queues_a_run_and_raises_effort(adb: dict[str, Any]) -> N
         ).fetchone()
     assert run[1:] == ("photo_review", "queued", "Mountain views: Lehi", [1, 2, 3], adb["users"]["jason"])
     assert items[0] == 3
+    with psycopg.connect(adb["dsn"]) as conn:
+        # The run writes its result into the File of the AiF thread.
+        assert (
+            conn.execute("SELECT file_id FROM core.air_run WHERE id = %s", (run[0],)).fetchone()[0] == file_id
+        )
+    assert "start_file" not in {t["name"] for t in client.requests[0]["tools"]}
+    assert "You are AiF" in json.dumps(client.requests[0]["system"])
     assert job == (f"air-run:{run[0]}", f"air-run:{run[0]}", {"run_id": run[0]})
     reply = _reply(adb, reply_id)
     assert {"type": "run", "id": run[0], "label": "Mountain views: Lehi"} in reply["refs"]
 
 
 def test_start_research_refuses_over_budget(adb: dict[str, Any]) -> None:
-    thread_id, reply_id = dbutil.make_thread(adb["dsn"], adb["users"]["jason"])
+    thread_id, reply_id, _ = dbutil.make_file_thread(adb["dsn"], adb["users"]["jason"])
     dbutil.add_spend(adb["dsn"], "99.5")
     args = {"kind": "photo_review", "task": "Views.", "scope": "view", "listing_ids": [], "file_title": ""}
     client = dbutil.FakeClient(
@@ -288,3 +297,130 @@ def test_each_read_tool_runs_as_the_worker(adb: dict[str, Any]) -> None:
     assert stats["price"]["median"] == 650000
     assert stats["beds"] == {"4": 3}
     assert stats["by_city"][0]["city"] == "Lehi" and stats["by_city"][0]["count"] == 3
+
+
+# ---------------------------------------------------------------- AiR hands a File to AiF (owner, 2026-11-17)
+
+
+def test_start_a_file_hands_off_to_aif(adb: dict[str, Any]) -> None:
+    request = "Start a file on the Daybreak community"
+    snap = {
+        "mode": "view",
+        "bounds": [-112.05, 40.5, -111.95, 40.56],
+        "visible_listing_ids": [1, 2, 3],
+        "visible_listing_total": 415,
+    }
+    thread_id, reply_id = dbutil.make_thread(adb["dsn"], adb["users"]["jason"], text=request, scope=snap)
+    args = {"title": "Daybreak", "kind": "neighborhood", "context": "The user has Daybreak in view."}
+    client = dbutil.FakeClient(
+        [dbutil.message("tool_use", [dbutil.text("Sure."), dbutil.tool_use("start_file", args)])]
+    )
+    out = run_turn(adb, client, thread_id, reply_id)
+    # One request only: the app writes the one-line reply. AiR asks nothing and names no limit.
+    assert out["state"] == "done" and len(client.requests) == 1
+    names = {t["name"] for t in client.requests[0]["tools"]}
+    assert "start_file" in names and not {"start_research", "start_file_review", "create_file"} & names
+    reply = _reply(adb, reply_id)
+    assert reply["body"] == "Started File 'Daybreak'. AiF is on it."
+    file_ref = next(r for r in reply["refs"] if r["type"] == "file")
+    with psycopg.connect(adb["dsn"]) as conn:
+        title, kind = conn.execute(
+            "SELECT title, kind FROM core.file WHERE id = %s", (file_ref["id"],)
+        ).fetchone()
+        aif = conn.execute(
+            "SELECT id FROM core.air_thread WHERE kind = 'file' AND file_id = %s", (file_ref["id"],)
+        ).fetchone()[0]
+        seeded = conn.execute(
+            "SELECT id, role, body, state, scope, author_user_id FROM core.air_message"
+            " WHERE thread_id = %s ORDER BY id",
+            (aif,),
+        ).fetchall()
+        job = conn.execute(
+            "SELECT lock, args FROM jobs.procrastinate_jobs WHERE task_name = 'scout:air.turn'"
+            " AND args->>'thread_id' = %s",
+            (str(aif),),
+        ).fetchone()
+        opened = conn.execute(
+            "SELECT payload FROM ops.air_event WHERE thread_id = %s AND kind = 'file'", (thread_id,)
+        ).fetchall()
+    assert (title, kind) == ("Daybreak", "neighborhood")
+    assert [r[1] for r in seeded] == ["event", "user", "air"]
+    event, user, air = seeded
+    assert "Handoff from AiR" in event[2] and "The user has Daybreak in view." in event[2]
+    assert "415 listings in view" in event[2]
+    assert user[2] == request and user[5] == adb["users"]["jason"]
+    assert user[4]["visible_listing_ids"] == [1, 2, 3] and user[4]["bounds"] == snap["bounds"]
+    assert air[3] == "streaming"
+    # The first AiF turn is queued with no user message.
+    assert job == (f"air-thread:{aif}", {"thread_id": aif, "reply_id": air[0]})
+    assert [p[0] for p in opened] == [
+        {"file_id": file_ref["id"], "title": "Daybreak", "open": True, "aif": True}
+    ]
+
+
+def _seed_place(dsn: str) -> None:
+    """Listing 1 is in the area Test Hollow. Listing 2 is in the subdivision Kennecott Daybreak."""
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO core.area (slug, name, kind, region, geom, source_id, created_by, updated_by)"
+            " SELECT 'test-hollow', 'Test Hollow', 'neighborhood', 'utah',"
+            " ST_Multi(ST_Buffer(ST_SetSRID(ST_MakePoint(-111.849, 40.39), 4326), 0.0003))::geography,"
+            " s.id, 'test', 'test' FROM core.source s WHERE s.slug = 'air-test'"
+            " ON CONFLICT (slug) DO NOTHING"
+        )
+        if conn.execute("SELECT 1 FROM core.listing_detail WHERE listing_id = 2").fetchone():
+            return
+        raw = conn.execute(
+            "INSERT INTO raw.record (source_id, external_id, content_hash, payload, entity_type, entity_id)"
+            " SELECT s.id, 'place-2', decode('00', 'hex'), %s, 'listing', 2"
+            " FROM core.source s WHERE s.slug = 'air-test' RETURNING id",
+            (Jsonb({"propertyInfo": {"subdivisionName": "Kennecott Daybreak Village 4"}}),),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO core.listing_detail (listing_id, fetched_at, raw_record_id, source_id, created_by,"
+            " updated_by) SELECT 2, now(), %s, s.id, 'test', 'test' FROM core.source s"
+            " WHERE s.slug = 'air-test'",
+            (raw,),
+        )
+
+
+def test_place_and_bbox_narrow_the_listings(adb: dict[str, Any]) -> None:
+    from scout.air import tools
+
+    _seed_place(adb["dsn"])
+    thread_id, _ = dbutil.make_thread(adb["dsn"], adb["users"]["jason"])
+    snapshot = {"mode": "view", "visible_listing_ids": [1, 2, 3]}
+    calls = [
+        ("list_listings", {"scope": "view", "place": "Test Hollow"}),
+        ("list_listings", {"scope": "view", "place": "daybreak"}),
+        ("listing_stats", {"scope": "view", "place": "Nowhere Ranch"}),
+        ("list_listings", {"scope": "all", "bbox": [-111.8495, 40.38, -111.8485, 40.40]}),
+        ("list_listings", {"scope": "all", "bbox": [1, 2]}),
+    ]
+
+    async def main() -> list[Any]:
+        pool = AsyncConnectionPool(
+            adb["worker"], min_size=1, max_size=2, kwargs={"autocommit": True}, open=False
+        )
+        await pool.open(wait=True)
+        try:
+            ctx = tools.ToolCtx(
+                pool=pool, thread_id=thread_id, user_id=adb["users"]["jason"], snapshot=snapshot
+            )
+            return [await tools.run_tool(ctx, name, args) for name, args in calls]
+        finally:
+            await pool.close()
+
+    area, field, none, box, bad = asyncio.run(main())
+    for outcome in (area, field, none, box):
+        assert not outcome.is_error, outcome.content
+    area, field, none, box = (json.loads(o.content) for o in (area, field, none, box))
+    assert [r["id"] for r in area["rows"]] == [1]
+    assert (
+        area["place_filter"]["matched_by"] == "area" and area["place_filter"]["area"]["name"] == "Test Hollow"
+    )
+    assert [r["id"] for r in field["rows"]] == [2]
+    assert field["place_filter"]["matched_by"] == "listing_fields"
+    assert none["total"] == 0 and "bbox" in none["place_note"]
+    assert [r["id"] for r in box["rows"]] == [1] and box["place_filter"]["bbox"][0] == -111.8495
+    assert bad.is_error and json.loads(bad.content)["code"] == "bad_bbox"

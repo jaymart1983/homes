@@ -6,6 +6,7 @@
 let openId = $state<number | null>(null);
 let version = $state(0);
 let drawerOpen = $state(false);
+let aifId = $state<number | null>(null);
 
 /** Return the File id of a ?file=<id> query, or null. */
 export function fileIdFromSearch(search: string): number | null {
@@ -27,9 +28,15 @@ export const filesStore = {
 	set drawerOpen(value: boolean) {
 		drawerOpen = value;
 	},
-	open(id: number): void {
+	/** The File that opens with its AiF thread out (a handoff from AiR). null: none. */
+	get aifId(): number | null {
+		return aifId;
+	},
+	/** Open a File. aif: also open its AiF thread. */
+	open(id: number, aif = false): void {
 		drawerOpen = true;
 		openId = id;
+		aifId = aif ? id : null;
 	},
 	close(): void {
 		openId = null;

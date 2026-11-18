@@ -27,7 +27,7 @@ def _walk(node: Any, fn: Any) -> None:
             _walk(value, fn)
 
 
-@pytest.mark.parametrize("mode", ["chat", "research"])
+@pytest.mark.parametrize("mode", ["main", "chat", "research"])
 def test_strict_schemas_are_within_the_api_limits(mode: str) -> None:
     params = tools.tool_params(mode)
     strict = [p for p in params if p.get("strict")]
@@ -53,14 +53,77 @@ def test_strict_schemas_are_within_the_api_limits(mode: str) -> None:
     assert union <= 16
 
 
-def test_tool_sets_of_the_two_modes() -> None:
+def test_tool_sets_of_the_three_modes() -> None:
+    main = {p["name"] for p in tools.tool_params("main")}
     chat = {p["name"] for p in tools.tool_params("chat")}
     research_names = {p["name"] for p in tools.tool_params("research")}
-    assert "start_research" in chat and "get_research_status" in chat
-    assert "get_listing_photos" not in chat
+    # AiR (main) hands Files to AiF. AiF (chat) owns the big work.
+    assert "start_file" in main and not {"start_research", "start_file_review", "create_file"} & main
+    assert {"start_research", "start_file_review", "create_file", "get_research_status"} <= chat
+    assert "start_file" not in chat and "start_file" not in research_names
+    assert "get_listing_photos" not in chat and "get_listing_photos" not in main
     assert "get_listing_photos" in research_names
     assert "start_research" not in research_names
-    assert {"web_search", "web_fetch", "sql_query", "describe_data"} <= chat
+    for names in (main, chat):
+        assert {"web_search", "web_fetch", "sql_query", "describe_data"} <= names
+    # The API limit: 20 tools or fewer in each request, web tools included.
+    for mode in tools.MODES:
+        assert len(tools.tool_params(mode)) <= 20
+
+
+def test_listing_tools_take_place_and_bbox() -> None:
+    for name in ("list_listings", "listing_stats", "start_file_review", "start_research"):
+        props = tools.BY_NAME[name].schema["properties"]
+        assert props["place"]["type"] == "string" and props["bbox"]["type"] == "array"
+    out = tools._decode(tools.BY_NAME["list_listings"].schema, {"scope": "view"})
+    assert out["place"] == "" and out["bbox"] == []
+
+
+def test_place_names_are_cleaned_for_the_query() -> None:
+    from scout.air import place
+
+    assert place.clean_place('  Daybreak "community" \\ ') == "Daybreak community"
+    assert place.clean_place("St. George's") == "St. George's"
+    assert len(place.clean_place("x" * 200)) == place.MAX_PLACE
+    path = place.field_path("Daybreak")
+    assert 'like_regex "Daybreak" flag "i"' in path and "subdiv" in path
+
+
+def test_place_filter_bbox_only_needs_no_query() -> None:
+    from scout.air import place
+
+    out = asyncio.run(place.narrow(None, "", [-112.05, 40.5, -111.95, 40.56]))  # type: ignore[arg-type]
+    assert out.active and out.info == {"bbox": [-112.05, 40.5, -111.95, 40.56]}
+    assert not asyncio.run(place.narrow(None, "  ", [])).active  # type: ignore[arg-type]
+    with pytest.raises(place.PlaceError):
+        asyncio.run(place.narrow(None, "", [1, 2]))  # type: ignore[arg-type]
+    note = place.empty_note({"place": "Daybreak", "matched_by": "listing_fields"})
+    assert "web_search" in note and "bbox" in note
+
+
+def test_handoff_event_holds_the_context_and_the_map() -> None:
+    snap = {"mode": "view", "bounds": [-112.05, 40.5, -111.95, 40.56], "visible_listing_total": 415}
+    text = tools.handoff_text("Daybreak is in view.", snap)
+    assert text.startswith("Handoff from AiR") and "Daybreak is in view." in text
+    assert "415 listings in view" in text and "-112.05" in text
+    assert "Context" not in tools.handoff_text("", snap)
+
+
+def test_each_thread_kind_has_its_persona() -> None:
+    assert turn.tool_mode("main") == "main" and turn.tool_mode("file") == "chat"
+    assert turn.handoff_line("Daybreak") == "Started File 'Daybreak'. AiF is on it."
+    aif = turn.system_prompt("file")
+    assert aif.startswith("You are AiF") and "start_research" in aif and "update_file" in aif
+    assert "Never ask the user to move, pan or zoom the map" in aif
+    air = turn.system_prompt("main")
+    assert "start_file" in air and "Never ask the user to move, pan or zoom the map" in air
+
+
+def test_main_mode_refuses_the_big_work_tools() -> None:
+    ctx = tools.ToolCtx(pool=_Pool(), thread_id=1, user_id=1, snapshot={}, mode="main")  # type: ignore[arg-type]
+    for name in ("start_research", "start_file_review", "create_file"):
+        outcome = asyncio.run(tools.run_tool(ctx, name, {}))
+        assert outcome.is_error and json.loads(str(outcome.content))["code"] == "unknown_tool"
 
 
 def test_web_tools_block_the_portals_and_cap_the_uses() -> None:
@@ -377,7 +440,7 @@ def test_run_estimate_grows_with_photos() -> None:
 
 def test_system_prompt_names_the_persona_and_the_scope_rules() -> None:
     text = turn.system_prompt()
-    assert "AiR" in text and "start_research" in text and "saved_area" in text
+    assert "AiR" in text and "start_file" in text and "saved_area" in text
     assert "Boise" in text and "Lehi" in text
 
 

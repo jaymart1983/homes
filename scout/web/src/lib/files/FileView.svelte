@@ -128,6 +128,8 @@
 			refs = detail.refs ?? [];
 			liveRun = detail.run ?? null;
 			loadError = '';
+			// A handoff from AiR opens the AiF thread of the new File.
+			if (filesStore.aifId === id) airOpen = true;
 			schedulePoll();
 		} catch (err) {
 			loadError = err instanceof ApiError && err.status === 404 ? 'This File does not exist.' : errorText(err);
@@ -426,9 +428,9 @@
 				class="air-toggle"
 				aria-expanded={airOpen}
 				data-testid="file-air-toggle"
-				onclick={() => (airOpen = !airOpen)}>{airOpen ? '▾' : '▸'} AiR</button
+				onclick={() => (airOpen = !airOpen)}>{airOpen ? '▾' : '▸'} AiF</button
 			>
-			{#if airOpen}<AirThread fileId={id} compact />{/if}
+			{#if airOpen}<AirThread fileId={id} compact onfile={() => void poll()} />{/if}
 		</div>
 
 		<div class="row end">

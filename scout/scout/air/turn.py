@@ -97,9 +97,22 @@ async def default_client(pool: AsyncConnectionPool) -> AsyncIterator[Any]:
 
 
 @cache
-def system_prompt() -> str:
-    """The frozen system text of AiR. It never changes between turns (prompt cache)."""
-    return resources.files("scout.air").joinpath("prompts/air_system.md").read_text(encoding="utf-8").strip()
+def system_prompt(kind: str = "main") -> str:
+    """The frozen system text of a thread kind. It never changes between turns (prompt cache).
+
+    main: AiR, the general assistant. file: AiF, the assistant of one File (owner, 2026-11-17).
+    """
+    name = "aif_system.md" if kind == "file" else "air_system.md"
+    return resources.files("scout.air").joinpath(f"prompts/{name}").read_text(encoding="utf-8").strip()
+
+
+def tool_mode(kind: str) -> str:
+    """Return the tool set of a thread kind: main (AiR) or chat (AiF in a File thread)."""
+    return "chat" if kind == "file" else "main"
+
+
+def handoff_line(title: str) -> str:
+    return f"Started File '{title}'. AiF is on it."
 
 
 def public_origin(env: Mapping[str, str] | None = None) -> str:
@@ -327,6 +340,11 @@ class ReplyWriter:
         if time.monotonic() - self._last_flush >= FLUSH_S:
             await self.flush()
 
+    def replace(self, text: str) -> None:
+        """Replace the whole reply text. The final message event sends the new text."""
+        self.body = text
+        self._pending = ""
+
     def new_round(self) -> None:
         if self.body and not self.body.endswith("\n\n"):
             gap = "\n" if self.body.endswith("\n") else "\n\n"
@@ -469,12 +487,15 @@ async def _with_client(
         request = research.photo_request_without_images(task, model=await _research_model(pool))
         return await session_box["s"].count_tokens(request)
 
+    kind = str(plan.thread.get("kind") or "main")
     ctx = tools.ToolCtx(
         pool=pool,
         thread_id=thread_id,
         user_id=asker.get("author_user_id"),
+        user_name=asker.get("author_name"),
+        user_text=str(asker.get("body") or ""),
         snapshot=asker.get("scope") or {},
-        mode="chat",
+        mode=tool_mode(kind),
         file_id=int(plan.thread["file_id"]) if plan.thread.get("file_id") else None,
         origin=deps.origin or public_origin(),
         readonly_conninfo=deps.readonly_conninfo,
@@ -490,8 +511,8 @@ async def _with_client(
         ctx.max_photos_per_listing = await tools.setting_int(conn, "air.max_photos_per_listing", 40, high=200)
     turn = provider.Turn(
         model=model,
-        system=system_prompt(),
-        tools=tools.tool_params("chat"),
+        system=system_prompt(kind),
+        tools=tools.tool_params(tool_mode(kind)),
         messages=build_messages(plan, now or utcnow()),
         effort=provider.CHAT_EFFORT,
         max_tokens=provider.CHAT_MAX_TOKENS,
@@ -598,6 +619,10 @@ async def _with_client(
                 results.append(block)
                 if call.name == "start_research" and not outcome.is_error:
                     session.effort = provider.CHAT_EFFORT_RESEARCH
+            if ctx.handoff is not None:
+                # AiR handed a File to AiF. The reply is one short line. AiF does the rest in the File.
+                writer.replace(handoff_line(ctx.handoff[1]))
+                break
             session.add_results(result, results, note=LAST_ROUND_TEXT if round_no == MAX_ROUNDS - 1 else None)
             await writer.flush()
         await writer.flush()
