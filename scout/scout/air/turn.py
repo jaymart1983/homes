@@ -147,6 +147,21 @@ def keep_chips(text: str, allowed: Mapping[tuple[str, int], str]) -> tuple[str, 
     return OTHER_CHIP_RE.sub("", text), refs
 
 
+def reply_actions(ctx: tools.ToolCtx | None) -> list[dict[str, str]]:
+    """Return the quick-reply buttons of a reply.
+
+    AiR asked for them (offer_full_review), or the row cap cut a listing result and AiR did not read the
+    stats of all listings or start a review. Then the reply must be the question "Quick summary, or a File?".
+    """
+    if ctx is None or ctx.runs_started or ctx.files_written:
+        return []
+    if ctx.actions:
+        return [dict(a) for a in ctx.actions]
+    if ctx.truncated and not ctx.full_view:
+        return [dict(a) for a in tools.REVIEW_ACTIONS]
+    return []
+
+
 def join_text(parts: Sequence[str]) -> str:
     return "\n\n".join(p.strip() for p in parts if p and p.strip())
 
@@ -374,12 +389,13 @@ async def _finish(
                 refs.append({"type": "file", "id": file_id, "label": title})
         for run_id in ctx.runs_started:
             refs.append({"type": "run", "id": run_id, "label": allowed.get(("run", run_id), f"Run {run_id}")})
+    actions = reply_actions(ctx) if state == "done" else []
     async with pool.connection() as conn, conn.transaction():
         # A stopped reply keeps its state and text. It gets no new message event.
         cur = await conn.execute(
-            "UPDATE core.air_message SET body = %s, refs = %s, state = %s, model = coalesce(%s, model),"
-            " finished_at = now() WHERE id = %s AND state = 'streaming'",
-            (text.strip()[:BODY_MAX], Jsonb(refs[:60]), state, model, reply_id),
+            "UPDATE core.air_message SET body = %s, refs = %s, actions = %s, state = %s,"
+            " model = coalesce(%s, model), finished_at = now() WHERE id = %s AND state = 'streaming'",
+            (text.strip()[:BODY_MAX], Jsonb(refs[:60]), Jsonb(actions), state, model, reply_id),
         )
         view = await events.emit_message(conn, reply_id) if cur.rowcount else None
         if ctx is not None:

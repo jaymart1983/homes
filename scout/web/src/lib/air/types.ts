@@ -8,6 +8,11 @@ export interface AirRef {
 	label: string | null;
 }
 
+export interface AirAction {
+	label: string;
+	reply: string;
+}
+
 export type MsgRole = 'user' | 'air' | 'event';
 export type MsgState = 'streaming' | 'done' | 'failed' | 'cap_reached' | 'stopped';
 
@@ -18,6 +23,8 @@ export interface Msg {
 	body: string;
 	state: MsgState;
 	refs: AirRef[];
+	/** Quick-reply buttons of an AiR reply. A click sends the reply text. */
+	actions?: AirAction[];
 	created_at: string;
 }
 

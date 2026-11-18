@@ -14,6 +14,7 @@ import {
 	newClientId,
 	newStream,
 	progressText,
+	replyActions,
 	runActive,
 	isStale,
 	lastExchange,
@@ -153,5 +154,34 @@ describe('pollAfter', () => {
 	it('gives the last id when no reply streams', () => {
 		assert.equal(pollAfter([{ id: 2, state: 'done' }, { id: 9, state: 'failed' }]), 9);
 		assert.equal(pollAfter([]), 0);
+	});
+});
+
+describe('replyActions', () => {
+	const ask: Msg = {
+		id: 5,
+		role: 'air',
+		author_user_id: null,
+		body: 'There are 423 listings here. Quick summary, or start a File with a full review?',
+		state: 'done',
+		refs: [],
+		actions: [
+			{ label: 'Quick summary', reply: 'Quick summary' },
+			{ label: 'Start a File', reply: 'Start a File with a full review' }
+		],
+		created_at: ''
+	};
+	const user: Msg = { ...ask, id: 6, role: 'user', body: 'Quick summary', actions: [] };
+
+	it('shows the buttons on the last done reply', () => {
+		assert.deepEqual(replyActions([ask], ask).map((a) => a.label), ['Quick summary', 'Start a File']);
+	});
+
+	it('hides the buttons after the user answers', () => {
+		assert.deepEqual(replyActions([ask, user], ask), []);
+	});
+
+	it('hides the buttons while the reply streams', () => {
+		assert.deepEqual(replyActions([ask], { ...ask, state: 'streaming' }), []);
 	});
 });

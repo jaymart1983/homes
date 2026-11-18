@@ -1,6 +1,6 @@
 // Pure state rules of the AiR thread view. No import of a Svelte module.
 // The unit tests load this module as plain TypeScript.
-import type { AirRef, Msg, Run, Spend } from './types';
+import type { AirAction, AirRef, Msg, Run, Spend } from './types';
 
 /** The text of one AiR reply in progress. nextSeq null: the client does not know the position yet. */
 export interface StreamBuf {
@@ -167,4 +167,12 @@ export function newClientId(): string {
 	const c = (globalThis as { crypto?: Crypto }).crypto;
 	if (c && typeof c.randomUUID === 'function') return c.randomUUID();
 	return 'c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+}
+
+/** The quick-reply buttons to show under a message: only on a done AiR reply with no user message after it. */
+export function replyActions(list: Msg[], msg: Msg): AirAction[] {
+	if (msg.role !== 'air' || msg.state !== 'done' || !msg.actions?.length) return [];
+	const at = list.findIndex((m) => m.id === msg.id);
+	if (at < 0 || list.slice(at + 1).some((m) => m.role === 'user')) return [];
+	return msg.actions.filter((a) => a && typeof a.label === 'string' && typeof a.reply === 'string' && a.reply.trim() !== '').slice(0, 4);
 }

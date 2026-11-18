@@ -21,6 +21,7 @@
 		newClientId,
 		newStream,
 		progressText,
+		replyActions,
 		runActive,
 		shownBody,
 		spendLine,
@@ -339,6 +340,14 @@
 					</div>
 				{/if}
 			</div>
+			{@const acts = replyActions(messages, m)}
+			{#if acts.length}
+				<div class="actions" data-testid="air-actions">
+					{#each acts as a (a.label)}
+						<button class="action" data-testid="air-action" onclick={() => void post(a.reply)} disabled={working || paused}>{a.label}</button>
+					{/each}
+				</div>
+			{/if}
 		{/each}
 
 		{#each runs as r (r.id)}
@@ -591,6 +600,32 @@
 		text-decoration: underline;
 		text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
 		text-underline-offset: 2px;
+	}
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-top: -4px;
+	}
+	.action {
+		min-height: 32px;
+		padding: 0 14px;
+		border-radius: 999px;
+		border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+		background: var(--surface);
+		color: var(--accent);
+		font: inherit;
+		font-size: 0.86rem;
+		font-weight: 550;
+		cursor: pointer;
+		transition: background 0.15s;
+	}
+	.action:hover:not(:disabled) {
+		background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+	}
+	.action:disabled {
+		opacity: 0.5;
+		cursor: default;
 	}
 	.run {
 		border: 1px solid var(--border);

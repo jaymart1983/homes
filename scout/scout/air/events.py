@@ -28,7 +28,7 @@ KEEP_HOURS = 24
 DELTA_MAX_CHARS = 2000
 
 MESSAGE_COLUMNS = (
-    "id, thread_id, role, author_user_id, author_name, body, state, refs, run_id, model, created_at,"
+    "id, thread_id, role, author_user_id, author_name, body, state, refs, actions, run_id, model, created_at,"
     " finished_at"
 )
 RUN_COLUMNS = (
@@ -48,6 +48,7 @@ def _money(value: Any) -> float:
 def message_view(row: Mapping[str, Any]) -> dict[str, Any]:
     """Return the Msg shape of AIR-PLAN 3.5 for one core.air_message row."""
     refs = row.get("refs") or []
+    actions = row.get("actions") or []
     return {
         "id": int(row["id"]),
         "thread_id": int(row["thread_id"]),
@@ -57,6 +58,7 @@ def message_view(row: Mapping[str, Any]) -> dict[str, Any]:
         "body": row.get("body") or "",
         "state": row["state"],
         "refs": list(refs) if isinstance(refs, list) else [],
+        "actions": list(actions) if isinstance(actions, list) else [],
         "run_id": row.get("run_id"),
         "model": row.get("model"),
         "created_at": _iso(row.get("created_at")),

@@ -65,6 +65,11 @@ FILE_KINDS = ("house", "neighborhood", "research", "note")
 RUN_KINDS = ("photo_review", "listing_eval", "area_research")
 LISTING_STATUSES = ("active", "coming_soon", "pending", "sold", "off_market", "unknown")
 READ_SCHEMAS = ("core", "ops", "jobs", "raw", "ref")
+#: The buttons of the question "Quick summary, or start a File?". A click sends the reply text.
+REVIEW_ACTIONS: tuple[dict[str, str], ...] = (
+    {"label": "Quick summary", "reply": "Quick summary"},
+    {"label": "Start a File", "reply": "Start a File with a full review"},
+)
 
 # ---------------------------------------------------------------- schema helpers
 
@@ -118,6 +123,12 @@ class ToolCtx:
     files_written: list[tuple[int, str]] = field(default_factory=list)
     runs_started: list[int] = field(default_factory=list)
     now: datetime | None = None
+    #: The largest total of a listing result that the row cap cut. 0: no cut result.
+    truncated: int = 0
+    #: True when AiR read the stats of all listings (listing_stats) or started a full review.
+    full_view: bool = False
+    #: Quick-reply buttons of the reply: [{label, reply}].
+    actions: list[dict[str, str]] = field(default_factory=list)
 
     def ref(self, kind: str, rid: Any, label: Any) -> None:
         if isinstance(rid, int) and not isinstance(rid, bool) and rid > 0 and len(self.refs) < 400:
@@ -220,10 +231,10 @@ def _listing_row(ctx: ToolCtx, r: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-async def list_listings(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
-    resolved = await scope.resolve(conn, ctx.snapshot, a.get("scope", ""))
+def _listing_where(resolved: scope.Resolved, a: Mapping[str, Any]) -> tuple[list[str], dict[str, Any]]:
+    """Return the WHERE parts and the parameters of the listing filters (list_listings and listing_stats)."""
     where = ["l.hidden_at IS NULL"]
-    params: dict[str, Any] = {"limit": _limit(a.get("limit")), "offset": max(0, int(a.get("offset") or 0))}
+    params: dict[str, Any] = {}
     if resolved.listing_ids is not None:
         where.append("l.id = ANY(%(ids)s)")
         params["ids"] = resolved.listing_ids
@@ -249,11 +260,100 @@ async def list_listings(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) 
         params["status"] = status
     elif resolved.listing_ids is None:
         where.append("l.status NOT IN ('sold', 'off_market')")
+    return where, params
+
+
+def _cut_note(total: int, shown: int, noun: str) -> str:
+    return (
+        f"Partial result: {shown} of {total} {noun}. Do not answer from these rows alone. "
+        "Follow the rule for big result sets in the system text."
+    )
+
+
+async def list_listings(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
+    resolved = await scope.resolve(conn, ctx.snapshot, a.get("scope", ""))
+    where, params = _listing_where(resolved, a)
+    asked = int(a.get("limit") or 0)
+    offset = max(0, int(a.get("offset") or 0))
+    params.update(limit=_limit(asked), offset=offset)
     rows = await events.fetch(conn, _LISTING_SQL.format(where=" AND ".join(where)), params)
-    return {
+    total = int(rows[0]["total"]) if rows else 0
+    out: dict[str, Any] = {
         "scope_used": resolved.describe(),
-        "total": int(rows[0]["total"]) if rows else 0,
+        "total": total,
+        "truncated": total > offset + len(rows),
         "rows": [_listing_row(ctx, r) for r in rows],
+    }
+    if out["truncated"]:
+        out["note"] = _cut_note(total, len(rows), "listings")
+        # Only the row cap of the tool cuts the set. A small limit that AiR asks for is a choice.
+        if asked <= 0 or asked >= MAX_ROWS:
+            ctx.truncated = max(ctx.truncated, total)
+    return out
+
+
+_STATS_SQL = """
+WITH s AS (
+  SELECT l.city, l.list_price::numeric AS price, l.beds, l.sqft, l.status
+    FROM core.listing l
+   WHERE {where}
+)
+SELECT json_build_object(
+  'total', (SELECT count(*) FROM s),
+  'price', (SELECT json_build_object(
+      'known', count(*), 'min', min(price),
+      'p25', percentile_disc(0.25) WITHIN GROUP (ORDER BY price),
+      'median', percentile_disc(0.5) WITHIN GROUP (ORDER BY price),
+      'p75', percentile_disc(0.75) WITHIN GROUP (ORDER BY price),
+      'max', max(price)) FROM s WHERE price > 0),
+  'sqft', (SELECT json_build_object(
+      'known', count(*), 'min', min(sqft),
+      'p25', percentile_disc(0.25) WITHIN GROUP (ORDER BY sqft),
+      'median', percentile_disc(0.5) WITHIN GROUP (ORDER BY sqft),
+      'p75', percentile_disc(0.75) WITHIN GROUP (ORDER BY sqft),
+      'max', max(sqft)) FROM s WHERE sqft > 0),
+  'median_price_per_sqft', (SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY price / sqft)::numeric)
+                              FROM s WHERE price > 0 AND sqft > 0),
+  'beds', (SELECT coalesce(json_object_agg(b, n), '{{}}'::json)
+             FROM (SELECT CASE WHEN beds IS NULL THEN 'unknown' WHEN beds >= 6 THEN '6+'
+                               ELSE beds::int::text END AS b, count(*) AS n
+                     FROM s GROUP BY 1 ORDER BY 1) x),
+  'status', (SELECT coalesce(json_object_agg(status, n), '{{}}'::json)
+               FROM (SELECT status, count(*) AS n FROM s GROUP BY 1 ORDER BY 2 DESC) x),
+  'by_city', (SELECT coalesce(json_agg(c), '[]'::json)
+                FROM (SELECT json_build_object(
+                         'city', coalesce(city, 'unknown'), 'count', count(*),
+                         'median_price', percentile_disc(0.5) WITHIN GROUP (ORDER BY price),
+                         'median_sqft', percentile_disc(0.5) WITHIN GROUP (ORDER BY sqft),
+                         'median_beds', percentile_disc(0.5) WITHIN GROUP (ORDER BY beds)) AS c
+                        FROM s GROUP BY city ORDER BY count(*) DESC, city LIMIT 30) y)
+) AS stats
+"""
+
+
+async def stats_for(conn: AsyncConnection, resolved: scope.Resolved, a: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the aggregate stats of all listings in a scope. SQL computes them. No sample."""
+    where, params = _listing_where(resolved, a)
+    rows = await events.fetch(conn, _STATS_SQL.format(where=" AND ".join(where)), params)
+    stats = rows[0]["stats"] if rows else None
+    return dict(stats) if isinstance(stats, Mapping) else {"total": 0}
+
+
+async def listing_stats(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
+    resolved = await scope.resolve(conn, ctx.snapshot, a.get("scope", ""))
+    stats = await stats_for(conn, resolved, a)
+    ctx.full_view = True
+    return {"scope_used": resolved.describe(), **stats}
+
+
+async def offer_full_review(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
+    total = max(0, int(a.get("total") or 0))
+    ctx.actions = [dict(x) for x in REVIEW_ACTIONS]
+    return {
+        "status": "ok",
+        "buttons": [x["label"] for x in REVIEW_ACTIONS],
+        "next": f'Ask in one short line, then stop: "There are {total} listings here. Quick summary, '
+        'or start a File with a full review?"',
     }
 
 
@@ -350,6 +450,19 @@ async def get_listing_photos(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, A
 # ---------------------------------------------------------------- places, events, clusters, areas
 
 
+def _page(resolved: scope.Resolved, total: int, rows: list[dict[str, Any]], noun: str) -> dict[str, Any]:
+    """Return one page of rows with total and truncated. A cut page gets a note for the model."""
+    out: dict[str, Any] = {
+        "scope_used": resolved.describe(),
+        "total": total,
+        "truncated": total > len(rows),
+        "rows": rows,
+    }
+    if out["truncated"]:
+        out["note"] = _cut_note(total, len(rows), noun)
+    return out
+
+
 async def list_places(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
     from scout.core import links
 
@@ -381,7 +494,7 @@ async def list_places(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) ->
         item = {k: r[k] for k in ("id", "name", "category", "status", "city", "state", "lat", "lon")}
         item["url"] = links.place_url(int(r["id"]), ctx.origin or None)
         out.append(item)
-    return {"scope_used": resolved.describe(), "total": int(rows[0]["total"]) if rows else 0, "rows": out}
+    return _page(resolved, int(rows[0]["total"]) if rows else 0, out, "places")
 
 
 def _day(value: str, name: str) -> date | None:
@@ -435,7 +548,7 @@ async def list_events(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) ->
         item["untrusted_venue"] = r["venue_text"]
         item["url"] = links.event_url(int(r["id"]), ctx.origin or None)
         out.append(item)
-    return {"scope_used": resolved.describe(), "total": int(rows[0]["total"]) if rows else 0, "rows": out}
+    return _page(resolved, int(rows[0]["total"]) if rows else 0, out, "events")
 
 
 async def get_clusters(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
@@ -849,8 +962,9 @@ _ID = _int("Record id from a tool result.")
 TOOLS: tuple[AirTool, ...] = (
     AirTool(
         "list_listings",
-        "List homes for sale in a scope with simple filters. Returns total and rows with id, address, price, "
-        'beds, baths, sqft, status, point, photo_count and url. Send 0 or "" for no filter.',
+        "List homes for sale in a scope with simple filters. Returns total, truncated and rows with id, "
+        "address, price, beds, baths, sqft, status, point, photo_count and url. truncated is true when total "
+        'is more than the rows. Send 0 or "" for no filter.',
         _obj(
             {
                 "scope": SCOPE,
@@ -867,6 +981,34 @@ TOOLS: tuple[AirTool, ...] = (
             }
         ),
         list_listings,
+    ),
+    AirTool(
+        "listing_stats",
+        "Get stats of ALL listings in a scope, computed in SQL (no sample): total, price quantiles, sqft "
+        "quantiles, median price per sqft, beds and status counts, and the same by city. Use it for a quick "
+        "summary of many listings.",
+        _obj(
+            {
+                "scope": SCOPE,
+                "min_price": _int("Lowest list price in USD. 0: no limit."),
+                "max_price": _int("Highest list price in USD. 0: no limit."),
+                "min_beds": _int("Fewest bedrooms. 0: no limit."),
+                "min_baths": {"type": "number", "description": "Fewest bathrooms. 0: no limit."},
+                "min_sqft": _int("Smallest living area in sq ft. 0: no limit."),
+                "status": _enum(
+                    ("", *LISTING_STATUSES), 'One status. "": the default (no sold, no off market).'
+                ),
+            }
+        ),
+        listing_stats,
+    ),
+    AirTool(
+        "offer_full_review",
+        "Show the buttons Quick summary and Start a File under your reply. Call it when a result is cut "
+        "(truncated) and the user did not choose yet. Then ask the question in one line and stop.",
+        _obj({"total": _int("Count of listings in the scope.")}),
+        offer_full_review,
+        research=False,
     ),
     AirTool(
         "get_listing",

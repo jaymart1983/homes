@@ -391,3 +391,31 @@ def test_tasks_and_router_are_registered() -> None:
     module = next(m for m in load_modules() if m.__name__ == "scout.api.air")
     paths = {route.path for route in module.router.routes}
     assert "/api/air/threads/{thread_id}/events" in paths and "/api/air/spend" in paths
+
+
+# ---------------------------------------------------------------- quick-reply buttons
+
+
+def _ctx(**kw: Any) -> tools.ToolCtx:
+    return tools.ToolCtx(pool=None, thread_id=1, user_id=1, snapshot={}, **kw)  # type: ignore[arg-type]
+
+
+def test_a_cut_listing_result_gives_the_review_buttons() -> None:
+    labels = [a["label"] for a in turn.reply_actions(_ctx(truncated=423))]
+    assert labels == ["Quick summary", "Start a File"]
+
+
+def test_no_buttons_after_the_stats_or_a_started_review() -> None:
+    assert turn.reply_actions(_ctx()) == []
+    assert turn.reply_actions(_ctx(truncated=423, full_view=True)) == []
+    assert turn.reply_actions(_ctx(truncated=423, runs_started=[7])) == []
+
+
+def test_offer_full_review_sets_the_buttons() -> None:
+    ctx = _ctx()
+    out = asyncio.run(tools.offer_full_review(ctx, None, {"total": 423}))  # type: ignore[arg-type]
+    assert "423 listings" in out["next"]
+    assert [a["reply"] for a in turn.reply_actions(ctx)] == [
+        "Quick summary",
+        "Start a File with a full review",
+    ]

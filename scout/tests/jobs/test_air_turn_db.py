@@ -240,6 +240,7 @@ def test_each_read_tool_runs_as_the_worker(adb: dict[str, Any]) -> None:
         ("get_research_status", {"run_id": 1}),
         ("sql_query", {"sql": "SELECT count(*) AS n FROM core.listing"}),
         ("describe_data", {"table": ""}),
+        ("listing_stats", {"scope": "all"}),
     ]
 
     async def main() -> list[Any]:
@@ -277,3 +278,13 @@ def test_each_read_tool_runs_as_the_worker(adb: dict[str, Any]) -> None:
     detail = json.loads(outcomes[2].content)
     assert detail["photo_count"] == 25 and detail["url"].endswith("1")
     assert json.loads(outcomes[7].content)["rows"] == [[3]]
+    # A page of 2 of 3 listings is cut. AiR asked for 2, so the turn gets no buttons for it.
+    page = json.loads(outcomes[1].content)
+    assert page["truncated"] is True and "note" in page
+    assert listings["truncated"] is False
+    stats = json.loads(outcomes[9].content)
+    assert stats["total"] == 3
+    assert stats["price"]["min"] == 500000 and stats["price"]["max"] == 1300000
+    assert stats["price"]["median"] == 650000
+    assert stats["beds"] == {"4": 3}
+    assert stats["by_city"][0]["city"] == "Lehi" and stats["by_city"][0]["count"] == 3
