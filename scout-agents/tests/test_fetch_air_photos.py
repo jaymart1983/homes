@@ -112,3 +112,28 @@ def test_a_list_for_another_listing_is_refused(tmp_path: Path) -> None:
     fake = Fetcher(photo_list(13, 3))
     with pytest.raises(sc.RefusedError):
         fap.fetch(tmp_path, LIST_URL, 12, fetcher=fake)
+
+
+def test_list_only_gives_seqs_and_room_tags_with_no_url(capsys: pytest.CaptureFixture[str]) -> None:
+    data = photo_list(12, 3)
+    data["photos"][1]["room_tag"] = "Backyard"
+    fake = Fetcher(data)
+    assert fap.main(["--list-url", LIST_URL, "--listing", "12", "--list-only"], fetcher=fake) == 0
+    out = capsys.readouterr().out
+    shown = json.loads(out)
+    assert shown["photos"] == [
+        {"seq": 0, "room_tag": None},
+        {"seq": 1, "room_tag": "Backyard"},
+        {"seq": 2, "room_tag": None},
+    ]
+    assert "https://" not in out and TOKEN not in out
+    assert len(fake.calls) == 1
+
+
+def test_medium_mode_takes_a_chosen_subset(tmp_path: Path) -> None:
+    fake = Fetcher(photo_list(12, 30))
+    code, data = fap.fetch(tmp_path, LIST_URL, 12, limit=12, seqs={0, 4, 9}, fetcher=fake)
+    assert code == 0 and data["done"] == 3 and data["requested"] == 3
+    assert all("/r/m/" in c for c in fake.calls[1:]) and len(fake.calls) == 4
+    with pytest.raises(sc.RefusedError):
+        fap.fetch(tmp_path, LIST_URL, 12, limit=2, seqs={0, 4, 9}, fetcher=fake)

@@ -85,3 +85,6 @@ core.area_research_report
 ~core.scouting_note_link
 ~core.journal_entry
 ~core.preference_item
+
+# Round 4 (1303). Garage, parking and view facts of each listing (a view).
+core.listing_features

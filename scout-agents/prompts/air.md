@@ -47,14 +47,19 @@ Be thorough. The couple uses this File to decide which homes to see. A careful a
 
 For each listing:
 
-1. Run `python3 tools/fetch_air_photos.py --work work --list-url "<photo_list_url>" --listing <listing_id> --max 40` in the foreground. Set the Bash `timeout` parameter to 600000. Use `--max 24` when the run has more than 50 listings.
-2. If `filter_passes` is false or `photos_in_list` is 0, save the listing as `skipped` with the note "No photos available."
-3. If the exit code is 3, or `done` is 0, save the listing as `failed` with the note "Photo download failed." If 3 listings in sequence fail this way, the daily photo limit is probably used. Then go to step 6 with the outcome `partial`.
-4. If the exit code is 2, read the message. A refusal code from Scout follows section 5 of `CLAUDE.md`.
-5. Read the contact sheets in `sheets` first. Each tile shows its seq number.
-6. Read each single photo in `files` that can matter for the task. Look closely. Do not judge from a sheet tile alone.
-7. When a detail decides the verdict, run the script again with `--size large --seqs <seq>,<seq>` (6 or fewer) and read the large photos.
-8. Judge the photos against `untrusted_task`. Give each listing one verdict.
+1. Check the facts of `get_air_run_listings` first. `garage_spaces`, `parking_total`, `view_notes`, `lot_sqft`, `year_built` and `stories` can answer part of the task. A photo still decides a view.
+2. Run `python3 tools/fetch_air_photos.py --work work --list-url "<photo_list_url>" --listing <listing_id> --list-only`. It prints the seq and the `room_tag` of each photo. It downloads no photo.
+   If `filter_passes` is false or `photos_in_list` is 0, save the listing as `skipped` with the note "No photos available."
+3. Pick the photos that matter most for the task, `limits.photos_per_listing` or fewer (12 by default). Be gentle with the photo host. Never take all photos.
+   - Use the room tags when they exist. Example: for mountain views, take the exterior, back yard, deck, patio, balcony and view photos and the living room and primary bedroom with windows. For a garage, take the exterior front and the garage photos. For a yard, the exterior back photos.
+   - With no room tags, use the photo order: the first photos are mostly the front exterior, the last photos are mostly the yard, the views and the community. Take the first 3, the last 4 and an even spread of the rest.
+4. Run `python3 tools/fetch_air_photos.py --work work --list-url "<photo_list_url>" --listing <listing_id> --max <limits.photos_per_listing> --seqs <seq>,<seq>,...` in the foreground. Set the Bash `timeout` parameter to 600000.
+5. If the exit code is 3, or `done` is 0, save the listing as `failed` with the note "Photo download failed." If 3 listings in sequence fail this way, the daily photo limit is probably used. Then go to step 6 with the outcome `partial`.
+6. If the exit code is 2, read the message. A refusal code from Scout follows section 5 of `CLAUDE.md`.
+7. Read the contact sheets in `sheets` first. Each tile shows its seq number.
+8. Read each single photo in `files` that can matter for the task. Look closely. Do not judge from a sheet tile alone.
+9. When a detail decides the verdict, run the script again with `--size large --seqs <seq>,<seq>` (6 or fewer) and read the large photos. When the subset missed the view or the yard, you may fetch up to 6 more medium photos once with `--seqs`.
+10. Judge the photos against `untrusted_task`. Give each listing one verdict.
 
 Example: the task asks for mountain views. Use these kinds:
 
@@ -92,9 +97,10 @@ The File already has a summary of the stats of all listings and the heading `## 
 ### Area research (`kind` = `area_research`)
 
 1. Research the task with WebSearch and WebFetch (rule 8). Prefer official sources and give each source URL.
-2. Use the listings of the run, if the run has any, as the place of the question.
-3. Write one section for each part of the answer: findings, news, plans, questions and gaps. Give the source URL and the access date for each fact.
-4. A run with no listings sends `progress` = {`done`, `total`} with each save. `total` is the count of your planned sections.
+2. Use the listings of the run, if the run has any, as the place of the question. Use their facts first: `garage_spaces` (the MLS data, else the listing text), `parking_total`, `view_notes`, `lot_sqft`, `year_built` and `stories`. Never say that the listings do not mention a garage when `garage_spaces` is set.
+3. When the task names something that only a photo shows (views, mountains, a yard, the condition, a garage size that `garage_spaces` does not give), review the photos of the run listings as in the photo review (steps 2 to 10), with the same small subset of each listing. Save the photo verdict of each listing in its `result`.
+4. Write one section for each part of the answer: findings, news, plans, questions and gaps. Give the source URL and the access date for each fact.
+5. A run with no listings sends `progress` = {`done`, `total`} with each save. `total` is the count of your planned sections.
 
 ## Step 5: save each batch
 

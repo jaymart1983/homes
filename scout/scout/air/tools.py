@@ -228,12 +228,30 @@ SELECT l.id, l.address_line, l.city, l.state, l.list_price, l.beds, l.baths, l.s
        round(ST_Y(l.geom::geometry)::numeric, 5) AS lat, round(ST_X(l.geom::geometry)::numeric, 5) AS lon,
        (SELECT count(*) FROM core.listing_photo p
          WHERE p.listing_id = l.id AND p.gone_at IS NULL) AS photo_count,
+       f.garage_spaces, f.garage_source, f.parking_total, f.lot_sqft, f.year_built, f.stories, f.view_notes,
        count(*) OVER () AS total
   FROM core.listing l
+  LEFT JOIN core.listing_features f ON f.listing_id = l.id
  WHERE {where}
  ORDER BY l.list_date DESC NULLS LAST, l.id DESC
  LIMIT %(limit)s OFFSET %(offset)s
 """
+
+
+#: The facts of core.listing_features in the listing rows (round 4).
+FEATURE_KEYS = (
+    "garage_spaces",
+    "garage_source",
+    "parking_total",
+    "lot_sqft",
+    "year_built",
+    "stories",
+    "view_notes",
+)
+#: The filter of the garage size (core.listing_features.garage_spaces).
+GARAGE_SQL = (
+    "(SELECT f2.garage_spaces FROM core.listing_features f2 WHERE f2.listing_id = l.id) >= %(min_garage)s"
+)
 
 
 def _listing_row(ctx: ToolCtx, r: Mapping[str, Any]) -> dict[str, Any]:
@@ -254,6 +272,8 @@ def _listing_row(ctx: ToolCtx, r: Mapping[str, Any]) -> dict[str, Any]:
         "lon": float(r["lon"]),
         "photo_count": int(r["photo_count"] or 0),
         "url": links.listing_url(int(r["id"]), ctx.origin or None),
+        # Round 4: garage, parking, lot, age, stories and the MLS view entries. A missing fact is left out.
+        **{k: r.get(k) for k in FEATURE_KEYS if r.get(k) not in (None, [], "")},
     }
 
 
@@ -278,6 +298,10 @@ def _listing_where(resolved: scope.Resolved, a: Mapping[str, Any]) -> tuple[list
         if value and value > 0:
             where.append(f"{column} {op} %({key})s")
             params[key] = value
+    garage = a.get("min_garage") or 0
+    if isinstance(garage, int) and not isinstance(garage, bool) and garage > 0:
+        where.append(GARAGE_SQL)
+        params["min_garage"] = garage
     status = a.get("status") or ""
     if status:
         if status not in LISTING_STATUSES:
@@ -346,8 +370,9 @@ async def list_listings(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) 
 
 _STATS_SQL = """
 WITH s AS (
-  SELECT l.city, l.list_price::numeric AS price, l.beds, l.sqft, l.status
+  SELECT l.city, l.list_price::numeric AS price, l.beds, l.sqft, l.status, f.garage_spaces AS garage
     FROM core.listing l
+    LEFT JOIN core.listing_features f ON f.listing_id = l.id
    WHERE {where}
 )
 SELECT json_build_object(
@@ -372,6 +397,10 @@ SELECT json_build_object(
                      FROM s GROUP BY 1 ORDER BY 1) x),
   'status', (SELECT coalesce(json_object_agg(status, n), '{{}}'::json)
                FROM (SELECT status, count(*) AS n FROM s GROUP BY 1 ORDER BY 2 DESC) x),
+  'garage_spaces', (SELECT coalesce(json_object_agg(g, n), '{{}}'::json)
+             FROM (SELECT CASE WHEN garage IS NULL THEN 'unknown' WHEN garage >= 4 THEN '4+'
+                               ELSE garage::text END AS g, count(*) AS n
+                     FROM s GROUP BY 1 ORDER BY 1) x),
   'by_city', (SELECT coalesce(json_agg(c), '[]'::json)
                 FROM (SELECT json_build_object(
                          'city', coalesce(city, 'unknown'), 'count', count(*),
@@ -426,10 +455,12 @@ async def get_listing(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) ->
                l.open_house_at, round(ST_Y(l.geom::geometry)::numeric, 5) AS lat,
                round(ST_X(l.geom::geometry)::numeric, 5) AS lon,
                left(d.description, 3000) AS untrusted_description, d.stories, d.year_renovated,
+               f.garage_spaces, f.garage_source, f.parking_total, f.view_notes,
                (SELECT count(*) FROM core.listing_photo p WHERE p.listing_id = l.id AND p.gone_at IS NULL)
                  AS photo_count
           FROM core.listing l
           LEFT JOIN core.listing_detail d ON d.listing_id = l.id
+          LEFT JOIN core.listing_features f ON f.listing_id = l.id
          WHERE l.id = %s AND l.hidden_at IS NULL
         """,
         (listing_id,),
@@ -936,8 +967,8 @@ async def _run_listings(
         found = {int(r["id"]) for r in rows}
         return [i for i in explicit if i in found], {"mode": "listing_ids"}
     resolved = await scope.resolve(conn, ctx.snapshot, a.get("scope", ""))
-    if (a.get("place") or "").strip() or a.get("bbox"):
-        narrow = {"place": a.get("place"), "bbox": a.get("bbox")}
+    if (a.get("place") or "").strip() or a.get("bbox") or a.get("min_garage"):
+        narrow = {"place": a.get("place"), "bbox": a.get("bbox"), "min_garage": a.get("min_garage") or 0}
         where, params, info = await listing_filter(conn, resolved, narrow)
         rows = await events.fetch(
             conn,
@@ -1360,6 +1391,11 @@ BBOX = {
     "of a place from web research. []: no box.",
 }
 
+MIN_GARAGE = _int(
+    "Fewest garage spaces (the MLS data, else the listing text). A listing with an unknown garage does not "
+    "match. 0: no limit."
+)
+
 TOOLS: tuple[AirTool, ...] = (
     AirTool(
         "list_listings",
@@ -1377,6 +1413,7 @@ TOOLS: tuple[AirTool, ...] = (
                 "min_beds": _int("Fewest bedrooms. 0: no limit."),
                 "min_baths": {"type": "number", "description": "Fewest bathrooms. 0: no limit."},
                 "min_sqft": _int("Smallest living area in sq ft. 0: no limit."),
+                "min_garage": MIN_GARAGE,
                 "status": _enum(
                     ("", *LISTING_STATUSES), 'One status. "": the default (no sold, no off market).'
                 ),
@@ -1401,6 +1438,7 @@ TOOLS: tuple[AirTool, ...] = (
                 "min_beds": _int("Fewest bedrooms. 0: no limit."),
                 "min_baths": {"type": "number", "description": "Fewest bathrooms. 0: no limit."},
                 "min_sqft": _int("Smallest living area in sq ft. 0: no limit."),
+                "min_garage": MIN_GARAGE,
                 "status": _enum(
                     ("", *LISTING_STATUSES), 'One status. "": the default (no sold, no off market).'
                 ),
@@ -1582,6 +1620,7 @@ TOOLS: tuple[AirTool, ...] = (
                 "scope": SCOPE,
                 "place": PLACE,
                 "bbox": BBOX,
+                "min_garage": MIN_GARAGE,
                 "listing_ids": {
                     "type": "array",
                     "items": {"type": "integer"},
@@ -1616,6 +1655,7 @@ TOOLS: tuple[AirTool, ...] = (
                 "min_beds": _int("Fewest bedrooms. 0: no limit."),
                 "min_baths": {"type": "number", "description": "Fewest bathrooms. 0: no limit."},
                 "min_sqft": _int("Smallest living area in sq ft. 0: no limit."),
+                "min_garage": MIN_GARAGE,
                 "status": _enum(
                     ("", *LISTING_STATUSES), 'One status. "": the default (no sold, no off market).'
                 ),

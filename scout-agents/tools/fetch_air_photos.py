@@ -2,7 +2,9 @@
 """Download the photos of one listing of an AiR research run and build its contact sheets.
 
 Usage:
-  python3 tools/fetch_air_photos.py --work work --list-url "<photo_list_url>" --listing <id> [--max 40]
+  python3 tools/fetch_air_photos.py --work work --list-url "<photo_list_url>" --listing <id> --list-only
+  python3 tools/fetch_air_photos.py --work work --list-url "<photo_list_url>" --listing <id> --max 12 \
+      [--seqs 0,1,4,9]
   python3 tools/fetch_air_photos.py --work work --list-url "<photo_list_url>" --listing <id> --size large \
       --seqs 3,7
 
@@ -13,7 +15,10 @@ Rules:
 - The script reads the photo list of the listing from <photo_list_url>/<listing_id> on the Scout app host.
   Then it downloads the photos only from img.scoutguide.net (scout_common.check_photo_url). It refuses
   each other host. It does not follow a redirect. 4 parallel requests. 20-second timeout for each request.
+- List mode (--list-only): print the seq and the room tag of each photo. No photo download.
+  Use it to pick the photos that matter for the task (round 4: a smart subset, gentle on the photo host).
 - Medium mode: --max photos or fewer (40 by default, 60 at most), in seq order, then contact sheets.
+  With --seqs, only those photos (--max or fewer).
 - Large mode: only the photos of --seqs, 6 or fewer.
 - It writes work/air/<listing_id>/photos/<size>/<seq>_<key>.<ext>, the sheets in work/air/<listing_id>/sheets/
   and work/air/<listing_id>/done_<size>.json. It never writes the list URL or a photo URL to a file.
@@ -74,6 +79,24 @@ def read_list(url: str, listing_id: int, fetcher: sc.Fetcher, deadline: float) -
     return data
 
 
+def photo_index(list_url: str, listing_id: int, fetcher: sc.Fetcher = sc.http_get, deadline_s: float = 60.0) -> dict:
+    """Return the seq and the room tag of each photo of one listing. No URL and no download."""
+    data = read_list(list_url, listing_id, fetcher, time.monotonic() + deadline_s)
+    rows = sorted(
+        (p for p in data["photos"] if isinstance(p, dict) and isinstance(p.get("seq"), int)), key=lambda p: p["seq"]
+    )
+    photos = []
+    for p in rows:
+        tag = p.get("room_tag")
+        photos.append({"seq": p["seq"], "room_tag": tag[:40] if isinstance(tag, str) and tag else None})
+    return {
+        "listing_id": listing_id,
+        "filter_passes": bool(data.get("filter_passes")),
+        "photos_in_list": len(photos),
+        "photos": photos,
+    }
+
+
 def _tasks(data: dict, size: str, limit: int, seqs: set[int] | None) -> list[fetch_photos.Task]:
     tasks: list[fetch_photos.Task] = []
     rows = [p for p in data["photos"] if isinstance(p, dict) and isinstance(p.get("seq"), int)]
@@ -110,6 +133,8 @@ def fetch(
         limit = LARGE_MAX
     elif not 1 <= limit <= HARD_MAX:
         raise sc.RefusedError(f"--max must be from 1 to {HARD_MAX}.")
+    elif seqs is not None and len(seqs) > limit:
+        raise sc.RefusedError("--seqs has more numbers than --max.")
     started = clock()
     deadline = started + deadline_s
     data = read_list(list_url, listing_id, fetcher, deadline)
@@ -169,9 +194,13 @@ def main(
     parser.add_argument("--listing", type=int, required=True)
     parser.add_argument("--size", choices=("medium", "large"), default="medium")
     parser.add_argument("--max", type=int, default=DEFAULT_MAX)
-    parser.add_argument("--seqs", help="Large mode: the seq numbers, for example 3,7.")
+    parser.add_argument("--seqs", help="The seq numbers to download, for example 3,7.")
+    parser.add_argument("--list-only", action="store_true", help="Print the seq and room tag of each photo.")
     args = parser.parse_args(argv)
     try:
+        if args.list_only:
+            print(json.dumps(photo_index(args.list_url, args.listing, fetcher), indent=2))
+            return 0
         code, data = fetch(
             Path(args.work),
             args.list_url,

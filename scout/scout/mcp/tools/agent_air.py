@@ -67,7 +67,20 @@ FINISH_OUTCOMES = {"done": "ok", "partial": "partial", "failed": "error", "stopp
 DETAILS_HEADING = "## Details"
 PARTIAL_NOTE = "_AiR stopped before the end of the list. This File has the results so far._"
 # Limits that the prompt follows. The photo Worker serves 2,500 agent photo URLs each day.
-PHOTOS_PER_LISTING = 40
+# Round 4: a cloud photo review fetches a smart subset of each listing, not each photo. The photo host
+# behind the img proxy counts 403 and 429 answers (a breaker). Setting air.photos_per_listing_cloud.
+PHOTOS_PER_LISTING = 12
+PHOTOS_PER_LISTING_KEY = "air.photos_per_listing_cloud"
+PHOTOS_PER_LISTING_MAX = 40
+
+
+def photos_per_listing(value: Any) -> int:
+    """Return the photo subset size of a cloud run: the setting, 1 to 40, else 12."""
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= PHOTOS_PER_LISTING_MAX:
+        return value
+    return PHOTOS_PER_LISTING
+
+
 _IMAGE_MD = re.compile(r"!\[")
 _HTML_TAG = re.compile(r"<\s*/?\s*[A-Za-z][^>]*>")
 _PORTAL_IMAGE = re.compile(
@@ -261,7 +274,7 @@ async def get_air_research_run(claim_token: str) -> Any:
                 "items_per_write": MAX_ITEMS_PER_WRITE,
                 "append_chars": MAX_APPEND_CHARS,
                 "summary_chars": MAX_SUMMARY_CHARS,
-                "photos_per_listing": PHOTOS_PER_LISTING,
+                "photos_per_listing": photos_per_listing(await read_setting(conn, PHOTOS_PER_LISTING_KEY)),
                 "write_calls_per_hour": rules.WRITE_CALLS_PER_HOUR,
             },
         }
@@ -294,12 +307,14 @@ async def get_air_run_listings(
                        round(ST_Y(l.geom::geometry)::numeric, 5) AS lat,
                        round(ST_X(l.geom::geometry)::numeric, 5) AS lon,
                        d.stories, d.year_renovated, left(d.description, %s) AS untrusted_listing_text,
+                       f.garage_spaces, f.garage_source, f.parking_total, f.view_notes,
                        (SELECT count(*) FROM core.listing_photo p
                          WHERE p.listing_id = l.id AND p.gone_at IS NULL AND p.hidden_at IS NULL)
                        AS photo_count
                   FROM core.air_run_item i
                   JOIN core.listing l ON l.id = i.listing_id
                   LEFT JOIN core.listing_detail d ON d.listing_id = l.id
+                  LEFT JOIN core.listing_features f ON f.listing_id = l.id
                  WHERE i.run_id = %s AND (NOT %s OR i.state = 'pending')
                  ORDER BY i.seq
                 OFFSET %s LIMIT %s
