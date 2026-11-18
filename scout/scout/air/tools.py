@@ -839,7 +839,13 @@ async def start_research(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any])
             "no_listings", "The scope has no listings. Ask the user to move the map or pick an area."
         )
     found = len(ids)
-    cap = ctx.max_photo_listings_per_run
+    # AiR cloud research (scout.air.cloud): a cloud run uses the Claude plan, not the API budget.
+    # It takes the cap of a full review, so that it covers all listings of a normal scope.
+    from scout.air import cloud
+
+    decision = await cloud.decide(conn)
+    on_cloud = decision.backend == "cloud"
+    cap = ctx.max_listings_per_run if on_cloud else ctx.max_photo_listings_per_run
     if found > cap and not a.get("first_only"):
         # A capped review asks first (owner, 2026-11-17).
         return {
@@ -852,7 +858,7 @@ async def start_research(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any])
         }
     ids = ids[:cap]
     counts: list[int] = []
-    if kind == "photo_review" and ids:
+    if kind == "photo_review" and ids and not on_cloud:
         from scout.api import photos
 
         flt = await photos.load_detail_filter(conn)
@@ -872,16 +878,18 @@ async def start_research(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any])
             counts.append(min(int(r["n"] or 0), ctx.max_photos_per_listing) if passes else 0)
     model = await setting_text(conn, "air.research_model", budget.OPUS_5_5)
     base_tokens: int | None = None
-    if kind == "photo_review" and ctx.counter is not None:
+    if kind == "photo_review" and ctx.counter is not None and not on_cloud:
         try:
             base_tokens = await ctx.counter(task)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - the estimate then uses the fixed prompt size.
             log.warning("count_tokens failed. The run estimate uses the fixed prompt size.")
-    estimate = estimate_run(kind, counts, model=model, base_prompt_tokens=base_tokens)
+    estimate = (
+        Decimal(0) if on_cloud else estimate_run(kind, counts, model=model, base_prompt_tokens=base_tokens)
+    )
     state = await spend.cap_state(conn, ctx.now)
-    if not state.allows(estimate):
+    if not on_cloud and not state.allows(estimate):
         return {
             "status": "refused",
             "code": "over_budget",
@@ -927,17 +935,37 @@ async def start_research(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any])
             refs=[{"type": "run", "id": run_id, "label": label}],
             run_id=run_id,
         )
-        await store.queue_research(conn, run_id)
+        cloud_file: int | None = None
+        cloud_title = cloud.default_title({"file_title": title, "kind": kind, "task": task})
+        if on_cloud and await cloud.dispatch(conn, run_id, decision=decision):
+            # dispatch() made the File. The cloud session fills it. The thread opens it at once.
+            frow = await events.fetch(conn, "SELECT file_id FROM core.air_run WHERE id = %s", (run_id,))
+            cloud_file = frow[0]["file_id"] if frow else None
+        else:
+            on_cloud = False
+            await store.queue_research(conn, run_id)
         await events.emit_message(conn, message_id)
         await events.emit_run(conn, run_id)
+        if cloud_file:
+            await events.emit(
+                conn, ctx.thread_id, "file", {"file_id": cloud_file, "title": cloud_title, "open": True}
+            )
     ctx.runs_started.append(run_id)
     ctx.ref("run", run_id, label)
+    if cloud_file:
+        ctx.files_opened.add(int(cloud_file))
+        ctx.ref("file", int(cloud_file), cloud_title)
     out: dict[str, Any] = {
         "run_id": run_id,
         "listings": len(ids),
         "estimate_usd": float(estimate),
         "scope_used": used,
     }
+    if on_cloud:
+        out["backend"] = "cloud"
+        out["next"] = (
+            "Tell the user in one line that the research runs in a cloud session and fills its File."
+        )
     if found > len(ids):
         out["note"] = f"The scope has {found} listings. The run takes the first {len(ids)}."
     return out
@@ -972,9 +1000,14 @@ async def start_file_review(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, An
         "Review each listing. Find good values, standouts and listings to be careful with."
     )
     model = await setting_text(conn, "air.research_model", budget.OPUS_5_5)
-    estimate = review.estimate(len(ids), model=model)
+    # AiR cloud research (scout.air.cloud): a cloud run uses the Claude plan, not the API budget.
+    from scout.air import cloud
+
+    decision = await cloud.decide(conn)
+    on_cloud = decision.backend == "cloud"
+    estimate = Decimal(0) if on_cloud else review.estimate(len(ids), model=model)
     state = await spend.cap_state(conn, ctx.now)
-    if not state.allows(estimate):
+    if not on_cloud and not state.allows(estimate):
         return {
             "status": "refused",
             "code": "over_budget",
@@ -1032,7 +1065,9 @@ async def start_file_review(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, An
             ],
             run_id=run_id,
         )
-        await store.queue_research(conn, run_id)
+        if not (on_cloud and await cloud.dispatch(conn, run_id, decision=decision)):
+            on_cloud = False
+            await store.queue_research(conn, run_id)
         await events.emit_message(conn, message_id)
         await events.emit_run(conn, run_id)
         # open: the thread opens the new File at once.
@@ -1052,6 +1087,8 @@ async def start_file_review(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, An
         "scope_used": resolved.describe(),
         "next": "Tell the user in one short line that the File is open and fills in as AiR works.",
     }
+    if on_cloud:
+        out["backend"] = "cloud"
     if total > len(ids):
         out["note"] = f"The scope has {total} listings. The review takes the first {len(ids)} by price."
     return out
@@ -1333,10 +1370,20 @@ def server_tools(mode: str) -> list[dict[str, Any]]:
     ]
 
 
+# Only the tools that spend money or write data are strict. With all 17 tools strict, the API refused the
+# request ("The compiled grammar is too large"). _decode() checks the input of each other tool.
+STRICT_TOOLS = frozenset({"start_research", "start_file_review", "create_file", "update_file"})
+
+
 def tool_params(mode: str) -> list[dict[str, Any]]:
-    """Return the tool list of a request: the strict Scout tools, then the web tools. The order is fixed."""
+    """Return the tool list of a request: the Scout tools, then the web tools. The order is fixed."""
     out: list[dict[str, Any]] = [
-        {"name": t.name, "description": t.description, "input_schema": t.schema, "strict": True}
+        {
+            "name": t.name,
+            "description": t.description,
+            "input_schema": t.schema,
+            "strict": t.name in STRICT_TOOLS,
+        }
         for t in tools_for(mode)
     ]
     return out + server_tools(mode)
