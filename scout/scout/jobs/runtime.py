@@ -1,8 +1,10 @@
 """The worker process (PLAN.md section 3.1, compose service "worker", command "python -m scout.worker").
 
 The process runs these parts at the same time:
-1. A Procrastinate worker on the queue "interactive" with concurrency 1. This is the reserved slot.
-   A long job never runs there, because long jobs use the queue "default".
+1. A Procrastinate worker on the queue "interactive" with INTERACTIVE_CONCURRENCY (2) slots. These are the
+   reserved slots. A long AiR turn does not hold a short job (a place photo, a report). A long job never
+   runs there, because long jobs use the queue "default". The money guards and the AiR turn lock of a
+   thread serialize what must run one at a time.
 2. A Procrastinate worker on the queue "default" with DEFAULT_CONCURRENCY slots.
 3. A maintenance loop each minute: heartbeat row, recovery, scheduler tick, agent queue tick (AG-6),
    the extension ticks (AIR-PLAN 3.1), key state (L12: each hour, the state of the RealtyAPI key file for
@@ -52,7 +54,8 @@ from scout.jobs.tasks import DEPS_KEY, WorkerDeps
 log = logging.getLogger("scout.worker")
 
 DEFAULT_CONCURRENCY = 2
-INTERACTIVE_CONCURRENCY = 1
+# Two slots: a long AiR turn does not hold a place photo or a report (owner, 2026-11-18).
+INTERACTIVE_CONCURRENCY = 2
 # Compose gives the worker 60 s to stop (stop_grace_period). The jobs get 45 s of that time.
 SHUTDOWN_GRACE_S = 45.0
 # NOTIFY starts a job at once. The poll is the fallback when a notification is lost.
@@ -242,7 +245,7 @@ class WorkerRuntime:
                 stopper = asyncio.create_task(stop.wait(), name="stop")
                 timers = [maintenance]
                 log.info(
-                    "The worker %s started: queue %s with %s slot, queue %s with %s slots.",
+                    "The worker %s started: queue %s with %s slots, queue %s with %s slots.",
                     self.ident.instance,
                     QUEUE_INTERACTIVE,
                     INTERACTIVE_CONCURRENCY,

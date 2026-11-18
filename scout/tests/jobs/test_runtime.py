@@ -89,12 +89,12 @@ def status_counts(conn: psycopg.Connection, task: str) -> dict[str, int]:
 def test_report_job_starts_within_5_s_while_long_jobs_run(
     db: dict[str, str], superuser: psycopg.Connection
 ) -> None:
-    """The queue "interactive" has one reserved slot. A long job never takes it."""
+    """The queue "interactive" has its reserved slots. A long job never takes one."""
 
     async def body(rt: WorkerRuntime) -> float:
         assert rt.app is not None
         long_task = rt.app.configure_task("test0:long_job", queue="default")
-        # Three long jobs for two default slots. The third waits. It does not take the interactive slot.
+        # Three long jobs for two default slots. The third waits. It does not take an interactive slot.
         for _ in range(3):
             await long_task.defer_async(seconds=30)
         await wait_until(lambda: status_counts(superuser, "test0:long_job").get("doing", 0) == 2)
