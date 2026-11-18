@@ -245,7 +245,12 @@ test('a hover pulls a tile out, its addresses show a photo card, and a click ope
 	await expect.poll(async () => (await tile.boundingBox())!.x).toBeLessThan(before.x - 150);
 	const addr = page.getByTestId('tile-address');
 	await expect(addr).toHaveText(['123 Main St', '3 Test St']);
-	await addr.first().hover();
+	// An address works only after the pointer moved over it after the slide (owner bug: a click-through).
+	await expect(async () => {
+		await addr.first().hover({ position: { x: 6, y: 4 } });
+		await addr.first().hover();
+		await expect(page.getByTestId('address-card')).toBeVisible({ timeout: 500 });
+	}).toPass();
 	await expect(page.getByTestId('address-card')).toContainText('123 Main St');
 	await addr.first().click();
 	await expect(page.getByTestId('listing-panel')).toBeVisible();
@@ -398,9 +403,9 @@ test('expand shows AiF and the File side by side left of the tiles, and the File
 	await openMap(page, context, baseURL!, server);
 	await page.getByTestId('file-tile').first().click();
 	const view = page.getByTestId('file-view');
-	// The text shows its start. "Show all" opens the folding sections.
-	await expect(page.getByTestId('file-lead')).toContainText('Intro line.');
-	await page.getByTestId('file-show-all').click();
+	// No "Show all": the intro shows, and each section is a folded part.
+	await expect(page.getByTestId('file-full')).toContainText('Intro line.');
+	await expect(view.locator('details[open]')).toHaveCount(0);
 	await expect(view.locator('details summary')).toHaveText(['Schools', 'Commute']);
 	await page.getByTestId('file-expand').click();
 	await expect(view).toHaveAttribute('data-mode', 'wide');
@@ -443,7 +448,6 @@ test('a listing link in a File opens the listing panel and the File stays with i
 	server.files[0].body_md = `${filler}\n\nThe pick: [[listing:1]].`;
 	await openMap(page, context, baseURL!, server);
 	await page.getByTestId('file-tile').first().click();
-	await page.getByTestId('file-show-all').click();
 	const scroll = page.getByTestId('file-scroll');
 	const chip = page.getByTestId('file-view').locator('[data-chip="listing:1"]');
 	await chip.scrollIntoViewIfNeeded();
@@ -559,4 +563,59 @@ test('the map pill of a listing in a File gets a File tab in the File color', as
 		});
 	// File 1 has hue 156, File 2 has hue 293 (tileLook.ts).
 	await expect.poll(async () => (await pills())['1']).toContain('t156t293|');
+});
+
+test('a tile that slides out under a still pointer opens the File on a click, not its listing', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), 'A phone has no hover. The strip opens the File.');
+	const server = new FilesServer();
+	server.files[1].body_md = 'Picks: [[listing:1]] and [[listing:3]].';
+	const cards = [1, 3].map((id) => ({ id, address: `${id} Test St`, city: 'Lehi', price: 500000, beds: 3, baths: 2, sqft: 1800, status: 'active', lat: 40.7, lon: -111.8, thumb: null }));
+	await openMap(page, context, baseURL!, server);
+	await context.route('**/api/listings/cards?*', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ cards }) }));
+	const tile = page.getByTestId('file-tile').last();
+	const addr = page.getByTestId('tile-address').first();
+	// Find where the first address ends up when the tile is out.
+	const b = (await tile.boundingBox())!;
+	await page.mouse.move(b.x + 20, b.y + 20);
+	await expect(addr).toBeVisible();
+	await expect.poll(async () => (await tile.boundingBox())!.x).toBeLessThan(b.x - 220);
+	const a = (await addr.boundingBox())!;
+	await page.mouse.move(10, 400);
+	await expect.poll(async () => (await tile.boundingBox())!.x).toBeGreaterThan(b.x - 2);
+	// The pointer comes to rest on the peek at the height of that address. The address slides under it.
+	const width = page.viewportSize()!.width;
+	await page.mouse.move(width - 30, a.y + a.height / 2);
+	await page.waitForTimeout(700);
+	expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.getAttribute('data-testid'), [width - 30, a.y + a.height / 2])).toBe('tile-address');
+	await page.mouse.down();
+	await page.mouse.up();
+	await expect(page.getByTestId('file-view')).toBeVisible();
+	await expect(page.getByTestId('file-title')).toHaveValue('North End');
+	await expect(page.getByTestId('listing-panel')).toHaveCount(0);
+});
+
+test('a drag on the inner edge widens the File window, the map padding follows, and the width stays', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), DESKTOP_ONLY);
+	const server = new FilesServer();
+	await openMap(page, context, baseURL!, server);
+	await waitForMap(page);
+	const view = page.getByTestId('file-view');
+	await page.getByTestId('file-tile').first().click();
+	await page.mouse.move(10, 400);
+	await expect.poll(async () => (await mapPadding(page))!.right).toBeGreaterThan(600);
+	const w0 = (await view.boundingBox())!.width;
+	const pad0 = (await mapPadding(page))!.right;
+	const edge = (await view.getByTestId('resize-edge').boundingBox())!;
+	await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(edge.x - 60, edge.y + edge.height / 2, { steps: 4 });
+	await page.mouse.move(edge.x - 120, edge.y + edge.height / 2, { steps: 4 });
+	await page.mouse.up();
+	await expect.poll(async () => Math.round((await view.boundingBox())!.width - w0)).toBeGreaterThan(100);
+	await expect.poll(async () => (await mapPadding(page))!.right - pad0).toBeGreaterThan(100);
+	// The width of this person stays after a reload.
+	const w1 = (await view.boundingBox())!.width;
+	await page.reload();
+	await page.getByTestId('file-tile').first().click();
+	await expect.poll(async () => Math.round((await view.boundingBox())!.width)).toBe(Math.round(w1));
 });

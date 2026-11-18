@@ -26,13 +26,6 @@ export function splitSections(text: string): { intro: string; sections: Section[
 	return { intro: intro.join('\n').trim(), sections };
 }
 
-/** The text that the collapsed view shows: the intro, else the first section. */
-export function leadText(text: string): string {
-	const { intro, sections } = splitSections(text);
-	if (intro) return intro;
-	return sections.length ? `## ${sections[0].heading}\n\n${sections[0].body}` : '';
-}
-
 /** The initials of a name: "Jason Smith" gives "JS", "anna" gives "A". AiR and AiF keep their names. */
 export function initials(name: string): string {
 	const clean = name.trim();

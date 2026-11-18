@@ -1,7 +1,7 @@
 // Unit tests of the floating map layout (owner, 2026-11-18): the File width and the map insets.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { fileWidth, filesWidth, mapInsets } from '../../src/lib/shell/layout.ts';
+import { airWidth, fileMax, fileWidth, filesWidth, listingWidth, mapInsets } from '../../src/lib/shell/layout.ts';
 
 const desk = { width: 1440, height: 900, fileOpen: false, listingOpen: false, airOpen: false };
 
@@ -41,5 +41,25 @@ describe('half-pulled tiles', () => {
 		const pulled = mapInsets({ ...desk, fileOpen: true, listingOpen: true, pull: 114 });
 		assert.equal(pulled.right - base.right, 114);
 		assert.equal(filesWidth(1440, false, 114), 72 + 114);
+	});
+});
+
+describe('dragged panel widths', () => {
+	it('keep each width between its first width and a maximum', () => {
+		assert.equal(fileWidth(1440, 0), 720);
+		assert.equal(fileWidth(1440, 900), 900);
+		assert.equal(fileWidth(1440, 5000), fileMax(1440));
+		assert.equal(fileMax(1440), 1080);
+		assert.equal(listingWidth(0), 380);
+		assert.equal(listingWidth(500), 500);
+		assert.equal(listingWidth(2000), 720);
+		assert.equal(airWidth(1440, 100), 380);
+		assert.equal(airWidth(1440, 600), 600);
+	});
+
+	it('move the map center with the dragged widths', () => {
+		const p = mapInsets({ ...desk, listingOpen: true, airOpen: true, wants: { listing: 500, air: 500 } });
+		assert.equal(p.right, 8 + 72 + 500);
+		assert.equal(p.left, 10 + 500 + 8);
 	});
 });

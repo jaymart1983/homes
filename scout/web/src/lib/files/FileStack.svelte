@@ -119,6 +119,41 @@
 		else filesStore.open(t.id);
 	}
 
+	/**
+	 * Owner bug, 2026-11-18: a click on a tile opened its first listing. The tile slides out under a pointer that
+	 * does not move, so the click lands on an address. An address works only after the pointer moved over it,
+	 * after the slide. A click on an address that is not armed opens the File, as a click on the tile does.
+	 */
+	const SLIDE_MS = 350;
+	let outAt = 0;
+	let armed = $state<number | null>(null);
+
+	function enter(t: FileTile): void {
+		want(t);
+		outAt = performance.now();
+		armed = null;
+	}
+
+	function arm(t: FileTile, c: ListingCard, e: PointerEvent): void {
+		if (armed === c.id || performance.now() - outAt < SLIDE_MS) return;
+		armed = c.id;
+		showCard(t, c, e);
+	}
+
+	function disarm(): void {
+		armed = null;
+		peek = null;
+	}
+
+	function clickAddress(t: FileTile, c: ListingCard, e: MouseEvent): void {
+		// detail 0: a keyboard press. The focus showed the card first.
+		if (armed !== c.id && e.detail !== 0) {
+			toggle(t);
+			return;
+		}
+		openListing(c);
+	}
+
 	function showCard(t: FileTile, c: ListingCard, e: Event): void {
 		const btn = e.currentTarget as HTMLElement;
 		const li = btn.closest('li');
@@ -245,7 +280,7 @@
 				data-pulled={filesStore.pulled.includes(t.id) ? 'half' : undefined}
 				style:top={`${i * step}px`}
 				style:z-index={i + 1}
-				onpointerenter={() => want(t)}
+				onpointerenter={() => enter(t)}
 				onfocusin={() => want(t)}
 				onpointerleave={() => ((peek = null), (rest = null))}
 			>
@@ -276,10 +311,11 @@
 									type="button"
 									class="addr"
 									data-testid="tile-address"
-									onpointerenter={(e) => showCard(t, c, e)}
+									onpointermove={(e) => arm(t, c, e)}
+									onpointerleave={disarm}
 									onfocus={(e) => showCard(t, c, e)}
 									onblur={() => (peek = null)}
-									onclick={() => openListing(c)}>{addressOf(c)}</button
+									onclick={(e) => clickAddress(t, c, e)}>{addressOf(c)}</button
 								>
 							</li>
 						{/each}
@@ -590,7 +626,9 @@
 		-webkit-box-orient: vertical;
 		overflow: hidden;
 	}
+	/* A press between the addresses falls through to the tile button. */
 	.addrs {
+		pointer-events: none;
 		position: absolute;
 		left: calc(var(--peek) + 8px);
 		right: 8px;
@@ -603,6 +641,7 @@
 		gap: 1px;
 	}
 	.addr {
+		pointer-events: auto;
 		min-height: 0;
 		height: auto;
 		padding: 1px 4px;

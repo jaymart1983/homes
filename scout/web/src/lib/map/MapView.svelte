@@ -90,6 +90,8 @@
 		selectedListing?: number | null;
 		/** The map edges that the floating panels cover, in pixels. The map center is the center of the rest. */
 		insets?: Insets;
+		/** True while a person drags a panel edge. The map follows the insets with no ease. */
+		instantInsets?: boolean;
 	}
 
 	let {
@@ -118,7 +120,8 @@
 		optionalOn = [],
 		onoptional,
 		selectedListing = null,
-		insets = NO_INSETS
+		insets = NO_INSETS,
+		instantInsets = false
 	}: Props = $props();
 	/** The padding of the last map move. The map eases to a new padding when the insets change. */
 	let padding: Insets = NO_INSETS;
@@ -553,7 +556,7 @@
 		const m = map;
 		untrack(() => {
 			if (aim && m.isMoving()) aimAt(m, { ...aim, ease: true }, pad);
-			else m.easeTo({ padding: pad, center: m.getCenter(), duration: MOVE_MS, easing: moveEase });
+			else m.easeTo({ padding: pad, center: m.getCenter(), duration: instantInsets ? 0 : MOVE_MS, easing: moveEase });
 		});
 	});
 

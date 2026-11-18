@@ -1,7 +1,7 @@
 // Unit tests of the File view helpers (round 4): sections, the lead text, initials and author colors.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { AUTHOR_COLORS, authorColor, initials, leadText, splitSections } from '../../src/lib/files/sections.ts';
+import { AUTHOR_COLORS, authorColor, initials, splitSections } from '../../src/lib/files/sections.ts';
 
 describe('File sections', () => {
 	it('splits at "## " headings and keeps fenced code', () => {
@@ -13,12 +13,6 @@ describe('File sections', () => {
 			['Schools', 'Commute']
 		);
 		assert.match(sections[0].body, /## not a heading/);
-	});
-
-	it('the lead is the intro, else the first section', () => {
-		assert.equal(leadText('Intro.\n## A\nx'), 'Intro.');
-		assert.equal(leadText('## A\nx\n## B\ny'), '## A\n\nx');
-		assert.equal(leadText(''), '');
 	});
 
 	it('initials and author colors', () => {

@@ -233,9 +233,11 @@
 		.panel {
 			left: auto;
 			right: calc(8px + var(--files-w, 0px));
-			top: 72px;
-			bottom: calc(12px + var(--drive-h, 0px));
-			width: 380px;
+			/* The same top and bottom edges as the File window (lib/files/FileView.svelte). */
+			top: calc(64px + var(--safe-top));
+			bottom: calc(16px + var(--drive-h, 0px));
+			width: var(--listing-w, 380px);
+			border-radius: 16px;
 			max-height: none;
 			animation: panel-in 0.2s ease-out;
 		}

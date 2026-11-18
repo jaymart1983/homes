@@ -26,7 +26,9 @@
 	import { filesStore } from '../lib/files/files.svelte';
 	import { filesByListing, tabHues } from '../lib/files/listingFiles';
 	import { TILE_HALF, TILE_PEEK } from '../lib/files/tileLook';
-	import { DESK_MIN, FILE_GAP, fileWidth, filesWidth, mapInsets } from '../lib/shell/layout';
+	import { DESK_MIN, FILE_GAP, fileMax, fileMin, fileWidth, filesWidth, LISTING_MAX, LISTING_W, listingWidth, mapInsets } from '../lib/shell/layout';
+	import ResizeEdge from '../lib/shell/ResizeEdge.svelte';
+	import { widths } from '../lib/shell/widths.svelte';
 	import FilterSheet from '../lib/listing/FilterSheet.svelte';
 	import { applyFilters, changedCount, isoDate, loadFilters, saveFilters, type ListingFilters } from '../lib/listing/filters';
 	import ListingPanel from '../lib/listing/ListingPanel.svelte';
@@ -278,9 +280,15 @@
 
 	/** Half-pulled tiles take more room at the right edge. The File window and the listing panel move left for them. */
 	let pull = $derived(desk && filesStore.pulled.length ? TILE_HALF : 0);
+	/** The widths that the person dragged (lib/shell/widths.svelte.ts). layout.ts clamps them. */
+	let wants = $derived({ file: widths.file, listing: widths.listing, air: widths.air });
+	$effect(() => {
+		void session.user?.id;
+		untrack(() => widths.load());
+	});
 	/** The map edges that the floating panels cover. A change eases the map and keeps its center point. */
 	let insets = $derived(
-		mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open, pull })
+		mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open, pull, wants })
 	);
 
 	function mapZoom(): number {
@@ -760,8 +768,9 @@
 	class="wrap"
 	data-basemap={basemapKind ?? ''}
 	style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}
-	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown, pull)}px` : '0px'}
-	style:--file-w={`${fileWidth(winW)}px`}
+	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown, pull, widths.file)}px` : '0px'}
+	style:--file-w={`${fileWidth(winW, widths.file)}px`}
+	style:--listing-w={`${listingWidth(widths.listing)}px`}
 	style:--file-right={`${TILE_PEEK + pull + FILE_GAP}px`}
 	style:--peek={`${TILE_PEEK}px`}
 >
@@ -793,6 +802,7 @@
 		onoptional={(info) => (optInfo = info)}
 		selectedListing={selection?.kind === 'listing' ? selection.id : null}
 		{insets}
+		instantInsets={widths.dragging}
 	/>
 
 	<div class="bar">
@@ -908,6 +918,12 @@
 				onclose={() => (selection = null)}
 			/>
 		{/key}
+		{#if desk}
+			<!-- The inner edge of the listing panel. The panel scrolls, so the handle sits next to it, not in it. -->
+			<div class="listing-edge">
+				<ResizeEdge edge="left" width={listingWidth(widths.listing)} min={LISTING_W} max={LISTING_MAX} onwidth={(px) => widths.set('listing', px)} label="Resize the listing panel" />
+			</div>
+		{/if}
 	{:else if selection?.kind === 'stack'}
 		<StackList ids={selection.ids} listings={mapData} onpick={(id) => (selection = { kind: 'listing', id })} onclose={() => (selection = null)} />
 	{:else if selection?.kind === 'place'}
@@ -943,6 +959,7 @@
 				mode={filesStore.expanded ? 'wide' : 'panel'}
 				onclose={() => filesStore.close()}
 				onexpand={() => (filesStore.expanded = !filesStore.expanded)}
+				resize={desk ? { width: fileWidth(winW, widths.file), min: fileMin(winW), max: fileMax(winW), onwidth: (px) => widths.set('file', px) } : undefined}
 			/>
 		{/key}
 	{/if}
@@ -1128,5 +1145,14 @@
 			right: 8px;
 			bottom: calc(132px + var(--safe-bottom));
 		}
+	}
+	/* The drag handle of the listing panel: on its left edge (the panel width is --listing-w). */
+	.listing-edge {
+		position: absolute;
+		z-index: 16;
+		top: calc(64px + var(--safe-top));
+		bottom: calc(16px + var(--drive-h, 0px));
+		right: calc(8px + var(--files-w, 0px) + var(--listing-w, 380px) - 5px);
+		width: 10px;
 	}
 </style>

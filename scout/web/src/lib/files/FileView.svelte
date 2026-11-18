@@ -24,6 +24,7 @@
 	import { mapCommands } from '../scope/scope.svelte';
 	import { session } from '../session.svelte';
 	import RichText from '../text/RichText.svelte';
+	import ResizeEdge from '../shell/ResizeEdge.svelte';
 	import {
 		ConflictError,
 		deleteFile,
@@ -48,7 +49,7 @@
 	import { filesStore } from './files.svelte';
 	import NoteBlocks from './NoteBlocks.svelte';
 	import ListingCards from '../listing/ListingCards.svelte';
-	import { leadText, listingIds, pickIds, splitSections } from './sections';
+	import { listingIds, pickIds, splitSections } from './sections';
 	import './patterns.css';
 	import { tileLook } from './tileLook';
 
@@ -65,10 +66,12 @@
 		ontitle?: (title: string) => void;
 		/** Round 4: the listings that the File text names. The File page shows them on its small map. */
 		onlistings?: (ids: number[]) => void;
+		/** The drag handle of the floating window (desktop): the width, its limits and the change. */
+		resize?: { width: number; min: number; max: number; onwidth: (px: number) => void };
 		/** The tab label of the tiles column on a phone. */
 		tilesLabel?: string;
 	}
-	let { id, mode = 'panel', tiles, onclose, onexpand, ontitle, onlistings, tilesLabel = 'Files' }: Props = $props();
+	let { id, mode = 'panel', tiles, onclose, onexpand, ontitle, onlistings, tilesLabel = 'Files', resize }: Props = $props();
 
 	let doc = $state<FileDoc | null>(null);
 	let blocks = $state<NoteBlock[] | null>(null);
@@ -79,7 +82,6 @@
 	let title = $state('');
 	let body = $state('');
 	let editing = $state(false);
-	let showAll = $state(false);
 	let fileState = $state<SaveState>('saved');
 	let notice = $state('');
 	let reviewer = $state<number | null>(null);
@@ -106,8 +108,6 @@
 	let others = $derived(people.filter((p) => p.id !== me));
 	let saveText = $derived(fileState === 'error' ? 'Not saved' : fileState === 'saving' || fileState === 'pending' ? 'Saving…' : 'Saved');
 	let parts = $derived(splitSections(body));
-	let lead = $derived(leadText(body));
-	let hasMore = $derived(parts.sections.length > (parts.intro ? 0 : 1) || lead.split('\n').length > 6 || lead.length > 480);
 	let floating = $derived(mode === 'panel');
 	/** The research status at the top: the AiF run line, else the run that writes this File. */
 	let runText = $derived.by(() => {
@@ -464,16 +464,8 @@
 				<textarea class="body" aria-label="File text" data-testid="file-body" rows="14" bind:value={body} oninput={onBody}></textarea>
 			{:else if !body.trim()}
 				<p class="muted">Empty</p>
-			{:else if !showAll}
-				<div class="lead" class:clamped={hasMore} data-testid="file-lead"><RichText text={lead} refs={textRefs} onref={openRef} /></div>
-				{@const leadPicks = pickIds(lead)}
-				{#if leadPicks.length}<ListingCards ids={leadPicks} onpick={pick} />{/if}
-				{#if hasMore}
-					<button type="button" class="link more" data-testid="file-show-all" onclick={() => (showAll = true)}>
-						Show all{parts.sections.length ? ` (${parts.sections.length} sections)` : ''}
-					</button>
-				{/if}
 			{:else}
+				<!-- Owner, 2026-11-18: no "Show all". The intro shows, and each "## " section is a folded part. -->
 				<div class="full" data-testid="file-full">
 					{#if parts.intro}
 						<RichText text={parts.intro} refs={textRefs} onref={openRef} />
@@ -481,14 +473,13 @@
 						{#if introPicks.length}<ListingCards ids={introPicks} onpick={pick} />{/if}
 					{/if}
 					{#each parts.sections as s, i (i)}
-						<details class="section" open={!parts.intro && i === 0}>
+						<details class="section">
 							<summary>{s.heading}</summary>
 							<RichText text={s.body} refs={textRefs} onref={openRef} />
 							{#if pickIds(s.body).length}<ListingCards ids={pickIds(s.body)} onpick={pick} />{/if}
 						</details>
 					{/each}
 				</div>
-				<button type="button" class="link more" onclick={() => (showAll = false)}>Show less</button>
 			{/if}
 
 			<h3 class="notes-head">Notes</h3>
@@ -551,6 +542,9 @@
 		</button>
 	{/if}
 	{#if tiles && mode === 'page'}<div class="col col-tiles" data-col="files">{@render tiles()}</div>{/if}
+	{#if floating && resize}
+		<ResizeEdge edge="left" width={resize.width} min={resize.min} max={resize.max} onwidth={resize.onwidth} label="Resize the File" />
+	{/if}
 </section>
 
 <style>
@@ -855,14 +849,6 @@
 		padding: 0;
 		text-decoration: underline;
 		font-size: 0.85rem;
-	}
-	.more {
-		align-self: flex-start;
-	}
-	.lead.clamped {
-		max-height: 9.5em;
-		overflow: hidden;
-		mask-image: linear-gradient(to bottom, #000 70%, transparent);
 	}
 	.section {
 		border-top: 1px solid var(--border);

@@ -10,6 +10,12 @@
 	import AirThread from './AirThread.svelte';
 	import { airBubble } from './bubble.svelte';
 	import Mascot from './Mascot.svelte';
+	import { AIR_W, airWidth } from '../shell/layout';
+	import ResizeEdge from '../shell/ResizeEdge.svelte';
+	import { widths } from '../shell/widths.svelte';
+
+	let winW = $state(1280);
+	let panelW = $derived(airWidth(winW, widths.air));
 
 	const KEY = 'scout.airOpen';
 
@@ -46,9 +52,12 @@
 	</button>
 {/snippet}
 
+<svelte:window bind:innerWidth={winW} />
+
 <div class="air" data-testid="air-bubble" data-open={airBubble.open}>
-	<div class="panel" class:open={airBubble.open} inert={!airBubble.open} data-testid="air-panel">
+	<div class="panel" class:open={airBubble.open} inert={!airBubble.open} data-testid="air-panel" style:--air-w={`${panelW}px`}>
 		<AirThread onstate={(s) => airBubble.update(s)} {lead} {tail} />
+		<ResizeEdge edge="right" width={panelW} min={AIR_W} max={airWidth(winW, 99999)} onwidth={(px) => widths.set('air', px)} label="Resize AiR" />
 	</div>
 	<button
 		type="button"
@@ -99,7 +108,7 @@
 		z-index: 12;
 		left: calc(10px + var(--safe-left));
 		bottom: calc(84px + var(--safe-bottom) + var(--drive-h, 0px));
-		width: min(380px, calc(100% - 20px));
+		width: min(var(--air-w, 380px), calc(100% - 20px));
 		height: min(620px, calc(100% - 170px - var(--safe-top) - var(--safe-bottom)));
 		display: flex;
 		border-radius: 16px;
