@@ -143,7 +143,11 @@ def test_heartbeat_row_each_interval(
         "SELECT extract(epoch FROM at - lag(at) OVER (ORDER BY at)) "
         "FROM jobs.worker_heartbeat ORDER BY at OFFSET 1"
     ).fetchall()
-    assert all(0.3 < float(g[0]) < 1.5 for g in gaps), gaps
+    # The heartbeat keeps a fixed time grid. After a slow step the next beat comes sooner, so one gap can be short.
+    # Each gap is under 1.5 s, and the mean gap stays near the interval.
+    values = [float(g[0]) for g in gaps]
+    assert all(0.05 < v < 1.5 for v in values), gaps
+    assert 0.35 < sum(values) / len(values) < 0.8, gaps
     assert alive.exists()
     assert health.check()[0] is True
     # Old rows go away. Rows of the last 7 days stay.
