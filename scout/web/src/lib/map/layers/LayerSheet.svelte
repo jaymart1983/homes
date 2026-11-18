@@ -54,13 +54,14 @@
 </section>
 
 <style>
+	/* Phone: under the bar, so the Areas control at its top stays in place while the content changes. */
 	.sheet {
 		position: absolute;
 		z-index: 16;
 		left: 8px;
 		right: 8px;
-		bottom: 8px;
-		max-height: 70%;
+		top: calc(60px + var(--safe-top));
+		max-height: calc(100% - 140px - var(--safe-top));
 		overflow-y: auto;
 		background: var(--surface);
 		box-shadow: var(--shadow);

@@ -245,10 +245,11 @@ def test_a_favorite_queues_keep_fetches_through_egress_class_photo(
     report = run_tick(keep_db["worker"], worker)
     # Listing 1 has photos 0 and 2 (photo 1 is gone). Each photo gets a medium and a large keep request.
     assert report.requests == 4 and report.kept == 4 and report.stopped is None
-    assert [(c["method"], c["host"], c["size"]) for c in worker.calls] == [
+    # The keep workers run at the same time, so the order of the requests can change. The set cannot.
+    assert sorted((c["method"], c["host"], c["size"]) for c in worker.calls) == [
+        ("HEAD", "img.scoutguide.net", "l"),
         ("HEAD", "img.scoutguide.net", "l"),
         ("HEAD", "img.scoutguide.net", "m"),
-        ("HEAD", "img.scoutguide.net", "l"),
         ("HEAD", "img.scoutguide.net", "m"),
     ]
     assert all(c["path"].startswith("/photo/48/") for c in worker.calls)

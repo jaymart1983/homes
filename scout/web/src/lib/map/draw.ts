@@ -16,8 +16,8 @@ export const DRAW_LAYERS = ['draw-area-fill', 'draw-area-line', 'draw-area-point
 const SAME_POINT_PX = 6;
 /** A click closer than this (pixels) to the first point closes the polygon. */
 const CLOSE_PX = 10;
-/** The time for one snap (ms). A slower snap gives a straight segment. */
-const SNAP_BUDGET_MS = 30;
+/** The time for the path search of one snap (ms). A slower search gives a straight segment. */
+const SNAP_BUDGET_MS = 40;
 /** The line features of one snap, at most. */
 const MAX_FEATURES = 400;
 /** The points of a drawn area, at most (scout.core.saved_areas.MAX_VERTICES). */
@@ -202,7 +202,6 @@ export class DrawController {
 	/** The segment from a to b: snapped to the lines of the basemap, else straight. */
 	private route(a: LngLat, b: LngLat): Segment {
 		if (!this.snap) return { path: [], snapped: false };
-		const start = performance.now();
 		try {
 			const pa = this.px(a);
 			const pb = this.px(b);
@@ -218,6 +217,9 @@ export class DrawController {
 				.filter((f) => !own.has(f.source) && this.map.getSource(f.source)?.type === 'vector')
 				.slice(0, MAX_FEATURES * 4);
 			const lines = featureLines(found, (p) => this.px(p));
+			// The budget covers the path search only. The feature query takes longer on a busy device, and a
+			// slow query must not turn each segment straight.
+			const start = performance.now();
 			const res = snapSegment(pa, pb, lines, { ...SNAP_DEFAULTS, deadline: start + SNAP_BUDGET_MS, now: () => performance.now() });
 			if (!res.snapped) return { path: [], snapped: false };
 			const inner = res.path.slice(1, -1).map((p): LngLat => {
