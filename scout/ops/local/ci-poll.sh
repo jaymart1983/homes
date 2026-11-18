@@ -5,7 +5,11 @@
 #   1. Fetch the GitHub repository into a mirror (~/ci/repo.git).
 #   2. Find the commits to test: the heads of main, rebuild/integration and each open pull request.
 #   3. Test each new commit with scout/ops/ci/local-ci.sh in a fresh clone. SLOTS commits run at the same time.
+#      When a slot is free, the run fetches again and starts the next new commit. So a new pull request head
+#      does not wait until all running commits end. The run stops when no commit runs and no new commit waits.
 #   4. Send the result to GitHub as the commit status "local-ci" (free API). The pull request page shows it.
+#      A head of main or rebuild/integration with the same tree as a passed commit passes at once.
+#      state/trees.txt holds the tree of each passed commit.
 #   5. After a pass on main, build the app image and push it to the Unraid registry (publish-image.sh).
 #
 # Usage: scout/ops/local/ci-poll.sh [--once SHA]
@@ -17,6 +21,7 @@ REPO="${SCOUT_CI_REPO:-jaymart1983/scout}"
 BASE="${SCOUT_CI_HOME:-$HOME/ci}"
 MIRROR="$BASE/repo.git"
 DONE="$BASE/state/done.txt"
+TREES="$BASE/state/trees.txt"
 KEEP_LOGS=30
 # Commits tested at the same time. Each one runs CI_PARALLEL jobs (local-ci.sh, default 3).
 SLOTS="${SCOUT_CI_SLOTS:-2}"
@@ -25,15 +30,20 @@ GH="${SCOUT_CI_GH:-gh.exe}"
 mkdir -p "$BASE/state" "$BASE/logs" "$BASE/work"
 exec 9>"$BASE/state/lock"
 flock -n 9 || { echo "[ci-poll] Another run is active. Stop."; exit 0; }
-touch "$DONE"
+touch "$DONE" "$TREES"
 
-# No run is active now (this script holds the lock). Remove CI containers and networks that a stopped run left,
-# for example after a WSL restart. A leftover network with a fixed subnet stops the next compose job.
+# Remove CI containers and networks that a stopped run left, for example after a WSL restart.
+# A leftover network with a fixed subnet stops the next compose job.
 # The names come from the CI_TAG of local-ci.sh: <short commit>-s<slot>, "scoutv2-..." (ops, worker).
 # "m1t..." is the old mail job. The cleanup keeps it for leftovers of older commits.
+# An agent can run local-ci.sh with its own slot at this time. Each job of local-ci.sh holds e2e.lock.
+# So remove the names only when this script gets e2e.lock exclusive, that is when no job of any run is active.
 CI_NAME='[0-9a-f]{12}-s[0-9]|^m1t|^scoutv2-|^net-'
-docker ps -a --format '{{.Names}}' | grep -E "$CI_NAME" | xargs -r docker rm -f -v >/dev/null 2>&1 || true
-docker network ls --format '{{.Name}}' | grep -E "$CI_NAME" | xargs -r docker network rm >/dev/null 2>&1 || true
+(
+  flock -n -x 8 || exit 0
+  docker ps -a --format '{{.Names}}' | grep -E "$CI_NAME" | xargs -r docker rm -f -v >/dev/null 2>&1 || true
+  docker network ls --format '{{.Name}}' | grep -E "$CI_NAME" | xargs -r docker network rm >/dev/null 2>&1 || true
+) 8>"$BASE/state/e2e.lock"
 
 say() { printf '[ci-poll] %s %s\n' "$(date '+%F %T')" "$*"; }
 
@@ -42,26 +52,41 @@ set_status() { # set_status SHA STATE DESCRIPTION
     -f description="$3" >/dev/null || say "Could not send the status $2 for $1."
 }
 
-if [[ -d $MIRROR ]]; then
-  git --git-dir="$MIRROR" fetch -q --prune origin '+refs/heads/*:refs/heads/*'
-else
-  git clone -q --mirror "https://github.com/$REPO.git" "$MIRROR"
-fi
-
-targets=()
-if [[ ${1:-} == --once ]]; then
-  [[ -n ${2:-} ]] || { echo "Give a commit SHA." >&2; exit 2; }
-  targets+=("$(git --git-dir="$MIRROR" rev-parse "$2^{commit}") once")
-else
+# find_targets: fetch the repository and set the array "targets" to "SHA LABEL" lines.
+find_targets() {
+  if [[ -d $MIRROR ]]; then
+    git --git-dir="$MIRROR" fetch -q --prune origin '+refs/heads/*:refs/heads/*' || say "The fetch failed."
+  else
+    git clone -q --mirror "https://github.com/$REPO.git" "$MIRROR"
+  fi
+  targets=()
+  local b sha label prs
   for b in main rebuild/integration; do
     sha="$(git --git-dir="$MIRROR" rev-parse -q --verify "refs/heads/$b" || true)"
     [[ -n $sha ]] && targets+=("$sha $b")
   done
+  prs="$("$GH" pr list -R "$REPO" --state open --json number,headRefOid \
+    -q '.[] | "\(.headRefOid) pr-\(.number)"')" || { say "The pull request list failed."; return 0; }
   while read -r sha label; do
     [[ -n $sha ]] && targets+=("$sha $label")
-  done < <("$GH" pr list -R "$REPO" --state open --json number,headRefOid \
-    -q '.[] | "\(.headRefOid) pr-\(.number)"')
+  done <<<"$prs"
+  return 0
+}
+
+if [[ ${1:-} == --once ]]; then
+  [[ -n ${2:-} ]] || { echo "Give a commit SHA." >&2; exit 2; }
+  find_targets
+  targets=("$(git --git-dir="$MIRROR" rev-parse "$2^{commit}") once")
+else
+  find_targets
 fi
+
+# same_tree SHA: print the label of a passed commit with the same tree as SHA. Print nothing when there is none.
+same_tree() {
+  local tree
+  tree="$(git --git-dir="$MIRROR" rev-parse "$1^{tree}")" || return 0
+  awk -v t="$tree" '$1 == t { label = $2 } END { if (label != "") print label }' "$TREES"
+}
 
 # select_jobs SHA RUNNER: print the jobs for a pull request commit, from the files that it changes against
 # rebuild/integration. Print "all" for a change that the rules do not cover. main and integration always run all.
@@ -86,6 +111,7 @@ select_jobs() {
       scout/ops/cloudflare/scout-egress/*) jobs+=" egress-relay" ;;
       scout/ops/cloudflare/*) ;;
       scout-agents/*) jobs+=" agents-repo" ;;
+      scout/ops/ci/pytest-shards.sh) jobs+=" python app-db egress records" ;;
       scout/ops/ci/*) jobs+=" $(basename "$f" .sh | sed 's/-tests$//; s/^gitleaks$/secrets/')" ;;
       scout/ops/local/* | scout/ops/registry/*) ;;
       scout/ops/*) jobs+=" ops worker" ;;
@@ -131,6 +157,7 @@ test_commit() {
     mins=$(((SECONDS - start) / 60))
     set_status "$sha" success "Passed $what ($mins min)."
     say "Pass $short ($label, $mins min)."
+    [[ $label == once ]] || echo "$(git -C "$work" rev-parse 'HEAD^{tree}') $label $sha" >>"$TREES"
     if [[ $label == main ]]; then
       if "$work/scout/ops/ci/publish-image.sh" >"$logs/publish.log" 2>&1; then
         say "Published: $(grep '^Deploy with:' "$logs/publish.log" || true)"
@@ -148,30 +175,79 @@ test_commit() {
 }
 
 # Run up to SLOTS commits at the same time. Each running commit holds one slot.
-declare -A slot_pid=()
-free_slot() { # Sets FREE to a free slot. Waits for a running commit when all slots are busy.
+# slot_pid[S] is the process of slot S. slot_sha[S] is its commit.
+declare -A slot_pid=() slot_sha=()
+free_slot() { # Set FREE to a free slot. Return 1 when all slots are busy.
   local s
-  while true; do
-    for ((s = 0; s < SLOTS; s++)); do
-      if [[ -z ${slot_pid[$s]:-} ]] || ! kill -0 "${slot_pid[$s]}" 2>/dev/null; then
-        FREE=$s
-        return 0
+  for ((s = 0; s < SLOTS; s++)); do
+    if [[ -z ${slot_pid[$s]:-} ]] || ! kill -0 "${slot_pid[$s]}" 2>/dev/null; then
+      slot_pid[$s]=""
+      slot_sha[$s]=""
+      FREE=$s
+      return 0
+    fi
+  done
+  return 1
+}
+busy_slots() { # Print the number of busy slots.
+  local s n=0
+  for ((s = 0; s < SLOTS; s++)); do
+    [[ -n ${slot_pid[$s]:-} ]] && kill -0 "${slot_pid[$s]}" 2>/dev/null && n=$((n + 1))
+  done
+  echo "$n"
+}
+running() { # running SHA: return 0 when a slot tests SHA now.
+  local s
+  for ((s = 0; s < SLOTS; s++)); do
+    [[ ${slot_sha[$s]:-} == "$1" ]] && kill -0 "${slot_pid[$s]:-0}" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+# start_new: start each new target in a free slot. A head of main or integration with the tree of a passed
+# commit gets its status at once.
+start_new() {
+  local t sha label other
+  for t in "${targets[@]}"; do
+    sha="${t%% *}"
+    label="${t#* }"
+    if [[ $label != once ]] && grep -qx "$sha" "$DONE"; then
+      continue
+    fi
+    running "$sha" && continue
+    if [[ $label == main || $label == rebuild/integration ]]; then
+      other="$(same_tree "$sha")"
+      if [[ -n $other ]]; then
+        local desc="Same tree as ${other/#pr-/PR #}, which passed"
+        [[ $other == pr-* ]] || desc="Same tree as $other, which passed"
+        set_status "$sha" success "$desc"
+        say "Pass ${sha:0:12} ($label): same tree as $other."
+        echo "$sha" >>"$DONE"
+        continue
       fi
-    done
-    wait -n || true
+    fi
+    free_slot || return 0
+    test_commit "$sha" "$label" "$FREE" &
+    slot_pid[$FREE]=$!
+    slot_sha[$FREE]=$sha
   done
 }
 
-for t in "${targets[@]}"; do
-  sha="${t%% *}"
-  label="${t#* }"
-  if [[ $label != once ]] && grep -qx "$sha" "$DONE"; then
-    continue
-  fi
-  free_slot
-  test_commit "$sha" "$label" "$FREE" &
-  slot_pid[$FREE]=$!
-done
+start_new
+if [[ ${1:-} != --once ]]; then
+  # While a commit runs, look for new commits each REFRESH seconds and when a slot becomes free.
+  REFRESH="${SCOUT_CI_REFRESH:-60}"
+  last=$SECONDS
+  while (($(busy_slots) > 0)); do
+    before="$(busy_slots)"
+    sleep 5
+    if (($(busy_slots) < before || SECONDS - last >= REFRESH)); then
+      find_targets
+      start_new
+      last=$SECONDS
+    fi
+  done
+fi
 wait
 
 # Keep only the newest log folders.

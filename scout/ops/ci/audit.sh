@@ -14,6 +14,10 @@ uvx --from "pip-audit==$PIP_AUDIT_VERSION" pip-audit --strict --require-hashes -
   -r "$work/requirements.txt"
 
 cd "$SCOUT_DIR/web"
-log "npm audit"
-npm audit --audit-level=high
+log "npm audit (shipped packages)"
+# The site is static files. Only the "dependencies" packages reach the browser.
+# Build tools (devDependencies) never ship. A build-tool advisory is a warning, not a failure (owner, 2026-11-17).
+npm audit --omit=dev --audit-level=high
+log "npm audit (build tools, warning only)"
+npm audit --audit-level=high || log "WARNING: build-tool advisories. Update them when a fixed version is 7 days old."
 log "Dependency audit passed."

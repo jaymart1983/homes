@@ -75,32 +75,61 @@ load_list_sql() {
   fi
 }
 
-rule_check() {
-  # Print the violations for database $1. Arguments: database, list file, final flag (0 or 1).
-  local db="$1" list="$2" final="$3"
-  { load_list_sql "$list"; cat "$SCOUT_DIR/ops/ci/migration-rule.sql"; } |
-    psql_db "$db" -At -v final="$final"
+install_dbmate() {
+  # Copy the static dbmate binary of DBMATE_IMAGE into the database container.
+  # Then one "docker exec" applies all files of a case and checks the rule after each file.
+  # One dbmate container and one psql exec for each file took about 1 second per file.
+  local ctr="dbmate-$CI_TAG"
+  docker rm -f -v "$ctr" >/dev/null 2>&1 || true
+  docker create --name "$ctr" "$DBMATE_IMAGE" >/dev/null
+  docker cp "$ctr:/usr/local/bin/dbmate" "$WORK_DIR/dbmate" >/dev/null
+  docker rm -f -v "$ctr" >/dev/null
+  docker cp "$WORK_DIR/dbmate" "$PG_NAME:/usr/local/bin/dbmate" >/dev/null
 }
 
-dbmate_migrate() {
-  # Apply the migration files in folder $2 to database $1 with dbmate.
-  local db="$1" dir="$2" ctr="dbmate-$CI_TAG"
-  docker rm -f -v "$ctr" >/dev/null 2>&1 || true
-  docker create --name "$ctr" --network "$NET_NAME" \
-    -e DATABASE_URL="postgres://postgres:$PG_PASSWORD@pg:5432/$db?sslmode=disable" \
-    "$DBMATE_IMAGE" --no-dump-schema --migrations-dir /tmp/migrations migrate --strict >/dev/null
-  docker cp "$dir/." "$ctr:/tmp/migrations" >/dev/null
-  local rc=0
-  docker start -a "$ctr" || rc=$?
-  docker rm -f -v "$ctr" >/dev/null 2>&1 || true
-  return "$rc"
-}
+# The loop of run_case. It runs in the database container with the arguments DB PASSWORD FILE_COUNT.
+# /ci/DB/src holds the migration files. /ci/DB/rule.sql holds the list table and migration-rule.sql.
+# shellcheck disable=SC2016 # The shell in the container expands the variables.
+CASE_LOOP='
+set -uo pipefail
+db="$1" pw="$2" total="$3" n=0
+cd "/ci/$db" || exit 1
+mkdir -p stage
+url="postgres://postgres:$pw@127.0.0.1:5432/$db?sslmode=disable"
+check() { psql -X -q -U postgres -d "$db" -v ON_ERROR_STOP=1 -At -v final="$1" <rule.sql; }
+for f in src/*.sql; do
+  [[ -e $f ]] || continue
+  n=$((n + 1))
+  name="$(basename "$f")"
+  cp "$f" stage/
+  echo "[ci] [$db] Apply $name."
+  if ! dbmate --url "$url" --no-dump-schema --migrations-dir stage migrate --strict; then
+    echo "[ci] [$db] dbmate failed on $name."
+    exit 1
+  fi
+  final=0
+  ((n == total)) && final=1
+  out="$(check "$final")" || exit 1
+  if [[ -n $out ]]; then
+    echo "[ci] [$db] The migration rule fails after $name:"
+    sed "s/^/  - /" <<<"$out"
+    exit 1
+  fi
+done
+out="$(check 1)" || exit 1
+if [[ -n $out ]]; then
+  echo "[ci] [$db] The migration rule fails after the last migration:"
+  sed "s/^/  - /" <<<"$out"
+  exit 1
+fi
+echo "[ci] [$db] All $total migration(s) applied. The migration rule holds."
+'
 
 run_case() {
   # Apply each migration of folder $2 one at a time to a new empty database $1.
   # Check the rule after each migration. Return 1 at the first violation or failed migration.
   local db="$1" src="$2" list="$3" stage="$WORK_DIR/$1"
-  mkdir -p "$stage"
+  mkdir -p "$stage/src"
   echo "CREATE DATABASE $db TEMPLATE template0;" | psql_db postgres
 
   local files=()
@@ -110,34 +139,13 @@ run_case() {
   if [[ ${#files[@]} -eq 0 ]]; then
     # dbmate refuses an empty folder. The rule check below still runs on the empty database.
     log "[$db] No migration files in $src. Only the rule check runs."
+  else
+    cp "${files[@]}" "$stage/src/"
   fi
-
-  local n=0 f out final
-  for f in "${files[@]}"; do
-    n=$((n + 1))
-    cp "$f" "$stage/"
-    log "[$db] Apply $(basename "$f")."
-    if ! dbmate_migrate "$db" "$stage"; then
-      log "[$db] dbmate failed on $(basename "$f")."
-      return 1
-    fi
-    final=0
-    [[ $n -eq ${#files[@]} ]] && final=1
-    out="$(rule_check "$db" "$list" "$final")"
-    if [[ -n "$out" ]]; then
-      log "[$db] The migration rule fails after $(basename "$f"):"
-      sed 's/^/  - /' <<<"$out"
-      return 1
-    fi
-  done
-  out="$(rule_check "$db" "$list" 1)"
-  if [[ -n "$out" ]]; then
-    log "[$db] The migration rule fails after the last migration:"
-    sed 's/^/  - /' <<<"$out"
-    return 1
-  fi
-  log "[$db] All ${#files[@]} migration(s) applied. The migration rule holds."
-  return 0
+  { load_list_sql "$list"; cat "$SCOUT_DIR/ops/ci/migration-rule.sql"; } >"$stage/rule.sql"
+  docker exec "$PG_NAME" mkdir -p /ci
+  docker cp "$stage" "$PG_NAME:/ci/$db" >/dev/null
+  docker exec -i "$PG_NAME" bash -s "$db" "$PG_PASSWORD" "${#files[@]}" <<<"$CASE_LOOP"
 }
 
 self_test() {
@@ -160,6 +168,7 @@ self_test() {
 }
 
 start_db
+install_dbmate
 docker exec "$PG_NAME" psql -X -At -U postgres -c "SELECT version();"
 if [[ "${1:-}" == "--self-test" ]]; then
   self_test
