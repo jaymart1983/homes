@@ -43,11 +43,15 @@ const DETAIL = {
 	events: []
 };
 
-async function mockListing(ctx: BrowserContext): Promise<{ cards: number }> {
-	const calls = { cards: 0 };
+async function mockListing(ctx: BrowserContext): Promise<{ cards: number; paths: string[] }> {
+	const calls = { cards: 0, paths: [] as string[] };
 	await ctx.route(/\/api\//, async (route) => {
-		const path = new URL(route.request().url()).pathname;
+		const url = new URL(route.request().url());
+		const path = url.pathname;
+		calls.paths.push(path);
 		const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+		// Listing 1 has a File, so the action button is "Open File".
+		if (path === '/api/files' && url.searchParams.get('listing_id') === '1') return json({ files: [{ id: 5, title: '1 Test St', kind: 'house', version: 1, status: 'active' }] });
 		if (path === '/api/listings.geojson') return json(LISTINGS);
 		if (path === '/api/marks') return json({ marks: [] });
 		if (path === '/api/listings/1') return json(DETAIL);
@@ -125,7 +129,7 @@ test('hover card on a listing pin: shows after a short wait, hides on leave, map
 });
 
 test('photo overlay: opens in the page, keys and thumbnails move it, close keeps the map and the panel', async ({ page, context, baseURL }) => {
-	await setup(page, context, baseURL!, '/?listing=1');
+	const calls = await setup(page, context, baseURL!, '/?listing=1');
 	const panel = page.getByTestId('listing-panel');
 	const gallery = panel.getByTestId('gallery');
 	await expect(gallery.getByTestId('gallery-photo').locator('img')).toHaveAttribute('src', medium(0));
@@ -220,6 +224,17 @@ test('photo overlay: opens in the page, keys and thumbnails move it, close keeps
 	await expect(ov.getByTestId('overlay-close')).toHaveCSS('opacity', '1');
 	await ov.getByTestId('overlay-close').click();
 	await expect(ov).toHaveCount(0);
+	await expect(panel).toBeVisible();
+
+	// "Open File" in the overlay closes the overlay first (the same path as the X), then opens the File window.
+	// The history goes back to the entry from before the overlay, so no extra Back entry stays.
+	const before = await page.evaluate(() => JSON.stringify(history.state));
+	await gallery.getByTestId('gallery-photo').click();
+	await expect(ov).toBeVisible();
+	await ov.getByRole('button', { name: 'Open File' }).click();
+	await expect(ov).toHaveCount(0);
+	await expect.poll(() => calls.paths.includes('/api/files/5')).toBe(true);
+	expect(await page.evaluate(() => JSON.stringify(history.state))).toBe(before);
 	await expect(panel).toBeVisible();
 });
 

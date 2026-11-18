@@ -15,8 +15,10 @@
 		listing: Listing;
 		onreport: () => void;
 		onresearch: () => void;
+		/** An action that opens another panel or window: close the overlay first, then run it. */
+		leave: (action: () => void) => void;
 	}
-	let { listing, onreport, onresearch }: Props = $props();
+	let { listing, onreport, onresearch, leave }: Props = $props();
 
 	function text(v: unknown): string {
 		return v === null || v === undefined || v === '' ? '' : String(v);
@@ -47,7 +49,7 @@
 </script>
 
 <div class="summary" data-testid="listing-summary">
-	<ListingActions listing={l} {title} {onreport} {onresearch} />
+	<ListingActions listing={l} {title} {onreport} {onresearch} {leave} />
 	<p class="kind">{statusText(l.status)}{l.status_detail ? ` (${text(l.status_detail)})` : ''}</p>
 	<h2>{price(l.list_price)}</h2>
 	<p class="addr" data-testid="summary-address">{addressLine(l)}</p>

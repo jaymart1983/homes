@@ -27,8 +27,13 @@
 		title: string;
 		onreport: () => void;
 		onresearch: () => void;
+		/**
+		 * Optional. The photo overlay passes it: an action that opens another panel or window calls it with the action.
+		 * The overlay closes first and then runs the action.
+		 */
+		leave?: (action: () => void) => void;
 	}
-	let { listing, title, onreport, onresearch }: Props = $props();
+	let { listing, title, onreport, onresearch, leave }: Props = $props();
 
 	const LINK_ICON: Record<string, IconName> = { redfin: 'redfin', zillow: 'zillow', google_maps: 'google_maps' };
 
@@ -158,7 +163,7 @@
 			aria-label={fileId !== null ? 'Open File' : 'Add to Files'}
 			title={fileId !== null ? 'Open File' : 'Add to Files'}
 			disabled={fileBusy || !fileChecked}
-			onclick={fileAction}
+			onclick={() => (leave ? leave(() => void fileAction()) : void fileAction())}
 		>
 			<IconGlyph name={fileId !== null ? 'fileOpen' : 'file'} size={16} />
 		</button>

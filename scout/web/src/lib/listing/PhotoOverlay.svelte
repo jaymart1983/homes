@@ -30,8 +30,10 @@
 		onclose: () => void;
 		onreport: () => void;
 		onresearch: () => void;
+		/** Close the overlay through the normal close path, then run the action. */
+		leave: (action: () => void) => void;
 	}
-	let { listing, photos, total, index = $bindable(), rollHref, onclose, onreport, onresearch }: Props = $props();
+	let { listing, photos, total, index = $bindable(), rollHref, onclose, onreport, onresearch, leave }: Props = $props();
 
 	let dlg = $state<HTMLDialogElement | null>(null);
 	let stage = $state<HTMLElement | null>(null);
@@ -200,7 +202,7 @@
 
 	<aside class="side" aria-label="Listing data">
 		{#if listing}
-			<ListingSummary {listing} {onreport} {onresearch} />
+			<ListingSummary {listing} {onreport} {onresearch} {leave} />
 		{/if}
 	</aside>
 

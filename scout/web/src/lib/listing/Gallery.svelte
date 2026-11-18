@@ -219,6 +219,7 @@
 				onclose={() => closeOverlay()}
 				onreport={() => closeOverlay(onreport)}
 				onresearch={() => closeOverlay(onresearch)}
+				leave={(action) => closeOverlay(action)}
 			/>
 		{/if}
 	{/if}
