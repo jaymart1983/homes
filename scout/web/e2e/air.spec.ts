@@ -139,13 +139,15 @@ test('a cut list shows the two choice buttons, and a click sends the reply', asy
 	expect(air.posts[0].text).toBe('Start a File with a full review');
 });
 
-test('a run card shows progress, then the File chip', async ({ page, context, baseURL }) => {
+test('an active run shows in the status line, a finished run as one line', async ({ page, context, baseURL }) => {
 	await open(page, context, baseURL!);
 	await emit(page, 'run', { run: run({}) });
-	await expect(page.getByTestId('air-run')).toContainText('1/4');
+	await expect(page.getByTestId('air-run-status')).toContainText('1/4');
+	await expect(page.getByTestId('air-run')).toHaveCount(0);
 	await expect(page.getByTestId('air-run-cancel')).toBeVisible();
 	await emit(page, 'run', { run: run({ state: 'done', progress: { done: 4, total: 4 }, file_id: 12 }) });
 	await expect(page.getByTestId('air-run')).toHaveAttribute('data-state', 'done');
+	await expect(page.getByTestId('air-run-status')).toHaveText('');
 	await expect(page.getByTestId('air-run-cancel')).toHaveCount(0);
 	await emit(page, 'file', { file_id: 12, title: 'Mountain views' });
 	await expect(page.getByTestId('air-file-chip').filter({ hasText: 'Mountain views' })).toBeVisible();
@@ -161,5 +163,5 @@ test('the cap shows the limit text', async ({ page, context, baseURL }) => {
 
 test('the spend line shows the cost of the month', async ({ page, context, baseURL }) => {
 	await open(page, context, baseURL!);
-	await expect(page.getByTestId('air-spend')).toHaveText('$12.30 of $100');
+	await expect(page.getByTestId('air-spend')).toHaveText('$12.30 this month');
 });

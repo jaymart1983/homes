@@ -20,6 +20,11 @@ import {
 	lastExchange,
 	shownBody,
 	spendLine,
+	spendTitle,
+	activeRunsLine,
+	runEndText,
+	runKindText,
+	timeline,
 	textRefs,
 	upsert
 } from '../../src/lib/air/stream.ts';
@@ -112,7 +117,8 @@ describe('scope and turns', () => {
 
 describe('texts', () => {
 	it('writes the spend line and the cap text', () => {
-		assert.equal(spendLine(SPEND), '$12.30 of $100');
+		assert.equal(spendLine(SPEND), '$12.30 this month');
+		assert.equal(spendTitle(SPEND), 'AI cost this month. Limit $100.');
 		assert.equal(capReachedText(SPEND), 'AiR reached the monthly limit of $100. It works again on 2026-12-01.');
 	});
 
@@ -183,5 +189,28 @@ describe('replyActions', () => {
 
 	it('hides the buttons while the reply streams', () => {
 		assert.deepEqual(replyActions([ask], { ...ask, state: 'streaming' }), []);
+	});
+});
+
+describe('runs in the thread', () => {
+	it('shows only active runs in the status line', () => {
+		assert.equal(activeRunsLine([run({ state: 'done' }), run({ state: 'cap_reached' })]), '');
+		assert.equal(activeRunsLine([run({ state: 'done' }), run({ id: 2 })]), 'Researching · Photo review 3/10');
+		assert.equal(activeRunsLine([run({ kind: 'data_review', state: 'queued' }), run({ id: 2 })]), 'Researching · Full review queued +1');
+		assert.equal(runKindText('area_research'), 'Area research');
+		assert.equal(runEndText(run({ state: 'cap_reached' })), 'stopped: over the money left');
+	});
+
+	it('puts each finished run as one line at its end time, and no active run', () => {
+		const m1 = msg({ id: 1, created_at: '2026-11-17T10:00:00Z' });
+		const m2 = msg({ id: 2, created_at: '2026-11-17T12:00:00Z' });
+		const old = run({ id: 7, state: 'cap_reached', finished_at: '2026-11-17T11:00:00Z' });
+		const late = run({ id: 8, state: 'done', finished_at: '2026-11-17T13:00:00Z' });
+		const live = run({ id: 9, state: 'running' });
+		const items = timeline([m1, m2], [late, live, old]);
+		assert.deepEqual(
+			items.map((i) => (i.kind === 'msg' ? `m${i.msg.id}` : `r${i.run.id}`)),
+			['m1', 'r7', 'm2', 'r8']
+		);
 	});
 });

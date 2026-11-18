@@ -128,9 +128,14 @@ function capText(cap: number): string {
 	return Number.isInteger(cap) ? usd(cap, 0) : usd(cap, 2);
 }
 
-/** For example "$12.30 of $100". */
+/** Usage only, for example "$12.30 this month" (owner, 2026-11-17). The cap is in the tooltip. */
 export function spendLine(spend: Spend): string {
-	return `${usd(spend.spent_usd, 2)} of ${capText(spend.cap_usd)}`;
+	return `${usd(spend.spent_usd, 2)} this month`;
+}
+
+/** The tooltip of the spend line, for example "AI cost this month. Limit $100." */
+export function spendTitle(spend: Spend): string {
+	return `AI cost this month. Limit ${capText(spend.cap_usd)}.`;
 }
 
 /** The text that shows when the monthly cap is reached. */
@@ -141,6 +146,54 @@ export function capReachedText(spend: Spend): string {
 /** True when a run can still be cancelled. */
 export function runActive(run: Run): boolean {
 	return run.state === 'queued' || run.state === 'running';
+}
+
+/** The short name of a run kind, for example "Photo review". */
+export function runKindText(kind: string): string {
+	if (kind === 'data_review') return 'Full review';
+	const text = kind.replace(/_/g, ' ');
+	return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** The short text of a final run state. */
+export function runEndText(run: Run): string {
+	if (run.state === 'cap_reached') return 'stopped: over the money left';
+	return run.state === 'cancelled' ? 'cancelled' : run.state;
+}
+
+/** One line for the active runs at the top of the thread, for example "Researching · Photo review 3/10". */
+export function activeRunsLine(runs: Run[]): string {
+	const active = runs.filter(runActive);
+	if (!active.length) return '';
+	const first = active[0];
+	const more = active.length > 1 ? ` +${active.length - 1}` : '';
+	const step = first.state === 'queued' ? 'queued' : progressText(first);
+	return `Researching · ${runKindText(first.kind)} ${step}${more}`;
+}
+
+export type TimelineItem = { kind: 'msg'; msg: Msg } | { kind: 'run'; run: Run };
+
+/**
+ * The messages with each finished run as one compact line at its end time.
+ * Active runs are not in the timeline. They show in the status line at the top.
+ */
+export function timeline(messages: Msg[], runs: Run[]): TimelineItem[] {
+	const ended = runs
+		.filter((r) => !runActive(r))
+		.map((r) => ({ r, at: Date.parse(r.finished_at ?? r.created_at ?? '') }))
+		.sort((a, b) => (a.at || 0) - (b.at || 0) || a.r.id - b.r.id);
+	const out: TimelineItem[] = [];
+	let i = 0;
+	for (const m of messages) {
+		const at = Date.parse(m.created_at);
+		while (i < ended.length && Number.isFinite(ended[i].at) && Number.isFinite(at) && ended[i].at <= at) {
+			out.push({ kind: 'run', run: ended[i].r });
+			i += 1;
+		}
+		out.push({ kind: 'msg', msg: m });
+	}
+	for (; i < ended.length; i += 1) out.push({ kind: 'run', run: ended[i].r });
+	return out;
 }
 
 /** For example "12/40". */

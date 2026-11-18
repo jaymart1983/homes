@@ -40,6 +40,8 @@ export interface Run {
 	spent_usd: number;
 	file_id: number | null;
 	error: string | null;
+	created_at?: string | null;
+	finished_at?: string | null;
 }
 
 export interface Spend {

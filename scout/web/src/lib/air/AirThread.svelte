@@ -20,12 +20,16 @@
 		pollAfter,
 		newClientId,
 		newStream,
-		progressText,
+		activeRunsLine,
 		replyActions,
 		runActive,
+		runEndText,
+		runKindText,
 		shownBody,
 		spendLine,
+		spendTitle,
 		textRefs,
+		timeline,
 		upsert,
 		type StreamBuf
 	} from './stream';
@@ -62,6 +66,10 @@
 	let clock: ReturnType<typeof setInterval> | null = null;
 
 	let paused = $derived(capHit || (spend?.paused ?? false));
+	/** Active runs show in one line at the top. Finished runs are one compact line in the history. */
+	let activeRun = $derived(runs.find(runActive) ?? null);
+	let runLine = $derived(activeRunsLine(runs));
+	let items = $derived(timeline(messages, runs));
 	let live = $derived(messages.find((m) => m.role === 'air' && m.state === 'streaming') ?? null);
 	let stale = $derived(live !== null && isStale(live, lastEventAt, now));
 	/** AiR works on a reply. The send button is the Stop button now. */
@@ -302,9 +310,18 @@
 
 <section class="air-thread" class:compact data-testid="air-thread" data-file-id={fileId ?? ''}>
 	<header class="bar">
-		<span class="title" data-testid="air-persona">{persona}</span>
+		{#if !fileId}<span class="title" data-testid="air-persona">{persona}</span>{/if}
+		<span class="status" data-testid="air-run-status" title={activeRun?.task ?? ''}>
+			{#if runLine}
+				<span class="pulse" aria-hidden="true"></span>
+				<span class="status-text">{runLine}</span>
+				{#if activeRun}
+					<button class="ghost small" data-testid="air-run-cancel" onclick={() => cancel(activeRun!)}>Cancel</button>
+				{/if}
+			{/if}
+		</span>
 		{#if spend}
-			<span class="spend" data-testid="air-spend" title="AI cost this month">{spendLine(spend)}</span>
+			<span class="spend" data-testid="air-spend" title={spendTitle(spend)}>{spendLine(spend)}</span>
 		{/if}
 		<button class="icon" data-testid="air-revert" onclick={revert} disabled={!thread || !last || stopping} title="Undo last question" aria-label="Undo last question">
 			<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"
@@ -319,7 +336,20 @@
 	</header>
 
 	<div class="list" bind:this={list} aria-live="polite">
-		{#each messages as m (m.id)}
+		{#each items as item (item.kind === 'msg' ? `m${item.msg.id}` : `r${item.run.id}`)}
+			{#if item.kind === 'run'}
+				{@const r = item.run}
+				<div class="run-line" data-testid="air-run" data-state={r.state} title={r.error ? `${r.task}
+${r.error}` : r.task}>
+					<span class="kind">{runKindText(r.kind)}</span>
+					<span class="state">{runEndText(r)}</span>
+					<span title="Cost">${(r.spent_usd ?? 0).toFixed(2)}</span>
+					{#if r.file_id}
+						<button class="link" data-testid="air-file-chip" onclick={() => filesStore.open(r.file_id!)}>Open File</button>
+					{/if}
+				</div>
+			{:else}
+			{@const m = item.msg}
 			{@const isLast = last?.reply?.id === m.id}
 			<div class="msg {m.role}" data-testid="air-msg" data-role={m.role} data-state={m.state === 'streaming' && isLast && stale ? 'stale' : m.state}>
 				{#if m.role === 'user'}
@@ -359,26 +389,7 @@
 					{/each}
 				</div>
 			{/if}
-		{/each}
-
-		{#each runs as r (r.id)}
-			<div class="run" data-testid="air-run" data-state={r.state} title={r.task}>
-				<div class="run-head">
-					<span class="kind">{r.kind === 'data_review' ? 'Full review' : r.kind.replace('_', ' ')}</span>
-					<span class="state">{r.state.replace('_', ' ')}</span>
-				</div>
-				<div class="meter"><span style:width={`${r.progress.total ? Math.min(100, (100 * r.progress.done) / r.progress.total) : 0}%`}></span></div>
-				<div class="run-foot">
-					<span>{progressText(r)}</span>
-					<span title="Cost so far">${(r.spent_usd ?? 0).toFixed(2)}</span>
-					{#if r.file_id}
-						<button class="link" data-testid="air-file-chip" onclick={() => filesStore.open(r.file_id!)}>Open File</button>
-					{/if}
-					{#if runActive(r)}
-						<button class="ghost" data-testid="air-run-cancel" onclick={() => cancel(r)}>Cancel</button>
-					{/if}
-				</div>
-			</div>
+			{/if}
 		{/each}
 
 		{#if error}
@@ -457,8 +468,39 @@
 	}
 	.title {
 		font-weight: 650;
-		flex: 1;
 		letter-spacing: 0.01em;
+	}
+	.status {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 0.78rem;
+		color: var(--text-2);
+	}
+	.status-text {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.pulse {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--accent);
+		flex: none;
+		animation: pulse 1.4s ease-in-out infinite;
+	}
+	@keyframes pulse {
+		50% {
+			opacity: 0.3;
+		}
+	}
+	.small {
+		min-height: 26px;
+		padding: 0 8px;
+		font-size: 0.78rem;
 	}
 	.spend {
 		font-size: 0.78rem;
@@ -638,37 +680,21 @@
 		opacity: 0.5;
 		cursor: default;
 	}
-	.run {
-		border: 1px solid var(--border);
-		border-radius: 12px;
-		padding: 8px 10px;
-		font-size: 0.85rem;
-	}
-	.run-head,
-	.run-foot {
+	.run-line {
 		display: flex;
-		gap: 8px;
+		flex-wrap: wrap;
+		gap: 4px 8px;
 		align-items: center;
-		justify-content: space-between;
+		font-size: 0.78rem;
+		color: var(--text-2);
+		padding: 2px 4px;
 	}
 	.kind {
-		text-transform: capitalize;
 		font-weight: 600;
 	}
-	.state {
-		color: var(--text-2);
-	}
-	.meter {
-		height: 4px;
-		background: var(--surface-2);
-		border-radius: 2px;
-		margin: 6px 0;
-		overflow: hidden;
-	}
-	.meter span {
-		display: block;
-		height: 100%;
-		background: var(--accent);
+	.run-line[data-state='failed'] .state,
+	.run-line[data-state='cap_reached'] .state {
+		color: var(--danger);
 	}
 	.notice {
 		display: flex;
