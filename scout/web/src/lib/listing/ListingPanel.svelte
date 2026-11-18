@@ -248,6 +248,18 @@
 			bottom: calc(12px + var(--drive-h, 0px));
 			width: 380px;
 			max-height: none;
+			animation: panel-in 0.2s ease-out;
+		}
+		@keyframes panel-in {
+			from {
+				transform: translateX(32px);
+				opacity: 0.6;
+			}
+		}
+	}
+	@media (min-width: 800px) and (prefers-reduced-motion: reduce) {
+		.panel {
+			animation: none;
 		}
 	}
 	.close {

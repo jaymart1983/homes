@@ -199,7 +199,7 @@
 		const off = mapCommands.on((cmd) => {
 			if (cmd.kind === 'flyTo') camera = { ...cmd.camera, nonce: Date.now() };
 			else if (cmd.kind === 'areaSaved') void reloadAreas(cmd.id);
-			else showListing(cmd.id);
+			else showListing(cmd.id, cmd.fromFile === true);
 		});
 		// AiR or AiF can save an area in a thread that is not open. A slow poll shows it with no reload.
 		const areaPoll = setInterval(() => {
@@ -232,10 +232,27 @@
 	}
 
 	/** Select a listing and move the map to it (a map command of AiR). */
-	function showListing(id: number) {
+	/** The listing panel width and its gaps (ListingPanel.svelte, 380 px from 800 px up). */
+	const PANEL_W = 380 + 16;
+
+	/** True when a File is open next to the map (desktop). The File then stays open for a listing. */
+	function fileOpen(): boolean {
+		return filesStore.drawerOpen && filesStore.openId !== null && window.innerWidth >= 800;
+	}
+
+	function showListing(id: number, fromFile = false) {
+		const c = pointOf(listings, id);
+		if (fromFile && fileOpen()) {
+			// Round 4: the File stays (no fold, no remount, no scroll change). The expanded File goes back to
+			// the panel. The listing panel opens left of the File. The map moves only when the marker is hidden.
+			filesStore.expanded = false;
+			selection = { kind: 'listing', id };
+			const filesW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--files-w')) || 0;
+			if (c) camera = { center: c, reveal: { left: 8, right: filesW + PANEL_W, top: 112, bottom: 16 }, nonce: Date.now() };
+			return;
+		}
 		filesStore.minimize();
 		selection = { kind: 'listing', id };
-		const c = pointOf(listings, id);
 		if (c) camera = { center: c, zoom: 15, nonce: Date.now() };
 	}
 
@@ -617,8 +634,10 @@
 	/** Use the stored feature, because the map turns nested values (for example the attribution list) into text. */
 	function select(s: Selection | null) {
 		// A tap on the map folds the Files drawer, so the map and the panel have room.
+		// Round 4: an open File stays open. The listing panel opens left of it.
 		pickedArea = null;
-		filesStore.minimize();
+		if (!fileOpen()) filesStore.minimize();
+		else filesStore.expanded = false;
 		if (s?.kind !== 'place') {
 			selection = s;
 			return;
@@ -702,6 +721,7 @@
 		optional={optLayers}
 		optionalOn={optOn}
 		onoptional={(info) => (optInfo = info)}
+		selectedListing={selection?.kind === 'listing' ? selection.id : null}
 	/>
 
 	<div class="bar">

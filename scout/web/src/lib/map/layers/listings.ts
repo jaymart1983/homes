@@ -32,7 +32,23 @@ export const NEW_DAYS = 7;
 /** Two listings closer than this (in degrees, about 1 m) share one stack. */
 const STACK_DECIMALS = 5;
 
-export const LISTING_LAYERS = ['listings-dots', 'listings-dot-icons', 'listings-stacks', 'listings-stack-count', 'listings-price'];
+export const LISTING_LAYERS = [
+	'listings-dots',
+	'listings-dot-icons',
+	'listings-stacks',
+	'listings-stack-count',
+	'listings-selected-pulse',
+	'listings-price',
+	'listings-selected'
+];
+/** Round 4: the selected listing. A large dark pill on top of each other marker, at each zoom. */
+export const SELECTED_LAYERS = ['listings-selected-pulse', 'listings-selected'];
+/** Prefix of the image id of the selected pill: "lps|<label>". */
+export const SELECTED_PREFIX = 'lps|';
+/** The filter of the selected layers. -1: no listing is selected. */
+export function selectedFilter(id: number | null): unknown[] {
+	return ['==', ['to-number', ['get', 'id']], id ?? -1];
+}
 /** Layers that take a tap, top layer first. */
 export const LISTING_CLICK_LAYERS = ['listings-price', 'listings-stacks', 'listings-dots'];
 
@@ -43,12 +59,14 @@ export const MARKER = {
 	pinkText: '#8a1212',
 	legacy: '#8a6f5c',
 	edge: '#ffffff',
+	/** The selected listing: a dark navy pill with a white edge. */
+	selected: '#14213d',
 	/** The sparkle of a favorite of AiR or AiF. */
 	ai: '#ffd54a'
 } as const;
 
-/** Pill styles: r red, p pink (viewed), l legacy. */
-export type PillStyle = 'r' | 'p' | 'l';
+/** Pill styles: r red, p pink (viewed), l legacy, s selected (dark navy, round 4). */
+export type PillStyle = 'r' | 'p' | 'l' | 's';
 
 /** Prefix of the pill image ids: "lp|<style>|<flags>|<label>". flags: n new, f favorite, a favorite of AiR or AiF only. */
 export const PILL_PREFIX = 'lp|';
@@ -286,6 +304,22 @@ export function listingLayerSpecs(visible: boolean, colors: ListingColors): Reco
 			},
 			paint: { 'text-color': ['match', ['get', 'style'], 'p', MARKER.pinkText, colors.text] }
 		},
+		// Round 4: the selected listing. The pulse ring, then the large pill. Both show at each zoom, on top.
+		{
+			id: 'listings-selected-pulse',
+			type: 'circle',
+			source: LISTINGS,
+			filter: selectedFilter(null),
+			layout: { visibility },
+			paint: {
+				'circle-color': MARKER.selected,
+				'circle-radius': 10,
+				'circle-opacity': 0,
+				'circle-stroke-color': MARKER.selected,
+				'circle-stroke-width': 3,
+				'circle-stroke-opacity': 0
+			}
+		},
 		{
 			id: 'listings-price',
 			type: 'symbol',
@@ -301,6 +335,21 @@ export function listingLayerSpecs(visible: boolean, colors: ListingColors): Reco
 				'icon-anchor': 'bottom',
 				'icon-allow-overlap': true,
 				'icon-ignore-placement': true
+			}
+		},
+		{
+			id: 'listings-selected',
+			type: 'symbol',
+			source: LISTINGS,
+			filter: selectedFilter(null),
+			layout: {
+				visibility,
+				'icon-image': ['concat', SELECTED_PREFIX, ['coalesce', ['get', 'price_label'], '']],
+				'icon-size': 1.4,
+				'icon-anchor': 'bottom',
+				'icon-allow-overlap': true,
+				'icon-ignore-placement': true,
+				'symbol-sort-key': 1_000_000_000
 			}
 		}
 	];
@@ -358,7 +407,7 @@ export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label:
 	const { w, h, body } = pillSize(label, isNew, fav, measure);
 	const ctx = canvas2d(w, h);
 	if (!ctx) return null;
-	const fill = style === 'p' ? MARKER.pink : style === 'l' ? MARKER.legacy : MARKER.red;
+	const fill = style === 'p' ? MARKER.pink : style === 'l' ? MARKER.legacy : style === 's' ? MARKER.selected : MARKER.red;
 	const ink = style === 'p' ? MARKER.pinkText : '#ffffff';
 	const inset = 1;
 	const r = Math.min(PILL.radius, body / 2) - inset;
@@ -380,7 +429,7 @@ export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label:
 	ctx.closePath();
 	ctx.fillStyle = fill;
 	ctx.fill();
-	ctx.lineWidth = 1.5;
+	ctx.lineWidth = style === 's' ? 2.5 : 1.5;
 	ctx.strokeStyle = MARKER.edge;
 	ctx.stroke();
 
@@ -431,6 +480,11 @@ export function watchMarkerImages(map: MapLibreMap): void {
 	withImages.add(map);
 	map.setMissingStyleImageResolver((id: string) => {
 		if (map.hasImage(id)) return;
+		if (id.startsWith(SELECTED_PREFIX)) {
+			const img = pillImage('s', false, false, id.slice(SELECTED_PREFIX.length) || '•');
+			if (img) map.addImage(id, img.data, { pixelRatio: RATIO });
+			return;
+		}
 		const pill = parsePillId(id);
 		if (pill) {
 			const img = pillImage(pill.style, pill.isNew, pill.fav, pill.label, pill.ai);

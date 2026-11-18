@@ -61,7 +61,7 @@ export const mapScope = {
 
 export type MapCommand =
 	| { kind: 'flyTo'; camera: CameraRequest }
-	| { kind: 'selectListing'; id: number }
+	| { kind: 'selectListing'; id: number; fromFile?: boolean }
 	| { kind: 'areaSaved'; id: number };
 
 // The listeners are not reactive state. A plain array is enough.
@@ -75,8 +75,9 @@ export const mapCommands = {
 	flyTo(camera: CameraRequest): void {
 		emit({ kind: 'flyTo', camera });
 	},
-	selectListing(id: number): void {
-		emit({ kind: 'selectListing', id });
+	/** fromFile: a link in an open File (round 4). The File stays open and the map moves only when needed. */
+	selectListing(id: number, fromFile = false): void {
+		emit({ kind: 'selectListing', id, fromFile });
 	},
 	/** AiR or AiF saved a Saved Area. The map loads the areas again and shows the new one. */
 	areaSaved(id: number): void {

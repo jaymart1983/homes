@@ -13,5 +13,7 @@ export interface CameraRequest {
 	zoom?: number;
 	/** Fit the map to these bounds (west-south, east-north). */
 	bounds?: [[number, number], [number, number]];
+	/** Round 4: show center in the free part of the map. The map moves only when the point is not in view. */
+	reveal?: { left: number; right: number; top: number; bottom: number };
 	nonce: number;
 }

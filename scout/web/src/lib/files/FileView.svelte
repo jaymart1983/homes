@@ -176,7 +176,7 @@
 	/** A listing link in the text selects the listing on the map. The page mode has no map. */
 	function openRef(type: string, rid: number): boolean {
 		if (type !== 'listing' || mode === 'page') return false;
-		mapCommands.selectListing(rid);
+		mapCommands.selectListing(rid, true);
 		return true;
 	}
 
@@ -360,7 +360,7 @@
 				<span>{KIND_LABEL[doc.kind] ?? doc.kind}</span>
 				{#if doc.status === 'archived'}<span>Archived</span>{/if}
 				{#if doc.listing_id && mode !== 'page'}
-					<button type="button" class="link" onclick={() => doc?.listing_id && mapCommands.selectListing(doc.listing_id)}>Show on map</button>
+					<button type="button" class="link" onclick={() => doc?.listing_id && mapCommands.selectListing(doc.listing_id, true)}>Show on map</button>
 				{/if}
 				<span class="grow"></span>
 				<button type="button" class="link" data-testid="file-edit-toggle" onclick={() => (editing = !editing)}>{editing ? 'Done' : 'Edit'}</button>

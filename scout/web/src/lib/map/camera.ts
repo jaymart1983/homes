@@ -57,3 +57,28 @@ export function parseFocus(url: { searchParams: { get(name: string): string | nu
 	const [lat, lon, zoom] = parts;
 	return validCamera({ center: [lon, lat], zoom });
 }
+
+/** The edges of the map that panels cover, in pixels. */
+export interface Insets {
+	left: number;
+	right: number;
+	top: number;
+	bottom: number;
+}
+
+/**
+ * Round 4: the move that shows a marker in the free part of the map (the map minus the panels).
+ * Return null when the marker is inside the free part with the margin: the map stays.
+ * Else return the pixel shift [dx, dy] of the map center that puts the marker in the middle of the free part.
+ */
+export function revealShift(marker: [number, number], size: [number, number], pad: Insets, margin = 24): [number, number] | null {
+	const [x, y] = marker;
+	const [w, h] = size;
+	const left = pad.left;
+	const right = Math.max(left + 1, w - pad.right);
+	const top = pad.top;
+	const bottom = Math.max(top + 1, h - pad.bottom);
+	const inside = x >= left + margin && x <= right - margin && y >= top + margin && y <= bottom - margin;
+	if (inside) return null;
+	return [x - (left + right) / 2, y - (top + bottom) / 2];
+}

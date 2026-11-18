@@ -88,7 +88,14 @@ class FilesServer {
 		if (!m || !f) return json(404, { detail: 'The File does not exist.' });
 		const rest = m[2] ?? '';
 		if (rest === '' && method === 'GET')
-			return json(200, { file: this.doc(f), notes: f.notes, note_blocks: this.blocks.filter((b) => b.file_id === f.id), review: f.review, comments: f.comments });
+			return json(200, {
+				file: this.doc(f),
+				notes: f.notes,
+				note_blocks: this.blocks.filter((b) => b.file_id === f.id),
+				review: f.review,
+				comments: f.comments,
+				refs: f.body_md.includes('[[listing:1]]') ? [{ type: 'listing', id: 1, label: '123 Main St' }] : []
+			});
 		if (rest === '' && method === 'PATCH') {
 			this.patches.push({ id: f.id, body });
 			if (this.conflictNext) {
@@ -173,9 +180,13 @@ test('the tiles stay, a tile opens the File to their left with AiF below, and Cl
 	// Round 4: the tiles stay visible to the right of the File. The open tile is marked. AiF is the lower half.
 	await expect(tiles).toHaveCount(2);
 	await expect(tiles.first()).toHaveAttribute('aria-current', 'true');
+	// The panels slide in (0.2 s). Measure after the slide.
+	await expect.poll(async () => {
+		const fb = (await view.boundingBox())!;
+		const tb = (await tiles.first().boundingBox())!;
+		return fb.x + fb.width <= tb.x + 1;
+	}).toBe(true);
 	const fileBox = (await view.boundingBox())!;
-	const tileBox = (await tiles.first().boundingBox())!;
-	expect(fileBox.x + fileBox.width).toBeLessThanOrEqual(tileBox.x + 1);
 	const aif = page.getByTestId('file-aif');
 	await expect(aif).toBeVisible();
 	const aifBox = (await aif.boundingBox())!;
@@ -306,4 +317,33 @@ test('/file/<id> shows the File in its own tab with the tiles, and a tile switch
 	await expect(page).toHaveURL(/\/file\/2$/);
 	await expect(page.getByTestId('file-title')).toHaveValue('North End');
 	await expect(page.getByTestId('file-page-map')).toHaveAttribute('href', '/?file=2');
+});
+
+test('a listing link in a File opens the listing panel and the File stays with its scroll', async ({ page, context, baseURL }) => {
+	const server = new FilesServer();
+	const filler = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the intro.`).join('\n\n');
+	server.files[0].body_md = `${filler}\n\nThe pick: [[listing:1]].`;
+	await openMap(page, context, baseURL!, server);
+	await page.getByTestId('files-tab').click();
+	await page.getByTestId('file-tile').first().click();
+	await page.getByTestId('file-show-all').click();
+	const scroll = page.getByTestId('file-scroll');
+	const chip = page.getByTestId('file-view').locator('[data-chip="listing:1"]');
+	await chip.scrollIntoViewIfNeeded();
+	const before = await scroll.evaluate((el) => el.scrollTop);
+	expect(before).toBeGreaterThan(0);
+	await chip.click();
+	const panel = page.getByTestId('listing-panel');
+	await expect(panel).toBeVisible();
+	// The File is still open, in the panel mode, with the same scroll offset.
+	const view = page.getByTestId('file-view');
+	await expect(view).toHaveAttribute('data-mode', 'panel');
+	expect(await scroll.evaluate((el) => el.scrollTop)).toBe(before);
+	await expect(chip).toBeInViewport();
+	// The listing panel is left of the File panel.
+	await expect.poll(async () => {
+		const p = (await panel.boundingBox())!;
+		const f = (await view.boundingBox())!;
+		return p.x + p.width <= f.x + 1;
+	}).toBe(true);
 });

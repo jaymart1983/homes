@@ -294,14 +294,14 @@
 	}
 
 	function openRef(ref: AirRef): void {
-		if (ref.type === 'listing') mapCommands.selectListing(ref.id);
+		if (ref.type === 'listing') mapCommands.selectListing(ref.id, !!fileId);
 		else if (ref.type === 'file') filesStore.open(ref.id);
 	}
 
 	/** An inline listing link selects the listing on the map. Other records follow their link. */
 	function openInline(type: string, id: number): boolean {
 		if (type !== 'listing') return false;
-		mapCommands.selectListing(id);
+		mapCommands.selectListing(id, !!fileId);
 		return true;
 	}
 

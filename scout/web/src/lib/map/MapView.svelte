@@ -26,7 +26,7 @@
 		FAILOVER_WINDOW_MS,
 		OPENFREEMAP_HOST
 	} from './config';
-	import { DEFAULT_VIEW, readSessionCamera, writeSessionCamera } from './camera';
+	import { DEFAULT_VIEW, readSessionCamera, revealShift, writeSessionCamera } from './camera';
 	import { DrawController } from './draw';
 	import type { Bounds, PolygonGeometry } from './savedAreas';
 	import { addSavedAreaLayers, readSavedAreaColor, SAVED_AREA, setSavedAreaData } from './layers/savedArea';
@@ -49,7 +49,7 @@
 	import { addAreaReportLayers, AREA_REPORT, readAreaReportColors, setAreaReportData } from './layers/areaReport';
 	import { addClusterLayers, AMENITY_CLUSTER_CLICK_LAYERS, AMENITY_CLUSTER_LAYERS, AMENITY_CLUSTERS, setClusterColor, setClusterData } from './layers/clusters';
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
-	import { stackIds } from './layers/listings';
+	import { SELECTED_LAYERS, selectedFilter, stackIds } from './layers/listings';
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
@@ -86,6 +86,8 @@
 		optional?: OptionalLayer[];
 		optionalOn?: string[];
 		onoptional?: OptionalListener;
+		/** Round 4: the selected listing. Its marker is a large dark pill on top, with a short pulse. */
+		selectedListing?: number | null;
 	}
 
 	let {
@@ -112,7 +114,8 @@
 		onheat,
 		optional = [],
 		optionalOn = [],
-		onoptional
+		onoptional,
+		selectedListing = null
 	}: Props = $props();
 	let heatCtl: PriceHeat | null = null;
 	let optionalCtl: OptionalLayers | null = null;
@@ -191,6 +194,7 @@
 			// AI-8b: the parcel polygon and the report items of the open listing. They draw below the listing pins.
 			addAreaReportLayers(m, areaReportOverlay.data, readAreaReportColors());
 			addOverlays(m, overlayData(), visible, readColors());
+			applySelected(m, selectedListing, false);
 		});
 		const report = () => {
 			const b = m.getBounds();
@@ -503,7 +507,44 @@
 		const c = camera;
 		if (!c || !map) return;
 		if (c.bounds) map.fitBounds(c.bounds, { padding: 48, maxZoom: 15, essential: true });
+		else if (c.center && c.reveal) reveal(map, c.center, c.reveal);
 		else if (c.center) map.flyTo({ center: c.center, zoom: c.zoom ?? map.getZoom(), essential: true });
+	});
+
+	/** Round 4: ease the map only when the point is outside the free part. The zoom stays. */
+	function reveal(m: maplibregl.Map, center: [number, number], pad: { left: number; right: number; top: number; bottom: number }): void {
+		const canvas = m.getCanvas();
+		const size: [number, number] = [canvas.clientWidth, canvas.clientHeight];
+		const p = m.project(center);
+		const shift = revealShift([p.x, p.y], size, pad);
+		if (!shift) return;
+		const to = m.unproject([size[0] / 2 + shift[0], size[1] / 2 + shift[1]]);
+		m.easeTo({ center: to, duration: 400, essential: true });
+	}
+
+	let pulseFrame = 0;
+	/** Show the selected listing on top. A pulse ring of 1.5 s marks a new selection. */
+	function applySelected(m: maplibregl.Map, id: number | null, pulse: boolean): void {
+		for (const l of SELECTED_LAYERS) if (m.getLayer(l)) m.setFilter(l, selectedFilter(id) as never);
+		cancelAnimationFrame(pulseFrame);
+		if (!pulse || id === null || !m.getLayer('listings-selected-pulse')) return;
+		if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+		const start = performance.now();
+		const step = (t: number) => {
+			if (!m.getLayer('listings-selected-pulse')) return;
+			const k = (t - start) / 1500;
+			const phase = k >= 1 ? 1 : (k * 2) % 1;
+			m.setPaintProperty('listings-selected-pulse', 'circle-radius', 10 + 30 * phase);
+			m.setPaintProperty('listings-selected-pulse', 'circle-stroke-opacity', k >= 1 ? 0 : 0.8 * (1 - phase));
+			m.setPaintProperty('listings-selected-pulse', 'circle-opacity', k >= 1 ? 0 : 0.15 * (1 - phase));
+			if (k < 1) pulseFrame = requestAnimationFrame(step);
+		};
+		pulseFrame = requestAnimationFrame(step);
+	}
+
+	$effect(() => {
+		const id = selectedListing;
+		if (map) applySelected(map, id, true);
 	});
 
 	// Theme change: the fallback style has a dark flavor. The overlays take new colors.
