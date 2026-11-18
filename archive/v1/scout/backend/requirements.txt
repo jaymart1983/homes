@@ -24,7 +24,7 @@ argon2-cffi==25.1.0        # pulled in by pwdlib[argon2]; pinned so the hash bac
 
 # mail (DKIM-signed direct-to-MX sending)
 dkimpy==1.1.8
-dnspython==2.8.0
+dnspython==2.9.2
 
 # misc
 qrcode==8.2
