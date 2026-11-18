@@ -4,7 +4,10 @@ Flow (lazy: only an open place card asks, never a map pin):
 1. The app (POST /api/places/{id}/photos) checks the gate. When the gate passes, it writes one "pending"
    set row and queues the job scout:place_photos.search. The app sends no outbound request.
 2. The worker job sends one Text Search, picks the match (similar name, 200 m or nearer), stores the Google
-   place ID and writes up to 5 photo names into the set. Then it loads photo 0: one media call gives a
+   place ID and writes up to 5 photo names into the set. It also stores the name signal of the location
+   check (near, spot or far, name_signal()). A far name (0.9 or more, beyond 200 m, no near match) marks the
+   place suspect with the reason google-name-far. No Google coordinate is stored.
+   Then it loads photo 0: one media call gives a
    short-lived photoUri, and one free GET gives the bytes. The bytes go into a hand-off row.
 3. The app serves the bytes from its own origin (GET /api/places/{id}/photos/{i}/image). The CSP stays the
    E-7 policy, and the browser sends no request to a Google host.
@@ -44,6 +47,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from scout.core import location_check
 from scout.egress import google_places as gp
 from scout.ingest.provider_state import read_global_pause
 
@@ -56,6 +60,8 @@ DEFAULT_CAPS = {"search": (40, 4500), "photo": (40, 900)}
 #: The free events of a month: 5,000 Text Search Pro and 1,000 Place Photos. No setting goes above them.
 HARD_CEILING = {"search": 5000, "photo": 1000}
 NAME_MIN = 0.6
+#: A hit beyond MATCH_RADIUS_M with this name similarity or more gives the location signal "far".
+FAR_NAME_MIN = 0.9
 MATCH_RADIUS_M = 200.0
 #: A hit with another name is a match when it is this near and alone. Our place names can be old.
 SAME_SPOT_M = 30.0
@@ -264,6 +270,26 @@ def pick_match(
     return None
 
 
+def name_signal(
+    name: str, lat: float, lon: float, hits: Sequence[gp.PlaceHit], best: gp.PlaceHit | None
+) -> str | None:
+    """Return the location signal of one Text Search (scout.core.location_check). A pure function.
+
+    near: the match has a similar name. spot: the match has another name at the same spot.
+    far: no match, and a hit with a close name (FAR_NAME_MIN or more) is beyond MATCH_RADIUS_M.
+    None: no signal. The signal holds no Google coordinate.
+    """
+    if best is not None:
+        return "near" if name_similarity(name, best.name) >= NAME_MIN else "spot"
+    for h in hits:
+        if (
+            distance_m(lat, lon, h.lat, h.lon) > MATCH_RADIUS_M
+            and name_similarity(name, h.name) >= FAR_NAME_MIN
+        ):
+            return "far"
+    return None
+
+
 # ---------------------------------------------------------------- views (app)
 
 
@@ -464,19 +490,22 @@ SELECT name, ST_Y(geom::geometry) AS lat, ST_X(geom::geometry) AS lon, google_pl
 """
 
 _MATCH_SAVE_SQL = """
-INSERT INTO jobs.place_photo_match (place_id, outcome, google_place_id, photo_count, looked_up_at)
-VALUES (%(place_id)s, %(outcome)s, %(gid)s, %(count)s, now())
+INSERT INTO jobs.place_photo_match (place_id, outcome, google_place_id, photo_count, looked_up_at,
+                                     name_signal)
+VALUES (%(place_id)s, %(outcome)s, %(gid)s, %(count)s, now(), %(signal)s)
 ON CONFLICT (place_id) DO UPDATE
    SET outcome = EXCLUDED.outcome, google_place_id = EXCLUDED.google_place_id,
-       photo_count = EXCLUDED.photo_count, looked_up_at = EXCLUDED.looked_up_at
+       photo_count = EXCLUDED.photo_count, looked_up_at = EXCLUDED.looked_up_at,
+       name_signal = EXCLUDED.name_signal
 """
 
 # A known match keeps its Google ID. A search with no near hit then gives photo_count 0 for 30 days.
 _MATCH_KEEP_SQL = """
-INSERT INTO jobs.place_photo_match (place_id, outcome, looked_up_at) VALUES (%(place_id)s, %(outcome)s, now())
+INSERT INTO jobs.place_photo_match (place_id, outcome, looked_up_at, name_signal)
+VALUES (%(place_id)s, %(outcome)s, now(), %(signal)s)
 ON CONFLICT (place_id) DO UPDATE
    SET outcome = CASE WHEN jobs.place_photo_match.outcome = 'match' THEN 'match' ELSE EXCLUDED.outcome END,
-       photo_count = 0, looked_up_at = now()
+       photo_count = 0, looked_up_at = now(), name_signal = EXCLUDED.name_signal
 """
 
 _DISABLE_SQL = """
@@ -558,14 +587,25 @@ async def run_search(pool: Any, egress: Any, place_id: int, *, env: Mapping[str,
             )
             return await _close(conn, set_id, "error")
     best = pick_match(str(place["name"]), float(place["lat"]), float(place["lon"]), hits, known_id=known)
+    signal = name_signal(str(place["name"]), float(place["lat"]), float(place["lon"]), hits, best)
     async with pool.connection() as conn:
         async with conn.transaction():
+            # The location check reads the signal. A far name marks the place suspect (google-name-far).
+            await location_check.note_google_signal(conn, place_id, signal)
             if best is None:
-                await conn.execute(_MATCH_KEEP_SQL, {"place_id": place_id, "outcome": "none"})
+                await conn.execute(
+                    _MATCH_KEEP_SQL, {"place_id": place_id, "outcome": "none", "signal": signal}
+                )
                 return await _close(conn, set_id, "no_match")
             await conn.execute(
                 _MATCH_SAVE_SQL,
-                {"place_id": place_id, "outcome": "match", "gid": best.google_id, "count": len(best.photos)},
+                {
+                    "place_id": place_id,
+                    "outcome": "match",
+                    "gid": best.google_id,
+                    "count": len(best.photos),
+                    "signal": signal,
+                },
             )
             if not best.photos:
                 return await _close(conn, set_id, "no_photos")

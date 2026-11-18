@@ -54,7 +54,10 @@ async def places_geojson(
     category: Annotated[str | None, Query(pattern=r"^[a-z][a-z0-9_]{0,31}$")] = None,
     bbox: Annotated[str | None, Query(max_length=100)] = None,
 ) -> Response:
-    """Return the visible, accepted places as GeoJSON. Use category=campground for the campground layer."""
+    """Return the visible, accepted places as GeoJSON. Use category=campground for the campground layer.
+
+    Each feature has location_class. The web map hides the class suspect unless the person shows it.
+    """
     box = _bbox(bbox)
     where = "p.hidden_at IS NULL AND p.duplicate_of IS NULL AND p.review_state = 'accepted'"
     where += " AND p.geom IS NOT NULL"
@@ -80,6 +83,8 @@ async def places_geojson(
                            'legacy', s.slug LIKE 'legacy%%',
                            -- OPT-LAYERS: the optional Google place ID and the Utah DABS licence type.
                            'google_place_id', p.google_place_id, 'alcohol_licence', p.alcohol_licence,
+                           -- Location check: the map hides the class suspect by default.
+                           'location_class', p.location_class,
                            -- PLC-02: the attribution of each source of the row (for example ODbL for OSM).
                            'attribution', (SELECT coalesce(json_agg(DISTINCT a.attribution), '[]'::json)
                                              FROM core.source a

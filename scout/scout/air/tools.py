@@ -589,6 +589,18 @@ def _page(resolved: scope.Resolved, total: int, rows: list[dict[str, Any]], noun
     return out
 
 
+#: Caveats of the location check (scout.core.location_check) for the AI. Verified places get no note.
+LOCATION_NOTES = {
+    "suspect": "Location unverified: one source only, and a check says the point can be wrong. Say so.",
+    "unknown": "Location not checked by a second source.",
+    "moved": "Point moved to the official address point of its street address.",
+}
+
+
+def location_note(location_class: str | None) -> str | None:
+    return LOCATION_NOTES.get(location_class or "")
+
+
 async def list_places(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
     from scout.core import links
 
@@ -608,7 +620,7 @@ async def list_places(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) ->
         params["q"] = f"%{q[:100]}%"
     rows = await events.fetch(
         conn,
-        "SELECT p.id, p.name, p.category, p.status, p.city, p.state,"  # noqa: S608
+        "SELECT p.id, p.name, p.category, p.status, p.city, p.state, p.location_class,"  # noqa: S608
         " round(ST_Y(p.geom::geometry)::numeric, 5) AS lat, round(ST_X(p.geom::geometry)::numeric, 5) AS lon,"
         " count(*) OVER () AS total"
         f" FROM core.place p WHERE {' AND '.join(where)} ORDER BY p.name, p.id LIMIT %(limit)s",  # noqa: S608
@@ -619,6 +631,10 @@ async def list_places(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) ->
         ctx.ref("place", int(r["id"]), r["name"])
         item = {k: r[k] for k in ("id", "name", "category", "status", "city", "state", "lat", "lon")}
         item["url"] = links.place_url(int(r["id"]), ctx.origin or None)
+        loc_note = location_note(r.get("location_class"))
+        if loc_note:
+            item["location"] = r["location_class"]
+            item["location_note"] = loc_note
         out.append(item)
     return _page(resolved, int(rows[0]["total"]) if rows else 0, out, "places")
 

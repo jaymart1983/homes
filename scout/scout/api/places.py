@@ -4,6 +4,11 @@ Routes:
 - GET  /api/places/{id}/status   the status, its reason and each vote (place card).
 - POST /api/places/{id}/status   body {"status": "open" | "closed" | null}. Writes the vote of the person.
   null clears the person vote. Then the source votes decide the status again.
+- POST /api/places/{id}/location       "Wrong location" (and "Hide" of the "Location unverified" note).
+  It hides the place for both persons, sets the person vote closed and the location class reported.
+  One change set (scout.core.location_check.report_wrong_location).
+- POST /api/places/{id}/location/undo  body {"change_set_id": n}. Undo of that report.
+  Either person can undo it.
 
 Rules:
 - Each route needs a full session. A change needs the CSRF token and the app origin.
@@ -18,13 +23,13 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from scout.api.db import Pools
 from scout.api.output_filter import scrub
 from scout.auth.deps import check_change, get_pools, require_user
 from scout.auth.sessions import SessionInfo
-from scout.core import place_status
+from scout.core import location_check, place_status
 
 PoolsDep = Annotated[Pools, Depends(get_pools)]
 SessionDep = Annotated[SessionInfo, Depends(require_user)]
@@ -77,4 +82,46 @@ async def set_status(
     assert payload is not None
     payload["changed"] = result.changed
     payload["change_set_id"] = result.change_set_id
+    return scrub(payload)
+
+
+class UndoBody(BaseModel):
+    """The body of an undo of a "Wrong location" report."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    change_set_id: int = Field(ge=1, le=2**63 - 1)
+
+
+async def _payload(conn: Any, place_id: int, user_id: int) -> dict[str, Any]:
+    payload = await place_status.get_place_status(conn, place_id, viewer_user_id=user_id)
+    if payload is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The place does not exist.")
+    return payload
+
+
+@router.post("/{place_id}/location")
+async def report_location(place_id: PlaceId, session: SessionDep, pools: PoolsDep) -> dict[str, Any]:
+    """ "Wrong location": hide the place for both persons and write the person vote closed."""
+    async with pools.app.connection() as conn:
+        try:
+            cs_id = await location_check.report_wrong_location(conn, place_id, user_id=session.user_id)
+        except location_check.LocationError:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "The place does not exist.") from None
+        payload = await _payload(conn, place_id, session.user_id)
+    payload["change_set_id"] = cs_id
+    return scrub(payload)
+
+
+@router.post("/{place_id}/location/undo")
+async def undo_location(
+    place_id: PlaceId, body: UndoBody, session: SessionDep, pools: PoolsDep
+) -> dict[str, Any]:
+    """Undo one "Wrong location" report. The place shows again with its old vote."""
+    async with pools.app.connection() as conn:
+        try:
+            await location_check.undo_report(conn, place_id, body.change_set_id, user_id=session.user_id)
+        except location_check.LocationError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+        payload = await _payload(conn, place_id, session.user_id)
     return scrub(payload)

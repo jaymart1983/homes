@@ -30,7 +30,7 @@ LISTING_JOINS = """
 
 PLACE_COLUMNS = """
   p.id, p.name, p.category, pc.label AS category_label, p.status, p.address_line, p.city, p.state,
-  p.postal_code, p.phone, p.website, p.opening_hours, p.cuisine, p.review_state,
+  p.postal_code, p.phone, p.website, p.opening_hours, p.cuisine, p.review_state, p.location_class,
   ST_Y(p.geom::geometry) AS lat, ST_X(p.geom::geometry) AS lon,
   ca.slug AS area_slug, ca.name AS area_name
 """
@@ -130,6 +130,14 @@ def place_item(row: dict[str, Any], origin: str) -> dict[str, Any]:
         "area": _area(row, origin),
         "point": _point(row),
     }
+    location = row.get("location_class")
+    if location:
+        # The location check (scout.core.location_check): verified, moved, suspect, unknown or reported.
+        item["location_check"] = location
+        if location in ("suspect", "reported"):
+            item["location_note"] = (
+                "Location unverified. A check or a person says that the point can be wrong."
+            )
     if row["review_state"] == "unreviewed":
         item["ai_added"] = True
         item["review_note"] = "An AI added this place. A person did not check it yet."
