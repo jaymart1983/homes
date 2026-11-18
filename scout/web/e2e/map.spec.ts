@@ -232,12 +232,14 @@ test('the map recovers after a lost WebGL context', async ({ page, context, base
 	expect(await page.locator('canvas.maplibregl-canvas').count()).toBe(1);
 });
 
-test('listing layer: out-of-band rows hidden, legacy note, panel with tap-only links, no photo', async ({ page, context, baseURL }) => {
+test('listing layer: out-of-band rows hidden, no map notes, panel with legacy note and tap-only links, no photo', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
-	await expect(page.getByTestId('legacy-banner')).toHaveText('Listings: data from before 2026-11-03');
+	// The map shows no legacy-data or hidden-listings note (owner, 2026-11-17). The panel keeps the legacy note.
+	await expect(page.getByTestId('legacy-banner')).toHaveCount(0);
+	await expect(page.getByTestId('hidden-note')).toHaveCount(0);
 	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (2)');
 	const ids = await page.evaluate(() => {
 		const m = (window as unknown as { __scoutMap: { map: { querySourceFeatures(s: string): { id?: number }[] } } }).__scoutMap.map;
@@ -267,7 +269,7 @@ test('listing layer: out-of-band rows hidden, legacy note, panel with tap-only l
 	}
 });
 
-test('markers: no cluster layer, dots with no price zoomed out, price pills from zoom 12.5', async ({ page, context, baseURL }) => {
+test('markers: no cluster layer, dots with no price zoomed out, price pills from zoom 11.5', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
@@ -275,16 +277,17 @@ test('markers: no cluster layer, dots with no price zoomed out, price pills from
 	const layer = (id: string) => page.evaluate((i) => (window as unknown as MapHandle).__scoutMap.map.getLayer(i) !== undefined, id);
 	expect(await layer('listings-clusters')).toBe(false);
 	expect(await layer('listings-cluster-count')).toBe(false);
-	expect(await page.evaluate(() => (window as unknown as MapHandle).__scoutMap.map.hasImage('listing-pill'))).toBe(true);
 	// Zoomed out: each listing is a dot. No dot has a number or a price.
 	await jump(page, [-111.8, 40.68], 9);
 	expect((await layerProps(page, 'listings-dots')).map((p) => p.id).sort()).toEqual([1, 3]);
 	expect(await rendered(page, ['listings-price', 'listings-stack-count'])).toBe(0);
-	await jump(page, [-111.88, 40.76], 12.4);
+	await jump(page, [-111.88, 40.76], 11.4);
 	expect(await rendered(page, ['listings-price'])).toBe(0);
-	// Zoomed in: the price pill shows above the dot. The dot stays.
-	await jump(page, [-111.88, 40.76], 13);
-	await expect.poll(async () => (await layerProps(page, 'listings-price')).map((p) => p.price_label)).toEqual(['$450K']);
+	// Zoomed in: the price pill marks the point. The map draws each pill image when a layer asks for it.
+	await jump(page, [-111.88, 40.76], 12);
+	await expect.poll(async () => (await layerProps(page, 'listings-price')).map((p) => p.price_label)).toEqual(['450K']);
+	const pill = (await layerProps(page, 'listings-price'))[0].pill as string;
+	expect(await page.evaluate((id) => (window as unknown as MapHandle).__scoutMap.map.hasImage(id), pill)).toBe(true);
 	expect((await layerProps(page, 'listings-dots')).map((p) => p.id)).toContain(1);
 });
 

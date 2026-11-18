@@ -222,7 +222,8 @@ test('filters: builder plans and out-of-band rows hidden by default, each filter
 	await setup(page, context, baseURL!);
 	const chip = page.locator('[data-pill="listings"]');
 	await expect(chip).toHaveText('Listings (6)');
-	await expect(page.getByTestId('hidden-note')).toContainText('1 builder plans, 1 outside the price band');
+	// The map shows no hidden-listings note (owner, 2026-11-17). The filter sheet has the choices.
+	await expect(page.getByTestId('hidden-note')).toHaveCount(0);
 	// The Listings pill opens the listing filters (S5: no separate Filters chip).
 	await expect(page.getByTestId('filters-chip')).toHaveCount(0);
 	await chip.click();
@@ -276,8 +277,8 @@ test('no clusters: a dot for each listing, a count for each stack, price pills a
 	await expect(page.getByTestId('listing-panel')).toContainText('400 Tower Ave');
 	// Street zoom: a price label for a single listing.
 	await jump(page, [-111.88, 40.76], 15);
-	await expect.poll(async () => (await layerFeatures(page, 'listings-price')).map((p) => p.price_label)).toContain('$450K');
-	await jump(page, [-111.88, 40.76], 12.4);
+	await expect.poll(async () => (await layerFeatures(page, 'listings-price')).map((p) => p.price_label)).toContain('450K');
+	await jump(page, [-111.88, 40.76], 11.4);
 	expect((await layerFeatures(page, 'listings-price')).length).toBe(0);
 	expect((await layerFeatures(page, 'listings-dots')).length).toBeGreaterThan(0);
 });

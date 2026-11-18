@@ -136,6 +136,8 @@ export async function mockApi(ctx: BrowserContext, opts: ApiOptions = {}) {
 		if (path === '/api/notifications') return json(200, { items: [], unread_count: 0 });
 		if (path === '/api/notifications/read') return json(200, { unread_count: 0 });
 		if (path === '/api/air/spend') return json(200, SPEND);
+		// The AiR dock of the shell loads the main thread on each page. air.spec.ts has the full AiR mock.
+		if (path === '/api/air/thread') return json(200, { thread: { id: 1, kind: 'main', file_id: null }, messages: [], runs: [], spend: SPEND });
 		if (path === '/api/listings/1') return json(200, LISTING_DETAIL);
 		if (path === '/api/explorer/catalog') return json(200, CATALOG);
 		if (path === '/api/explorer/tables/core/listing') return json(200, TABLE);
