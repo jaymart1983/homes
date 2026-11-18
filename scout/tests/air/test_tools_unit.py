@@ -226,7 +226,8 @@ def test_chat_request_follows_the_model_rules() -> None:
     assert req["cache_control"] == {"type": "ephemeral"}
     assert req["fallbacks"] == "default" and req["betas"] == [provider.FALLBACK_BETA]
     assert "inference_geo" not in req
-    assert all(t.get("strict") for t in req["tools"] if "input_schema" in t)
+    strict = {t["name"] for t in req["tools"] if "input_schema" in t and t.get("strict")}
+    assert strict == set(tools.STRICT_TOOLS) & {t["name"] for t in req["tools"]}
 
 
 def test_research_request_sets_high_effort_and_format() -> None:
