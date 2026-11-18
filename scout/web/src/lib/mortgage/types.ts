@@ -1,0 +1,138 @@
+// Answers of /api/mortgage (scout/scout/api/mortgage.py). Each number is an estimate.
+import type { Basis, Lines, LoanType } from './calc';
+
+export interface Market {
+	rate_pct: number;
+	source: 'cfpb' | 'pmms';
+	label: string;
+	as_of: string | null;
+	stale: boolean;
+}
+
+export interface CashToClose {
+	down_payment: number;
+	closing_costs: number;
+	points_cost: number;
+	credits: number;
+	total: number;
+}
+
+export interface Scenario {
+	key: string;
+	label: string;
+	rate_pct: number;
+	monthly: Lines;
+	source?: string;
+	as_of?: string | null;
+	points?: number;
+	lock_expires?: string | null;
+	cash_to_close?: CashToClose;
+}
+
+export interface Incentive {
+	id: number | null;
+	kind: 'temporary_buydown' | 'permanent_buydown' | 'seller_credit' | 'advertised_rate' | 'other';
+	schedule: string | null;
+	rate_pct: number | null;
+	credit_usd: number | null;
+	conditions: string;
+	lender: string;
+	expires_on: string | null;
+	source: 'description' | 'photo' | 'research';
+	source_ref: string;
+	label: string;
+	years: { year: string; rate: number; monthly: Lines }[];
+	effective_rate_pct: number | null;
+	monthly: Lines | null;
+}
+
+export interface ListingEstimate {
+	label: string;
+	listing_id: number;
+	price: number;
+	down_payment: number;
+	down_pct: number;
+	loan_amount: number;
+	ltv_pct: number;
+	loan_type: LoanType;
+	rate_type: string;
+	term_years: number;
+	tax: { annual: number; rate_pct: number; source: string };
+	insurance: { annual: number; source: string };
+	hoa: { monthly: number; known: boolean };
+	market: Market | null;
+	note_rate_pct: number | null;
+	scenarios: Scenario[];
+	incentives: Incentive[];
+	cash_to_close: CashToClose;
+	notes: string[];
+	profile_set: boolean;
+	basis: Basis;
+	ratios: { dti: number | null; front_end: number | null; back_end: number | null };
+	cash_available: number | null;
+}
+
+export interface Profile {
+	income_amount: number | null;
+	income_period: 'monthly' | 'annual';
+	borrower1_score: number | null;
+	borrower2_score: number | null;
+	monthly_debts: number | null;
+	down_cash: number | null;
+	down_pct: number | null;
+	closing_reserve: number | null;
+	loan_type: LoanType;
+	jumbo_aware: boolean;
+	term_years: 15 | 30;
+	points_max: number;
+	pmi_rate_pct: number | null;
+	tax_rate_slco_pct: number | null;
+	tax_rate_utah_pct: number | null;
+	tax_rate_other_pct: number | null;
+	insurance_annual: number | null;
+	closing_cost_pct: number;
+}
+
+export interface Offer {
+	id?: number;
+	lender: string;
+	rate_pct: number | null;
+	apr_pct: number | null;
+	points: number;
+	lender_credits: number;
+	lock_days: number | null;
+	lock_expires: string | null;
+	fees: number;
+	notes: string;
+}
+
+export interface ProfileView {
+	profile: Profile | null;
+	offers: Offer[];
+	income_monthly: number | null;
+	ratios: { dti: number | null };
+	market: Market | null;
+	market_basis: { loan_type: string; term_years: number; ltv_pct: number };
+	label: string;
+}
+
+export const EMPTY_PROFILE: Profile = {
+	income_amount: null,
+	income_period: 'annual',
+	borrower1_score: null,
+	borrower2_score: null,
+	monthly_debts: null,
+	down_cash: null,
+	down_pct: 20,
+	closing_reserve: null,
+	loan_type: 'conventional',
+	jumbo_aware: true,
+	term_years: 30,
+	points_max: 0,
+	pmi_rate_pct: null,
+	tax_rate_slco_pct: null,
+	tax_rate_utah_pct: null,
+	tax_rate_other_pct: null,
+	insurance_annual: null,
+	closing_cost_pct: 3
+};

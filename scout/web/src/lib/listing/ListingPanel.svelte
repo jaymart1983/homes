@@ -15,6 +15,7 @@
 	import { api, errorText } from '../api';
 	import ResearchStatus from '../candidates/ResearchStatus.svelte';
 	import ListingClusters from '../cluster/ListingClusters.svelte';
+	import MortgageSection from '../mortgage/MortgageSection.svelte';
 	import { count, date, price } from '../format';
 	import AreaReport from './AreaReport.svelte';
 	import Gallery from './Gallery.svelte';
@@ -203,6 +204,9 @@
 
 		<!-- PC-9: insurance estimate, tax lines, hazards and the permit portal link. Stored values only. -->
 		<PropertyContext listingId={l.id} />
+
+		<!-- Owner, 2026-11-18: the monthly cost with the household mortgage defaults. Collapsed by default. -->
+		<MortgageSection listingId={l.id} />
 
 		<!-- AI-8b: the area report. The map draws its parcel polygon and items while the panel is open. -->
 		<AreaReport listingId={l.id} bind:this={areaReport} />

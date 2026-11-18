@@ -92,3 +92,6 @@ core.listing_features
 # Place location check (1350). Moved points and address point lookups.
 core.place_location_fix
 core.place_address_check
+
+# Mortgage (1370). Financing incentives of a listing. The mortgage profile tables are app only and never listed.
+core.listing_incentive

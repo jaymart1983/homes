@@ -8,6 +8,7 @@ export function isMapPath(pathname: string): boolean {
 
 const TITLES: [string, string][] = [
 	['/profile', 'Profile'],
+	['/mortgage', 'Mortgage'],
 	['/feed', 'Feed'],
 	['/admin', 'Admin'],
 	['/settings', 'Settings'],

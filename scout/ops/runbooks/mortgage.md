@@ -1,0 +1,36 @@
+# Mortgage profile and market rate estimate
+
+Owner request of 2026-11-18. Migration `1370_mortgage.sql`. Code: `scout/scout/core/mortgage*.py`,
+`scout/scout/api/mortgage.py`, `scout/scout/jobs/mortgage_rates.py`, `scout/web/src/lib/mortgage/`.
+
+## Privacy
+
+- `core.mortgage_profile` and `core.mortgage_offer` hold income, credit scores, debts and cash.
+  Only `scout_app` has a grant. They are not in `readonly-tables.txt`. No AI tool and no prompt reads them.
+- At each save the app writes `core.mortgage_terms`: the payment inputs only (down payment, loan type, term,
+  points, PMI, tax and insurance defaults, offer rates and the 20-point credit band of the rate query).
+  `scout_worker` reads it for the rate job and for the AI tools `estimate_payment` and `get_listing`.
+- The AI gets `scout.core.mortgage.ai_view()` only: payments, rates, cash to close. No ratio, no income.
+- The database backup role reads each table (pg_read_all_data). The backup thus holds the profile.
+
+## Deploy steps (lead)
+
+1. Apply the migrations (dbmate). 1370 adds the tables, the providers and three settings.
+2. Enable the PMMS provider. It is the working source today:
+   `UPDATE jobs.provider SET enabled = true WHERE key = 'freddie-pmms';`
+3. Optional: enable `cfpb-rates`. On 2026-11-18 the CFPB rate checker answered 301 and then 404.
+   The job tries it first and falls back to PMMS after one failed request each day. Keep it off until
+   the CFPB endpoint answers again.
+4. The worker tick queues the first run within a minute. Check `core.mortgage_rate` for rows.
+5. Restart the worker after the deploy, so that it loads `scout.jobs.mortgage_rates`.
+
+## Settings (`ops.setting`)
+
+| Key | Default | Rule |
+|---|---|---|
+| `mortgage.rates_interval_hours` | 24 | Hours between two runs (6 to 168). |
+| `mortgage.rates_daily_cap` | 6 | Requests in 24 hours over both providers (0 to 24). |
+| `mortgage.conforming_limit` | 832750 | Conforming loan limit in USD. A conventional loan above it uses the jumbo rate. |
+
+The provider rows also have `daily_request_budget` (cfpb-rates 24, freddie-pmms 4) and a gap of 5 s.
+Both providers are free (billing mode free).
