@@ -230,6 +230,8 @@ async def get_file_live(
             "body_md": row.get("body_md") if changed else None,
             "refs": await files.body_refs(conn, row.get("body_md") or "") if changed else None,
             "run": await files.live_run(conn, file_id),
+            "summary_md": row.get("summary_md") or "",
+            "summary_at": row.get("summary_at"),
         }
     return _out(result)
 

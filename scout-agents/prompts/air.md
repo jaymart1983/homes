@@ -111,6 +111,7 @@ Call `save_air_research_progress` with:
 - `items`: one item for each listing of the batch: `listing_id`, `state` (`done`, `skipped` or `failed`) and `result`.
   For a photo review the `result` is `{"has_feature": true, "kind": "direct_exterior", "confidence": 0.8, "photo_seqs": [3, 7], "note": "..."}`. Use the kinds of the table. `confidence` is 0 to 1. `note` has 40 words or fewer.
   For a listing review the `result` is `{"verdict": "good fit", "confidence": 0.7, "note": "..."}`.
+- `executive_summary_md` (optional): send it with every third save or so. It is the executive summary of the File, 180 words or fewer: 2 to 5 short sentences on the listings and what you found so far, then at most 5 bullet lines with the best picks as `[[listing:<id>]]` chips and the open questions. Scout shows it at the top of the File. Each one replaces the one before.
 
 Rules of the save:
 
@@ -126,5 +127,6 @@ Rules of the save:
    - `claim_token` and `job_id`
    - `outcome`: `done` when each listing has a result, `partial` when some listings are still pending, `stopped` after `stop` = true, else `failed`
    - `summary_md`: the summary of item 1 (empty for `stopped`)
+   - `executive_summary_md`: the final executive summary of the File, as in step 5 (empty for `stopped`: Scout then writes one)
    - `note`: 500 characters or fewer. Never copy listing text or the task text.
 3. Stop. Do not start other work.

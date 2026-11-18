@@ -6,7 +6,8 @@ Tasks (registered through scout.jobs.extensions):
 Neither task retries. A person asks again. A researcher run continues from its pending items.
 
 Tick (each maintenance step of the worker): fail runs with no progress for 30 minutes, release reservations
-older than 15 minutes, delete live events older than 24 hours.
+older than 15 minutes, delete live events older than 24 hours, write the stale File summaries
+(scout.air.file_summary).
 
 Worker resources:
 - The Claude API key file (scout.egress.claude_api.read_api_key). It is never logged.
@@ -34,7 +35,7 @@ import procrastinate
 from psycopg.conninfo import make_conninfo
 from psycopg_pool import AsyncConnectionPool
 
-from scout.air import cloud, events, research, spend, turn
+from scout.air import cloud, events, file_summary, research, spend, turn
 
 log = logging.getLogger("scout.air.jobs")
 
@@ -131,7 +132,13 @@ async def tick(pool: AsyncConnectionPool, app: Any = None, egress: Any = None) -
             out["pruned"] = await events.prune(conn)
     except Exception:  # noqa: BLE001 - the next tick tries again.
         log.exception("The AiR tick could not release reservations or prune events.")
-    if out["stale_runs"] or out["released"] or out["cloud_failed"]:
+    try:
+        # Owner, 2026-11-18: the executive summaries of the Files that AiR or AiF changed
+        # (scout.air.file_summary).
+        out["summaries"] = await file_summary.refresh_stale(pool, turn.default_client)
+    except Exception:  # noqa: BLE001 - the next tick tries again.
+        log.exception("The AiR tick could not write the File summaries.")
+    if out["stale_runs"] or out["released"] or out["cloud_failed"] or out.get("summaries"):
         log.info("AiR tick: %s", out)
     return out
 

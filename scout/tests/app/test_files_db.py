@@ -424,3 +424,45 @@ def test_note_blocks_belong_to_their_author(client: TestClient, who: Who, people
     assert len(client.get(f"/api/files/{f['id']}").json()["note_blocks"]) == 1
     assert client.put(f"{base}/999999", json={"body": "x"}).status_code == 404
     assert client.post("/api/files/999999999/notes/blocks", json={"body": "x"}).status_code == 404
+
+
+def test_executive_summary_and_the_stale_mark(database: dict, people: dict[str, int]) -> None:
+    """Owner, 2026-11-18: an AiR or AiF change marks the summary stale. A summary keeps the version."""
+
+    async def run() -> None:
+        pool = AsyncConnectionPool(
+            database["dsn"], kwargs={"autocommit": True}, min_size=1, max_size=2, open=False
+        )
+        await pool.open(wait=True)
+        try:
+            async with pool.connection() as conn:
+                file_id = await files.create_file(
+                    conn, title=f"Summary {TAG}", kind="research", body_md="", actor="air"
+                )
+                await files.update_file(conn, file_id, actor="air", append_md="Found [[listing:1]].")
+                row = await files.get_file(conn, file_id)
+                assert row is not None and row["summary_md"] == ""
+                stale = await conn.execute("SELECT summary_stale FROM core.file WHERE id = %s", (file_id,))
+                assert (await stale.fetchone()) == (True,)
+                # The quiet time keeps a File that changed now out of the tick.
+                assert file_id not in await files.stale_summaries(conn, limit=50, quiet_s=3600)
+                assert file_id in await files.stale_summaries(conn, limit=500, quiet_s=0)
+                await files.set_summary(conn, file_id, "  Two listings so far.  ")
+                row = await files.get_file(conn, file_id)
+                assert row is not None and row["summary_md"] == "Two listings so far." and row["version"] == 2
+                assert file_id not in await files.stale_summaries(conn, limit=500, quiet_s=0)
+                # A person changes the text: the summary stays as it is.
+                await files.update_file(conn, file_id, actor=f"user:{people['anna']}", append_md="Mine.")
+                assert file_id not in await files.stale_summaries(conn, limit=500, quiet_s=0)
+                # AiF sends a summary with its change: the summary is new and not stale.
+                await files.update_file(conn, file_id, actor="air", append_md="More.", summary_md="New.")
+                row = await files.get_file(conn, file_id)
+                assert row is not None and row["summary_md"] == "New." and row["version"] == 4
+                listed = await files.list_files(conn, q=f"Summary {TAG}")
+                assert listed[0]["summary_md"] == "New."
+                with pytest.raises(files.FileError):
+                    await files.set_summary(conn, file_id, "x" * (files.MAX_SUMMARY + 1))
+        finally:
+            await pool.close()
+
+    asyncio.run(run())

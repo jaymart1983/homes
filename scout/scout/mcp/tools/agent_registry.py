@@ -156,8 +156,11 @@ TOOLS = (
         "Use while you work in the air task, after each 5 to 10 listings or each finished section. "
         "append_md: one Markdown section, 20,000 characters or fewer, no image and no HTML. It is added at "
         "the end of the File. items: 25 or fewer {listing_id, state done|skipped|failed, result object}. "
-        "progress {done, total}: only for a run with no listings. Returns: stop (true when a person stopped "
-        "the run), file_id, version, progress and items. Renews the lease. " + _ERRORS,
+        "progress {done, total}: only for a run with no listings. executive_summary_md: optional, 4,000 "
+        "characters or fewer: the new executive summary of the File (its listings and what the research "
+        "found so far). Returns: stop (true when a person stopped the run), file_id, version, progress and "
+        "items. "
+        "Renews the lease. " + _ERRORS,
     ),
     (
         agent_air.finish_air_research,
@@ -165,7 +168,9 @@ TOOLS = (
         _write("Finish the AiR research"),
         "Use last in the air task instead of finish_agent_run. outcome is done, partial, failed or stopped. "
         "summary_md: the summary Markdown, 20,000 characters or fewer. It goes at the top of the File. "
-        "note: 500 characters or fewer, no listing text. Ends the run, the job and the lease. " + _ERRORS,
+        "note: 500 characters or fewer, no listing text. executive_summary_md: optional, 4,000 characters "
+        "or fewer: the executive summary of the File. Without it, Scout writes one. Ends the run, the job "
+        "and the lease. " + _ERRORS,
     ),
 )
 
