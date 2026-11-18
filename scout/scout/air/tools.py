@@ -1018,16 +1018,20 @@ async def start_research(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any])
     decision = await cloud.decide(conn)
     on_cloud = decision.backend == "cloud"
     cap = ctx.max_listings_per_run if on_cloud else ctx.max_photo_listings_per_run
+    backend = "cloud" if on_cloud else "api"
     if found > cap and not a.get("first_only"):
-        # A capped review asks first (owner, 2026-11-17).
+        # A capped review asks first (owner, 2026-11-17). Round 4: the limit is the one of the backend
+        # that runs it (cloud: air.max_listings_per_run, API: air.max_photo_listings_per_run).
+        # One run covers it all.
         return {
             "status": "needs_choice",
             "total": found,
             "cap": cap,
-            "next": f"First try to narrow the set with place or bbox, if the user named a place. Else ask in "
-            f'one line: "There are {found} listings. A {kind.replace("_", " ")} takes {cap} at most. Review '
-            f'the first {cap}, or narrow it to a place?" If the user says yes, call start_research again '
-            "with first_only true. Never ask the user to move or zoom the map.",
+            "backend": backend,
+            "next": f"First try to narrow the set with place, bbox or min_garage, if the user named one. "
+            f'Else ask in one line: "There are {found} listings. One run covers {cap} homes at most. '
+            f'Review the first {cap}, or narrow it?" If the user says yes, call start_research again with '
+            "first_only true. Never say batches. Never ask the user to move or zoom the map.",
         }
     ids = ids[:cap]
     counts: list[int] = []
@@ -1135,14 +1139,17 @@ async def start_research(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any])
         "listings": len(ids),
         "estimate_usd": float(estimate),
         "scope_used": used,
+        "backend": "cloud" if on_cloud else "api",
+        "cap": cap,
     }
     if on_cloud:
-        out["backend"] = "cloud"
         out["next"] = (
             "Tell the user in one line that the research runs in a cloud session and fills its File."
         )
     if found > len(ids):
-        out["note"] = f"The scope has {found} listings. The run takes the first {len(ids)}."
+        out["note"] = (
+            f"The scope has {found} listings. One run covers {cap} at most. It takes the first {len(ids)}."
+        )
     return out
 
 
@@ -1612,7 +1619,8 @@ TOOLS: tuple[AirTool, ...] = (
         "Start a background researcher. Use it for big work: reviewing many photos (photo_review), judging "
         "listings in depth (listing_eval) or researching an area (area_research). The user can keep "
         "chatting. "
-        "The result arrives as a File. Returns run_id, listing count and the cost estimate.",
+        "The result arrives as a File. Returns run_id, listing count, the cost estimate, backend and cap "
+        "(the most listings of one run).",
         _obj(
             {
                 "kind": _enum(RUN_KINDS, "Kind of research."),

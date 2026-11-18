@@ -645,7 +645,7 @@ def test_start_research_uses_the_api_when_paused(
         "file_title": "Views",
     }
     out, _ = run_tool(adb, "start_research", args)
-    assert "backend" not in out and run_row(su, out["run_id"])["backend"] == "api"
+    assert out["backend"] == "api" and run_row(su, out["run_id"])["backend"] == "api"
     assert job_of(su, out["run_id"]) is None and api_jobs(su) == 1
 
 
@@ -684,3 +684,25 @@ def test_photo_list_route(
         assert r.status_code == 403 and r.json()["error"]["code"] == "not_in_claim"
         r = client.get("/agent/air/" + "A" * 43 + "/1")
         assert r.status_code == 403 and r.json()["error"]["code"] == "lease_expired"
+
+
+def test_gate_allows_three_cloud_runs_at_the_same_time(adb: dict[str, Any], su: psycopg.Connection) -> None:
+    """Round 4: an active cloud run does not send a new run to the API. Up to 3 cloud runs run in parallel."""
+    run_id = make_run(adb, [1])
+    assert dispatch(adb, run_id)
+    job = job_of(su, run_id)
+    others = [make_run(adb, [2]) for _ in range(cloud.PARALLEL_RUNS)]
+    for other in others:
+        su.execute(
+            "INSERT INTO jobs.agent_job (kind, air_run_id, requested_by, origin, state, fired_at)"
+            " VALUES ('air_research', %s, 'test', 'chat', %s, now())",
+            (other, "fired"),
+        )
+    ok, report = gate(adb, job)
+    assert not ok and report.deferred[job["id"]] == "parallel_limit"
+    # One active run ends: the job can fire.
+    su.execute(
+        "UPDATE jobs.agent_job SET state = 'done', finished_at = now() WHERE air_run_id = %s", (others[0],)
+    )
+    ok, report = gate(adb, job)
+    assert ok and not report.deferred

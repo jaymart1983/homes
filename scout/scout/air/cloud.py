@@ -57,6 +57,8 @@ KIND = af.KIND_AIR
 ORIGIN = "chat"
 # Cloud runs that can start each local day and each week (America/Denver). agents.caps can lower them.
 DAILY_RUNS = 10
+#: Round 4: cloud runs that can run at the same time (fired or claimed). A new run waits in the queue.
+PARALLEL_RUNS = 3
 WEEKLY_RUNS = 40
 DAILY_CAP_KEY = "air_daily"
 WEEKLY_CAP_KEY = "air_weekly"
@@ -127,6 +129,16 @@ async def runs_since(conn: AsyncConnection, start: datetime, *, fired: bool, exc
             " AND state <> 'cancelled'"
         )
     cur = await conn.execute(query, (KIND, exclude_job, start))
+    row = await cur.fetchone()
+    return int(row[0]) if row else 0
+
+
+async def active_runs(conn: AsyncConnection, *, exclude_job: int = 0) -> int:
+    """Return the count of air jobs that run now (fired or claimed)."""
+    cur = await conn.execute(
+        "SELECT count(*) FROM jobs.agent_job WHERE kind = %s AND id <> %s AND state IN ('fired', 'claimed')",
+        (KIND, exclude_job),
+    )
     row = await cur.fetchone()
     return int(row[0]) if row else 0
 

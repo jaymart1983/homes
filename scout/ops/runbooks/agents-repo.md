@@ -73,8 +73,11 @@ Never add a portal host (`redfin.com`, `zillow.com`, `realtor.com`, `homes.com`,
 Setup script of each environment (also in `scout-agents/README.md`):
 
 ```bash
+set -e
 python3 -c 'import sys; assert sys.version_info >= (3, 11), "Python 3.11 or later is necessary."'
-python3 -m pip install --quiet --require-hashes -r tools/requirements.txt
+# The setup script does not run in the repository folder. Find the requirements file first.
+req=$(find / -path '*/scout-agents/tools/requirements.txt' -not -path '/proc/*' 2>/dev/null | head -1)
+[ -n "$req" ] && python3 -m pip install --quiet --require-hashes -r "$req" || echo "requirements not found"
 ```
 
 ## 5. Cloud tasks

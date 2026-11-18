@@ -48,6 +48,11 @@ async def gate_air_job(conn: AsyncConnection, job: Any, now: datetime, report: a
         report.cancelled.append(job.id)
         log.info("The agent job %s is cancelled. Its AiR run is not open.", job.id)
         return False
+    if await cloud.active_runs(conn, exclude_job=job.id) >= cloud.PARALLEL_RUNS:
+        # Round 4: 3 or fewer cloud runs at the same time. The job fires on a later tick.
+        report.deferred[job.id] = "parallel_limit"
+        log.info("%s AiR cloud runs are active. The agent job %s waits.", cloud.PARALLEL_RUNS, job.id)
+        return False
     daily, weekly = await cloud.read_caps(conn)
     if await cloud.runs_since(conn, af.day_start(now), fired=True, exclude_job=job.id) >= daily:
         nxt = af.day_start(now) + timedelta(days=1)

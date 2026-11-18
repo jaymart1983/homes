@@ -64,8 +64,11 @@ For production later: a second connector `Scout Agent`, URL `https://app.scoutgu
 5. Setup script:
 
    ```bash
+   set -e
    python3 -c 'import sys; assert sys.version_info >= (3, 11), "Python 3.11 or later is necessary."'
-   python3 -m pip install --quiet --require-hashes -r tools/requirements.txt
+   # The setup script does not run in the repository folder. Find the requirements file first.
+   req=$(find / -path '*/scout-agents/tools/requirements.txt' -not -path '/proc/*' 2>/dev/null | head -1)
+   [ -n "$req" ] && python3 -m pip install --quiet --require-hashes -r "$req" || echo "requirements not found"
    ```
 
 ### 1.3 The routine
