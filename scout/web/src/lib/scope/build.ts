@@ -49,7 +49,7 @@ export function scopeSelection(s: Selection | null): MapScope['selected'] {
 export interface ScopeInput {
 	bounds: [number, number, number, number] | null;
 	zoom: number | null;
-	savedArea: { id: number; name: string } | null;
+	savedArea: { id: number; name: string; bounds?: [number, number, number, number] } | null;
 	/** The filtered listings (the map data). */
 	shown: FeatureCollection;
 	listingsOn: boolean;
@@ -67,6 +67,7 @@ export function buildScope(i: ScopeInput): Partial<MapScope> {
 		zoom: i.zoom === null ? null : Math.round(i.zoom * 100) / 100,
 		saved_area_id: i.savedArea?.id ?? null,
 		saved_area_name: i.savedArea?.name ?? null,
+		saved_area_bounds: i.savedArea?.bounds ? (i.savedArea.bounds.map((v) => Math.round(v * 1e6) / 1e6) as [number, number, number, number]) : null,
 		visible_listing_ids: visible.ids,
 		visible_listing_total: visible.total,
 		layers: [...i.layers],

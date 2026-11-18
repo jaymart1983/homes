@@ -45,6 +45,8 @@
 	import { CHIP_LABELS, getOptionalPrefs, loadOptionalLayers, setOptionalPrefs, type OptionalInfo, type OptionalLayer } from '../lib/map/optional';
 	import SavedAreas from '../lib/map/SavedAreas.svelte';
 	import AreaCard from '../lib/map/AreaCard.svelte';
+	import DrawBar from '../lib/map/DrawBar.svelte';
+	import { filterToArea } from '../lib/map/areaFilter';
 	import { cameraFor, loadAreas, outline, readSelected, sameAreas, writeSelected, type Bounds, type PolygonGeometry, type SavedArea } from '../lib/map/savedAreas';
 	import type { CameraRequest, Selection } from '../lib/map/types';
 	import { parseLayers, parseSel } from '../lib/links/deeplink';
@@ -103,8 +105,12 @@
 		return new Set(filters.area_ids.flatMap((a) => areaIds[a] ?? []));
 	});
 	let clusterDistances = $state<ListingDistances | null>(null);
-	let shown = $derived(
-		applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) })
+	// Owner, 2026-11-18: a selected Saved Area hides the listings outside its shape (lib/map/areaFilter.ts).
+	let shown = $derived.by(() =>
+		filterToArea(
+			applyFilters(listings, filters, { areaIds: areaSet, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) }),
+			savedArea?.geometry
+		)
 	);
 	// The Files of each listing: a File tab on its pill, and a half-pulled tile while it is selected.
 	let byListing = $derived(filesByListing(filesStore.tiles));
@@ -134,6 +140,7 @@
 	let pendingArea = $state<PolygonGeometry | null>(null);
 	let drawing = $state(false);
 	let drawPoints = $state(0);
+	let drawSnap = $state(true);
 	// The map view after each move (250 ms debounce). The scope and "Save current view" use it.
 	let viewBounds = $state<Bounds | null>(null);
 	let viewZoom = $state<number | null>(null);
@@ -616,7 +623,7 @@
 		const patch = buildScope({
 				bounds: viewBounds,
 				zoom: viewZoom,
-				savedArea: savedArea ? { id: savedArea.id, name: savedArea.name } : null,
+				savedArea: savedArea ? { id: savedArea.id, name: savedArea.name, bounds: savedArea.bounds } : null,
 				shown,
 				listingsOn: visible.listings,
 				layers: layersOn,
@@ -780,6 +787,7 @@
 		{drawing}
 		ondrawn={(g) => ((drawing = false), (pendingArea = g))}
 		ondrawpoints={(n) => (drawPoints = n)}
+		{drawSnap}
 		{onview}
 		flavor={theme.effective}
 		{basemapPref}
@@ -841,11 +849,7 @@
 			</LayerPopover>
 		{/if}
 		{#if drawing}
-			<div class="drawbar" role="group" aria-label="Draw area" data-testid="draw-bar">
-				<span title="Click to add points. Double-click to finish.">Draw area · {drawPoints} points</span>
-				<button class="primary" disabled={drawPoints < 3} onclick={finishDraw}>Finish</button>
-				<button onclick={() => (drawing = false)}>Cancel</button>
-			</div>
+			<DrawBar points={drawPoints} snap={drawSnap} onsnap={(on) => (drawSnap = on)} onundo={() => mapView?.undoDraw()} onfinish={finishDraw} oncancel={() => (drawing = false)} />
 		{/if}
 	</div>
 
@@ -1058,25 +1062,6 @@
 		border-color: var(--accent);
 		color: var(--accent);
 		font-weight: 600;
-	}
-	.drawbar {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		background: var(--surface);
-		box-shadow: var(--shadow);
-		border-radius: var(--radius);
-		padding: 4px 4px 4px 12px;
-		max-width: 100%;
-	}
-	.drawbar span {
-		font-size: 0.9rem;
-		white-space: nowrap;
-	}
-	.primary {
-		background: var(--accent);
-		color: var(--accent-text);
-		border-color: var(--accent);
 	}
 	.seg {
 		display: inline-flex;

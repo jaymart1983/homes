@@ -13,6 +13,8 @@ export interface MapScope {
 	zoom: number | null;
 	saved_area_id: number | null;
 	saved_area_name: string | null;
+	/** West, south, east, north of the selected Saved Area. AiR gets it as the box of the focus. */
+	saved_area_bounds?: [number, number, number, number] | null;
 	/** The filtered listings in the bounds, at most MAX_VISIBLE_IDS. */
 	visible_listing_ids: number[];
 	visible_listing_total: number;
@@ -32,6 +34,7 @@ export function emptyScope(): MapScope {
 		zoom: null,
 		saved_area_id: null,
 		saved_area_name: null,
+		saved_area_bounds: null,
 		visible_listing_ids: [],
 		visible_listing_total: 0,
 		layers: [],

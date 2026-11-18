@@ -72,6 +72,8 @@
 		drawing?: boolean;
 		ondrawn?: (g: PolygonGeometry) => void;
 		ondrawpoints?: (n: number) => void;
+		/** Owner, 2026-11-18: new segments snap to roads, paths and natural lines. False: straight segments. */
+		drawSnap?: boolean;
 		/** S5: called after each move with the view bounds (west, south, east, north) and the zoom. */
 		onview?: (bounds: Bounds, zoom: number) => void;
 		flavor: 'light' | 'dark';
@@ -106,6 +108,7 @@
 		drawing = false,
 		ondrawn,
 		ondrawpoints,
+		drawSnap = true,
 		onview,
 		flavor,
 		basemapPref,
@@ -485,7 +488,9 @@
 				draw = null;
 				ondrawn?.(g);
 			},
-			onpoints: (n) => ondrawpoints?.(n)
+			snap: untrack(() => drawSnap),
+			onchange: (s) => ondrawpoints?.(s.points),
+			marker: (el, at) => new maplibregl.Marker({ element: el }).setLngLat(at).addTo(m)
 		});
 	}
 	$effect(() => {
@@ -497,10 +502,19 @@
 			draw = null;
 		}
 	});
+	$effect(() => {
+		const on = drawSnap;
+		draw?.setSnap(on);
+	});
 
 	/** Close the drawn polygon. Returns false when it has fewer than three points. */
 	export function finishDraw(): boolean {
 		return draw?.finish() ?? false;
+	}
+
+	/** Remove the last drawn point. */
+	export function undoDraw(): void {
+		draw?.undo();
 	}
 
 	// Layer chips.
