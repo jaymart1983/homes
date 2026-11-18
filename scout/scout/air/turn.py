@@ -400,6 +400,8 @@ async def _finish(
         view = await events.emit_message(conn, reply_id) if cur.rowcount else None
         if ctx is not None:
             for file_id, title in ctx.files_written:
+                if file_id in ctx.files_opened:
+                    continue
                 await events.emit(conn, thread_id, "file", {"file_id": file_id, "title": title})
         state_now = await spend.cap_state(conn)
         await events.emit(conn, thread_id, "spend", {"spend": state_now.as_json()})
@@ -481,7 +483,10 @@ async def _with_client(
         now=now,
     )
     async with pool.connection() as conn:
-        ctx.max_listings_per_run = await tools.setting_int(conn, "air.max_listings_per_run", 60, high=500)
+        ctx.max_listings_per_run = await tools.setting_int(conn, "air.max_listings_per_run", 500, high=2000)
+        ctx.max_photo_listings_per_run = await tools.setting_int(
+            conn, "air.max_photo_listings_per_run", 60, high=500
+        )
         ctx.max_photos_per_listing = await tools.setting_int(conn, "air.max_photos_per_listing", 40, high=200)
     turn = provider.Turn(
         model=model,

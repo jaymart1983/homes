@@ -181,6 +181,8 @@ async def get_file(file_id: FileId, request: Request, user: User) -> Any:
             "notes": await files.notes(conn, file_id),
             "review": _review_out(await files.current_review(conn, file_id)),
             "comments": await files.comments(conn, file_id),
+            "refs": await files.body_refs(conn, row.get("body_md") or ""),
+            "run": await files.live_run(conn, file_id),
         }
         await files.mark_seen(conn, file_id, user.user_id)
         # Opening the File reads its notifications.
@@ -189,6 +191,30 @@ async def get_file(file_id: FileId, request: Request, user: User) -> Any:
             " WHERE user_id = %s AND link = %s AND read_at IS NULL",
             (user.user_id, _link(file_id)),
         )
+    return _out(result)
+
+
+@router.get("/files/{file_id}/live")
+async def get_file_live(
+    file_id: FileId, request: Request, since: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0
+) -> Any:
+    """Return the AiR run of a File and the text when its version is newer than `since`.
+
+    The File view polls this while AiR writes the File. It marks nothing seen.
+    """
+    async with get_pools(request).app.connection() as conn:
+        row = await files.get_file(conn, file_id)
+        if row is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "The File does not exist.")
+        version = int(row["version"])
+        changed = version > since
+        result = {
+            "version": version,
+            "title": row["title"],
+            "body_md": row.get("body_md") if changed else None,
+            "refs": await files.body_refs(conn, row.get("body_md") or "") if changed else None,
+            "run": await files.live_run(conn, file_id),
+        }
     return _out(result)
 
 

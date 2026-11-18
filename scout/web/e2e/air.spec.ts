@@ -125,6 +125,20 @@ test('a message carries the map scope and the reply streams in', async ({ page, 
 	await expect(link).toHaveCSS('border-style', 'none');
 });
 
+test('a cut list shows the two choice buttons, and a click sends the reply', async ({ page, context, baseURL }) => {
+	const air = await open(page, context, baseURL!);
+	const actions = [
+		{ label: 'Quick summary', reply: 'Quick summary' },
+		{ label: 'Start a File', reply: 'Start a File with a full review' }
+	];
+	await emit(page, 'message', { message: msg(3, { body: 'There are 423 listings here. Quick summary, or start a File with a full review?', actions }) });
+	const buttons = page.getByTestId('air-action');
+	await expect(buttons).toHaveText(['Quick summary', 'Start a File']);
+	await buttons.filter({ hasText: 'Start a File' }).click();
+	await expect.poll(() => air.posts.length).toBe(1);
+	expect(air.posts[0].text).toBe('Start a File with a full review');
+});
+
 test('a run card shows progress, then the File chip', async ({ page, context, baseURL }) => {
 	await open(page, context, baseURL!);
 	await emit(page, 'run', { run: run({}) });

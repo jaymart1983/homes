@@ -74,6 +74,8 @@ export interface FileDetail {
 	notes: FileNote[];
 	review: Review | null;
 	comments: FileComment[];
+	refs?: FileRef[];
+	run?: FileRun | null;
 }
 
 export interface Person {
@@ -104,6 +106,34 @@ export function listFiles(q = ''): Promise<{ files: FileTile[] }> {
 
 export function getFile(id: number): Promise<FileDetail> {
 	return api<FileDetail>(`/api/files/${id}`);
+}
+
+/** A record chip in a File text, with its label (listing address, place name, event title). */
+export interface FileRef {
+	type: 'listing' | 'place' | 'event';
+	id: number;
+	label: string | null;
+}
+
+/** The newest AiR run that writes a File. */
+export interface FileRun {
+	id: number;
+	kind: string;
+	state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'cap_reached';
+	progress: { done: number; total: number };
+}
+
+/** The live state of a File while AiR writes it. body_md and refs are null when the version is not newer than since. */
+export interface FileLive {
+	version: number;
+	title: string;
+	body_md: string | null;
+	refs: FileRef[] | null;
+	run: FileRun | null;
+}
+
+export function getFileLive(id: number, since: number): Promise<FileLive> {
+	return api<FileLive>(`/api/files/${id}/live?since=${since}`);
 }
 
 /** The record that a File links to. One key only. */

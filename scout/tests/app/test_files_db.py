@@ -143,6 +143,17 @@ def test_create_read_list_and_soft_delete(client: TestClient, db: psycopg.Connec
     ).fetchone() == (True,)
 
 
+def test_refs_and_the_live_view(client: TestClient) -> None:
+    f = new_file(client, "Live", body_md="Look at [[listing:1]]. Gone: [[listing:999999999]].")
+    body = client.get(f"/api/files/{f['id']}").json()
+    assert [(r["type"], r["id"]) for r in body["refs"]] == [("listing", 1)] and body["refs"][0]["label"]
+    assert body["run"] is None
+    live = client.get(f"/api/files/{f['id']}/live", params={"since": 0}).json()
+    assert live["version"] == 1 and live["body_md"].startswith("Look at") and live["run"] is None
+    same = client.get(f"/api/files/{f['id']}/live", params={"since": 1}).json()
+    assert same["body_md"] is None and same["refs"] is None
+
+
 def test_link_filters_find_the_file_of_a_record(client: TestClient) -> None:
     place = new_file(client, "Camp", kind="note", place_id=7001)
     area = new_file(client, "Hood", kind="neighborhood", area_id=7002)

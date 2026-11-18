@@ -14,6 +14,7 @@
 		deleteFile,
 		finishReview,
 		getFile,
+		getFileLive,
 		KIND_LABEL,
 		listUsers,
 		MAX_TITLE,
@@ -21,6 +22,8 @@
 		putNote,
 		requestReview,
 		type FileComment,
+		type FileRef,
+		type FileRun,
 		type FileDoc,
 		type FileNote,
 		type Person,
@@ -51,6 +54,11 @@
 	let commentText = $state('');
 	let busy = $state(false);
 	let airOpen = $state(false);
+	let refs = $state<FileRef[]>([]);
+	let liveRun = $state<FileRun | null>(null);
+	let pollTimer: ReturnType<typeof setTimeout> | null = null;
+	let gone = false;
+	const POLL_MS = 4000;
 	let version = 1;
 
 	let me = $derived(session.user?.id ?? 0);
@@ -117,11 +125,59 @@
 			comments = detail.comments;
 			myNote = detail.notes.find((n) => n.author_user_id === me)?.body ?? '';
 			editing = !detail.file.body_md;
+			refs = detail.refs ?? [];
+			liveRun = detail.run ?? null;
 			loadError = '';
+			schedulePoll();
 		} catch (err) {
 			loadError = err instanceof ApiError && err.status === 404 ? 'This File does not exist.' : errorText(err);
 		}
 	}
+
+	/** True while an AiR run writes this File. */
+	function runActive(r: FileRun | null): boolean {
+		return r !== null && (r.state === 'queued' || r.state === 'running');
+	}
+
+	function schedulePoll(): void {
+		if (pollTimer) clearTimeout(pollTimer);
+		pollTimer = null;
+		if (!gone && runActive(liveRun)) pollTimer = setTimeout(() => void poll(), POLL_MS);
+	}
+
+	/** Read the new File text while AiR writes it. A local edit in progress keeps its text. */
+	async function poll(): Promise<void> {
+		try {
+			const live = await getFileLive(id, version);
+			liveRun = live.run;
+			const idle = !editing && fileState === 'saved';
+			if (live.body_md !== null && idle) {
+				applyServer(live.version, live.title, live.body_md);
+				if (live.refs) refs = live.refs;
+			}
+			if (!runActive(live.run)) filesStore.refresh();
+		} catch {
+			// The next poll tries again.
+		}
+		schedulePoll();
+	}
+
+	/** A listing link in the text selects the listing on the map. */
+	function openRef(type: string, rid: number): boolean {
+		if (type !== 'listing') return false;
+		mapCommands.selectListing(rid);
+		return true;
+	}
+
+	let textRefs = $derived(refs.map((r) => ({ entity_type: r.type, entity_id: r.id, name: r.label })));
+	let runLine = $derived.by(() => {
+		const r = liveRun;
+		if (!r) return '';
+		if (runActive(r)) return r.progress.total ? `Researching… ${r.progress.done}/${r.progress.total}` : 'Researching…';
+		if (r.state === 'done') return 'Done';
+		if (r.state === 'cap_reached') return 'Stopped: budget limit';
+		return r.state === 'cancelled' ? 'Cancelled' : 'Research failed';
+	});
 
 	onMount(() => {
 		void load();
@@ -139,6 +195,8 @@
 	});
 
 	onDestroy(() => {
+		gone = true;
+		if (pollTimer) clearTimeout(pollTimer);
 		void fileSaver.flush();
 		void noteSaver.flush();
 	});
@@ -262,6 +320,12 @@
 				>
 			{/if}
 		</div>
+		{#if runLine}
+			<p class="live" class:active={runActive(liveRun)} data-testid="file-live" data-state={liveRun?.state} role="status" aria-live="polite">
+				{#if runActive(liveRun)}<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
+				<span>{runLine}</span>
+			</p>
+		{/if}
 		{#if notice}<p class="notice" role="status" data-testid="file-notice">{notice}</p>{/if}
 		{#if error}<p class="error" role="alert">{error}</p>{/if}
 
@@ -282,7 +346,7 @@
 					oninput={onBody}
 				></textarea>
 			{:else if body.trim()}
-				<div class="preview"><RichText text={body} /></div>
+				<div class="preview"><RichText text={body} refs={textRefs} onref={openRef} /></div>
 			{:else}
 				<p class="muted">Empty</p>
 			{/if}
@@ -438,6 +502,56 @@
 		color: var(--accent);
 		padding: 0;
 		text-decoration: underline;
+	}
+	/* The state of the AiR run that writes this File. */
+	.live {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin: 0;
+		font-size: 0.85rem;
+		font-weight: 550;
+		color: var(--text-2);
+	}
+	.live.active {
+		color: var(--accent);
+	}
+	.live[data-state='done'] {
+		color: var(--campground);
+	}
+	.dots {
+		display: inline-flex;
+		gap: 4px;
+	}
+	.dots i {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: var(--accent);
+		animation: bob 1.2s infinite ease-in-out;
+	}
+	.dots i:nth-child(2) {
+		animation-delay: 0.15s;
+	}
+	.dots i:nth-child(3) {
+		animation-delay: 0.3s;
+	}
+	@keyframes bob {
+		0%,
+		80%,
+		100% {
+			opacity: 0.25;
+			transform: translateY(0);
+		}
+		40% {
+			opacity: 1;
+			transform: translateY(-3px);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.dots i {
+			animation-duration: 3s;
+		}
 	}
 	.notice {
 		margin: 0;

@@ -114,9 +114,11 @@
 					touch();
 					runs = upsert(runs, r);
 				},
-				file(id, title) {
+				file(id, title, open) {
 					filesStore.refresh();
-					newFile = { id, title };
+					// "Start a File": the new File opens at once. It fills in while AiR works.
+					if (open && !fileId) filesStore.open(id);
+					else newFile = { id, title };
 				},
 				spend(s) {
 					spend = s;
@@ -353,7 +355,7 @@
 		{#each runs as r (r.id)}
 			<div class="run" data-testid="air-run" data-state={r.state} title={r.task}>
 				<div class="run-head">
-					<span class="kind">{r.kind.replace('_', ' ')}</span>
+					<span class="kind">{r.kind === 'data_review' ? 'Full review' : r.kind.replace('_', ' ')}</span>
 					<span class="state">{r.state.replace('_', ' ')}</span>
 				</div>
 				<div class="meter"><span style:width={`${r.progress.total ? Math.min(100, (100 * r.progress.done) / r.progress.total) : 0}%`}></span></div>

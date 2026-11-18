@@ -57,6 +57,7 @@ RUN_LABEL = {
     "photo_review": "Photo review",
     "listing_eval": "Listing review",
     "area_research": "Area research",
+    "data_review": "Full review",
 }
 _LOCK_SPACE = 0x41695252  # "AiRR"
 
@@ -689,9 +690,16 @@ async def _run(pool: AsyncConnectionPool, run_id: int, deps: ResearchDeps) -> di
         await events.emit_run(conn, run_id)
     title = default_title(run)
     state, error, body, file_id = "done", None, "", None
+    if run["kind"] == "data_review":
+        # The File exists from the start. The run streams its sections into it.
+        file_id = run.get("file_id")
     try:
         async with deps.client_factory(pool) as client:
-            if run["kind"] == "photo_review":
+            if run["kind"] == "data_review":
+                from scout.air import review
+
+                await review.data_review(pool, client, run)
+            elif run["kind"] == "photo_review":
                 body = await photo_review(pool, client, run, deps)
             else:
                 text, ctx = await tool_loop(pool, client, run, deps)

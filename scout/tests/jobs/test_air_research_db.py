@@ -278,3 +278,70 @@ def test_tick_fails_stale_runs(adb: dict[str, Any], fakes: dict[str, Any]) -> No
         assert (
             conn.execute("SELECT state FROM core.air_run WHERE id = %s", (run_id,)).fetchone()[0] == "failed"
         )
+
+
+def test_start_file_review_streams_into_the_file(
+    adb: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ "Start a File": the File opens at once with the stats summary. The run fills it in."""
+    dbutil.clean(adb["dsn"])
+    if not adb["has_file"]:
+        pytest.skip("core.file is missing.")
+    notify = dbutil.FakeNotify()
+    real = tools._module
+    monkeypatch.setattr(tools, "_module", lambda name: notify if name == "scout.notify" else real(name))
+    thread_id, _ = dbutil.make_thread(adb["dsn"], adb["users"]["jason"])
+
+    async def start() -> tuple[Any, tools.ToolCtx]:
+        pool = AsyncConnectionPool(
+            adb["worker"], min_size=1, max_size=2, kwargs={"autocommit": True}, open=False
+        )
+        await pool.open(wait=True)
+        try:
+            ctx = tools.ToolCtx(pool=pool, thread_id=thread_id, user_id=adb["users"]["jason"], snapshot={})
+            args = {"scope": "all", "title": "Lehi view - summary"}
+            return await tools.run_tool(ctx, "start_file_review", args), ctx
+        finally:
+            await pool.close()
+
+    outcome, ctx = asyncio.run(start())
+    assert not outcome.is_error, outcome.content
+    data = json.loads(outcome.content)
+    file_id, run_id = data["file_id"], data["run_id"]
+    assert (data["total"], data["reviewing"]) == (3, 3)
+    assert ctx.files_opened == {file_id} and ctx.full_view
+    with psycopg.connect(adb["dsn"]) as conn:
+        body, version = conn.execute(
+            "SELECT body_md, version FROM core.file WHERE id = %s", (file_id,)
+        ).fetchone()
+        opened = conn.execute(
+            "SELECT payload FROM ops.air_event WHERE thread_id = %s AND kind = 'file'", (thread_id,)
+        ).fetchall()
+        kind, run_file = conn.execute(
+            "SELECT kind, file_id FROM core.air_run WHERE id = %s", (run_id,)
+        ).fetchone()
+    assert "**3 listings**" in body and "## Details" in body and "Bottom line" not in body
+    assert opened == [({"file_id": file_id, "title": "Lehi view - summary", "open": True},)]
+    assert (kind, run_file) == ("data_review", file_id)
+
+    picks = {"picks": [{"listing_id": 2, "label": "good_value", "note": "Low price per sq ft."}]}
+    client = dbutil.FakeClient(
+        [
+            dbutil.message("end_turn", [dbutil.text(json.dumps(picks))], model="claude-opus-5-5"),
+            synthesis("Look at [[listing:2]] first."),
+        ]
+    )
+    out = run(adb, client, run_id)
+    assert out == {"run_id": run_id, "state": "done", "file_id": file_id}
+    batch = client.requests[0]
+    assert batch["output_config"]["format"]["type"] == "json_schema"
+    assert "image" not in json.dumps(batch["messages"])
+    with psycopg.connect(adb["dsn"]) as conn:
+        body, new_version = conn.execute(
+            "SELECT body_md, version FROM core.file WHERE id = %s", (file_id,)
+        ).fetchone()
+        done = conn.execute("SELECT progress_done FROM core.air_run WHERE id = %s", (run_id,)).fetchone()[0]
+    assert new_version > version and done == 3
+    assert "Good value: [[listing:2]]" in body
+    assert body.index("## Bottom line") < body.index("## Details")
+    assert notify.sent and notify.sent[0]["link"] == f"/?file={file_id}"

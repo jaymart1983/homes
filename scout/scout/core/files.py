@@ -494,3 +494,54 @@ async def other_parties(conn: AsyncConnection, file_id: int, user_id: int) -> li
         if user_id in parties:
             return sorted(parties - {user_id})
     return [u["id"] for u in await active_users(conn) if u["id"] != user_id]
+
+
+# ---------------------------------------------------------------- live view of an AiR File
+
+_REF_RE = re.compile(r"\[\[(listing|place|event):(\d{1,15})\]\]")
+MAX_REFS = 400
+_REF_SQL = {
+    "listing": "SELECT id, concat_ws(', ', address_line, city) AS label FROM core.listing WHERE id = ANY(%s)",
+    "place": "SELECT id, name AS label FROM core.place WHERE id = ANY(%s)",
+    "event": "SELECT id, title AS label FROM core.event WHERE id = ANY(%s)",
+}
+
+
+async def body_refs(conn: AsyncConnection, body: str) -> list[dict[str, Any]]:
+    """Return the record refs [{type, id, label}] of the chips in a File text, MAX_REFS or fewer.
+
+    The view shows a chip as a link with this label. A chip of a record that does not exist gets no ref.
+    """
+    wanted: dict[str, list[int]] = {}
+    count = 0
+    for kind, raw in _REF_RE.findall(body or ""):
+        ids = wanted.setdefault(kind, [])
+        rid = int(raw)
+        if rid not in ids and count < MAX_REFS:
+            ids.append(rid)
+            count += 1
+    out: list[dict[str, Any]] = []
+    for kind, ids in wanted.items():
+        cur = conn.cursor(row_factory=dict_row)
+        await cur.execute(_REF_SQL[kind], (ids,))
+        out += [{"type": kind, "id": int(r["id"]), "label": r["label"] or None} for r in await cur.fetchall()]
+    return out
+
+
+async def live_run(conn: AsyncConnection, file_id: int) -> dict[str, Any] | None:
+    """Return the newest AiR run that writes this File: {id, kind, state, progress:{done, total}}, or None."""
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(
+        "SELECT id, kind, state, progress_done, progress_total FROM core.air_run"
+        " WHERE file_id = %s ORDER BY id DESC LIMIT 1",
+        (file_id,),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    return {
+        "id": int(row["id"]),
+        "kind": row["kind"],
+        "state": row["state"],
+        "progress": {"done": int(row["progress_done"]), "total": int(row["progress_total"])},
+    }

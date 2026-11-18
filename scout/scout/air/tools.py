@@ -116,7 +116,10 @@ class ToolCtx:
     proxy: Any = None
     #: Counts the prompt tokens of the first photo review request of a task (count_tokens). Optional.
     counter: Callable[[str], Awaitable[int]] | None = None
-    max_listings_per_run: int = 60
+    #: The listings of a full data review (start_file_review). Setting air.max_listings_per_run.
+    max_listings_per_run: int = 500
+    #: The listings of a photo review or another researcher run. Setting air.max_photo_listings_per_run.
+    max_photo_listings_per_run: int = 60
     max_photos_per_listing: int = 40
     photos_left: int = MAX_PHOTOS_PER_RUN
     refs: dict[tuple[str, int], str] = field(default_factory=dict)
@@ -129,6 +132,8 @@ class ToolCtx:
     full_view: bool = False
     #: Quick-reply buttons of the reply: [{label, reply}].
     actions: list[dict[str, str]] = field(default_factory=list)
+    #: Files that the thread opened at once (start_file_review). The turn sends no second file event.
+    files_opened: set[int] = field(default_factory=set)
 
     def ref(self, kind: str, rid: Any, label: Any) -> None:
         if isinstance(rid, int) and not isinstance(rid, bool) and rid > 0 and len(self.refs) < 400:
@@ -834,7 +839,18 @@ async def start_research(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any])
             "no_listings", "The scope has no listings. Ask the user to move the map or pick an area."
         )
     found = len(ids)
-    ids = ids[: ctx.max_listings_per_run]
+    cap = ctx.max_photo_listings_per_run
+    if found > cap and not a.get("first_only"):
+        # A capped review asks first (owner, 2026-11-17).
+        return {
+            "status": "needs_choice",
+            "total": found,
+            "cap": cap,
+            "next": f'Ask in one line: "There are {found} listings here. A {kind.replace("_", " ")} takes '
+            f'{cap} at most. Review the first {cap}, or narrow the area?" If the user says yes, call '
+            "start_research again with first_only true.",
+        }
+    ids = ids[:cap]
     counts: list[int] = []
     if kind == "photo_review" and ids:
         from scout.api import photos
@@ -924,6 +940,120 @@ async def start_research(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any])
     }
     if found > len(ids):
         out["note"] = f"The scope has {found} listings. The run takes the first {len(ids)}."
+    return out
+
+
+async def start_file_review(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
+    """Start a File with a full review of ALL listings in a scope (owner, 2026-11-17).
+
+    The File gets a fast summary from the SQL stats at once. The run kind data_review then reviews each
+    listing (air.max_listings_per_run, default 500) and streams its results into the File.
+    """
+    from scout.air import review
+
+    resolved = await scope.resolve(conn, ctx.snapshot, a.get("scope", ""))
+    stats = await stats_for(conn, resolved, a)
+    total = int(stats.get("total") or 0)
+    if not total:
+        raise ToolRefused(
+            "no_listings", "The scope has no listings. Ask the user to move the map or pick an area."
+        )
+    where, params = _listing_where(resolved, a)
+    params["cap"] = ctx.max_listings_per_run
+    rows = await events.fetch(
+        conn,
+        f"SELECT l.id FROM core.listing l WHERE {' AND '.join(where)}"  # noqa: S608 - fixed SQL parts.
+        " ORDER BY l.list_price NULLS LAST, l.id LIMIT %(cap)s",
+        params,
+    )
+    ids = [int(r["id"]) for r in rows]
+    title = _clean_title(a.get("title") or "Listings review")
+    task = " ".join(str(a.get("task") or "").split())[:2000] or (
+        "Review each listing. Find good values, standouts and listings to be careful with."
+    )
+    model = await setting_text(conn, "air.research_model", budget.OPUS_5_5)
+    estimate = review.estimate(len(ids), model=model)
+    state = await spend.cap_state(conn, ctx.now)
+    if not state.allows(estimate):
+        return {
+            "status": "refused",
+            "code": "over_budget",
+            "estimate_usd": float(estimate),
+            "left_usd": float(state.left_usd),
+            "message": spend.cap_text(state)
+            if state.paused
+            else "The full review costs more than the budget that is left. Offer a quick summary.",
+        }
+    files = _files()
+    async with conn.transaction():
+        cur = await conn.execute(
+            "INSERT INTO core.air_run (thread_id, requested_by_user_id, kind, task, file_title,"
+            " progress_total,"
+            " estimate_usd, scope, listing_ids) VALUES (%s, %s, 'data_review', %s, %s, %s, %s, %s, %s)"
+            " RETURNING id",
+            (
+                ctx.thread_id,
+                ctx.user_id,
+                task,
+                title,
+                len(ids),
+                estimate,
+                Jsonb(dict(scope.clean_snapshot(ctx.snapshot), mode_used=resolved.mode)),
+                ids,
+            ),
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        run_id = int(row[0])
+        file_id = int(
+            await files.create_file(
+                conn,
+                title=title,
+                kind="research",
+                body_md=review.summary_md(stats, reviewing=len(ids)),
+                actor="air",
+                source_run_id=run_id,
+            )
+        )
+        await conn.execute("UPDATE core.air_run SET file_id = %s WHERE id = %s", (file_id, run_id))
+        await conn.execute(
+            "INSERT INTO core.air_run_item (run_id, listing_id, seq)"
+            " SELECT %s, x.id, x.ord - 1 FROM unnest(%s::bigint[]) WITH ORDINALITY AS x(id, ord)",
+            (run_id, ids),
+        )
+        message_id = await store.insert_message(
+            conn,
+            ctx.thread_id,
+            role="event",
+            body=f"Full review started: {title}",
+            refs=[
+                {"type": "file", "id": file_id, "label": title},
+                {"type": "run", "id": run_id, "label": title},
+            ],
+            run_id=run_id,
+        )
+        await store.queue_research(conn, run_id)
+        await events.emit_message(conn, message_id)
+        await events.emit_run(conn, run_id)
+        # open: the thread opens the new File at once.
+        await events.emit(conn, ctx.thread_id, "file", {"file_id": file_id, "title": title, "open": True})
+    ctx.runs_started.append(run_id)
+    ctx.files_written.append((file_id, title))
+    ctx.files_opened.add(file_id)
+    ctx.full_view = True
+    ctx.ref("file", file_id, title)
+    ctx.ref("run", run_id, title)
+    out: dict[str, Any] = {
+        "file_id": file_id,
+        "run_id": run_id,
+        "total": total,
+        "reviewing": len(ids),
+        "estimate_usd": float(estimate),
+        "scope_used": resolved.describe(),
+        "next": "Tell the user in one short line that the File is open and fills in as AiR works.",
+    }
+    if total > len(ids):
+        out["note"] = f"The scope has {total} listings. The review takes the first {len(ids)} by price."
     return out
 
 
@@ -1134,9 +1264,37 @@ TOOLS: tuple[AirTool, ...] = (
                     "description": "Listings to review. []: all listings of the scope.",
                 },
                 "file_title": _text('Short clear title of the result File. "": AiR makes one.'),
+                "first_only": {
+                    "type": "boolean",
+                    "description": "true only after the user agreed to review just the first listings of a "
+                    "big scope. Else false.",
+                },
             }
         ),
         start_research,
+        research=False,
+    ),
+    AirTool(
+        "start_file_review",
+        'Start a File with a FULL review of ALL listings in a scope (the answer "Start a File"). The File '
+        "opens at once with a fast summary. A background review of each listing (data only, no photos) fills "
+        "it in live. Returns file_id, run_id, the count and the cost estimate.",
+        _obj(
+            {
+                "scope": SCOPE,
+                "title": _text('Short File title, for example "South Jordan view - summary".'),
+                "task": _text('What to look for, in plain words. "": good values, standouts and cautions.'),
+                "min_price": _int("Lowest list price in USD. 0: no limit."),
+                "max_price": _int("Highest list price in USD. 0: no limit."),
+                "min_beds": _int("Fewest bedrooms. 0: no limit."),
+                "min_baths": {"type": "number", "description": "Fewest bathrooms. 0: no limit."},
+                "min_sqft": _int("Smallest living area in sq ft. 0: no limit."),
+                "status": _enum(
+                    ("", *LISTING_STATUSES), 'One status. "": the default (no sold, no off market).'
+                ),
+            }
+        ),
+        start_file_review,
         research=False,
     ),
     AirTool(
@@ -1193,13 +1351,15 @@ def _decode(schema: Mapping[str, Any], raw: Any) -> dict[str, Any]:
         value = raw.get(key)
         kind = prop.get("type")
         if value is None:
-            value = {"string": "", "integer": 0, "number": 0, "array": []}.get(kind, None)
+            value = {"string": "", "integer": 0, "number": 0, "array": [], "boolean": False}.get(kind, None)
         elif kind == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
             raise ToolRefused("bad_argument", f"{key} must be a whole number.")
         elif kind == "number" and (isinstance(value, bool) or not isinstance(value, int | float)):
             raise ToolRefused("bad_argument", f"{key} must be a number.")
         elif kind == "string" and not isinstance(value, str):
             raise ToolRefused("bad_argument", f"{key} must be text.")
+        elif kind == "boolean" and not isinstance(value, bool):
+            raise ToolRefused("bad_argument", f"{key} must be true or false.")
         if kind == "string" and "enum" in prop and value not in prop["enum"]:
             raise ToolRefused("bad_argument", f"{key} must be one of: {', '.join(prop['enum'])}.")
         out[key] = value
