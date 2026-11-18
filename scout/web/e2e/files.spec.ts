@@ -484,6 +484,16 @@ test('3 or more picked listings show as cards, and a card opens the listing', as
 
 /** Move the map, then click the point of a listing (a dot below the price zoom). */
 async function clickListing(page: Page, lngLat: [number, number]) {
+	// Let the map finish the eased move of an opened panel first.
+	let last = -1;
+	await expect
+		.poll(async () => {
+			const r = (await mapPadding(page))!.right;
+			const still = r === last;
+			last = r;
+			return still;
+		})
+		.toBe(true);
 	await page.evaluate((c) => (window as unknown as { __scoutMap: { map: { jumpTo(o: unknown): void } } }).__scoutMap.map.jumpTo({ center: c, zoom: 10.5 }), lngLat);
 	await waitForMap(page);
 	const box = (await page.getByTestId('map').boundingBox())!;

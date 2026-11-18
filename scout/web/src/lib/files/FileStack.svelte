@@ -321,7 +321,8 @@
 		--tile-h: 204px;
 		--peek: 72px;
 		position: absolute;
-		z-index: 14;
+		/* Above the listing panel (15, earlier in the page): a half-pulled tile shows next to it. */
+		z-index: 15;
 		top: calc(64px + var(--safe-top));
 		bottom: 36px;
 		right: var(--safe-right);
@@ -711,6 +712,8 @@
 	/* Phone: tile tabs in a strip at the bottom edge. The AiR bubble keeps the left corner. */
 	@media (max-width: 799px) {
 		.stack {
+			/* Below the listing sheet, which covers the strip on a phone. */
+			z-index: 14;
 			top: auto;
 			left: 76px;
 			right: 8px;
