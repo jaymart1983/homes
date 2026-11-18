@@ -14,8 +14,6 @@
 	import ResearchStatus from '../candidates/ResearchStatus.svelte';
 	import ListingClusters from '../cluster/ListingClusters.svelte';
 	import { count, date, price } from '../format';
-	import MailLinks from '../mail/MailLinks.svelte';
-	import PlanSection from '../plan/PlanSection.svelte';
 	import AreaReport from './AreaReport.svelte';
 	import Gallery from './Gallery.svelte';
 	import { outsideLinks, subtypeBadge } from './links';
@@ -208,8 +206,6 @@
 			</ul>
 		{/if}
 
-		<!-- M9: the mail threads that are linked to this listing. -->
-		<MailLinks entityType="listing" entityId={l.id} />
 
 		<!-- PC-9: insurance estimate, tax lines, hazards and the permit portal link. Stored values only. -->
 		<PropertyContext listingId={l.id} />
@@ -218,8 +214,6 @@
 		<AreaReport listingId={l.id} />
 
 		<Provenance listingId={l.id} />
-		<!-- CH-9: the Plan section shows the notes of the context function for this listing. -->
-		<PlanSection type="listing" id={l.id} />
 		{/if}
 		{#if l.detail?.mls_disclaimer}<p class="muted fine">{l.detail.mls_disclaimer}</p>{/if}
 	{/if}

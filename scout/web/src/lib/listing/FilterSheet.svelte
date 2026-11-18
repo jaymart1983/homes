@@ -17,8 +17,10 @@
 		shown: number;
 		onchange: (f: ListingFilters) => void;
 		onclose: () => void;
+		/** S5: "Hide layer" turns the listing layer off. */
+		onhide?: () => void;
 	}
-	let { filters, areas, shown, onchange, onclose }: Props = $props();
+	let { filters, areas, shown, onchange, onclose, onhide }: Props = $props();
 
 	let saved = $state<SavedSearch[]>([]);
 	let name = $state('');
@@ -232,6 +234,11 @@
 			{/each}
 		</ul>
 	{/if}
+	{#if onhide}
+		<div class="foot">
+			<button class="hide" onclick={onhide} data-testid="hide-layer">Hide layer</button>
+		</div>
+	{/if}
 </aside>
 
 <style>
@@ -267,6 +274,16 @@
 		background: var(--surface);
 		padding: 4px 0 8px;
 		z-index: 1;
+	}
+	.foot {
+		display: flex;
+		justify-content: flex-end;
+		border-top: 1px solid var(--border);
+		margin-top: 16px;
+		padding-top: 8px;
+	}
+	.hide {
+		color: var(--danger);
 	}
 	.head h2 {
 		margin: 0;
