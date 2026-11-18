@@ -339,6 +339,11 @@ FULL_SIZES: tuple[str, ...] = ("m", "l")
 MAX_FILTER_SET_LISTINGS = 4000
 # Code ceiling of the keep rate (OWNER-DECISIONS.md: 5 photo fetches each second at most).
 MAX_KEEP_RATE = 5.0
+# Default pace of the keep job: 2 requests each second in total (owner, 2026-11-18).
+DEFAULT_KEEP_RATE = 2.0
+# Keep requests in flight at the same time. Each request takes 1 to 3 s, because the Worker copies the image.
+DEFAULT_KEEP_CONCURRENCY = 3
+MAX_KEEP_CONCURRENCY = 6
 
 _Price = Annotated[int, Field(ge=0, le=20_000_000, strict=True)]
 _Beds = Annotated[int, Field(ge=0, le=20, strict=True)]
@@ -357,7 +362,8 @@ class KeepSettings(BaseModel):
 
     filter_set turns on the R2 copy of the photo filter set. The set is each listing that passes the detail
     filter and each limit here. A listing with no value for a set limit is outside the set.
-    rate_per_second is the highest pace of the keep job. The egress gap of img-proxy-keep also applies.
+    rate_per_second is the highest pace of the keep job, in total for all its workers. The egress gap of
+    img-proxy-keep also applies. concurrency is the number of keep requests in flight at the same time.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -372,7 +378,8 @@ class KeepSettings(BaseModel):
     min_sqft: _Sqft | None = None
     max_sqft: _Sqft | None = None
     filter_sizes: tuple[Literal["m", "l"], ...] = ("l",)
-    rate_per_second: Annotated[float, Field(gt=0, le=MAX_KEEP_RATE)] = 1.0
+    rate_per_second: Annotated[float, Field(gt=0, le=MAX_KEEP_RATE)] = DEFAULT_KEEP_RATE
+    concurrency: Annotated[int, Field(ge=1, le=MAX_KEEP_CONCURRENCY, strict=True)] = DEFAULT_KEEP_CONCURRENCY
 
     @model_validator(mode="after")
     def _check(self) -> KeepSettings:
