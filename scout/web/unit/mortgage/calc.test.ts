@@ -1,0 +1,91 @@
+// Unit tests of the web mortgage calculator. The numbers match scout/tests/core/test_mortgage_unit.py.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { buydownYears, dollars, insurancePct, lines, loanFor, monthlyIncome, monthlyPi, parseNumber, pct, ratio, type Basis } from '../../src/lib/mortgage/calc.ts';
+
+const BASIS: Basis = {
+	price: 500_000,
+	tax_annual: 2_800,
+	insurance_annual: 1_200,
+	hoa_monthly: 50,
+	loan_type: 'conventional',
+	term_years: 30,
+	pmi_steps: [
+		[95, 0.7],
+		[90, 0.51],
+		[85, 0.38],
+		[80, 0.23]
+	]
+};
+
+describe('monthlyPi', () => {
+	it('matches the server values', () => {
+		assert.equal(Math.round(monthlyPi(400_000, 6.5, 30) * 100) / 100, 2528.27);
+		assert.equal(Math.round(monthlyPi(300_000, 6, 15) * 100) / 100, 2531.57);
+		assert.equal(monthlyPi(360_000, 0, 30), 1000);
+		assert.equal(monthlyPi(0, 6.5, 30), 0);
+	});
+});
+
+describe('lines', () => {
+	it('gives the five lines and the total at 20 % down', () => {
+		const loan = loanFor(BASIS, 20);
+		assert.deepEqual(loan, { down_payment: 100_000, down_pct: 20, base_loan: 400_000, loan_amount: 400_000, ltv_pct: 80 });
+		assert.deepEqual(lines(BASIS, loan, 6.5), { principal_interest: 2528.27, tax: 233.33, insurance: 100, hoa: 50, pmi: 0, total: 2911.6 });
+	});
+
+	it('adds PMI above 80 % LTV', () => {
+		const loan = loanFor(BASIS, 10);
+		assert.equal(loan.loan_amount, 450_000);
+		assert.equal(lines(BASIS, loan, 7).pmi, Math.round(((450_000 * 0.38) / 100 / 12) * 100) / 100);
+		assert.equal(insurancePct(BASIS.pmi_steps, 96.5), 0.7);
+		assert.equal(insurancePct(BASIS.pmi_steps, 80), 0);
+	});
+
+	it('adds the FHA and VA upfront fees to the loan', () => {
+		const fha = loanFor({ ...BASIS, loan_type: 'fha' }, 3.5);
+		assert.equal(fha.base_loan, 482_500);
+		assert.equal(fha.loan_amount, Math.round(482_500 * 1.0175 * 100) / 100);
+		const va = loanFor({ ...BASIS, loan_type: 'va', pmi_steps: [] }, 0);
+		assert.equal(va.loan_amount, 510_750);
+		assert.equal(lines({ ...BASIS, loan_type: 'va', pmi_steps: [] }, va, 6).pmi, 0);
+	});
+
+	it('clamps the down payment', () => {
+		assert.equal(loanFor(BASIS, 140).base_loan, 0);
+		assert.equal(loanFor(BASIS, -5).down_payment, 0);
+	});
+});
+
+describe('buydownYears', () => {
+	it('gives each buydown year and then the note rate', () => {
+		assert.deepEqual(buydownYears(6.5, '2-1'), [
+			{ year: '1', rate: 4.5 },
+			{ year: '2', rate: 5.5 },
+			{ year: '3+', rate: 6.5 }
+		]);
+		assert.deepEqual(buydownYears(6.5, '1-0'), [
+			{ year: '1', rate: 5.5 },
+			{ year: '2+', rate: 6.5 }
+		]);
+		assert.equal(buydownYears(7, '3-2-1').length, 4);
+		assert.deepEqual(buydownYears(6.5, '2:1'), []);
+	});
+});
+
+describe('helpers', () => {
+	it('parses numbers and ratios', () => {
+		assert.equal(parseNumber('12.5%', 0, 100), 12.5);
+		assert.equal(parseNumber('$150,000', 0, 1e9), 150_000);
+		assert.equal(parseNumber('', 0, 100), null);
+		assert.equal(parseNumber('120', 0, 100), null);
+		assert.equal(parseNumber('abc', 0, 100), null);
+		assert.equal(ratio(1500, 10_000), 15);
+		assert.equal(ratio(1500, null), null);
+		assert.equal(monthlyIncome(120_000, 'annual'), 10_000);
+		assert.equal(monthlyIncome(9_000, 'monthly'), 9_000);
+		assert.equal(dollars(2911.6), '$2,912');
+		assert.equal(dollars(null), '–');
+		assert.equal(pct(6.125), '6.125%');
+	});
+});

@@ -1,0 +1,160 @@
+// Mortgage profile page and the monthly cost section of the listing panel (owner, 2026-11-18).
+// The tests answer each /api/ request in the browser. No request leaves the test computer.
+import { expect, test, type BrowserContext } from '@playwright/test';
+import { cspViolations, guardNetwork, mockApi, recordCsp, waitForMap } from './helpers';
+
+const MARKET = { rate_pct: 6.5, source: 'pmms', label: 'Freddie Mac PMMS national average, 30-year fixed', as_of: '2026-11-12', stale: false, estimate: true };
+
+const VIEW = {
+	profile: null,
+	offers: [],
+	income_monthly: null,
+	ratios: { dti: null, front_end: null, back_end: null },
+	market: MARKET,
+	market_basis: { loan_type: 'conventional', term_years: 30, ltv_pct: 80 },
+	label: 'Estimate'
+};
+
+const LINES = { principal_interest: 2528.27, tax: 233.33, insurance: 100, hoa: 50, pmi: 0, total: 2911.6 };
+
+const ESTIMATE = {
+	label: 'Estimate',
+	listing_id: 1,
+	price: 500000,
+	down_payment: 100000,
+	down_pct: 20,
+	loan_amount: 400000,
+	base_loan: 400000,
+	ltv_pct: 80,
+	loan_type: 'conventional',
+	rate_type: 'conventional',
+	term_years: 30,
+	tax: { annual: 2800, rate_pct: 0.56, source: 'county typical' },
+	insurance: { annual: 1200, source: 'listing estimate' },
+	hoa: { monthly: 50, known: true },
+	pmi_rate_pct: 0,
+	market: MARKET,
+	note_rate_pct: 6.5,
+	scenarios: [
+		{ key: 'market', label: 'Market estimate', rate_pct: 6.5, monthly: LINES, source: 'pmms', as_of: '2026-11-12' },
+		{ key: 'offer:3', label: 'Bonneville', rate_pct: 6.25, monthly: { ...LINES, principal_interest: 2462.87, total: 2846.2 }, points: 0.5, lock_expires: '2026-12-20' }
+	],
+	incentives: [
+		{ id: 9, kind: 'temporary_buydown', schedule: '2-1', rate_pct: null, credit_usd: null, conditions: 'With the preferred lender', lender: '', expires_on: null, source: 'photo', source_ref: 'photo 4', label: '2-1 temporary buydown', years: [], effective_rate_pct: null, monthly: null }
+	],
+	cash_to_close: { down_payment: 100000, closing_costs: 15000, points_cost: 0, credits: 0, total: 115000 },
+	notes: [],
+	profile_set: true,
+	basis: { price: 500000, tax_annual: 2800, insurance_annual: 1200, hoa_monthly: 50, loan_type: 'conventional', term_years: 30, pmi_steps: [[95, 0.7], [90, 0.51], [85, 0.38], [80, 0.23]] },
+	ratios: { dti: 7.5, front_end: 24.3, back_end: 31.8 },
+	cash_available: 140000
+};
+
+async function mockMortgage(ctx: BrowserContext) {
+	const calls = { puts: [] as unknown[], estimates: [] as string[] };
+	await ctx.route(/\/api\/mortgage\//, async (route) => {
+		const req = route.request();
+		const url = new URL(req.url());
+		const json = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+		if (url.pathname === '/api/mortgage/profile' && req.method() === 'GET') return json(200, VIEW);
+		if (url.pathname === '/api/mortgage/profile' && req.method() === 'PUT') {
+			const body = req.postDataJSON() as { profile: Record<string, unknown>; offers: Record<string, unknown>[] };
+			calls.puts.push(body);
+			return json(200, { ...VIEW, profile: body.profile, offers: body.offers });
+		}
+		if (url.pathname === '/api/mortgage/listings/1') {
+			calls.estimates.push(url.search);
+			return json(200, ESTIMATE);
+		}
+		return json(404, { detail: 'No mock.' });
+	});
+	return calls;
+}
+
+test('Mortgage opens from the Profile popup, shows the DTI and the rate, and OK saves the profile with an offer', async ({ page, context, baseURL }) => {
+	await recordCsp(page);
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	const calls = await mockMortgage(context);
+	await page.goto('/');
+	await page.getByTestId('profile-button').click();
+	await page.getByRole('dialog', { name: 'Profile menu' }).getByRole('link', { name: 'Mortgage', exact: true }).click();
+	await expect(page).toHaveURL(/\/mortgage$/);
+	await expect(page.getByTestId('frame-title')).toHaveText('Mortgage');
+	await expect(page.getByTestId('mortgage-market')).toContainText('6.5%');
+
+	await page.getByLabel('Gross income').fill('180000');
+	await page.getByLabel('Gross income').blur();
+	await page.getByLabel('Credit score 1').fill('771');
+	await page.getByLabel('Credit score 2').fill('744');
+	await page.getByLabel('Monthly debts').fill('1500');
+	await page.getByLabel('Monthly debts').blur();
+	// 1,500 of 15,000 a month.
+	await expect(page.getByTestId('mortgage-dti')).toContainText('10%');
+	await page.getByLabel('Cash available').fill('150000');
+	await page.getByLabel('Cash available').blur();
+	await page.getByLabel('Type').selectOption('fha');
+	await page.getByTestId('mortgage-add-offer').click();
+	const offer = page.getByTestId('mortgage-offer');
+	await offer.getByLabel('Lender', { exact: true }).fill('Bonneville');
+	await offer.getByLabel('Rate %').fill('6.25');
+	await offer.getByLabel('Lock expires').fill('2026-12-20');
+	await page.getByTestId('frame-ok').click();
+	await expect(page).toHaveURL(/\/$/);
+	expect(calls.puts).toHaveLength(1);
+	const body = calls.puts[0] as { profile: Record<string, unknown>; offers: Record<string, unknown>[] };
+	expect(body.profile).toMatchObject({ income_amount: 180000, income_period: 'annual', borrower1_score: 771, borrower2_score: 744, monthly_debts: 1500, down_cash: 150000, down_pct: 20, loan_type: 'fha', term_years: 30 });
+	expect(body.offers).toEqual([expect.objectContaining({ lender: 'Bonneville', rate_pct: 6.25, lock_expires: '2026-12-20' })]);
+	expect(await cspViolations(page)).toEqual([]);
+});
+
+test('a bad credit score keeps the page open with an error and saves nothing', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	const calls = await mockMortgage(context);
+	await page.goto('/mortgage');
+	await expect(page.getByTestId('mortgage-market')).toBeVisible();
+	await page.getByLabel('Credit score 1').fill('900');
+	await page.getByTestId('frame-ok').click();
+	await expect(page.getByRole('alert')).toContainText('Credit score 1');
+	await expect(page).toHaveURL(/\/mortgage$/);
+	expect(calls.puts).toHaveLength(0);
+});
+
+test('listing panel: the monthly cost section is collapsed, opens with the market rate, the offer and the buydown years, and a tweak changes nothing stored', async ({ page, context, baseURL }) => {
+	await recordCsp(page);
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	const calls = await mockMortgage(context);
+	await page.goto('/?listing=1');
+	await waitForMap(page);
+	const section = page.getByTestId('listing-panel').getByTestId('mortgage-section');
+	await expect(section).toBeVisible();
+	await expect(section.getByTestId('mortgage-table')).toHaveCount(0);
+	expect(calls.estimates).toHaveLength(0);
+
+	await section.getByTestId('mortgage-toggle').click();
+	await expect(section.getByTestId('mortgage-total-market')).toHaveText('$2,912');
+	await expect(section.getByTestId('mortgage-total-offer:3')).toHaveText('$2,846');
+	await expect(section.getByTestId('mortgage-toggle')).toContainText('$2,912/mo');
+	const inc = section.getByTestId('mortgage-incentive');
+	await expect(inc).toContainText('2-1 temporary buydown');
+	await expect(inc).toContainText('Year 1 4.5%');
+	await expect(inc).toContainText('Year 3+ 6.5%: $2,912');
+	await expect(section.getByTestId('mortgage-cash')).toContainText('$115,000');
+	await expect(section.getByTestId('mortgage-dti')).toHaveText('24.3% / 31.8%');
+	await expect(section.getByTestId('mortgage-source')).toContainText('Freddie Mac PMMS');
+
+	// 10 % down adds PMI. A rate of 7 % adds the column "Your rate".
+	await section.getByTestId('mortgage-down').fill('10');
+	await expect(section.getByTestId('mortgage-loan')).toContainText('$450,000 loan');
+	await section.getByTestId('mortgage-rate').fill('7');
+	await expect(section.getByTestId('mortgage-total-custom')).toBeVisible();
+	await expect(inc).toContainText('Year 1 5%');
+	await section.getByRole('button', { name: 'Reset' }).click();
+	await expect(section.getByTestId('mortgage-total-custom')).toHaveCount(0);
+	// The tweaks run on the page: one load, no save.
+	expect(calls.estimates).toEqual(['']);
+	expect(calls.puts).toHaveLength(0);
+	expect(await cspViolations(page)).toEqual([]);
+});
