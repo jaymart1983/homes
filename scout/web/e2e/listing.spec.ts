@@ -1,5 +1,6 @@
 // UI-01 browser checks: filters, cluster and stack counts, price labels, local search, listing panel
-// (marks, proxy gallery, tap-only portal links, provenance), Feed > New counts and saved searches.
+// (round icon buttons, ratings, proxy gallery with arrows and thumbnails, tap-only portal links, provenance),
+// rating emojis on the price pills, Feed > New counts and saved searches.
 // CSP test: no page loads a portal URL. The network guard aborts and records each host outside the
 // app, OpenFreeMap and the signed photo proxy (answered here with a test image).
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
@@ -123,7 +124,11 @@ interface Calls {
 /** UI-01 API answers. Playwright checks the last route first, so these answer before mockApi. */
 async function mockListingApi(ctx: BrowserContext): Promise<Calls> {
 	const calls: Calls = { puts: [], posts: [], paths: [] };
-	const marks: Record<string, unknown>[] = [];
+	// Anna rated listing 1 up 4 (😍). AiF rated listing 8 up 2 (😊). Owner (user 1) has no rating yet.
+	const marks: Record<string, unknown>[] = [
+		{ entity_type: 'listing', entity_id: 1, user_id: 2, user_name: 'Anna', actor: 'user', is_favorite: true, dismissed: false, want_to_go: false, rating: 4, via: 'ui', updated_at: '2026-11-17T10:00:00Z' },
+		{ entity_type: 'listing', entity_id: 8, user_id: null, user_name: 'AiF', actor: 'aif', is_favorite: true, dismissed: false, want_to_go: false, rating: 2, via: 'air', updated_at: '2026-11-17T10:00:00Z' }
+	];
 	const saved: Record<string, unknown>[] = [];
 	await ctx.route(/\/api\//, async (route) => {
 		const req = route.request();
@@ -141,16 +146,17 @@ async function mockListingApi(ctx: BrowserContext): Promise<Calls> {
 			const body = req.postDataJSON() as Record<string, unknown>;
 			calls.puts.push({ path, body, csrf: req.headers()['x-csrf-token'] ?? null });
 			const id = Number(mark[1]);
-			let row = marks.find((m) => m.entity_id === id) as Record<string, unknown> | undefined;
+			let row = marks.find((m) => m.entity_id === id && m.user_id === 1) as Record<string, unknown> | undefined;
 			if (!row) {
-				row = { entity_type: 'listing', entity_id: id, user_id: 1, user_name: 'Owner', is_favorite: false, dismissed: false, visited: false, want_to_go: false, rating: null, via: 'ui', updated_at: new Date().toISOString() };
+				row = { entity_type: 'listing', entity_id: id, user_id: 1, user_name: 'Owner', actor: 'user', is_favorite: false, dismissed: false, want_to_go: false, rating: null, via: 'ui', updated_at: new Date().toISOString() };
 				marks.push(row);
 			}
-			if (body.is_favorite === true) row.dismissed = false;
-			if (body.dismissed === true) row.is_favorite = false;
-			for (const k of ['is_favorite', 'dismissed', 'visited', 'rating']) if (k in body) row[k] = body[k];
-			if (body.clear_rating) row.rating = null;
-			return json(200, { mark: row });
+			// The server rule: the rating sets the favorite (up) and "not for us" (down).
+			if ('visited' in body) return json(422, { detail: 'Visited is not a listing mark.' });
+			row.rating = body.clear_rating ? null : (body.rating as number);
+			row.is_favorite = typeof row.rating === 'number' && row.rating > 0;
+			row.dismissed = typeof row.rating === 'number' && row.rating < 0;
+			return json(200, { mark: { ...row } });
 		}
 		if (path === '/api/saved-searches' && method === 'GET') return json(200, { saved_searches: saved });
 		if (path === '/api/saved-searches' && method === 'POST') {
@@ -283,6 +289,24 @@ test('no clusters: a dot for each listing, a count for each stack, price pills a
 	expect((await layerFeatures(page, 'listings-dots')).length).toBeGreaterThan(0);
 });
 
+test('markers: a rating emoji on the price pill, the AiF rating with a sparkle flag, no emoji with no rating', async ({ page, context, baseURL }) => {
+	await setup(page, context, baseURL!);
+	await jump(page, [-111.83, 40.62], 15);
+	await expect.poll(async () => (await layerFeatures(page, 'listings-price')).find((p) => p.id === 8)?.rating_emojis).toBe('😊');
+	const pill = (await layerFeatures(page, 'listings-price')).find((p) => p.id === 8)!.pill as string;
+	expect(pill).toBe('lp|r|fa|😊|610K');
+	expect(await page.evaluate((id) => (window as unknown as { __scoutMap: { map: { hasImage(id: string): boolean } } }).__scoutMap.map.hasImage(id), pill)).toBe(true);
+	await jump(page, [-111.8, 40.6], 15);
+	await expect.poll(async () => (await layerFeatures(page, 'listings-price')).find((p) => p.id === 7)?.pill).toBe('lp|r|||700K');
+	// The rating filter: rated up by AiF keeps listing 8 only.
+	await page.locator('[data-pill="listings"]').click();
+	const sheet = page.getByTestId('filter-sheet');
+	await sheet.getByTestId('rating-filter').getByLabel('AiF').check();
+	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (1)');
+	await sheet.getByTestId('rating-filter').getByLabel('Thumb down').check();
+	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (0)');
+});
+
 test('map search over local data: a listing address and an area name', async ({ page, context, baseURL }) => {
 	const { calls } = await setup(page, context, baseURL!);
 	const box = page.getByRole('combobox', { name: 'Search the map and Files' });
@@ -309,7 +333,7 @@ test('map search over local data: a listing address and an area name', async ({ 
 	await expect(results).toContainText('No match');
 });
 
-test('listing panel: marks, proxy gallery, tap-only portal links, provenance, no portal request', async ({ page, context, baseURL }) => {
+test('listing panel: round icon buttons, ratings, photo arrows and thumbnails, tap-only portal links, provenance, no portal request', async ({ page, context, baseURL }) => {
 	const { net, calls } = await setup(page, context, baseURL!);
 	await jump(page, [-111.88, 40.76], 15);
 	await clickAt(page, [-111.88, 40.76]);
@@ -318,30 +342,85 @@ test('listing panel: marks, proxy gallery, tap-only portal links, provenance, no
 	await expect(panel.getByTestId('open-houses').locator('li')).toHaveCount(1);
 	await expect(panel.getByTestId('history')).toContainText('Price change $450,000');
 
-	// Marks: the change request has the CSRF header. The map hides a "not for us" listing.
-	await panel.getByRole('button', { name: '☆ Favorite' }).click();
-	await expect(panel.getByRole('button', { name: '★ Favorite' })).toBeVisible();
-	await panel.getByRole('button', { name: '4 of 5' }).click();
-	await expect(panel.getByRole('button', { name: '4 of 5' })).toHaveAttribute('aria-pressed', 'true');
-	expect(calls.puts.map((p) => p.body)).toEqual([{ is_favorite: true }, { rating: 4 }]);
-	expect(calls.puts.every((p) => p.csrf !== null)).toBe(true);
-	await expect.poll(async () => (await layerFeatures(page, 'listings-dots')).find((p) => p.id === 1)?.fav).toBe(true);
-	await panel.getByRole('button', { name: 'Not for us' }).click();
-	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (5)');
+	// Round icon buttons across the top. Each one has its full name as tooltip and aria-label.
+	const actions = panel.getByTestId('listing-actions');
+	const named = await actions.locator('button, a').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('title')]));
+	expect(named.map((n) => n[0])).toEqual(['Thumb up', 'Thumb down', 'Get area report', 'Research', 'Add to Files', 'Open in Redfin', 'Open in Zillow', 'Open in Google Maps']);
+	for (const [label, title] of named) expect(title).toBe(label);
+	expect(await actions.locator('svg').count()).toBe(8);
+	// No Favorite, Not for us, Visited or star buttons any more.
+	await expect(panel.getByRole('button', { name: /Favorite|Not for us|Visited|of 5/ })).toHaveCount(0);
+	// The ratings of the other person and of AiR or AiF show as one short line.
+	await expect(actions.getByTestId('rated-by')).toHaveText('Anna 😍');
 
-	// Gallery: the cover and the other photos come from the signed proxy only.
-	const cover = panel.getByTestId('gallery').locator('img');
-	await expect(cover).toHaveAttribute('src', /^https:\/\/img\.scoutguide\.net\/r\/m\/photo\//);
-	await expect(cover).toHaveAttribute('referrerpolicy', 'no-referrer');
-	await panel.getByRole('button', { name: 'Show all 3 photos' }).click();
-	await expect(panel.getByTestId('gallery').locator('img')).toHaveCount(3);
-	for (const src of await panel.getByTestId('gallery').locator('img').evaluateAll((els) => els.map((e) => e.getAttribute('src') ?? ''))) {
+	// Ratings: thumb up opens the scale of 5 emojis. The change request has the CSRF header.
+	await actions.getByRole('button', { name: 'Thumb up' }).click();
+	const scale = actions.getByTestId('rating-scale');
+	await expect(scale.getByRole('button')).toHaveText(['🙂', '😊', '😄', '😍', '🤩']);
+	await scale.getByRole('button', { name: 'Love it' }).click();
+	await expect(scale).toHaveCount(0);
+	const up = actions.getByTestId('rate-up');
+	await expect(up).toHaveAttribute('aria-pressed', 'true');
+	await expect(up).toHaveText('😍');
+	await expect(up).toHaveAttribute('title', 'Thumb up: Love it 😍');
+	// A tap on the emoji of the current rating clears it.
+	await up.click();
+	await scale.getByRole('button', { name: 'Love it (tap to clear)' }).click();
+	await expect(up).toHaveAttribute('aria-pressed', 'false');
+	await up.click();
+	await scale.getByRole('button', { name: 'Must see' }).click();
+	// The price pill shows both persons: Owner first, then Anna.
+	await expect.poll(async () => (await layerFeatures(page, 'listings-price')).find((p) => p.id === 1)?.rating_emojis).toBe('🤩😍');
+	await expect.poll(async () => (await layerFeatures(page, 'listings-price')).find((p) => p.id === 1)?.fav).toBe(true);
+	// Thumb down hides the listing, like "not for us" before.
+	await actions.getByRole('button', { name: 'Thumb down' }).click();
+	await scale.getByRole('button', { name: 'Dislike', exact: true }).click();
+	await expect(actions.getByTestId('rate-down')).toHaveText('🙁');
+	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (5)');
+	expect(calls.puts.map((p) => p.body)).toEqual([{ rating: 4 }, { clear_rating: true }, { rating: 5 }, { rating: -3 }]);
+	expect(calls.puts.every((p) => p.csrf !== null)).toBe(true);
+
+	// Gallery: one photo with arrows. The cover and the other photos come from the signed proxy only.
+	const gallery = panel.getByTestId('gallery');
+	const photo = gallery.getByTestId('gallery-photo').locator('img');
+	await expect(photo).toHaveAttribute('src', /^https:\/\/img\.scoutguide\.net\/r\/m\/photo\//);
+	await expect(photo).toHaveAttribute('referrerpolicy', 'no-referrer');
+	await gallery.getByRole('button', { name: 'Next photo' }).click();
+	await expect(photo).toHaveAttribute('src', `${PROXY}/r/m/photo/48/a_1.jpg?e=1&s=x`);
+	await expect(gallery.getByTestId('gallery-pos')).toHaveText('2 / 3');
+	await expect(gallery.getByTestId('gallery-photo')).toHaveAttribute('href', '/listing/1/photos?i=1');
+	// The arrow keys move the photo when the photo has the focus. The list wraps at the ends.
+	await gallery.getByTestId('gallery-viewer').focus();
+	await page.keyboard.press('ArrowRight');
+	await expect(photo).toHaveAttribute('src', `${PROXY}/r/m/photo/48/a_2.jpg?e=1&s=x`);
+	await page.keyboard.press('ArrowRight');
+	await expect(photo).toHaveAttribute('src', `${PROXY}/r/m/photo/48/a_0.jpg?e=1&s=x`);
+	await gallery.getByRole('button', { name: 'Previous photo' }).click();
+	await expect(gallery.getByTestId('gallery-pos')).toHaveText('3 / 3');
+	// A swipe to the left on a touch screen shows the next photo.
+	await gallery.getByTestId('gallery-viewer').evaluate((el) => {
+		const touch = (x: number) => new Touch({ identifier: 1, target: el, clientX: x, clientY: 100 });
+		el.dispatchEvent(new TouchEvent('touchstart', { touches: [touch(300)], changedTouches: [touch(300)], bubbles: true }));
+		el.dispatchEvent(new TouchEvent('touchend', { touches: [], changedTouches: [touch(200)], bubbles: true }));
+	});
+	await expect(gallery.getByTestId('gallery-pos')).toHaveText('1 / 3');
+	// "Show all photos" opens a grid of thumbnails, 4 in each row. A tap selects the photo.
+	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
+	const thumbs = gallery.getByTestId('gallery-thumbs');
+	await expect(thumbs.locator('img')).toHaveCount(3);
+	expect(await thumbs.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(4);
+	for (const src of await thumbs.locator('img').evaluateAll((els) => els.map((e) => e.getAttribute('src') ?? ''))) {
 		expect(src.startsWith(`${PROXY}/r/`)).toBe(true);
 	}
+	await thumbs.getByRole('button', { name: 'Photo 3' }).click();
+	await expect(photo).toHaveAttribute('src', `${PROXY}/r/m/photo/48/a_2.jpg?e=1&s=x`);
+	await expect(thumbs.getByRole('button', { name: 'Photo 3' })).toHaveAttribute('aria-current', 'true');
+	await gallery.getByRole('button', { name: 'Hide photos' }).click();
+	await expect(thumbs).toHaveCount(0);
 
-	// Portal links: plain links that open only on a tap.
-	const links = panel.getByTestId('outside-links').locator('a');
-	await expect(links).toHaveText(['Open in Redfin', 'Open in Zillow', 'Open in Google Maps']);
+	// Portal links: round icon links that open only on a tap. The icons are vendored SVG paths.
+	const links = actions.getByTestId('outside-link');
+	await expect(links).toHaveCount(3);
 	await expect(links.nth(0)).toHaveAttribute('href', REDFIN_PAGE);
 	// Z-02: the Zillow link has the zpid form. The panel builds no search link from the address.
 	await expect(links.nth(1)).toHaveAttribute('href', ZILLOW_PAGE);
@@ -390,7 +469,8 @@ test('a listing outside the photo filter shows no photo and loads no photo URL',
 	expect(await panel.locator('img').count()).toBe(0);
 	expect(calls.paths.some((p) => p.startsWith('/api/listings/7/photos'))).toBe(false);
 	// Z-02: a listing with no stored zpid has no Zillow button and no badge.
-	await expect(panel.getByTestId('outside-links').locator('a')).toHaveText(['Open in Redfin', 'Open in Google Maps']);
+	await expect(panel.getByTestId('outside-link')).toHaveCount(2);
+	expect(await panel.getByTestId('outside-link').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))).toEqual(['Open in Redfin', 'Open in Google Maps']);
 	await expect(panel.getByTestId('subtype-badge')).toHaveCount(0);
 });
 
@@ -402,12 +482,13 @@ test('Z-02: the panel shows an FSBO, auction or new construction badge from the 
 	const panel = page.getByTestId('listing-panel');
 	for (const [id, badge] of [[4, 'Auction'], [5, 'New construction'], [1, 'FSBO']] as const) {
 		await page.goto(`/?listing=${id}`);
-		await expect(panel.getByTestId('outside-links').locator('a').nth(1)).toHaveAttribute('href', ZILLOW_PAGE);
+		await expect(panel.getByTestId('outside-link').nth(1)).toHaveAttribute('href', ZILLOW_PAGE);
 		await expect(panel.getByTestId('subtype-badge')).toHaveText(badge);
 	}
 	// A bank owned home has a Zillow button but no badge.
 	await page.goto('/?listing=6');
-	await expect(panel.getByTestId('outside-links').locator('a')).toHaveText(['Open in Redfin', 'Open in Zillow', 'Open in Google Maps']);
+	await expect(panel.getByTestId('outside-link').nth(2)).toHaveAttribute('aria-label', 'Open in Google Maps');
+	expect(await panel.getByTestId('outside-link').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))).toEqual(['Open in Redfin', 'Open in Zillow', 'Open in Google Maps']);
 	await expect(panel.getByTestId('subtype-badge')).toHaveCount(0);
 	expect([...net.hosts].filter((h) => PORTAL_HOSTS.test(h))).toEqual([]);
 	expect(net.external.filter((u) => PORTAL_HOSTS.test(u))).toEqual([]);
@@ -466,7 +547,7 @@ test('Feed > New shows the new, active and removed counts and the lists', async 
 	await expect(page.getByTestId('listing-panel')).toContainText('$700,000');
 });
 
-test('photos: show fewer, and a photo opens the photo roll in a new tab', async ({ page, context, baseURL }) => {
+test('photos: the arrows pick a photo, and a tap on the photo opens the photo roll in a new tab', async ({ page, context, baseURL }) => {
 	await recordCsp(page);
 	await mockApi(context);
 	const net = await guardNetwork(context, baseURL!, 'mock');
@@ -474,22 +555,14 @@ test('photos: show fewer, and a photo opens the photo roll in a new tab', async 
 	await page.goto('/?listing=1');
 	const gallery = page.getByTestId('listing-panel').getByTestId('gallery');
 	await expect(gallery.getByTestId('gallery-photo')).toHaveAttribute('href', '/listing/1/photos?i=0');
-
-	// "Show fewer photos" goes back to the cover photo.
-	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
-	await expect(gallery.locator('img')).toHaveCount(3);
-	await gallery.getByRole('button', { name: 'Show fewer photos' }).click();
-	await expect(gallery.locator('img')).toHaveCount(1);
-	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
+	await expect(gallery.getByTestId('gallery-photo')).toHaveAttribute('target', '_blank');
+	await expect(gallery.getByTestId('gallery-photo')).toHaveAttribute('rel', 'noopener noreferrer');
+	await gallery.getByRole('button', { name: 'Next photo' }).click();
 	const links = gallery.getByTestId('gallery-photo');
-	await expect(links).toHaveCount(3);
-	for (const a of await links.all()) {
-		await expect(a).toHaveAttribute('target', '_blank');
-		await expect(a).toHaveAttribute('rel', 'noopener noreferrer');
-	}
+	await expect(links).toHaveAttribute('href', '/listing/1/photos?i=1');
 
 	// A tap on the second photo opens the roll at index 1 in a new tab.
-	const [roll] = await Promise.all([context.waitForEvent('page'), links.nth(1).click()]);
+	const [roll] = await Promise.all([context.waitForEvent('page'), links.click()]);
 	await expect(roll).toHaveURL(/\/listing\/1\/photos\?i=1$/);
 	await expect(roll).toHaveTitle(/1 Test St, Salt Lake City, UT 84101/);
 	const photo = roll.getByTestId('roll-photo');

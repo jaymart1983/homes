@@ -151,6 +151,14 @@
 		if (keep) error = keep;
 	}
 
+	let section = $state<HTMLElement | null>(null);
+
+	/** The report button of the panel action bar: show this section and ask for a report when allowed. */
+	export function ask(): void {
+		section?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+		void request();
+	}
+
 	async function copyApn(apn: string): Promise<void> {
 		try {
 			await navigator.clipboard.writeText(apn);
@@ -241,7 +249,7 @@
 	</li>
 {/snippet}
 
-<section class="report" data-testid="area-report">
+<section class="report" data-testid="area-report" bind:this={section}>
 	<h3>Area report</h3>
 	<p class="status" data-testid="area-report-status" aria-live="polite">{statusLine(current)}</p>
 

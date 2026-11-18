@@ -196,6 +196,33 @@ def test_patch_versions_and_conflict(client: TestClient, who: Who, people: dict[
     assert client.patch("/api/files/999999999", json={"version": 1, "title": "x"}).status_code == 404
 
 
+def test_patch_visited_sets_and_clears_visited_at(client: TestClient) -> None:
+    f = new_file(client, "Visited")
+    assert f["visited_at"] is None
+    # A visited-only change needs no version. It does not change the version.
+    r = client.patch(f"/api/files/{f['id']}", json={"visited": True})
+    assert r.status_code == 200, r.text
+    first = r.json()["visited_at"]
+    assert first and r.json()["version"] == 1
+    # A second true keeps the first time.
+    r = client.patch(f"/api/files/{f['id']}", json={"visited": True, "version": 1})
+    assert r.json()["visited_at"] == first and r.json()["version"] == 1
+    assert client.get(f"/api/files/{f['id']}").json()["file"]["visited_at"] == first
+    listed = client.get("/api/files", params={"q": f"Visited {TAG}"}).json()["files"]
+    assert [x["visited_at"] for x in listed] == [first]
+    # visited with a text change: both apply, and the version check stays.
+    r = client.patch(f"/api/files/{f['id']}", json={"version": 1, "title": f"Seen {TAG}", "visited": False})
+    assert r.status_code == 200 and r.json()["visited_at"] is None and r.json()["version"] == 2
+    r = client.patch(f"/api/files/{f['id']}", json={"version": 1, "title": "Old", "visited": True})
+    assert r.status_code == 409
+    assert client.get(f"/api/files/{f['id']}").json()["file"]["visited_at"] is None
+    # Bad values.
+    assert client.patch(f"/api/files/{f['id']}", json={"visited": "yes"}).status_code == 422
+    assert client.patch(f"/api/files/{f['id']}", json={"title": "No version"}).status_code == 422
+    assert client.patch(f"/api/files/{f['id']}", json={}).status_code == 422
+    assert client.patch("/api/files/999999999", json={"visited": True}).status_code == 404
+
+
 def test_notes_are_one_for_each_person(client: TestClient, who: Who, people: dict[str, int]) -> None:
     f = new_file(client, "Notes")
     assert client.put(f"/api/files/{f['id']}/notes/mine", json={"body": "First"}).status_code == 200

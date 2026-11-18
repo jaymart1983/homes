@@ -489,7 +489,7 @@ def test_put_mark_runs_the_favorite_hook(owner: Person, su: psycopg.Connection) 
     _put(owner, "/api/marks/listing/9", {"is_favorite": True})
     assert len(_jobs(su, 9)) == 1
     # A mark that is not a favorite queues nothing.
-    _put(owner, "/api/marks/listing/6", {"visited": True})
+    _put(owner, "/api/marks/listing/6", {"rating": -2})
     assert _jobs(su, 6) == []
 
 

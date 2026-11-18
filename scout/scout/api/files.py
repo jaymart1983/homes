@@ -5,6 +5,8 @@
 - POST   /api/files                                Create a File.
 - GET    /api/files/{id}                           One File with notes, review and comments. Marks it seen.
 - PATCH  /api/files/{id}                           Change title, text or status. 409 on a stale version.
+                                                   {"visited": true|false} sets or clears visited_at.
+                                                   A visited-only change needs no version.
 - DELETE /api/files/{id}                           Soft delete.
 - PUT    /api/files/{id}/notes/mine                The note of the person (old, round 3).
 - POST   /api/files/{id}/notes/blocks              Add a Notes block of the person at the end (round 4).
@@ -25,7 +27,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, model_validator
 
 from scout import notify
 from scout.api.output_filter import scrub
@@ -51,10 +53,21 @@ class CreateBody(BaseModel):
 
 
 class PatchBody(BaseModel):
-    version: int = Field(ge=1)
+    version: int | None = Field(default=None, ge=1)
     title: str | None = Field(default=None, min_length=1, max_length=files.MAX_TITLE)
     body_md: str | None = Field(default=None, max_length=files.MAX_BODY)
     status: Literal["active", "archived"] | None = None
+    # True sets visited_at to now() when it is not set. False clears it. The version does not change.
+    visited: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def _version_for_text(self) -> PatchBody:
+        if self.version is None and (self.visited is None or self.has_text_change()):
+            raise ValueError("Send the version with a change of the title, the text or the status.")
+        return self
+
+    def has_text_change(self) -> bool:
+        return self.title is not None or self.body_md is not None or self.status is not None
 
 
 class NoteBody(BaseModel):
@@ -223,19 +236,25 @@ async def get_file_live(
 
 @router.patch("/files/{file_id}")
 async def patch_file(file_id: FileId, body: PatchBody, request: Request, user: User) -> Any:
-    """Change the title, the text or the status. A stale version gives 409 with the current text."""
+    """Change the title, the text, the status or the visited flag. A stale version gives 409 with the text.
+
+    A visited-only change needs no version and does not change the version.
+    """
     conflict: dict[str, Any] | None = None
     async with get_pools(request).app.connection() as conn:
         try:
-            version = await files.update_file(
-                conn,
-                file_id,
-                actor=_actor(user),
-                title=body.title,
-                body_md=body.body_md,
-                status=body.status,
-                expected_version=body.version,
-            )
+            if body.has_text_change() or body.visited is None:
+                await files.update_file(
+                    conn,
+                    file_id,
+                    actor=_actor(user),
+                    title=body.title,
+                    body_md=body.body_md,
+                    status=body.status,
+                    expected_version=body.version,
+                )
+            if body.visited is not None:
+                await files.set_visited(conn, file_id, body.visited)
         except files.VersionConflict as exc:
             names = await _names(conn)
             current = exc.current
@@ -253,11 +272,14 @@ async def patch_file(file_id: FileId, body: PatchBody, request: Request, user: U
             raise _error(exc) from None
         else:
             await files.mark_seen(conn, file_id, user.user_id)
-            cur = await conn.execute("SELECT updated_at FROM core.file WHERE id = %s", (file_id,))
+            cur = await conn.execute(
+                "SELECT version, updated_at, visited_at FROM core.file WHERE id = %s", (file_id,)
+            )
             stamp = await cur.fetchone()
     if conflict is not None:
         return JSONResponse(_out(conflict), status_code=status.HTTP_409_CONFLICT)
-    return _out({"version": version, "updated_at": stamp[0] if stamp else None})
+    assert stamp is not None
+    return _out({"version": stamp[0], "updated_at": stamp[1], "visited_at": stamp[2]})
 
 
 @router.delete("/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -2,10 +2,11 @@
 //
 // - No clusters. Below PRICE_ZOOM each listing is a small dark red dot with a white edge.
 //   The dot gets smaller when the map zooms out. A viewed listing has a pink dot.
-//   A new listing and a favorite get a tiny icon in the dot (sparkle, heart).
+//   A new listing and an up-rated listing get a tiny icon in the dot (sparkle, heart).
 // - From PRICE_ZOOM each listing shows a price pill ("750K", "1.05M"), with a pointer to its point.
-//   All pills show. Pills can overlap. New listings and favorites draw on top.
-//   A new listing shows "New" above the price. A favorite shows a heart before the price.
+//   All pills show. Pills can overlap. New listings and up-rated listings draw on top.
+//   A new listing shows "New" above the price. A rated listing shows its rating emojis before the price
+//   (2026-11-18): the persons first, at most 2. With no person rating, the AiR or AiF emoji with a small sparkle.
 // - The app draws each pill image on a canvas when the map asks for it (styleimagemissing).
 //   The image id holds the style and the text, so equal pills share one image.
 // - Stacks: listings at the same point (condo buildings, legacy rows with one shared point) draw one dot.
@@ -13,6 +14,7 @@
 // - No layer draws a photo.
 // The filter sheet (lib/listing/filters.ts) removes rows before this module sees them.
 import type { GeoJSONSource, Map as MapLibreMap } from 'maplibre-gl';
+import type { PillRating } from '../../listing/ratings';
 
 export const LISTINGS = 'listings';
 
@@ -61,14 +63,17 @@ export const MARKER = {
 	edge: '#ffffff',
 	/** The selected listing: a dark navy pill with a white edge. */
 	selected: '#14213d',
-	/** The sparkle of a favorite of AiR or AiF. */
+	/** The sparkle of a rating of AiR or AiF. */
 	ai: '#ffd54a'
 } as const;
 
 /** Pill styles: r red, p pink (viewed), l legacy, s selected (dark navy, round 4). */
 export type PillStyle = 'r' | 'p' | 'l' | 's';
 
-/** Prefix of the pill image ids: "lp|<style>|<flags>|<label>". flags: n new, f favorite, a favorite of AiR or AiF only. */
+/**
+ * Prefix of the pill image ids: "lp|<style>|<flags>|<emojis>|<label>".
+ * flags: n new, f up-rated (favorite), a rated by AiR or AiF only. emojis: the rating emojis, comma separated.
+ */
 export const PILL_PREFIX = 'lp|';
 /** Prefix of the dot icon image ids: "ld|<n or f>|<style>". */
 export const DOT_ICON_PREFIX = 'ld|';
@@ -116,17 +121,35 @@ export function isNewListing(listDate: unknown, today: Date = new Date()): boole
 	return age >= 0 && age <= NEW_DAYS;
 }
 
-/** The image id of a pill. */
-export function pillId(style: PillStyle, isNew: boolean, fav: boolean, label: string, ai = false): string {
-	return `${PILL_PREFIX}${style}|${isNew ? 'n' : ''}${fav ? 'f' : ''}${fav && ai ? 'a' : ''}|${label}`;
+/** The image id of a pill. ai marks an AI-only rating: with emojis, or with a favorite heart. */
+export function pillId(style: PillStyle, isNew: boolean, fav: boolean, label: string, ai = false, emojis: readonly string[] = []): string {
+	const showAi = ai && (fav || emojis.length > 0);
+	return `${PILL_PREFIX}${style}|${isNew ? 'n' : ''}${fav ? 'f' : ''}${showAi ? 'a' : ''}|${emojis.join(',')}|${label}`;
+}
+
+export interface PillParts {
+	style: PillStyle;
+	isNew: boolean;
+	fav: boolean;
+	ai: boolean;
+	emojis: string[];
+	label: string;
 }
 
 /** Read a pill image id. Returns null for another id. */
-export function parsePillId(id: string): { style: PillStyle; isNew: boolean; fav: boolean; ai: boolean; label: string } | null {
+export function parsePillId(id: string): PillParts | null {
 	if (!id.startsWith(PILL_PREFIX)) return null;
-	const [style, flags, ...rest] = id.slice(PILL_PREFIX.length).split('|');
+	const [style, flags, emojis, ...rest] = id.slice(PILL_PREFIX.length).split('|');
 	if (style !== 'r' && style !== 'p' && style !== 'l') return null;
-	return { style, isNew: flags.includes('n'), fav: flags.includes('f'), ai: flags.includes('a'), label: rest.join('|') };
+	if (flags === undefined || emojis === undefined || !rest.length) return null;
+	return {
+		style,
+		isNew: flags.includes('n'),
+		fav: flags.includes('f'),
+		ai: flags.includes('a'),
+		emojis: emojis.split(',').filter(Boolean).slice(0, 2),
+		label: rest.join('|')
+	};
 }
 
 /** Return the stack key of a point feature, or null for a feature with no point. */
@@ -142,39 +165,44 @@ export function featureId(f: Feature): number {
 
 /**
  * Add the map properties to each listing: stack_key, stack_n, stack_rank, price_label, fav, viewed, is_new,
- * style, pill, dot_icon and rank.
+ * style, rating_emojis, pill, dot_icon and rank.
  * The first listing of a stack (stack_rank 0) carries the stack dot. The others draw nothing alone.
- * A favorite in a stack is the first listing of the stack.
- * rank is the draw order of the pills: plain first, then new, then favorites on top.
- * aiOnly: the favorites that only AiR or AiF set. Their heart has a small sparkle (fav_ai).
+ * An up-rated listing (fav) in a stack is the first listing of the stack.
+ * rank is the draw order of the pills: plain first, then new, then up-rated listings on top.
+ * ratings: the rating marks of each listing (ratings.ts pillRatings), or a plain set of favorite ids.
+ * aiOnly: with a plain set, the favorites that only AiR or AiF set. Their heart has a small sparkle (fav_ai).
  */
 export function prepareListings(
 	fc: FeatureCollection,
-	favorites: ReadonlySet<number>,
+	ratings: ReadonlySet<number> | ReadonlyMap<number, PillRating>,
 	viewed: ReadonlySet<number> = new Set(),
 	today: Date = new Date(),
 	aiOnly: ReadonlySet<number> = new Set()
 ): FeatureCollection {
+	const marks = ratings instanceof Map ? (ratings as ReadonlyMap<number, PillRating>) : null;
+	const isFav = (id: number) => (marks ? marks.get(id)?.up === true : (ratings as ReadonlySet<number>).has(id));
 	const groups = new Map<string, { n: number; fav: boolean }>();
 	for (const f of fc.features) {
 		const key = stackKey(f);
 		if (!key) continue;
 		const g = groups.get(key) ?? { n: 0, fav: false };
 		g.n++;
-		if (favorites.has(featureId(f))) g.fav = true;
+		if (isFav(featureId(f))) g.fav = true;
 		groups.set(key, g);
 	}
 	const head = new Map<string, number>();
 	const features: Feature[] = [];
-	const ordered = [...fc.features].sort((a, b) => Number(favorites.has(featureId(b))) - Number(favorites.has(featureId(a))));
+	const ordered = [...fc.features].sort((a, b) => Number(isFav(featureId(b))) - Number(isFav(featureId(a))));
 	for (const f of ordered) {
 		const key = stackKey(f);
 		if (!key) continue;
 		const r = head.get(key) ?? 0;
 		head.set(key, r + 1);
 		const id = featureId(f);
-		const fav = favorites.has(id);
-		const ai = fav && aiOnly.has(id);
+		const fav = isFav(id);
+		const mark = marks?.get(id);
+		const emojis = mark?.emojis ?? [];
+		const ai = marks ? mark?.ai === true : fav && aiOnly.has(id);
 		const seen = viewed.has(id);
 		const isNew = isNewListing(f.properties?.list_date, today);
 		const price = typeof f.properties?.list_price === 'number' ? (f.properties.list_price as number) : 0;
@@ -192,11 +220,12 @@ export function prepareListings(
 				stack_rank: r,
 				price_label: label,
 				fav,
-				fav_ai: ai,
+				fav_ai: fav && ai,
 				viewed: seen,
 				is_new: isNew,
 				style,
-				pill: label ? pillId(style, isNew, fav, label, ai) : '',
+				rating_emojis: emojis.join(''),
+				pill: label ? pillId(style, isNew, fav, label, ai, emojis) : '',
 				dot_icon: fav ? `${DOT_ICON_PREFIX}${ai ? 'a' : 'f'}|${style}` : isNew ? `${DOT_ICON_PREFIX}n|${style}` : '',
 				rank: pillRank(fav, price, isNew)
 			}
@@ -205,13 +234,13 @@ export function prepareListings(
 	return { type: 'FeatureCollection', features };
 }
 
-/** Draw order of a price pill. A higher value draws later, so on top: favorites, then new, then the lower prices. */
+/** Draw order of a price pill. A higher value draws later, so on top: up-rated, then new, then the lower prices. */
 export function pillRank(fav: boolean, price: number, isNew = false): number {
 	const p = Number.isFinite(price) && price > 0 ? Math.min(price, 99_999_999) : 0;
 	return (fav ? 200_000_000 : isNew ? 100_000_000 : 0) + (99_999_999 - p);
 }
 
-/** Return the ids of the listings in one stack. A favorite comes first. */
+/** Return the ids of the listings in one stack. An up-rated listing comes first. */
 export function stackIds(fc: FeatureCollection, key: string): number[] {
 	return fc.features.filter((f) => f.properties?.stack_key === key).map(featureId);
 }
@@ -360,15 +389,29 @@ export function listingLayerSpecs(visible: boolean, colors: ListingColors): Reco
 const RATIO = 2;
 const FONT = '700 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 const FONT_NEW = '700 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-/** Pill size in CSS pixels. */
-export const PILL = { line: 24, twoLine: 39, padX: 10, pointer: 6, pointerHalf: 5, icon: 12, gap: 3, radius: 12 } as const;
+/** The rating emojis on a pill: small, from the color emoji font of the system. */
+const FONT_EMOJI = '12px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+/** Pill size in CSS pixels. emoji: the width of one rating emoji. */
+export const PILL = { line: 24, twoLine: 39, padX: 10, pointer: 6, pointerHalf: 5, icon: 12, emoji: 14, gap: 3, radius: 12 } as const;
+
+/** The width in CSS pixels of the icons before the price: the rating emojis (or the heart) and the sparkle. */
+function iconsWidth(isNew: boolean, fav: boolean, emojiCount: number): number {
+	const rating = emojiCount > 0 ? emojiCount * PILL.emoji + PILL.gap : fav ? PILL.icon + PILL.gap : 0;
+	return rating + (isNew ? PILL.icon + PILL.gap : 0);
+}
 
 const HEART = 'M8 14.2s-5.6-3.4-5.6-7.3C2.4 4.6 4 3.2 5.7 3.2c1 0 1.8.5 2.3 1.3.5-.8 1.3-1.3 2.3-1.3 1.7 0 3.3 1.4 3.3 3.7 0 3.9-5.6 7.3-5.6 7.3z';
 const SPARKLE = 'M6.5 1.5L8.4 5.1 12 7 8.4 8.9 6.5 12.5 4.6 8.9 1 7 4.6 5.1zM12.6 9.4l.9 1.7 1.7.9-1.7.9-.9 1.7-.9-1.7-1.7-.9 1.7-.9z';
 
 /** Width and height of a pill in CSS pixels. measure gives the text width. */
-export function pillSize(label: string, isNew: boolean, fav: boolean, measure: (text: string, font: string) => number): { w: number; h: number; body: number } {
-	const icons = (fav ? PILL.icon + PILL.gap : 0) + (isNew ? PILL.icon + PILL.gap : 0);
+export function pillSize(
+	label: string,
+	isNew: boolean,
+	fav: boolean,
+	measure: (text: string, font: string) => number,
+	emojiCount = 0
+): { w: number; h: number; body: number } {
+	const icons = iconsWidth(isNew, fav, emojiCount);
 	const priceW = measure(label, FONT) + icons;
 	const newW = isNew ? measure('New', FONT_NEW) : 0;
 	const w = Math.ceil(Math.max(priceW, newW) + 2 * PILL.padX);
@@ -397,14 +440,21 @@ function drawIcon(ctx: CanvasRenderingContext2D, path: string, x: number, y: num
 }
 
 /** Draw one pill: a rounded body with a white edge, a pointer at the bottom middle, the icons and the text. */
-export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label: string, ai = false): { data: ImageData; w: number; h: number } | null {
+export function pillImage(
+	style: PillStyle,
+	isNew: boolean,
+	fav: boolean,
+	label: string,
+	ai = false,
+	emojis: readonly string[] = []
+): { data: ImageData; w: number; h: number } | null {
 	const probe = canvas2d(1, 1);
 	if (!probe) return null;
 	const measure = (t: string, font: string) => {
 		probe.font = font;
 		return probe.measureText(t).width;
 	};
-	const { w, h, body } = pillSize(label, isNew, fav, measure);
+	const { w, h, body } = pillSize(label, isNew, fav, measure, emojis.length);
 	const ctx = canvas2d(w, h);
 	if (!ctx) return null;
 	const fill = style === 'p' ? MARKER.pink : style === 'l' ? MARKER.legacy : style === 's' ? MARKER.selected : MARKER.red;
@@ -435,7 +485,7 @@ export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label:
 
 	ctx.fillStyle = ink;
 	ctx.textBaseline = 'middle';
-	const icons = (fav ? PILL.icon + PILL.gap : 0) + (isNew ? PILL.icon + PILL.gap : 0);
+	const icons = iconsWidth(isNew, fav, emojis.length);
 	ctx.font = FONT;
 	const priceW = ctx.measureText(label).width + icons;
 	const lineY = isNew ? body - PILL.line / 2 - 2 : body / 2;
@@ -445,7 +495,18 @@ export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label:
 		ctx.fillText('New', mid, 12);
 	}
 	let x = mid - priceW / 2;
-	if (fav) {
+	if (emojis.length) {
+		// The rating emojis. A rating of AiR or AiF only gets a small sparkle at the top right.
+		ctx.font = FONT_EMOJI;
+		ctx.textAlign = 'center';
+		for (const e of emojis) {
+			ctx.fillText(e, x + PILL.emoji / 2, lineY + 1);
+			x += PILL.emoji;
+		}
+		if (ai) drawIcon(ctx, SPARKLE, x - 6, lineY - PILL.icon / 2 - 4, 8, MARKER.ai);
+		x += PILL.gap;
+		ctx.fillStyle = ink;
+	} else if (fav) {
 		drawIcon(ctx, HEART, x, lineY - PILL.icon / 2, PILL.icon, ink);
 		// A favorite of AiR or AiF only: a small sparkle at the top right of the heart.
 		if (ai) drawIcon(ctx, SPARKLE, x + PILL.icon - 5, lineY - PILL.icon / 2 - 4, 8, MARKER.ai);
@@ -487,7 +548,7 @@ export function watchMarkerImages(map: MapLibreMap): void {
 		}
 		const pill = parsePillId(id);
 		if (pill) {
-			const img = pillImage(pill.style, pill.isNew, pill.fav, pill.label, pill.ai);
+			const img = pillImage(pill.style, pill.isNew, pill.fav, pill.label, pill.ai, pill.emojis);
 			if (img) map.addImage(id, img.data, { pixelRatio: RATIO });
 			return;
 		}

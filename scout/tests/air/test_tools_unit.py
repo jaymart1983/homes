@@ -579,7 +579,7 @@ def test_saved_areas_save_refuses_bad_input(
     assert exc.value.code == code and not emitted
 
 
-def test_favorite_listing_marks_as_aif_and_tells_the_map(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rate_listing_rates_as_aif_and_tells_the_map(monkeypatch: pytest.MonkeyPatch) -> None:
     from scout.core import marks
 
     calls: list[dict[str, Any]] = []
@@ -591,18 +591,47 @@ def test_favorite_listing_marks_as_aif_and_tells_the_map(monkeypatch: pytest.Mon
         return {}
 
     ctx, _, emitted = _area_ctx(monkeypatch, mode="chat", file_id=5)
-    monkeypatch.setattr(marks, "set_ai_favorite", fake_set)
-    out = asyncio.run(
-        tools.favorite_listing(ctx, None, {"listing_ids": [3, 4, 99], "favorite": True})  # type: ignore[arg-type]
-    )
-    assert out == {"favorited_by": "AiF", "favorite": True, "listing_ids": [3, 4], "missing": [99]}
-    assert [c["actor"] for c in calls] == ["aif", "aif"]
+    monkeypatch.setattr(marks, "set_ai_rating", fake_set)
+    args = {"listing_ids": [3, 4, 99], "rating": "down", "level": 4}
+    out = asyncio.run(tools.rate_listing(ctx, None, args))  # type: ignore[arg-type]
+    assert out == {
+        "rated_by": "AiF",
+        "rating": "down",
+        "level": 4,
+        "listing_ids": [3, 4],
+        "missing": [99],
+        "emoji": "\U0001f623",
+    }
+    assert [(c["actor"], c["rating"]) for c in calls] == [("aif", -4), ("aif", -4)]
     assert emitted == [(1, "marks", {"listing_ids": [3, 4]})]
+    calls.clear()
+    out = asyncio.run(tools.rate_listing(ctx, None, {"listing_ids": [3], "rating": "clear", "level": 0}))  # type: ignore[arg-type]
+    assert out["level"] == 0 and "emoji" not in out and calls[0]["rating"] is None
+    out = asyncio.run(tools.rate_listing(ctx, None, {"listing_ids": [3], "rating": "up", "level": 5}))  # type: ignore[arg-type]
+    assert out["emoji"] == "\U0001f929" and calls[-1]["rating"] == 5
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"listing_ids": [], "rating": "up", "level": 3},
+        {"listing_ids": [3], "rating": "meh", "level": 3},
+        {"listing_ids": [3], "rating": "up", "level": 0},
+        {"listing_ids": [3], "rating": "down", "level": 6},
+        {"listing_ids": [3], "rating": "up", "level": True},
+    ],
+)
+def test_rate_listing_refuses_bad_input(monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]) -> None:
+    ctx, _, emitted = _area_ctx(monkeypatch, mode="chat")
     with pytest.raises(tools.ToolRefused):
-        asyncio.run(tools.favorite_listing(ctx, None, {"listing_ids": [], "favorite": True}))  # type: ignore[arg-type]
+        asyncio.run(tools.rate_listing(ctx, None, args))  # type: ignore[arg-type]
+    assert not emitted
 
 
-def test_favorite_listing_is_in_main_and_chat_only() -> None:
-    assert "favorite_listing" in {t.name for t in tools.tools_for("main")}
-    assert "favorite_listing" in {t.name for t in tools.tools_for("chat")}
-    assert "favorite_listing" not in {t.name for t in tools.tools_for("research")}
+def test_rate_listing_is_in_main_and_chat_only_and_not_strict() -> None:
+    assert "rate_listing" in {t.name for t in tools.tools_for("main")}
+    assert "rate_listing" in {t.name for t in tools.tools_for("chat")}
+    assert "rate_listing" not in {t.name for t in tools.tools_for("research")}
+    assert "favorite_listing" not in tools.BY_NAME
+    assert "rate_listing" not in tools.STRICT_TOOLS
+    assert all(len(tools.tool_params(m)) <= 20 for m in tools.MODES)

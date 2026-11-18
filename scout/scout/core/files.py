@@ -10,6 +10,9 @@ Other rows:
 - core.file_comment: comments. A comment during an open review gets the review id.
 - core.file_seen: the last open of each person. A change of another actor after it makes the File unread.
 
+core.file.visited_at (owner, 2026-11-18): the time when a person marked the File as visited, or null.
+set_visited() changes it. The change does not add 1 to the version and does not change updated_at.
+
 The functions run in the transaction of the caller. They do not commit.
 """
 
@@ -90,7 +93,7 @@ def excerpt(body: str, limit: int = EXCERPT_CHARS) -> str:
 _FILE_COLUMNS = """
 f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.place_id, f.area_id, f.body_md, f.created_by,
 f.created_by_user_id,
-f.updated_by, f.source_run_id, f.status, f.version, f.created_at, f.updated_at
+f.updated_by, f.source_run_id, f.status, f.version, f.created_at, f.updated_at, f.visited_at
 """
 
 
@@ -156,7 +159,7 @@ async def list_files(
         f"""
         SELECT f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.place_id, f.area_id,
                left(f.body_md, %(cut)s) AS body_start,
-               f.created_by, f.updated_by, f.status, f.version, f.created_at, f.updated_at,
+               f.created_by, f.updated_by, f.status, f.version, f.created_at, f.updated_at, f.visited_at,
                r.id AS review_id, r.state AS review_state, r.reviewer_user_id, r.requested_by,
                CASE WHEN %(me)s::int IS NULL THEN false
                     ELSE coalesce(
@@ -566,6 +569,27 @@ async def other_parties(conn: AsyncConnection, file_id: int, user_id: int) -> li
         if user_id in parties:
             return sorted(parties - {user_id})
     return [u["id"] for u in await active_users(conn) if u["id"] != user_id]
+
+
+async def set_visited(conn: AsyncConnection, file_id: int, visited: bool) -> Any:
+    """Mark a File as visited or not visited. Return visited_at after the change.
+
+    visited True sets now() when the File has no visited_at. A File that has visited_at keeps it.
+    visited False clears visited_at. Raise FileNotFound for a File that does not exist or is deleted.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE core.file
+           SET visited_at = CASE WHEN %(visited)s THEN coalesce(visited_at, now()) END
+         WHERE id = %(id)s AND deleted_at IS NULL
+        RETURNING visited_at
+        """,
+        {"id": file_id, "visited": bool(visited)},
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise FileNotFound(f"The File {file_id} does not exist.")
+    return row[0]
 
 
 # ---------------------------------------------------------------- live view of an AiR File

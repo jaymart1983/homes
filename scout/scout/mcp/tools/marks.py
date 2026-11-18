@@ -34,7 +34,8 @@ HOW_TO_USE = (
 )
 
 LIST_MARKS_DESCRIPTION = (
-    "Use when: the user asks for the couple's favorites, ratings, visited records, want-to-go records or "
+    "Use when: the user asks for the couple's favorites, ratings (listing only: 1 to 5 is a thumb up, "
+    "-1 to -5 a thumb down, 5 strongest), visited records, want-to-go records or "
     "'not for us' records, for example 'favorites near me' or 'which homes did my wife like in Millcreek'. "
     "Do not use when: the user asks for homes for sale in general (use search_listings). "
     "Returns: JSON text with the marked records (listing, place, event, area, news item), each with "

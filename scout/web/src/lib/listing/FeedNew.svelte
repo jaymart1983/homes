@@ -183,11 +183,11 @@
 	{#if feed.favorites.length}
 		<ul class="rows card" data-testid="favorites">
 			{#each feed.favorites as r (r.id)}
-				<li><button onclick={() => open(r.id)}><strong>{price(r.list_price)}</strong> {r.address_line}{r.city ? `, ${r.city}` : ''} <span class="muted small">★ {(r.favorite_of ?? []).join(', ')}</span></button></li>
+				<li><button onclick={() => open(r.id)}><strong>{price(r.list_price)}</strong> {r.address_line}{r.city ? `, ${r.city}` : ''} <span class="muted small">👍 {(r.favorite_of ?? []).join(', ')}</span></button></li>
 			{/each}
 		</ul>
 	{:else}
-		<p class="muted">No favorites yet. Use the ☆ Favorite button on a listing.</p>
+		<p class="muted">No 👍 ratings yet. Rate a listing with the 👍 button.</p>
 	{/if}
 {/if}
 

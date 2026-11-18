@@ -1,7 +1,8 @@
 """UI-01 tests against a real database (set SCOUT_TEST_PG_URL, see conftest.py).
 
 Checks:
-- Marks through the API and scout.core.marks: favorite, "not for us", visited, rating. A rating on a place
+- Marks through the API and scout.core.marks: favorite, "not for us", the listing rating (thumb up 1 to 5,
+  thumb down -1 to -5) and its sync with the old flags. Visited on a listing is refused. A rating on a place
   or an event is refused. Each change writes ops.audit_log rows. A person changes only his or her own row.
 - Saved searches: create, list, replace, delete, own rows only, notify values, new matches.
 - Feed > New: new, active and removed counts for an area, saved search matches, price changes, favorites.
@@ -233,12 +234,39 @@ def test_not_for_us_clears_the_favorite_and_back(client: TestClient) -> None:
     )
 
 
-def test_rating_and_visited_on_a_listing(client: TestClient) -> None:
-    r = client.put("/api/marks/listing/6", json={"rating": 4, "visited": True})
-    assert r.status_code == 200 and r.json()["mark"]["rating"] == 4 and r.json()["mark"]["visited"] is True
-    r = client.put("/api/marks/listing/6", json={"clear_rating": True})
-    assert r.json()["mark"]["rating"] is None and r.json()["mark"]["visited"] is True
-    assert client.put("/api/marks/listing/6", json={"rating": 6}).status_code == 422
+def test_rating_on_a_listing_sets_the_flags_and_visited_is_refused(
+    client: TestClient, db: psycopg.Connection
+) -> None:
+    def flags(r: object) -> tuple:
+        m = r.json()["mark"]  # type: ignore[attr-defined]
+        return (m["rating"], m["is_favorite"], m["dismissed"])
+
+    assert flags(client.put("/api/marks/listing/6", json={"rating": 4})) == (4, True, False)
+    assert flags(client.put("/api/marks/listing/6", json={"rating": -5})) == (-5, False, True)
+    assert flags(client.put("/api/marks/listing/6", json={"clear_rating": True})) == (None, False, False)
+    # The old flags set the rating: a favorite gives up 3 and keeps an up rating, "not for us" gives down 3.
+    assert flags(client.put("/api/marks/listing/6", json={"dismissed": True})) == (-3, False, True)
+    assert flags(client.put("/api/marks/listing/6", json={"rating": 5})) == (5, True, False)
+    assert flags(client.put("/api/marks/listing/6", json={"is_favorite": True})) == (5, True, False)
+    assert flags(client.put("/api/marks/listing/6", json={"is_favorite": False})) == (None, False, False)
+    assert flags(client.put("/api/marks/listing/6", json={"is_favorite": True})) == (3, True, False)
+    for bad in ({"rating": 6}, {"rating": -6}, {"rating": 0}, {"rating": 2, "is_favorite": True}):
+        assert client.put("/api/marks/listing/6", json=bad).status_code == 422, bad
+    r = client.put("/api/marks/listing/6", json={"visited": True})
+    assert r.status_code == 422 and "Visited" in r.json()["detail"]
+    # The table checks are the second guards: no visited mark on a listing, no rating 0.
+    note = db.execute("SELECT id FROM core.note WHERE entity_type = 'listing' AND entity_id = 6").fetchone()
+    assert note is not None
+    with pytest.raises(psycopg.errors.CheckViolation):
+        db.execute("UPDATE core.note SET visited = true WHERE id = %s", (note[0],))
+    with pytest.raises(psycopg.errors.CheckViolation):
+        db.execute("UPDATE core.note SET rating = 0 WHERE id = %s", (note[0],))
+    # The trigger keeps the flags in step with a direct write of the rating.
+    db.execute("UPDATE core.note SET rating = -1 WHERE id = %s", (note[0],))
+    assert db.execute(
+        "SELECT is_favorite, dismissed FROM core.note WHERE id = %s", (note[0],)
+    ).fetchone() == (False, True)
+    db.execute("UPDATE core.note SET rating = 3 WHERE id = %s", (note[0],))
 
 
 @pytest.mark.parametrize("entity_type", ["place", "event"])
@@ -287,15 +315,15 @@ def test_the_core_function_refuses_a_place_rating_before_any_write(ui01_db: str)
                 user_id=2,
                 entity_type="listing",
                 entity_id=8,
-                change=marks.MarkChange(visited=True),
+                change=marks.MarkChange(want_to_go=True),
                 via="scout_parser",
                 change_set_id=cs[0],
             )
-            assert row["via"] == "scout_parser" and row["visited"] is True
+            assert row["via"] == "scout_parser" and row["want_to_go"] is True
             audit = await (
                 await conn.execute(
                     "SELECT actor, channel, change_set_id FROM ops.audit_log"
-                    " WHERE field = 'visited' AND row_id = ("
+                    " WHERE field = 'want_to_go' AND row_id = ("
                     " SELECT id::text FROM core.note WHERE entity_id = 8 AND author_user_id = 2)"
                 )
             ).fetchone()
@@ -316,7 +344,7 @@ def _note(db: psycopg.Connection, entity_id: int, user_id: int) -> tuple:
 
 
 def test_a_hidden_mark_row_comes_back_with_no_old_mark(ui01_db: str, db: psycopg.Connection) -> None:
-    # Review finding: a tap on "Visited" must not bring back an undone favorite and rating.
+    # Review finding: a tap on "Want to go" must not bring back an undone rating.
     async def run() -> None:
         async with await psycopg.AsyncConnection.connect(ui01_db) as conn:
             await marks.set_mark(
@@ -324,7 +352,7 @@ def test_a_hidden_mark_row_comes_back_with_no_old_mark(ui01_db: str, db: psycopg
                 user_id=2,
                 entity_type="listing",
                 entity_id=3,
-                change=marks.MarkChange(is_favorite=True, rating=5),
+                change=marks.MarkChange(rating=5),
             )
             await conn.commit()
             await conn.execute(
@@ -335,12 +363,12 @@ def test_a_hidden_mark_row_comes_back_with_no_old_mark(ui01_db: str, db: psycopg
             last = await (await conn.execute("SELECT max(id) FROM ops.audit_log")).fetchone()
             assert last
             row = await marks.set_mark(
-                conn, user_id=2, entity_type="listing", entity_id=3, change=marks.MarkChange(visited=True)
+                conn, user_id=2, entity_type="listing", entity_id=3, change=marks.MarkChange(want_to_go=True)
             )
             await conn.commit()
-            assert row["is_favorite"] is False and row["rating"] is None and row["visited"] is True
+            assert row["is_favorite"] is False and row["rating"] is None and row["want_to_go"] is True
             note_id, *flags, hidden = _note(db, 3, 2)
-            assert flags == [False, False, True, False, None] and hidden is False
+            assert flags == [False, False, False, True, None] and hidden is False
             audit = db.execute(
                 "SELECT action, field, old_value, new_value FROM ops.audit_log"
                 " WHERE table_name = 'core.note' AND row_id = %s AND id > %s ORDER BY id",
@@ -351,7 +379,7 @@ def test_a_hidden_mark_row_comes_back_with_no_old_mark(ui01_db: str, db: psycopg
             assert sorted((a, f, o, n) for a, f, o, n in audit[1:]) == [
                 ("update", "is_favorite", True, False),
                 ("update", "rating", 5, None),
-                ("update", "visited", False, True),
+                ("update", "want_to_go", False, True),
             ]
 
     asyncio.run(run())
@@ -367,7 +395,7 @@ def test_the_undo_of_a_revived_mark_row_hides_it_with_the_old_marks(
                 user_id=1,
                 entity_type="listing",
                 entity_id=3,
-                change=marks.MarkChange(is_favorite=True, rating=4),
+                change=marks.MarkChange(rating=4),
             )
             await conn.execute(
                 "UPDATE core.note SET deleted_at = now()"
@@ -380,7 +408,7 @@ def test_the_undo_of_a_revived_mark_row_hides_it_with_the_old_marks(
                 )
             ).fetchone()
             assert cs
-            # A tap on "Favorite" on the hidden row. is_favorite stays true. The unhide row records it.
+            # A favorite on the hidden row. is_favorite stays true. The rating starts again at up 3.
             row = await marks.set_mark(
                 conn,
                 user_id=1,
@@ -390,7 +418,7 @@ def test_the_undo_of_a_revived_mark_row_hides_it_with_the_old_marks(
                 change_set_id=cs[0],
             )
             await conn.commit()
-            assert row["is_favorite"] is True and row["rating"] is None
+            assert row["is_favorite"] is True and row["rating"] == 3
             fields = db.execute(
                 "SELECT action, field FROM ops.audit_log WHERE change_set_id = %s ORDER BY id", (cs[0],)
             ).fetchall()
@@ -416,7 +444,7 @@ def test_the_change_set_mark_write_runs_as_scout_worker_and_revives_a_clean_row(
                 user_id=2,
                 entity_type="listing",
                 entity_id=2,
-                change=marks.MarkChange(is_favorite=True, rating=2),
+                change=marks.MarkChange(rating=2),
                 via="scout_parser",
             )
             assert values == {"is_favorite": True, "dismissed": False, "rating": 2}
@@ -435,13 +463,13 @@ def test_the_change_set_mark_write_runs_as_scout_worker_and_revives_a_clean_row(
                 user_id=2,
                 entity_type="listing",
                 entity_id=2,
-                change=marks.MarkChange(visited=True),
+                change=marks.MarkChange(want_to_go=True),
                 via="scout_parser",
             )
             await conn.commit()
             assert first is not None and cs2.id is not None and cs2.id != first
             _, *flags, hidden = _note(db, 2, 2)
-            assert flags == [False, False, True, False, None] and hidden is False
+            assert flags == [False, False, False, True, None] and hidden is False
             with pytest.raises(marks.MarkRefused):
                 await marks.write_mark_in_change_set(
                     changesets.create(conn, "ai:2:scout_parser", "parser"),
@@ -461,21 +489,19 @@ def test_the_change_set_mark_write_runs_as_scout_worker_and_revives_a_clean_row(
 
 
 def test_a_mark_on_a_missing_record_gives_404(client: TestClient) -> None:
-    assert client.put("/api/marks/listing/999999", json={"visited": True}).status_code == 404
-    assert client.put("/api/marks/parcel/1", json={"visited": True}).status_code == 422
+    assert client.put("/api/marks/listing/999999", json={"rating": 2}).status_code == 404
+    assert client.put("/api/marks/parcel/1", json={"want_to_go": True}).status_code == 422
 
 
 def test_each_person_changes_only_the_own_row(client: TestClient, who: Who) -> None:
     client.put("/api/marks/listing/1", json={"is_favorite": True})
     who.user_id, who.name = 2, "ben"
     r = client.put("/api/marks/listing/1", json={"rating": 2})
-    assert (
-        r.status_code == 200 and r.json()["mark"]["user_id"] == 2 and r.json()["mark"]["is_favorite"] is False
-    )
+    assert r.status_code == 200 and r.json()["mark"]["user_id"] == 2 and r.json()["mark"]["rating"] == 2
     marks_1 = client.get("/api/marks", params={"entity_type": "listing", "entity_id": 1}).json()["marks"]
     by_user = {m["user_id"]: m for m in marks_1}
-    assert by_user[1]["is_favorite"] is True and by_user[1]["rating"] is None
-    assert by_user[2]["rating"] == 2
+    assert by_user[1]["is_favorite"] is True and by_user[1]["rating"] == 3
+    assert by_user[2]["rating"] == 2 and by_user[2]["is_favorite"] is True
     all_marks = client.get("/api/marks").json()["marks"]
     assert {m["entity_id"] for m in all_marks} >= {1, 2, 6}
 
