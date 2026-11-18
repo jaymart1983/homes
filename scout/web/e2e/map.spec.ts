@@ -1,12 +1,64 @@
 // P0-07 map checks: E-7 policy, basemap fallback with fonts and sprites, failover, WebGL recovery, layers.
-import { expect, test } from '@playwright/test';
-import { cspViolations, expectOnlyAllowedHosts, guardNetwork, mockApi, recordCsp, rendered, waitForMap } from './helpers';
+// S5 (AiR rebuild): Zillow-style markers (no clusters, dots, price pills), the layer pills, the pill bar order
+// and the AiR map scope.
+import { expect, test, type Page } from '@playwright/test';
+import { cspViolations, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp, rendered, waitForMap } from './helpers';
 
 const SLC: [number, number] = [-111.891, 40.761];
+type MapHandle = {
+	__scoutMap: {
+		map: {
+			jumpTo(o: unknown): void;
+			getLayer(id: string): unknown;
+			hasImage(id: string): boolean;
+			getZoom(): number;
+			queryRenderedFeatures(o: unknown): { properties: Record<string, unknown> }[];
+		};
+	};
+};
 
 test.beforeEach(async ({ page }) => {
 	await recordCsp(page);
+	await page.addInitScript(() => {
+		try {
+			sessionStorage.removeItem('scout.camera');
+		} catch {
+			// The test then starts with the stored camera.
+		}
+	});
 });
+
+async function jump(page: Page, center: [number, number], zoom: number, kind = 'openfreemap') {
+	await page.evaluate(([c, z]) => (window as unknown as MapHandle).__scoutMap.map.jumpTo({ center: c, zoom: z }), [center, zoom] as const);
+	await waitForMap(page, kind);
+}
+
+function layerProps(page: Page, layer: string) {
+	return page.evaluate((id) => (window as unknown as MapHandle).__scoutMap.map.queryRenderedFeatures({ layers: [id] }).map((f) => f.properties), layer);
+}
+
+/** The Listings pill opens the listing filters. "Hide layer" turns the listing layer off. */
+async function hideListings(page: Page) {
+	await page.locator('[data-pill="listings"]').click();
+	await page.getByTestId('filter-sheet').getByTestId('hide-layer').click();
+	await expect(page.locator('[data-pill="listings"]')).toHaveCount(0);
+}
+
+/** Leave the map with a client navigation and come back. The module state of the app stays. */
+async function leaveAndReturn(page: Page) {
+	await page.evaluate(() => {
+		const a = document.createElement('a');
+		a.href = '/feed';
+		a.textContent = 'away';
+		a.id = 'e2e-away';
+		document.body.append(a);
+	});
+	// The shell can cover the link. A script click is enough for the client router.
+	await page.locator('#e2e-away').evaluate((a) => (a as HTMLAnchorElement).click());
+	await expect(page).toHaveURL(/\/feed$/);
+	await page.goBack();
+	await expect(page).toHaveURL(/\/$/);
+}
 
 test('the page has the exact E-7 image policy and no inline script', async ({ page, context, baseURL }) => {
 	await mockApi(context);
@@ -33,7 +85,7 @@ test('the map loads under the policy with OpenFreeMap', async ({ page, context, 
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
 	expect(await rendered(page, ['water', 'highway'])).toBeGreaterThan(0);
-	expect(await rendered(page, ['listings-points', 'listings-clusters'])).toBeGreaterThan(0);
+	expect(await rendered(page, ['listings-dots'])).toBeGreaterThan(0);
 	expect(await rendered(page, ['campgrounds-points'])).toBeGreaterThan(0);
 	await expect(page.getByTestId('basemap-notice')).toHaveCount(0);
 	expect(await cspViolations(page)).toEqual([]);
@@ -58,20 +110,15 @@ test('with OpenFreeMap blocked, the fallback style draws the local file with fon
 	await page.goto('/');
 	await waitForMap(page, 'local');
 	await expect(page.getByTestId('basemap-notice')).toContainText('local basemap file');
-	await page.evaluate((c) => {
-		const m = (window as unknown as { __scoutMap: { map: { jumpTo(o: unknown): void } } }).__scoutMap.map;
-		m.jumpTo({ center: c, zoom: 6 });
-	}, SLC);
-	await waitForMap(page, 'local');
+	await jump(page, SLC, 6, 'local');
 	expect(await rendered(page, ['earth'])).toBeGreaterThan(0);
 	expect(await rendered(page, ['water'])).toBeGreaterThan(0);
 	expect(await rendered(page, ['roads_highway'])).toBeGreaterThan(0);
-	// The town label needs the glyphs. The town icon needs the sprite sheet.
-	// The listing cluster label hides the town label by collision. Hide the listing layer first.
-	await page.getByRole('button', { name: /Listings/ }).click();
+	// The town label needs the glyphs. The town icon needs the sprite sheet. Hide the listing layer first.
+	await hideListings(page);
 	await expect.poll(() => rendered(page, ['places_locality'])).toBeGreaterThan(0);
 	const hasIcon = await page.evaluate(() => {
-		const m = (window as unknown as { __scoutMap: { map: { hasImage(id: string): boolean } } }).__scoutMap.map;
+		const m = (window as unknown as MapHandle).__scoutMap.map;
 		return m.hasImage('capital') || m.hasImage('townspot');
 	});
 	expect(hasIcon).toBe(true);
@@ -95,7 +142,7 @@ test('the map changes to the local file when OpenFreeMap tiles fail during use',
 	await waitForMap(page, 'local');
 	await expect(page.getByTestId('basemap-notice')).toContainText('changed to the local basemap file');
 	expect(await rendered(page, ['earth'])).toBeGreaterThan(0);
-	expect(await rendered(page, ['listings-points', 'listings-clusters'])).toBeGreaterThan(0);
+	expect(await rendered(page, ['listings-dots'])).toBeGreaterThan(0);
 });
 
 /** Answer the first request for the local file with 503. Send each later request to the server. */
@@ -117,10 +164,7 @@ test('one failed check of the local file does not block the start choice later',
 	await waitForMap(page, 'none');
 	expect(seen.count).toBe(1);
 	// A client navigation keeps the module state. The map must check the file again.
-	const nav = page.getByRole('navigation', { name: 'Main' });
-	await nav.getByRole('link', { name: 'Plan' }).click();
-	await expect(page).toHaveURL(/\/plan$/);
-	await nav.getByRole('link', { name: 'Map' }).click();
+	await leaveAndReturn(page);
 	await waitForMap(page, 'local');
 	expect(seen.count).toBeGreaterThan(1);
 	expect(await rendered(page, ['earth'])).toBeGreaterThan(0);
@@ -140,10 +184,7 @@ test('one failed check of the local file does not block a later failover', async
 	expect(first.kind).toBe('openfreemap');
 	expect(first.failovers).toBe(0);
 	// A new map in the same page session fails over again. This time the file answers.
-	const nav = page.getByRole('navigation', { name: 'Main' });
-	await nav.getByRole('link', { name: 'Plan' }).click();
-	await expect(page).toHaveURL(/\/plan$/);
-	await nav.getByRole('link', { name: 'Map' }).click();
+	await leaveAndReturn(page);
 	await page.waitForFunction(() => (window as unknown as { __scoutMap?: { stats: { failovers: number } } }).__scoutMap?.stats.failovers === 1, null, {
 		timeout: 30_000
 	});
@@ -159,7 +200,7 @@ test('with no basemap source, the overlays still work', async ({ page, context, 
 	await page.goto('/');
 	await waitForMap(page, 'none');
 	await expect(page.getByTestId('basemap-notice')).toContainText('No basemap');
-	expect(await rendered(page, ['listings-points', 'listings-clusters'])).toBeGreaterThan(0);
+	expect(await rendered(page, ['listings-dots'])).toBeGreaterThan(0);
 });
 
 test('the map recovers after a lost WebGL context', async ({ page, context, baseURL }) => {
@@ -187,7 +228,7 @@ test('the map recovers after a lost WebGL context', async ({ page, context, base
 	});
 	expect(fresh).toBe(true);
 	expect(await rendered(page, ['earth'])).toBeGreaterThan(0);
-	expect(await rendered(page, ['listings-points', 'listings-clusters'])).toBeGreaterThan(0);
+	expect(await rendered(page, ['listings-dots'])).toBeGreaterThan(0);
 	expect(await page.locator('canvas.maplibregl-canvas').count()).toBe(1);
 });
 
@@ -197,18 +238,14 @@ test('listing layer: out-of-band rows hidden, legacy note, panel with tap-only l
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
 	await expect(page.getByTestId('legacy-banner')).toHaveText('Listings: data from before 2026-11-03');
-	await expect(page.getByRole('button', { name: /Listings \(2\)/ })).toBeVisible();
+	await expect(page.locator('[data-pill="listings"]')).toHaveText('Listings (2)');
 	const ids = await page.evaluate(() => {
-		const m = (window as unknown as { __scoutMap: { map: { querySourceFeatures(s: string): { id?: number; properties: { cluster?: boolean } }[] } } }).__scoutMap.map;
-		return m.querySourceFeatures('listings').filter((f) => !f.properties.cluster).map((f) => f.id);
+		const m = (window as unknown as { __scoutMap: { map: { querySourceFeatures(s: string): { id?: number }[] } } }).__scoutMap.map;
+		return m.querySourceFeatures('listings').map((f) => f.id);
 	});
 	expect(ids).not.toContain(2);
-	// Zoom in so that each listing is one point, then open listing 1.
-	await page.evaluate(() => {
-		const m = (window as unknown as { __scoutMap: { map: { jumpTo(o: unknown): void } } }).__scoutMap.map;
-		m.jumpTo({ center: [-111.88, 40.76], zoom: 15 });
-	});
-	await waitForMap(page, 'openfreemap');
+	// Zoom in, then open listing 1.
+	await jump(page, [-111.88, 40.76], 15);
 	const box = await page.getByTestId('map').boundingBox();
 	const point = await page.evaluate(() => {
 		const m = (window as unknown as { __scoutMap: { map: { project(c: [number, number]): { x: number; y: number } } } }).__scoutMap.map;
@@ -220,7 +257,6 @@ test('listing layer: out-of-band rows hidden, legacy note, panel with tap-only l
 	await expect(panel.getByTestId('legacy-note')).toHaveText('data from before 2026-11-03');
 	expect(await page.locator('img').count()).toBe(0);
 	// Phase 1 (UI-01, owner decision): outside links open only on a tap, in a new tab, with no referrer.
-	// CH-9 adds app-internal links to Plan notes in the panel.
 	const links = panel.locator('a');
 	expect(await links.count()).toBeGreaterThan(0);
 	for (const a of await links.all()) {
@@ -231,14 +267,123 @@ test('listing layer: out-of-band rows hidden, legacy note, panel with tap-only l
 	}
 });
 
-test('layer chips hide and show the campground layer', async ({ page, context, baseURL }) => {
+test('markers: no cluster layer, dots with no price zoomed out, price pills from zoom 12.5', async ({ page, context, baseURL }) => {
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
-	expect(await rendered(page, ['campgrounds-points'])).toBeGreaterThan(0);
-	await page.getByRole('button', { name: /Campgrounds/ }).click();
+	const layer = (id: string) => page.evaluate((i) => (window as unknown as MapHandle).__scoutMap.map.getLayer(i) !== undefined, id);
+	expect(await layer('listings-clusters')).toBe(false);
+	expect(await layer('listings-cluster-count')).toBe(false);
+	expect(await page.evaluate(() => (window as unknown as MapHandle).__scoutMap.map.hasImage('listing-pill'))).toBe(true);
+	// Zoomed out: each listing is a dot. No dot has a number or a price.
+	await jump(page, [-111.8, 40.68], 9);
+	expect((await layerProps(page, 'listings-dots')).map((p) => p.id).sort()).toEqual([1, 3]);
+	expect(await rendered(page, ['listings-price', 'listings-stack-count'])).toBe(0);
+	await jump(page, [-111.88, 40.76], 12.4);
+	expect(await rendered(page, ['listings-price'])).toBe(0);
+	// Zoomed in: the price pill shows above the dot. The dot stays.
+	await jump(page, [-111.88, 40.76], 13);
+	await expect.poll(async () => (await layerProps(page, 'listings-price')).map((p) => p.price_label)).toEqual(['$450K']);
+	expect((await layerProps(page, 'listings-dots')).map((p) => p.id)).toContain(1);
+});
+
+test('pills follow Layers, a pill opens its filters, no Plan notes chip', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	const bar = page.getByTestId('pill-bar');
+	await expect(bar.locator('[data-pill]')).toHaveText(['Listings (2)', 'Campgrounds (1)']);
+	await expect(page.getByTestId('chip-plan-notes')).toHaveCount(0);
+	await expect(page.getByText(/Plan notes/)).toHaveCount(0);
+	await expect(page.getByTestId('filters-chip')).toHaveCount(0);
+	// The Layers pill is last.
+	await expect(bar.locator('button').last()).toHaveAttribute('data-testid', 'layers-chip');
+	// Layers turns the campground layer off: its pill goes away.
+	await page.getByTestId('layers-chip').click();
+	const sheet = page.getByTestId('layer-sheet');
+	await sheet.locator('[data-layer="campgrounds"]').click();
+	await expect(bar.locator('[data-pill]')).toHaveText(['Listings (2)']);
 	await expect.poll(() => rendered(page, ['campgrounds-points'])).toBe(0);
-	await page.getByRole('button', { name: /Campgrounds/ }).click();
+	await sheet.locator('[data-layer="campgrounds"]').click();
+	await expect(bar.locator('[data-pill]')).toHaveText(['Listings (2)', 'Campgrounds (1)']);
 	await expect.poll(() => rendered(page, ['campgrounds-points'])).toBeGreaterThan(0);
+	await sheet.getByRole('button', { name: 'Close the layer list' }).click();
+	// The Listings pill opens the listing filters.
+	await page.locator('[data-pill="listings"]').click();
+	await expect(page.getByTestId('filter-sheet')).toBeVisible();
+	await page.getByTestId('filter-sheet').getByRole('button', { name: 'Done' }).click();
+	// The Campgrounds pill opens its popover. "Hide layer" turns the layer off.
+	await page.locator('[data-pill="campgrounds"]').click();
+	const pop = page.getByTestId('layer-popover');
+	await expect(pop).toHaveAttribute('data-layer', 'campgrounds');
+	await pop.getByTestId('hide-layer').click();
+	await expect(pop).toHaveCount(0);
+	await expect(page.locator('[data-pill="campgrounds"]')).toHaveCount(0);
+	await expect.poll(() => rendered(page, ['campgrounds-points'])).toBe(0);
+});
+
+test('Drive is left of Saved Areas, and Saved Areas is left of the search', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	const drive = await page.getByTestId('drive-chip').boundingBox();
+	const areas = await page.getByTestId('saved-areas').boundingBox();
+	const search = await page.getByRole('combobox', { name: 'Search address or area' }).boundingBox();
+	expect(drive!.x + drive!.width).toBeLessThanOrEqual(areas!.x);
+	expect(areas!.x + areas!.width).toBeLessThanOrEqual(search!.x);
+	expect(Math.abs(drive!.y - areas!.y)).toBeLessThan(4);
+	// No Utah or Boise segment.
+	await expect(page.getByRole('group', { name: 'Region' })).toHaveCount(0);
+});
+
+test('on a 375 px phone the bar fits and the pills scroll sideways', async ({ page, context, baseURL }) => {
+	await page.setViewportSize({ width: 375, height: 812 });
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await noHorizontalScroll(page);
+	for (const id of ['drive-chip', 'saved-areas', 'layers-chip']) {
+		const b = await page.getByTestId(id).boundingBox();
+		expect(b!.x).toBeGreaterThanOrEqual(0);
+		expect(b!.height).toBeGreaterThanOrEqual(40);
+	}
+	// The Saved Areas label is not cut.
+	expect(await page.getByTestId('saved-areas').locator('.label').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+	const search = await page.getByRole('combobox', { name: 'Search address or area' }).boundingBox();
+	expect(search!.x + search!.width).toBeLessThanOrEqual(375);
+	expect(search!.width).toBeGreaterThan(100);
+	const bar = await page.getByTestId('pill-bar').evaluate((el) => ({ wrap: getComputedStyle(el).flexWrap, overflow: getComputedStyle(el).overflowX }));
+	expect(bar).toEqual({ wrap: 'nowrap', overflow: 'auto' });
+	// The Listings filter sheet and the Saved Areas menu fit the screen.
+	await page.getByTestId('saved-areas').click();
+	const menu = await page.getByTestId('saved-areas-menu').boundingBox();
+	expect(menu!.x + menu!.width).toBeLessThanOrEqual(375);
+	await noHorizontalScroll(page);
+});
+
+test('the AiR map scope updates on pan', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	type Scope = { mode: string; bounds: number[] | null; visible_listing_ids: number[]; visible_listing_total: number; layers: string[] };
+	const scope = () => page.evaluate(() => (window as unknown as { __scoutScope: { snapshot(): Scope } }).__scoutScope.snapshot());
+	await expect.poll(async () => (await scope()).bounds !== null).toBe(true);
+	const start = await scope();
+	expect(start.mode).toBe('view');
+	expect(start.layers).toEqual(['listings', 'campgrounds']);
+	expect(start.visible_listing_ids.sort()).toEqual([1, 3]);
+	// Pan to listing 1 only.
+	await jump(page, [-111.88, 40.76], 15);
+	await expect.poll(async () => (await scope()).visible_listing_ids).toEqual([1]);
+	const after = await scope();
+	expect(after.bounds).not.toEqual(start.bounds);
+	expect(after.visible_listing_total).toBe(1);
+	// The camera of this tab is in sessionStorage.
+	const cam = await page.evaluate(() => JSON.parse(sessionStorage.getItem('scout.camera') ?? 'null'));
+	expect(cam.zoom).toBe(15);
 });

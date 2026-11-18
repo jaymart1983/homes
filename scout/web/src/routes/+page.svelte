@@ -185,6 +185,8 @@
 		});
 		const fromLink = Number(page.url.searchParams.get('listing'));
 		if (Number.isInteger(fromLink) && fromLink > 0) selection = { kind: 'listing', id: fromLink };
+		// Read-only handle for the browser tests: a copy of the AiR map scope. It holds no secret.
+		(window as unknown as { __scoutScope?: unknown }).__scoutScope = { snapshot: () => mapScope.snapshot() };
 		// AiR and the Files drawer move the map with these commands.
 		const off = mapCommands.on((cmd) => {
 			if (cmd.kind === 'flyTo') camera = { ...cmd.camera, nonce: Date.now() };
@@ -387,8 +389,14 @@
 		saveClusterPrefs();
 		if (on) {
 			clusterNote = 'Loading…';
-			clusterQuery.push(clusterChoice.params);
-			fetchControls();
+			if (!clusterControls && clusterChoice.active !== 'custom') {
+				// The first query waits for the server values of the rule.
+				startQueryWaits = true;
+				fetchControls();
+			} else {
+				clusterQuery.push(clusterChoice.params);
+				fetchControls();
+			}
 		} else {
 			clusterQuery.cancel();
 			clusterCtrl?.abort();
@@ -817,7 +825,7 @@
 		gap: 6px;
 		pointer-events: none;
 	}
-	.bar > * {
+	.bar > :global(*) {
 		pointer-events: auto;
 	}
 	.row {

@@ -147,7 +147,8 @@
 	}
 
 	function onwindow(e: MouseEvent) {
-		if (open && root && !root.contains(e.target as Node) && form?.kind !== 'drawn') close();
+		// composedPath keeps the path of the click, also when the clicked button is gone from the page.
+		if (open && root && !e.composedPath().includes(root) && form?.kind !== 'drawn') close();
 	}
 
 	function onkey(e: KeyboardEvent) {
@@ -215,9 +216,10 @@
 <style>
 	.areas {
 		position: relative;
-		flex: 0 1 auto;
+		/* The search box shrinks first. A long area name ends with an ellipsis. */
+		flex: 0 0 auto;
 		min-width: 0;
-		max-width: 180px;
+		max-width: min(160px, 38vw);
 	}
 	.trigger {
 		display: inline-flex;
@@ -255,6 +257,16 @@
 		border-radius: var(--radius);
 		box-shadow: var(--shadow);
 		padding: 6px;
+	}
+	/* Phone: the menu uses the width of the screen, so it never goes past the right edge. */
+	@media (max-width: 599px) {
+		.menu {
+			position: fixed;
+			top: calc(var(--safe-top) + 60px);
+			left: 8px;
+			right: 8px;
+			width: auto;
+		}
 	}
 	ul {
 		list-style: none;

@@ -18,13 +18,26 @@
 	let { key, label, count = null, color, changed = 0, open, title, onclick }: Props = $props();
 
 	const num = new Intl.NumberFormat('en-US');
+
+	let text = $derived(`${label}${count !== null ? ` (${num.format(count)})` : ''}`);
 </script>
 
-<button class="pill" class:open aria-expanded={open} aria-haspopup="dialog" data-pill={key} {title} {onclick}>
+<!-- The badge number and the caret are CSS content, so the text of the pill is the label and the count only. -->
+<button
+	class="pill"
+	class:open
+	aria-expanded={open}
+	aria-haspopup="dialog"
+	aria-label={changed > 0 ? `${text}, ${changed} filters changed` : text}
+	data-pill={key}
+	data-changed={changed}
+	{title}
+	{onclick}
+>
 	{#if color}<span class="dot" style:background={color} aria-hidden="true"></span>{/if}
-	<span class="text">{label}{count !== null ? ` (${num.format(count)})` : ''}</span>
-	{#if changed > 0}<span class="badge" aria-label={`${changed} filters changed`}>{changed}</span>{/if}
-	<span class="caret" aria-hidden="true">▾</span>
+	<span class="text">{text}</span>
+	{#if changed > 0}<span class="badge" data-n={changed} aria-hidden="true"></span>{/if}
+	<span class="caret" aria-hidden="true"></span>
 </button>
 
 <style>
@@ -62,6 +75,12 @@
 		font-size: 0.75rem;
 		line-height: 18px;
 		text-align: center;
+	}
+	.badge::after {
+		content: attr(data-n);
+	}
+	.caret::after {
+		content: '▾';
 	}
 	.pill.open .badge {
 		background: var(--accent-text);

@@ -156,8 +156,17 @@ async function tapAt(page: Page, at: [number, number], zoom: number) {
 	await page.mouse.click(box!.x + p.x, box!.y + p.y);
 }
 
+/** S5: Layers turns the cluster layer on. Then the Clusters pill opens the cluster controls. */
+async function turnOnClusters(page: Page) {
+	await page.getByTestId('layers-chip').click();
+	await page.getByTestId('layer-sheet').locator('[data-layer="clusters"]').click();
+	await page.getByTestId('layer-sheet').getByRole('button', { name: 'Close the layer list' }).click();
+	await expect(page.locator('[data-pill="clusters"]')).toBeVisible();
+}
+
 async function openClusters(page: Page) {
-	await page.getByTestId('clusters-chip').click();
+	if ((await page.locator('[data-pill="clusters"]').count()) === 0) await turnOnClusters(page);
+	await page.locator('[data-pill="clusters"]').click();
 	await expect(page.getByTestId('cluster-sheet')).toBeVisible();
 	await expect(page.getByTestId('cluster-presets').locator('button').first()).toBeVisible();
 }
@@ -183,7 +192,14 @@ test('presets: "Your rule" is first with the design values', async ({ page, cont
 	const rec = await mockClusters(context);
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
+	// The layer is off at the start. No query goes out before the person turns it on in Layers.
+	await expect(page.locator('[data-pill="clusters"]')).toHaveCount(0);
+	await page.waitForTimeout(500);
+	expect(rec.queries).toEqual([]);
 	await openClusters(page);
+	await expect.poll(() => rec.queries.length).toBe(1);
+	expect(rec.queries[0].body).toEqual(YOUR_RULE);
+	await expect(page.locator('[data-pill="clusters"]')).toHaveText('Clusters (1)');
 	const sheet = page.getByTestId('cluster-sheet');
 	await expect(page.getByTestId('cluster-presets').locator('button')).toHaveText(['Your rule', 'Suggested']);
 	await expect(page.getByTestId('cluster-presets').locator('button').first()).toHaveAttribute('aria-pressed', 'true');
@@ -197,12 +213,6 @@ test('presets: "Your rule" is first with the design values', async ({ page, cont
 	await expect(sheet.getByLabel('Open status')).toHaveValue('open');
 	await expect(sheet.getByLabel('No chains')).not.toBeChecked();
 	await expect(sheet.getByLabel('Homes nearby')).toHaveValue('count');
-	// The layer is off at the start. No query goes out before the person turns it on.
-	expect(rec.queries).toEqual([]);
-	await page.getByTestId('cluster-on').check();
-	await expect.poll(() => rec.queries.length).toBe(1);
-	expect(rec.queries[0].body).toEqual(YOUR_RULE);
-	await expect(page.getByTestId('clusters-chip')).toHaveText('Clusters (1)');
 	// "Suggested": 4 places, no fast food, no chains, homes per acre.
 	await page.getByTestId('cluster-presets').getByText('Suggested').click();
 	await expect.poll(() => rec.queries.length).toBe(2);
@@ -220,7 +230,6 @@ test('a slider change sends 1 query 300 ms after the stop', async ({ page, conte
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
 	await openClusters(page);
-	await page.getByTestId('cluster-on').check();
 	await expect.poll(() => rec.queries.length).toBe(1);
 	// Move the slider in 8 steps, 40 ms apart. Return the time of the last step.
 	const stopped = await page.getByTestId('cluster-slider').evaluate(async (el) => {
@@ -254,8 +263,7 @@ test('cluster card: counts, homes, homes per acre and place statuses', async ({ 
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
 	await openClusters(page);
-	await page.getByTestId('cluster-on').check();
-	await expect(page.getByTestId('clusters-chip')).toHaveText('Clusters (1)');
+	await expect(page.locator('[data-pill="clusters"]')).toHaveText('Clusters (1)');
 	await page.getByTestId('cluster-sheet').getByRole('button', { name: 'Close' }).click();
 	await page.evaluate((c) => (window as unknown as MapHandle).__scoutMap.map.jumpTo({ center: c, zoom: 15 }), CENTER);
 	await expect.poll(() => rendered(page, ['amenity-clusters-fill'])).toBeGreaterThan(0);
@@ -339,20 +347,21 @@ test('the filter sheet filters by cluster', async ({ page, context, baseURL }) =
 	await waitForMap(page, 'openfreemap');
 	// Listings 1 and 3 show. Listing 1 is 320 m from a Live-near cluster and inside an Avoid cluster.
 	// Listing 3 is 150 m from an Avoid cluster.
-	await expect(page.getByRole('button', { name: /^Listings/ })).toHaveText('Listings (2)');
-	await page.getByTestId('filters-chip').click();
+	const pill = page.locator('[data-pill="listings"]');
+	await expect(pill).toHaveText('Listings (2)');
+	await pill.click();
 	const sheet = page.getByTestId('filter-sheet');
 	expect(rec.distanceLoads).toBe(0);
 	await sheet.getByLabel('Near a Live-near cluster').selectOption('400');
-	await expect(page.getByRole('button', { name: /^Listings/ })).toHaveText('Listings (1)');
+	await expect(pill).toHaveText('Listings (1)');
 	await sheet.getByLabel('Near a Live-near cluster').selectOption('200');
-	await expect(page.getByRole('button', { name: /^Listings/ })).toHaveText('Listings (0)');
+	await expect(pill).toHaveText('Listings (0)');
 	await sheet.getByLabel('Near a Live-near cluster').selectOption('');
 	await sheet.getByLabel('Not near an Avoid cluster').selectOption('0');
-	await expect(page.getByRole('button', { name: /^Listings/ })).toHaveText('Listings (1)');
+	await expect(pill).toHaveText('Listings (1)');
 	await sheet.getByLabel('Not near an Avoid cluster').selectOption('200');
-	await expect(page.getByRole('button', { name: /^Listings/ })).toHaveText('Listings (0)');
-	await expect(page.getByTestId('filters-chip')).toHaveText('Filters (1)');
+	await expect(pill).toHaveText('Listings (0)');
+	await expect(pill).toHaveAttribute('data-changed', '1');
 	expect(rec.distanceLoads).toBe(1);
 });
 
@@ -409,7 +418,8 @@ test('a stale stored preset gets the values of its seeded rule', async ({ page, 
 	await expect.poll(() => rec.queries.length).toBe(1);
 	expect(rec.queries[0].body).toEqual(server);
 	expect(await storedChoice(page)).toMatchObject({ active: 'preset:suggested', params: server });
-	// The layer is off: the sheet shows the server values on its first use, and no query goes out.
+	// The layer is off: no query and no control load at the start.
+	// Layers turns it on: 1 control load, then 1 query with the server values.
 	await page.evaluate((c) => localStorage.setItem('scout.clusters', JSON.stringify(c)), { on: false, ...stale });
 	await page.reload();
 	await waitForMap(page, 'openfreemap');
@@ -417,8 +427,11 @@ test('a stale stored preset gets the values of its seeded rule', async ({ page, 
 	await openClusters(page);
 	await expect(page.getByTestId('cluster-presets').getByText('Suggested')).toHaveAttribute('aria-pressed', 'true');
 	await expect.poll(async () => (await storedChoice(page)).params).toEqual(server);
+	await expect.poll(() => rec.queries.length).toBe(2);
+	expect(rec.queries[1].body).toEqual(server);
 	await page.waitForTimeout(500);
-	expect(rec.queries.length).toBe(1);
+	expect(rec.queries.length).toBe(2);
+	expect(rec.controlLoads).toBe(2);
 });
 
 test('a stored rule that does not exist becomes a custom rule', async ({ page, context, baseURL }) => {
