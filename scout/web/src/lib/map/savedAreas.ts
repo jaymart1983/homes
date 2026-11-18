@@ -15,12 +15,20 @@ export interface PolygonGeometry {
 	coordinates: number[][][];
 }
 
+/** Owner, 2026-11-18: AiR and AiF can save a boundary with several parts and holes. */
+export interface MultiPolygonGeometry {
+	type: 'MultiPolygon';
+	coordinates: number[][][][];
+}
+
+export type AreaGeometry = PolygonGeometry | MultiPolygonGeometry;
+
 export interface SavedArea {
 	id: number;
 	name: string;
 	/** West, south, east, north. */
 	bounds: Bounds;
-	geometry: PolygonGeometry;
+	geometry: AreaGeometry;
 	/** air or aif: AiR or AiF saved the area from research. */
 	source: 'bounds' | 'drawn' | 'seed' | 'air' | 'aif';
 	/** How AiR or AiF found the boundary. Null for an area of a person. */
