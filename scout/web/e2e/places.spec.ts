@@ -313,7 +313,7 @@ test('a campground opens the place card', async ({ page, context, baseURL }) => 
 	await mockLayers(context);
 	await page.goto('/');
 	await waitForMap(page, 'openfreemap');
-	await page.getByRole('button', { name: /^Listings/ }).click();
+	await hideListings(page);
 	await tapAt(page, [-111.84, 40.66], 14);
 	const card = page.getByTestId('place-card');
 	await expect(card).toContainText('Test Campground');
