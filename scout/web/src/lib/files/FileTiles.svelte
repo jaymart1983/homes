@@ -1,10 +1,8 @@
 <!--
-	The File tiles column (round 4, owner 2026-11-17). It shows whenever Files is open: in the map drawer, in the
-	expanded File and on the File page. A click on a tile opens the File. The open File is highlighted.
-	Each tile has a "⋮" menu with Archive (or Restore) and Delete.
+	The File tiles column of the File page (/file/<id>). A click on a tile opens the File. The open File is highlighted.
+	Each tile has a "⋮" menu with Archive (or Restore) and Delete. The map shows the tile stack (FileStack.svelte).
 -->
 <script lang="ts">
-	import { onDestroy } from 'svelte';
 	import InfoTip from '../admin/InfoTip.svelte';
 	import Menu from '../admin/Menu.svelte';
 	import { errorText } from '../api';
@@ -14,25 +12,21 @@
 	interface Props {
 		activeId: number | null;
 		onopen: (id: number) => void;
-		/** A close button in the header (the map drawer). */
-		onclose?: () => void;
 	}
-	let { activeId, onopen, onclose }: Props = $props();
+	let { activeId, onopen }: Props = $props();
 
 	let tiles = $state<FileTile[]>([]);
-	let q = $state('');
 	let loading = $state(false);
 	let error = $state('');
 	let creating = $state(false);
 	let newTitle = $state('');
 	let newKind = $state<FileKind>('house');
 	let busy = $state(false);
-	let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
 	async function load(): Promise<void> {
 		loading = true;
 		try {
-			tiles = (await listFiles(q)).files;
+			tiles = (await listFiles()).files;
 			error = '';
 		} catch (err) {
 			error = errorText(err);
@@ -47,14 +41,6 @@
 		void load();
 	});
 
-	onDestroy(() => {
-		if (searchTimer) clearTimeout(searchTimer);
-	});
-
-	function onSearch(): void {
-		if (searchTimer) clearTimeout(searchTimer);
-		searchTimer = setTimeout(() => void load(), 250);
-	}
 
 	async function create(e: SubmitEvent): Promise<void> {
 		e.preventDefault();
@@ -104,14 +90,8 @@
 		<h2>Files</h2>
 		<InfoTip text="Notes on houses and neighborhoods. AiR and AiF can write Files too. Changes save automatically." />
 		<span class="grow"></span>
-		{#if onclose}
-			<button type="button" class="icon" aria-label="Close Files" data-testid="files-close" onclick={onclose}>×</button>
-		{/if}
-	</header>
-	<div class="tools">
-		<input type="search" placeholder="Search Files" aria-label="Search Files" bind:value={q} oninput={onSearch} />
 		<button type="button" class="primary" data-testid="files-new" onclick={() => (creating = !creating)}>New</button>
-	</div>
+	</header>
 	{#if creating}
 		<form class="new" onsubmit={create}>
 			<input aria-label="Title" placeholder="Title" maxlength={MAX_TITLE} bind:value={newTitle} data-testid="files-new-title" />
@@ -176,24 +156,10 @@
 	.grow {
 		flex: 1;
 	}
-	.icon {
-		min-height: 34px;
-		width: 34px;
-		padding: 0;
-		font-size: 1.3rem;
-		line-height: 1;
-	}
-	.tools,
 	.new {
 		display: flex;
-		gap: 6px;
-	}
-	.tools input {
-		flex: 1;
-		min-width: 0;
-	}
-	.new {
 		flex-wrap: wrap;
+		gap: 6px;
 	}
 	.new input {
 		flex: 1 1 100%;

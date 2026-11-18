@@ -1,5 +1,6 @@
 // Map search over local data only (PLAN.md section 9.4 and 12.4). No outside geocoder.
-// The index holds the listing addresses of the loaded map data and the area names of /api/areas.
+// The index holds the listing addresses of the loaded map data, the area names of /api/areas, the names of the
+// loaded places (campgrounds and the place layers that are on) and the File titles (owner, 2026-11-18).
 // A search sends no request: the index is in the browser.
 import type { FeatureCollection } from '../map/layers/listings';
 
@@ -19,7 +20,16 @@ export interface Area {
 
 export type SearchHit =
 	| { kind: 'area'; id: number; label: string; detail: string; bounds: [[number, number], [number, number]] | null; center: [number, number] | null }
-	| { kind: 'listing'; id: number; label: string; detail: string; center: [number, number] };
+	| { kind: 'listing'; id: number; label: string; detail: string; center: [number, number] }
+	| { kind: 'place'; id: number; label: string; detail: string; center: [number, number]; category: string }
+	| { kind: 'file'; id: number; label: string; detail: string };
+
+/** A File for the index: the id, the title and a short kind label. */
+export interface FileEntry {
+	id: number;
+	title: string;
+	kind: string;
+}
 
 interface Entry {
 	hit: SearchHit;
@@ -61,8 +71,30 @@ function areaHit(a: Area): SearchHit {
 	return { kind: 'area', id: a.id, label: a.name, detail: `${KIND_LABEL[a.kind] ?? 'Area'} · ${region}`, bounds, center };
 }
 
-export function buildIndex(listings: FeatureCollection, areas: Area[]): SearchIndex {
+const FILE_KIND: Record<string, string> = { house: 'House', neighborhood: 'Neighborhood', research: 'Research', note: 'Note' };
+
+export function buildIndex(listings: FeatureCollection, areas: Area[], places: FeatureCollection[] = [], files: FileEntry[] = []): SearchIndex {
 	const entries: Entry[] = [];
+	for (const f of files) {
+		const text = fold(f.title);
+		if (text) entries.push({ hit: { kind: 'file', id: f.id, label: f.title, detail: `File · ${FILE_KIND[f.kind] ?? 'Note'}` }, text, words: text.split(' ') });
+	}
+	const seen = new Set<number>();
+	for (const fc of places) {
+		for (const f of fc.features) {
+			const p = f.properties ?? {};
+			const id = Number(f.id ?? p.id);
+			const c = f.geometry?.type === 'Point' ? (f.geometry.coordinates as number[]) : null;
+			const name = typeof p.name === 'string' ? p.name : '';
+			if (!name || !c || !Number.isFinite(id) || seen.has(id)) continue;
+			seen.add(id);
+			const category = typeof p.category === 'string' ? p.category : 'place';
+			const where = [p.city, p.state].filter((x) => typeof x === 'string' && x).join(', ');
+			const kind = category.charAt(0).toUpperCase() + category.slice(1).replace(/_/g, ' ');
+			const text = fold(`${name} ${where}`);
+			entries.push({ hit: { kind: 'place', id, label: name, detail: where ? `${kind} · ${where}` : kind, center: [c[0], c[1]], category }, text, words: text.split(' ') });
+		}
+	}
 	for (const a of areas) {
 		const text = fold(a.name);
 		entries.push({ hit: areaHit(a), text, words: text.split(' ') });

@@ -347,7 +347,7 @@ test('Drive is left of Saved Areas, and Saved Areas is left of the search', asyn
 	await waitForMap(page, 'openfreemap');
 	const drive = await page.getByTestId('drive-chip').boundingBox();
 	const areas = await page.getByTestId('saved-areas').boundingBox();
-	const search = await page.getByRole('combobox', { name: 'Search address or area' }).boundingBox();
+	const search = await page.getByRole('combobox', { name: 'Search the map and Files' }).boundingBox();
 	expect(drive!.x + drive!.width).toBeLessThanOrEqual(areas!.x);
 	expect(areas!.x + areas!.width).toBeLessThanOrEqual(search!.x);
 	expect(Math.abs(drive!.y - areas!.y)).toBeLessThan(4);
@@ -369,7 +369,7 @@ test('on a 375 px phone the bar fits and the pills scroll sideways', async ({ pa
 	}
 	// The Saved Areas label is not cut.
 	expect(await page.getByTestId('saved-areas').locator('.label').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-	const search = await page.getByRole('combobox', { name: 'Search address or area' }).boundingBox();
+	const search = await page.getByRole('combobox', { name: 'Search the map and Files' }).boundingBox();
 	expect(search!.x + search!.width).toBeLessThanOrEqual(375);
 	expect(search!.width).toBeGreaterThan(100);
 	const bar = await page.getByTestId('pill-bar').evaluate((el) => ({ wrap: getComputedStyle(el).flexWrap, overflow: getComputedStyle(el).overflowX }));

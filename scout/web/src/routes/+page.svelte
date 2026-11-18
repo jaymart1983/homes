@@ -1,7 +1,12 @@
 <!--
-	Map (start view). AiR rebuild, stream S5 (AIR-PLAN section 4, "S5 Map").
-	Row 1: Drive, the Saved Areas dropdown, the map search.
-	Row 2: the Layers pill, then one pill for each layer that is on in Layers. A pill opens the filters of its layer.
+	Map (start view). AiR rebuild, stream S5 (AIR-PLAN section 4, "S5 Map"), floating layout of the owner (2026-11-18).
+	The map is the background of each part. Each part floats over it:
+	- Top bar: the Profile button (layout), the Layers pill and one pill for each layer that is on, then Drive,
+	  the Saved Areas dropdown and the master search (addresses, areas, places and Files).
+	  A phone shows two rows: Drive, Saved Areas and the search, then the pills.
+	- The File tiles at the right edge (a strip at the bottom on a phone) and the File window next to them.
+	- The AiR bubble in the lower left corner. The listing panel and the other cards.
+	A panel that opens or closes keeps the map point at the center of the free part of the map (lib/shell/layout.ts).
 	The listing filters apply in the browser (lib/listing/filters.ts). The search uses local data only.
 	A link /?listing=<id> opens one listing (the Feed uses it).
 	DL-01: the deep links of section 7.5 open this page with ?c=, ?layers= and ?sel=<type>:<id>
@@ -14,8 +19,13 @@
 	import { api, errorText } from '../lib/api';
 	import DetailPanel from '../lib/components/DetailPanel.svelte';
 	import DriveMode from '../lib/drive/DriveMode.svelte';
-	import FilesDrawer from '../lib/files/FilesDrawer.svelte';
+	import AirBubble from '../lib/air/AirBubble.svelte';
+	import { airBubble } from '../lib/air/bubble.svelte';
+	import FileStack from '../lib/files/FileStack.svelte';
+	import FileView from '../lib/files/FileView.svelte';
 	import { filesStore } from '../lib/files/files.svelte';
+	import { TILE_PEEK } from '../lib/files/tileLook';
+	import { DESK_MIN, FILE_GAP, fileWidth, filesWidth, mapInsets } from '../lib/shell/layout';
 	import FilterSheet from '../lib/listing/FilterSheet.svelte';
 	import { applyFilters, changedCount, isoDate, loadFilters, saveFilters, type ListingFilters } from '../lib/listing/filters';
 	import ListingPanel from '../lib/listing/ListingPanel.svelte';
@@ -102,7 +112,6 @@
 		if (s?.kind === 'listing') untrack(() => viewedListings.add(s.id));
 	});
 	let counts = $derived(listingCounts(shown));
-	let index = $derived(buildIndex(listings, areas));
 	let changed = $derived(changedCount(filters));
 	// MOB-01: "Drive with me". The mode uses the filtered listings that the map shows.
 	let driving = $state(false);
@@ -147,6 +156,8 @@
 	const requested: Record<string, true> = {};
 
 	let places = $derived(mergePlaces(loadedPlaces, placePrefs.categories, placePrefs.hideClosed));
+	// The master search: listing addresses, areas, the loaded places and the File titles.
+	let index = $derived(buildIndex(listings, areas, [campgrounds, ...Object.values(loadedPlaces)], filesStore.tiles));
 
 	onMount(() => {
 		viewedListings.load();
@@ -231,30 +242,45 @@
 		return f?.geometry?.type === 'Point' ? (f.geometry.coordinates as [number, number]) : null;
 	}
 
-	/** Select a listing and move the map to it (a map command of AiR). */
-	/** The listing panel width and its gaps (ListingPanel.svelte, 380 px from 800 px up). */
-	const PANEL_W = 380 + 16;
+	// The window size for the floating layout.
+	let winW = $state(1280);
+	let winH = $state(800);
+	let desk = $derived(winW >= DESK_MIN);
 
-	/** True when a File is open next to the map (desktop). The File then stays open for a listing. */
+	/** True when a File window shows next to the map (desktop). The File then stays open for a listing. */
 	function fileOpen(): boolean {
-		return filesStore.drawerOpen && filesStore.openId !== null && window.innerWidth >= 800;
+		return filesStore.shown && window.innerWidth >= DESK_MIN;
 	}
 
+	/**
+	 * Select a listing (a map command of AiR, AiF, a File link, a card or a tile address).
+	 * An open File stays on a desktop: no remount and no scroll change. The expanded File goes back to the window.
+	 * The listing panel opens left of the File. On a phone the listing sheet covers the File. The File shows again
+	 * when the listing closes.
+	 * fromFile: a link in the File. The map moves only when the marker is hidden. Else the map centers the listing.
+	 */
 	function showListing(id: number, fromFile = false) {
 		const c = pointOf(listings, id);
-		if (fromFile && fileOpen()) {
-			// Round 4: the File stays (no fold, no remount, no scroll change). The expanded File goes back to
-			// the panel. The listing panel opens left of the File. The map moves only when the marker is hidden.
-			filesStore.expanded = false;
-			selection = { kind: 'listing', id };
-			const filesW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--files-w')) || 0;
-			if (c) camera = { center: c, reveal: { left: 8, right: filesW + PANEL_W, top: 112, bottom: 16 }, nonce: Date.now() };
-			return;
-		}
-		filesStore.minimize();
+		filesStore.expanded = false;
+		if (filesStore.shown && !fileOpen()) filesStore.hide();
 		selection = { kind: 'listing', id };
-		if (c) camera = { center: c, zoom: 15, nonce: Date.now() };
+		if (!c) return;
+		camera = fromFile && fileOpen() ? { center: c, reveal: true, nonce: Date.now() } : { center: c, zoom: Math.max(15, mapZoom()), nonce: Date.now() };
 	}
+
+	/** The map edges that the floating panels cover. A change eases the map and keeps its center point. */
+	let insets = $derived(
+		mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open })
+	);
+
+	function mapZoom(): number {
+		return viewZoom ?? 0;
+	}
+
+	// The File shows again when the listing that covered it (phone) closes.
+	$effect(() => {
+		if (selection?.kind !== 'listing' && filesStore.openId !== null && !filesStore.shown) untrack(() => filesStore.show());
+	});
 
 	// Load the listing ids of each selected area one time.
 	$effect(() => {
@@ -632,12 +658,18 @@
 	}
 
 	/** Use the stored feature, because the map turns nested values (for example the attribution list) into text. */
-	function select(s: Selection | null) {
-		// A tap on the map folds the Files drawer, so the map and the panel have room.
-		// Round 4: an open File stays open. The listing panel opens left of it.
-		pickedArea = null;
-		if (!fileOpen()) filesStore.minimize();
+	/** A phone has no room for the File sheet next to a map part. The File closes. Its tile opens it again. */
+	function makeRoom() {
+		if (!fileOpen()) filesStore.close();
 		else filesStore.expanded = false;
+	}
+
+	function select(s: Selection | null) {
+		// Round 4: an open File stays open on a desktop. The listing panel opens left of it.
+		// A tap on an empty part of the map closes the AiR chat (an outside click closes a pop-up).
+		pickedArea = null;
+		makeRoom();
+		if (s === null) airBubble.set(false);
 		if (s?.kind !== 'place') {
 			selection = s;
 			return;
@@ -678,8 +710,12 @@
 
 	function onpick(hit: SearchHit) {
 		pickedArea = null;
+		if (hit.kind === 'file') {
+			filesStore.open(hit.id);
+			return;
+		}
+		makeRoom();
 		if (hit.kind === 'area') {
-			filesStore.minimize();
 			selection = null;
 			pickedArea = { id: hit.id, name: hit.label, detail: hit.detail };
 			if (hit.bounds) camera = { bounds: hit.bounds, nonce: Date.now() };
@@ -687,14 +723,28 @@
 			return;
 		}
 		camera = { center: hit.center, zoom: 16, nonce: Date.now() };
-		filesStore.minimize();
+		if (hit.kind === 'place') {
+			if (hit.category === 'campground' && !visible.campgrounds) toggle('campgrounds');
+			select({ kind: 'place', id: hit.id, properties: { category: hit.category }, point: hit.center });
+			return;
+		}
 		selection = { kind: 'listing', id: hit.id };
 	}
 </script>
 
 <svelte:head><title>Map · Scout Guide</title></svelte:head>
 
-<div class="wrap" data-basemap={basemapKind ?? ''} style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}>
+<svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
+
+<div
+	class="wrap"
+	data-basemap={basemapKind ?? ''}
+	style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}
+	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown)}px` : '0px'}
+	style:--file-w={`${fileWidth(winW)}px`}
+	style:--file-right={`${TILE_PEEK + FILE_GAP}px`}
+	style:--peek={`${TILE_PEEK}px`}
+>
 	<MapView
 		bind:this={mapView}
 		listings={mapData}
@@ -722,30 +772,33 @@
 		optionalOn={optOn}
 		onoptional={(info) => (optInfo = info)}
 		selectedListing={selection?.kind === 'listing' ? selection.id : null}
+		{insets}
 	/>
 
 	<div class="bar">
-		<div class="row">
-			<button class="chip drive" class:on={driving} aria-pressed={driving} onclick={() => (driving = !driving)} data-testid="drive-chip" title="Drive with me">Drive</button>
-			<SavedAreas
-				areas={savedAreas}
-				selectedId={savedAreaId}
-				{viewBounds}
-				pending={pendingArea}
-				onareas={(list) => (savedAreas = list)}
-				onselect={(a) => selectArea(a)}
-				ondraw={startDraw}
-				oncancelpending={() => (pendingArea = null)}
-			/>
-			<SearchBox {index} {onpick} />
-		</div>
-		<div class="pills" role="group" aria-label="Layers" data-testid="pill-bar">
-			<button class="chip layers" aria-expanded={layersOpen} onclick={() => ((layersOpen = !layersOpen), (openPill = null))} data-testid="layers-chip">
-				<span aria-hidden="true">≡</span> Layers
-			</button>
-			{#each pills as p (p.key)}
-				<LayerPill key={p.key} label={p.label} count={p.count} color={p.color} changed={p.changed} title={p.title} open={openPill === p.key} onclick={() => togglePill(p.key)} />
-			{/each}
+		<div class="top">
+			<div class="pills" role="group" aria-label="Layers" data-testid="pill-bar">
+				<button class="chip layers" aria-expanded={layersOpen} onclick={() => ((layersOpen = !layersOpen), (openPill = null))} data-testid="layers-chip">
+					<span aria-hidden="true">≡</span> Layers
+				</button>
+				{#each pills as p (p.key)}
+					<LayerPill key={p.key} label={p.label} count={p.count} color={p.color} changed={p.changed} title={p.title} open={openPill === p.key} onclick={() => togglePill(p.key)} />
+				{/each}
+			</div>
+			<div class="row">
+				<button class="chip drive" class:on={driving} aria-pressed={driving} onclick={() => (driving = !driving)} data-testid="drive-chip" title="Drive with me">Drive</button>
+				<SavedAreas
+					areas={savedAreas}
+					selectedId={savedAreaId}
+					{viewBounds}
+					pending={pendingArea}
+					onareas={(list) => (savedAreas = list)}
+					onselect={(a) => selectArea(a)}
+					ondraw={startDraw}
+					oncancelpending={() => (pendingArea = null)}
+				/>
+				<SearchBox {index} {onpick} />
+			</div>
 		</div>
 		{#if openInfo && openInfo.key !== 'listings' && openInfo.key !== 'clusters'}
 			{@const key = openInfo.key}
@@ -861,8 +914,20 @@
 		<DetailPanel {selection} onclose={() => (selection = null)} />
 	{/if}
 
-	<!-- S4 owns the Files drawer. It sits at the right edge of the map. -->
-	<FilesDrawer />
+	<!-- The File tiles at the right edge, and the open File in a floating window next to them. -->
+	<FileStack />
+	{#if filesStore.shown && filesStore.openId !== null}
+		{#key filesStore.openId}
+			<FileView
+				id={filesStore.openId}
+				mode={filesStore.expanded ? 'wide' : 'panel'}
+				onclose={() => filesStore.close()}
+				onexpand={() => (filesStore.expanded = !filesStore.expanded)}
+			/>
+		{/key}
+	{/if}
+
+	<AirBubble />
 </div>
 
 <style>
@@ -871,9 +936,10 @@
 		inset: 0;
 		overflow: hidden;
 	}
+	/* The bar and its drop-down lists stay above the floating panels (the listing panel is 15). */
 	.bar {
 		position: absolute;
-		z-index: 10;
+		z-index: 16;
 		top: calc(8px + var(--safe-top));
 		left: 8px;
 		right: 8px;
@@ -886,41 +952,77 @@
 	.bar > :global(*) {
 		pointer-events: auto;
 	}
-	.row {
+	/* One top row: the pills from the left (after the Profile button), Drive, Saved Areas and the search at the right. */
+	.top {
 		display: flex;
 		gap: 8px;
 		align-items: flex-start;
 		width: 100%;
+		padding-left: calc(46px + var(--safe-left));
+		pointer-events: none;
+	}
+	.row {
+		flex: none;
+		display: flex;
+		gap: 8px;
+		align-items: flex-start;
 		pointer-events: none;
 	}
 	.row > :global(*) {
 		pointer-events: auto;
 	}
+	.row > :global(.search) {
+		flex: 0 1 300px;
+		width: 300px;
+	}
 	.pills {
+		flex: 1 1 auto;
+		min-width: 0;
 		display: flex;
 		gap: 6px;
 		flex-wrap: wrap;
-		align-self: stretch;
 		pointer-events: none;
-		/* Keep the pills clear of the zoom buttons at the right edge. */
-		margin-right: 48px;
 	}
 	.pills > :global(*) {
 		pointer-events: auto;
 	}
-	/* Phone: one row of pills that scrolls sideways. */
-	@media (max-width: 599px) {
+	/* The zoom buttons stay left of the tile stack. */
+	.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
+		right: calc(var(--peek) + 4px);
+	}
+	/* Phone: Drive, Saved Areas and the search on the first row, then one row of pills that scrolls sideways. */
+	@media (max-width: 799px) {
+		.top {
+			flex-direction: column;
+			gap: 6px;
+			padding-left: 0;
+		}
+		.row {
+			order: -1;
+			width: 100%;
+			padding-left: calc(46px + var(--safe-left));
+		}
+		.row > :global(.search) {
+			flex: 1 1 100px;
+			width: auto;
+		}
 		.pills {
+			flex: none;
+			width: 100%;
 			flex-wrap: nowrap;
 			overflow-x: auto;
 			scrollbar-width: none;
 			/* Room for the pill shadow inside the scroll box. */
 			padding: 2px 2px 6px;
-			margin: -2px 48px -6px -2px;
+			margin: -2px 0 -6px -2px;
 			pointer-events: auto;
 		}
 		.pills::-webkit-scrollbar {
 			display: none;
+		}
+		.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
+			top: calc(var(--safe-top) + 108px);
+			right: 0;
 		}
 	}
 	.chip {
@@ -983,9 +1085,9 @@
 	.notes {
 		position: absolute;
 		z-index: 9;
-		left: 8px;
+		left: 84px;
 		bottom: 28px;
-		right: 56px;
+		right: calc(var(--peek) + 8px);
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
@@ -998,5 +1100,12 @@
 	}
 	.small {
 		font-size: 0.8rem;
+	}
+	@media (max-width: 799px) {
+		.notes {
+			left: 8px;
+			right: 8px;
+			bottom: calc(132px + var(--safe-bottom));
+		}
 	}
 </style>

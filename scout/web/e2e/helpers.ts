@@ -133,6 +133,7 @@ export async function mockApi(ctx: BrowserContext, opts: ApiOptions = {}) {
 		}
 		if (path === '/api/listings.geojson') return json(200, opts.listings ?? LISTINGS);
 		if (path === '/api/places.geojson') return json(200, CAMPGROUNDS);
+		if (path === '/api/files') return json(200, { files: [] });
 		if (path === '/api/notifications') return json(200, { items: [], unread_count: 0 });
 		if (path === '/api/notifications/read') return json(200, { unread_count: 0 });
 		if (path === '/api/air/spend') return json(200, SPEND);
@@ -260,4 +261,47 @@ export function expectOnlyAllowedHosts(record: { hosts: Set<string>; external: s
 	const app = new URL(baseURL).host;
 	expect(record.external).toEqual([]);
 	for (const h of record.hosts) expect([app, OFM]).toContain(h);
+}
+
+interface CameraMap {
+	getCenter(): { lng: number; lat: number };
+	getPadding(): { left: number; right: number; top: number; bottom: number };
+}
+
+/** The map center [lng, lat]. With the panel padding, this is the center of the free part of the map. */
+export async function mapCenter(page: Page): Promise<[number, number]> {
+	return page.evaluate(() => {
+		const m = (window as unknown as { __scoutMap: { map: CameraMap } }).__scoutMap.map;
+		const c = m.getCenter();
+		return [c.lng, c.lat] as [number, number];
+	});
+}
+
+/** The map padding: the map edges that the floating panels cover. Null before the map exists. */
+export async function mapPadding(page: Page): Promise<{ left: number; right: number; top: number; bottom: number } | null> {
+	return page.evaluate(() => {
+		const m = (window as unknown as { __scoutMap?: { map: CameraMap | null } }).__scoutMap?.map;
+		if (!m) return null;
+		const p = m.getPadding();
+		return { left: Math.round(p.left), right: Math.round(p.right), top: Math.round(p.top), bottom: Math.round(p.bottom) };
+	});
+}
+
+/** Record one side of the map padding on each frame for ms milliseconds. Start it before the action. */
+export function samplePadding(page: Page, side: 'left' | 'right' | 'top' | 'bottom', ms: number): Promise<number[]> {
+	return page.evaluate(
+		([s, d]) =>
+			new Promise<number[]>((done) => {
+				const m = (window as unknown as { __scoutMap: { map: CameraMap } }).__scoutMap.map;
+				const out: number[] = [];
+				const t0 = performance.now();
+				const step = () => {
+					out.push(m.getPadding()[s as 'left']);
+					if (performance.now() - t0 < (d as number)) requestAnimationFrame(step);
+					else done(out);
+				};
+				requestAnimationFrame(step);
+			}),
+		[side, ms] as const
+	);
 }

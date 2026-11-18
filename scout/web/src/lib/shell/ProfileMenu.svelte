@@ -1,5 +1,5 @@
 <!--
-	The Profile button on the map (AIR-PLAN S2). It replaces the nav bar.
+	The Profile button on the map (AIR-PLAN S2). It replaces the nav bar. It sits in the top left corner of the map.
 	The button shows the initials and the unread count. The popup holds the pages Profile, Feed and Admin,
 	the theme picker, the notifications and Log out.
 	The notifications come from GET /api/notifications (AIR-PLAN 3.4). A tap marks one read and opens its link.
@@ -219,7 +219,7 @@
 		position: fixed;
 		z-index: 30;
 		top: calc(6px + var(--safe-top));
-		right: calc(6px + var(--safe-right));
+		left: calc(6px + var(--safe-left));
 	}
 	.avatar-button {
 		position: relative;
@@ -264,9 +264,9 @@
 	.popup {
 		position: absolute;
 		top: calc(100% + 4px);
-		right: 0;
+		left: 0;
 		width: min(320px, calc(100vw - 12px - var(--safe-left) - var(--safe-right)));
-		max-height: calc(100dvh - 64px - var(--safe-top) - var(--dock-h, 0px));
+		max-height: calc(100dvh - 64px - var(--safe-top));
 		overflow-y: auto;
 		display: flex;
 		flex-direction: column;

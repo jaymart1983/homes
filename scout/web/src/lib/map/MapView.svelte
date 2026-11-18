@@ -16,7 +16,7 @@
 	import type { GeoJSONSource, MapLayerMouseEvent, StyleSpecification } from 'maplibre-gl';
 	import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 	import 'maplibre-gl/dist/maplibre-gl.css';
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import type { BasemapPref } from '../prefs';
 	import { chooseBasemap, localBasemap, type Basemap, type BasemapKind } from './basemap';
 	import {
@@ -26,7 +26,7 @@
 		FAILOVER_WINDOW_MS,
 		OPENFREEMAP_HOST
 	} from './config';
-	import { DEFAULT_VIEW, readSessionCamera, revealShift, writeSessionCamera } from './camera';
+	import { DEFAULT_VIEW, freeCenter, MOVE_MS, moveEase, NO_INSETS, readSessionCamera, revealShift, sameInsets, writeSessionCamera, type Insets } from './camera';
 	import { DrawController } from './draw';
 	import type { Bounds, PolygonGeometry } from './savedAreas';
 	import { addSavedAreaLayers, readSavedAreaColor, SAVED_AREA, setSavedAreaData } from './layers/savedArea';
@@ -88,6 +88,8 @@
 		onoptional?: OptionalListener;
 		/** Round 4: the selected listing. Its marker is a large dark pill on top, with a short pulse. */
 		selectedListing?: number | null;
+		/** The map edges that the floating panels cover, in pixels. The map center is the center of the rest. */
+		insets?: Insets;
 	}
 
 	let {
@@ -115,8 +117,11 @@
 		optional = [],
 		optionalOn = [],
 		onoptional,
-		selectedListing = null
+		selectedListing = null,
+		insets = NO_INSETS
 	}: Props = $props();
+	/** The padding of the last map move. The map eases to a new padding when the insets change. */
+	let padding: Insets = NO_INSETS;
 	let heatCtl: PriceHeat | null = null;
 	let optionalCtl: OptionalLayers | null = null;
 
@@ -183,6 +188,9 @@
 			pitchWithRotate: false
 		});
 		m.touchZoomRotate.disableRotation();
+		// The start center is the center of the free part of the map.
+		padding = insets;
+		m.setPadding(padding);
 		m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 		m.on('style.load', () => {
 			// The cluster polygons come first, then the place and event layers. The listing layers draw above them.
@@ -503,23 +511,48 @@
 	});
 
 	// Saved area, search result, map command and a listing from a link.
+	// Each move carries the target padding, so a move during a panel change does not stop the padding change.
 	$effect(() => {
 		const c = camera;
 		if (!c || !map) return;
-		if (c.bounds) map.fitBounds(c.bounds, { padding: 48, maxZoom: 15, essential: true });
-		else if (c.center && c.reveal) reveal(map, c.center, c.reveal);
-		else if (c.center) map.flyTo({ center: c.center, zoom: c.zoom ?? map.getZoom(), essential: true });
+		const m = map;
+		untrack(() => {
+			const pad = insets;
+			const from = padding;
+			padding = pad;
+			if (c.bounds) {
+				const fit = m.cameraForBounds(c.bounds, { padding: grow(pad, 48), absolutePadding: true, maxZoom: 15 });
+				if (fit?.center) m.flyTo({ center: fit.center, zoom: fit.zoom, padding: pad, essential: true });
+			} else if (c.center && c.reveal) reveal(m, c.center, from, pad);
+			else if (c.center) m.flyTo({ center: c.center, zoom: c.zoom ?? m.getZoom(), padding: pad, essential: true });
+		});
 	});
 
-	/** Round 4: ease the map only when the point is outside the free part. The zoom stays. */
-	function reveal(m: maplibregl.Map, center: [number, number], pad: { left: number; right: number; top: number; bottom: number }): void {
+	// Owner, 2026-11-18: a panel opens or closes. The point at the center of the free part of the map stays at the
+	// center of the new free part. MapLibre keeps the center point and eases the padding. Never a jump.
+	$effect(() => {
+		const pad = insets;
+		if (!map || sameInsets(pad, padding)) return;
+		padding = pad;
+		const m = map;
+		untrack(() => m.easeTo({ padding: pad, center: m.getCenter(), duration: MOVE_MS, easing: moveEase }));
+	});
+
+	function grow(p: Insets, by: number): Insets {
+		return { left: p.left + by, right: p.right + by, top: p.top + by, bottom: p.bottom + by };
+	}
+
+	/** Round 4: ease the map only when the point is outside the free part after the panel change. The zoom stays. */
+	function reveal(m: maplibregl.Map, center: [number, number], from: Insets, pad: Insets): void {
 		const canvas = m.getCanvas();
 		const size: [number, number] = [canvas.clientWidth, canvas.clientHeight];
 		const p = m.project(center);
-		const shift = revealShift([p.x, p.y], size, pad);
-		if (!shift) return;
-		const to = m.unproject([size[0] / 2 + shift[0], size[1] / 2 + shift[1]]);
-		m.easeTo({ center: to, duration: 400, essential: true });
+		// The padding change moves each point by the change of the free center.
+		const a = freeCenter(size, from);
+		const b = freeCenter(size, pad);
+		const shift = revealShift([p.x + b[0] - a[0], p.y + b[1] - a[1]], size, pad);
+		if (shift) m.easeTo({ center, padding: pad, duration: MOVE_MS, easing: moveEase, essential: true });
+		else if (!sameInsets(from, pad)) m.easeTo({ padding: pad, center: m.getCenter(), duration: MOVE_MS, easing: moveEase });
 	}
 
 	let pulseFrame = 0;

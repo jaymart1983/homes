@@ -2,7 +2,7 @@
 // the 409 notice, flag for review with the badge of the other person, comments and the ?file= deep link.
 // The tests answer /api/files, /api/users and /api/notifications with an in-memory mock.
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
-import { guardNetwork, mockApi, USER } from './helpers';
+import { guardNetwork, mapCenter, mapPadding, mockApi, samplePadding, USER, waitForMap } from './helpers';
 
 /** True in the phone project. Below 800 px the File is one panel at a time, and its parts are tabs (FileView.svelte). */
 const isPhone = () => test.info().project.name === 'phone-375';
@@ -20,6 +20,8 @@ interface MockFile {
 	review: { id: number; state: string; reviewer_user_id: number; requested_by: number; note: string | null } | null;
 	comments: { id: number; review_id: number | null; author_user_id: number; body: string; created_at: string }[];
 	notes: { author_user_id: number; body: string; updated_at: string }[];
+	/** The visit field of the other agent (contract: visited_at on each File, PATCH {"visited": bool}). Absent: no field. */
+	visited_at?: string | null;
 }
 
 /** Shared state of the mock server for both persons. */
@@ -52,8 +54,13 @@ class FilesServer {
 			version: f.version,
 			updated_at: '2026-11-17T10:00:00Z',
 			review: f.review ? { id: f.review.id, state: f.review.state, reviewer_user_id: f.review.reviewer_user_id, requested_by: f.review.requested_by } : null,
-			unread: f.id === 2
+			unread: f.id === 2,
+			...('visited_at' in f ? { visited_at: f.visited_at } : {})
 		};
+	}
+
+	refs(f: MockFile) {
+		return [...f.body_md.matchAll(/\[\[listing:(\d+)\]\]/g)].map((m) => ({ type: 'listing', id: Number(m[1]), label: m[1] === '1' ? '123 Main St' : `${m[1]} Test St` }));
 	}
 
 	doc(f: MockFile) {
@@ -98,8 +105,14 @@ class FilesServer {
 				note_blocks: this.blocks.filter((b) => b.file_id === f.id),
 				review: f.review,
 				comments: f.comments,
-				refs: f.body_md.includes('[[listing:1]]') ? [{ type: 'listing', id: 1, label: '123 Main St' }] : []
+				refs: this.refs(f)
 			});
+		if (rest === '/live') return json(200, { version: f.version, title: f.title, body_md: f.body_md, refs: this.refs(f), run: null });
+		if (rest === '' && method === 'PATCH' && 'visited' in body) {
+			this.patches.push({ id: f.id, body });
+			f.visited_at = body.visited ? '2026-11-18T10:00:00Z' : null;
+			return json(200, { visited_at: f.visited_at });
+		}
 		if (rest === '' && method === 'PATCH') {
 			this.patches.push({ id: f.id, body });
 			if (this.conflictNext) {
@@ -158,63 +171,160 @@ async function openMap(page: Page, ctx: BrowserContext, baseURL: string, server:
 	await server.install(ctx, viewer);
 	await guardNetwork(ctx, baseURL, 'mock');
 	await page.goto(path);
-	// The drawer mounts on the map page (stream S5 adds <FilesDrawer/> to routes/+page.svelte).
-	const mounted = await page
-		.getByTestId('files-drawer')
-		.waitFor({ state: 'attached', timeout: 15_000 })
-		.then(() => true)
-		.catch(() => false);
-	test.skip(!mounted, 'The map page does not mount FilesDrawer yet (stream S5).');
+	// The tile stack sits at the right edge of the map (a strip at the bottom on a phone).
+	await expect(page.getByTestId('file-stack')).toBeVisible();
 }
 
-test('the tiles stay, a tile opens the File to their left with AiF below, and Close returns', async ({ page, context, baseURL }) => {
+test('the tiles peek from the right edge, a tile opens the floating File window, AiF is a bubble, and Close returns', async ({ page, context, baseURL }) => {
 	test.skip(isPhone(), DESKTOP_ONLY);
 	const server = new FilesServer();
 	await openMap(page, context, baseURL!, server);
-	await page.getByTestId('files-tab').click();
 	const tiles = page.getByTestId('file-tile');
 	await expect(tiles).toHaveCount(2);
 	await expect(tiles.first()).toContainText('Boise house');
 	await expect(tiles.first()).toContainText('House');
+	// Only the left part of each tile shows. The tiles overlap from top to bottom.
+	const width = page.viewportSize()!.width;
+	const t0 = (await tiles.nth(0).boundingBox())!;
+	const t1 = (await tiles.nth(1).boundingBox())!;
+	expect(t0.x).toBeGreaterThan(width - 100);
+	expect(t1.y).toBeGreaterThan(t0.y);
+	expect(t1.y).toBeLessThan(t0.y + t0.height);
 	await tiles.first().click();
 	const view = page.getByTestId('file-view');
 	await expect(view).toBeVisible();
 	await expect(view).toHaveAttribute('data-mode', 'panel');
 	await expect(page.getByTestId('file-title')).toHaveValue('Boise house');
 	await expect(view.getByTestId('rich').first()).toContainText('Big yard.');
-	// Round 4: the tiles stay visible to the right of the File. The open tile is marked. AiF is the lower half.
-	await expect(tiles).toHaveCount(2);
 	await expect(tiles.first()).toHaveAttribute('aria-current', 'true');
-	// The panels slide in (0.2 s). Measure after the slide.
-	await expect.poll(async () => {
-		const fb = (await view.boundingBox())!;
-		const tb = (await tiles.first().boundingBox())!;
-		return fb.x + fb.width <= tb.x + 1;
-	}).toBe(true);
+	// The window slides in next to the tiles. It is about half the window wide and floats (not full height).
+	await page.mouse.move(10, 400);
+	await expect
+		.poll(async () => {
+			const fb = (await view.boundingBox())!;
+			const tb = (await tiles.nth(1).boundingBox())!;
+			return fb.x + fb.width <= tb.x + 1;
+		})
+		.toBe(true);
 	const fileBox = (await view.boundingBox())!;
+	expect(fileBox.width).toBeGreaterThan(width * 0.4);
+	expect(fileBox.width).toBeLessThan(width * 0.6);
+	expect(fileBox.y).toBeGreaterThan(40);
+	// AiF is a mascot bubble in the lower left corner of the window. A click opens its chat there.
+	const bubble = page.getByTestId('aif-bubble');
+	const bb = (await bubble.boundingBox())!;
+	expect(bb.x).toBeLessThan(fileBox.x + 40);
+	expect(bb.y + bb.height).toBeGreaterThan(fileBox.y + fileBox.height - 40);
 	const aif = page.getByTestId('file-aif');
+	await expect(aif).toBeHidden();
+	await bubble.click();
 	await expect(aif).toBeVisible();
-	const aifBox = (await aif.boundingBox())!;
-	expect(aifBox.y).toBeGreaterThan(fileBox.y + fileBox.height * 0.4);
-	// No Comments, no Archive and no Delete in the File. Delete and Archive are in the tile menu.
+	await expect(aif.getByTestId('air-thread')).toHaveAttribute('data-file-id', '1');
+	// No Comments. Delete and Archive are in the menus only.
 	await expect(view.getByText('Comments')).toHaveCount(0);
-	await expect(view.getByRole('button', { name: 'Delete' })).toHaveCount(0);
+	await expect(view.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0);
 	await expect(page.getByTestId('file-tile-menu')).toHaveCount(2);
-	// The File covers the full height of the map area.
-	const heights = await view.evaluate((el) => [
-		Math.round(el.getBoundingClientRect().height),
-		Math.round((el as HTMLElement).offsetParent!.getBoundingClientRect().height)
-	]);
-	expect(heights[0]).toBe(heights[1]);
 	await page.getByTestId('file-back').click();
 	await expect(view).toHaveCount(0);
 	await expect(tiles).toHaveCount(2);
 });
 
+test('a hover pulls a tile out, its addresses show a photo card, and a click opens the listing at the map center', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), 'A phone has no hover. The strip opens the File.');
+	const server = new FilesServer();
+	server.files[0].body_md = 'Picks: [[listing:1]] and [[listing:3]].';
+	const cards = [1, 3].map((id) => ({ id, address: id === 1 ? '123 Main St' : '3 Test St', city: 'Lehi', price: 500000, beds: 3, baths: 2, sqft: 1800, status: 'active', lat: 40.7, lon: -111.8, thumb: null }));
+	await openMap(page, context, baseURL!, server);
+	await context.route('**/api/listings/cards?*', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ cards }) }));
+	await waitForMap(page);
+	const tile = page.getByTestId('file-tile').first();
+	const before = (await tile.boundingBox())!;
+	await tile.hover({ position: { x: 20, y: 20 } });
+	// The tile slides out to the left with an eased move.
+	await expect.poll(async () => (await tile.boundingBox())!.x).toBeLessThan(before.x - 150);
+	const addr = page.getByTestId('tile-address');
+	await expect(addr).toHaveText(['123 Main St', '3 Test St']);
+	await addr.first().hover();
+	await expect(page.getByTestId('address-card')).toContainText('123 Main St');
+	await addr.first().click();
+	await expect(page.getByTestId('listing-panel')).toBeVisible();
+	// The map centers listing 1 in the free part of the map.
+	await expect
+		.poll(async () => {
+			const c = await mapCenter(page);
+			return Math.abs(c[0] + 111.88) < 1e-4 && Math.abs(c[1] - 40.76) < 1e-4;
+		})
+		.toBe(true);
+});
+
+test('the map keeps its center point while the File window opens and closes', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), DESKTOP_ONLY);
+	const server = new FilesServer();
+	await openMap(page, context, baseURL!, server);
+	await waitForMap(page);
+	const start = (await mapPadding(page))!;
+	const before = await mapCenter(page);
+	const seen = samplePadding(page, 'right', 1100);
+	await page.getByTestId('file-tile').first().click();
+	const rights = await seen;
+	await expect.poll(async () => (await mapPadding(page))!.right).toBeGreaterThan(start.right + 300);
+	const open = (await mapPadding(page))!.right;
+	// No jump: the padding passes through values between the start and the end.
+	expect(rights.some((v) => v > start.right + 20 && v < open - 20)).toBe(true);
+	const mid = await mapCenter(page);
+	expect(Math.abs(mid[0] - before[0])).toBeLessThan(1e-6);
+	expect(Math.abs(mid[1] - before[1])).toBeLessThan(1e-6);
+	await page.getByTestId('file-back').click();
+	await expect.poll(async () => (await mapPadding(page))!.right).toBe(start.right);
+	const after = await mapCenter(page);
+	expect(Math.abs(after[0] - before[0])).toBeLessThan(1e-6);
+	expect(Math.abs(after[1] - before[1])).toBeLessThan(1e-6);
+});
+
+test('a File shows the visit mark, the toggle sends {"visited": true}, and the filter shows visited Files', async ({ page, context, baseURL }) => {
+	const server = new FilesServer();
+	server.files[0].visited_at = null;
+	server.files[1].visited_at = '2026-11-10T10:00:00Z';
+	await openMap(page, context, baseURL!, server);
+	await expect(page.getByTestId('tile-visited')).toHaveCount(1);
+	await page.getByTestId('file-tile').first().click();
+	const toggle = page.getByTestId('file-visited');
+	await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+	await toggle.click();
+	await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+	await expect.poll(() => server.patches.at(-1)).toEqual({ id: 1, body: { visited: true } });
+	await expect(page.getByTestId('tile-visited')).toHaveCount(2);
+	await page.getByTestId('file-back').click();
+	// The filter: "Not visited" shows no tile now. "All" shows both.
+	await page.getByTestId('files-filter').click();
+	await page.getByRole('radio', { name: 'Not visited', exact: true }).click();
+	await expect(page.getByTestId('file-tile')).toHaveCount(0);
+	await page.getByRole('radio', { name: 'All', exact: true }).click();
+	await expect(page.getByTestId('file-tile')).toHaveCount(2);
+});
+
+test('a File with no visit field shows no visit mark and no filter', async ({ page, context, baseURL }) => {
+	const server = new FilesServer();
+	await openMap(page, context, baseURL!, server);
+	await expect(page.getByTestId('file-tile')).toHaveCount(2);
+	await expect(page.getByTestId('files-filter')).toHaveCount(0);
+	await page.getByTestId('file-tile').first().click();
+	await expect(page.getByTestId('file-title')).toHaveValue('Boise house');
+	await expect(page.getByTestId('file-visited')).toHaveCount(0);
+});
+
+test('the master search finds a File by its title and opens it', async ({ page, context, baseURL }) => {
+	const server = new FilesServer();
+	await openMap(page, context, baseURL!, server);
+	await expect(page.getByTestId('file-tile')).toHaveCount(2);
+	await page.getByRole('combobox', { name: 'Search the map and Files' }).fill('north');
+	await page.getByTestId('search-results').getByRole('button', { name: /North End/ }).click();
+	await expect(page.getByTestId('file-title')).toHaveValue('North End');
+});
+
 test('the title, the text and my note save automatically', async ({ page, context, baseURL }) => {
 	const server = new FilesServer();
 	await openMap(page, context, baseURL!, server);
-	await page.getByTestId('files-tab').click();
 	await page.getByTestId('file-tile').first().click();
 	const title = page.getByTestId('file-title');
 	await expect(title).toHaveValue('Boise house');
@@ -242,7 +352,6 @@ test('the title, the text and my note save automatically', async ({ page, contex
 test('a change of the other person shows "Updated by" and loads the server text', async ({ page, context, baseURL }) => {
 	const server = new FilesServer();
 	await openMap(page, context, baseURL!, server);
-	await page.getByTestId('files-tab').click();
 	await page.getByTestId('file-tile').first().click();
 	server.conflictNext = { title: 'Boise house', body_md: 'Partner text', by: 'Partner' };
 	await page.getByTestId('file-title').fill('Mine');
@@ -254,7 +363,6 @@ test('a change of the other person shows "Updated by" and loads the server text'
 test('"!" flags the File for review and the other person gets the badge', async ({ browser, page, context, baseURL }) => {
 	const server = new FilesServer();
 	await openMap(page, context, baseURL!, server);
-	await page.getByTestId('files-tab').click();
 	await page.getByTestId('file-tile').first().click();
 	await page.getByTestId('review-flag-button').click();
 	await expect(page.getByTestId('reviewer')).toHaveValue('2');
@@ -282,12 +390,11 @@ test('?file=<id> opens the File on load', async ({ page, context, baseURL }) => 
 	await expect(page.getByTestId('file-title')).toHaveValue('North End');
 });
 
-test('expand shows AiF, the File and the tiles side by side, and the File keeps its place', async ({ page, context, baseURL }) => {
+test('expand shows AiF and the File side by side left of the tiles, and the File keeps its place', async ({ page, context, baseURL }) => {
 	test.skip(isPhone(), DESKTOP_ONLY);
 	const server = new FilesServer();
 	server.files[0].body_md = 'Intro line.\n\n## Schools\n\nGood schools.\n\n## Commute\n\nShort drive.';
 	await openMap(page, context, baseURL!, server);
-	await page.getByTestId('files-tab').click();
 	await page.getByTestId('file-tile').first().click();
 	const view = page.getByTestId('file-view');
 	// The text shows its start. "Show all" opens the folding sections.
@@ -298,9 +405,10 @@ test('expand shows AiF, the File and the tiles side by side, and the File keeps 
 	await expect(view).toHaveAttribute('data-mode', 'wide');
 	const aif = (await page.getByTestId('file-aif').boundingBox())!;
 	const content = (await page.getByTestId('file-content').boundingBox())!;
-	const tile = (await view.getByTestId('file-tile').first().boundingBox())!;
 	expect(aif.x + aif.width).toBeLessThanOrEqual(content.x + 1);
-	expect(content.x + content.width).toBeLessThanOrEqual(tile.x + 1);
+	// The tiles stay at the right edge. A tile slides back when the pointer leaves it.
+	await page.mouse.move(10, 400);
+	await expect.poll(async () => (await page.getByTestId('file-tile').first().boundingBox())!.x).toBeGreaterThanOrEqual(content.x + content.width - 1);
 	// The same File view: the open sections stay open.
 	await expect(view.locator('details summary')).toHaveText(['Schools', 'Commute']);
 	await page.getByTestId('file-expand').click();
@@ -333,7 +441,6 @@ test('a listing link in a File opens the listing panel and the File stays with i
 	const filler = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the intro.`).join('\n\n');
 	server.files[0].body_md = `${filler}\n\nThe pick: [[listing:1]].`;
 	await openMap(page, context, baseURL!, server);
-	await page.getByTestId('files-tab').click();
 	await page.getByTestId('file-tile').first().click();
 	await page.getByTestId('file-show-all').click();
 	const scroll = page.getByTestId('file-scroll');
@@ -363,7 +470,6 @@ test('3 or more picked listings show as cards, and a card opens the listing', as
 	const cards = [1, 2, 3].map((id) => ({ id, address: `${id} Test St`, city: 'Lehi', price: 400000 + id, beds: 3, baths: 2, sqft: 1800, status: 'active', lat: 40.4 + id / 100, lon: -111.85, thumb: null }));
 	await openMap(page, context, baseURL!, server);
 	await context.route('**/api/listings/cards?*', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ cards }) }));
-	await page.getByTestId('files-tab').click();
 	await page.getByTestId('file-tile').first().click();
 	const shown = page.getByTestId('file-view').getByTestId('listing-card');
 	await expect(shown).toHaveCount(3);

@@ -38,6 +38,8 @@ export interface FileTile {
 	updated_at: string;
 	review: ReviewRef | null;
 	unread: boolean;
+	/** The time of the visit to the place of the File. Null: not visited. Absent: the server has no visit field. */
+	visited_at?: string | null;
 }
 
 export interface FileDoc {
@@ -53,6 +55,8 @@ export interface FileDoc {
 	status: 'active' | 'archived';
 	version: number;
 	updated_at: string;
+	/** See FileTile.visited_at. */
+	visited_at?: string | null;
 }
 
 export interface FileNote {
@@ -169,6 +173,16 @@ export async function patchFile(
 		throw new ApiError(res.status, detail);
 	}
 	return data as { version: number; updated_at: string };
+}
+
+/** Mark the File visited or not visited: PATCH /api/files/<id> with {"visited": true|false}. */
+export function setVisited(id: number, visited: boolean): Promise<unknown> {
+	return api<unknown>(`/api/files/${id}`, { method: 'PATCH', body: { visited } });
+}
+
+/** True when the server sends the visit field of a File. The UI hides the visit badge when it does not. */
+export function hasVisit(f: { visited_at?: string | null } | null | undefined): f is { visited_at: string | null } {
+	return !!f && (f.visited_at === null || typeof f.visited_at === 'string');
 }
 
 export function deleteFile(id: number): Promise<void> {

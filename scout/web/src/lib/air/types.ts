@@ -65,3 +65,20 @@ export interface ThreadView {
 	runs: Run[];
 	spend: Spend;
 }
+
+/** The state of a thread for its chat bubble and the File window (owner, 2026-11-18). */
+export interface AirState {
+	/** The thread loaded. The reply count means nothing before. */
+	ready: boolean;
+	/** A reply streams or a research run is active. The mascot shows its thinking animation. */
+	busy: boolean;
+	/** The number of finished replies. A new reply while the chat is closed gives the unread dot. */
+	replies: number;
+	/** The research status line, for example "Researching · Photo review 1/4". Empty when no run is active. */
+	runLine: string;
+	/** The cost of the active runs so far, in USD. */
+	runCost: number;
+	/** The spend line, for example "$12.30 this month", and its tooltip. Empty before the thread loads. */
+	spend: string;
+	spendTitle: string;
+}

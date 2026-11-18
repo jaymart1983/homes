@@ -1,0 +1,782 @@
+<!--
+	The File tiles at the right edge of the map (owner, 2026-11-18). They replace the Files drawer.
+	- Each File is a tile with its own color and pattern (tileLook.ts). Only the left part of a tile shows.
+	- The tiles stack from top to bottom and overlap. More Files give a smaller step, so all tiles fit the height.
+	- Hover or focus pulls a tile out to the left, above the other tiles. The face shows the title, the summary,
+	  the addresses of its listings, the "!" review flag, the visit mark and the "⋮" menu (Archive, Delete).
+	- An address shows a card with the photo on hover. A click opens the listing and centers the map on it.
+	- A click on a tile opens the File window. A click on the open tile closes it.
+	- Phone: a strip of tile tabs at the bottom edge that scrolls sideways.
+	The "+" button makes a new File. The filter button shows and sorts the Files by visit.
+	?file=<id> opens a File on load.
+-->
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import Menu from '../admin/Menu.svelte';
+	import { errorText } from '../api';
+	import { dismiss } from '../components/dismiss';
+	import { price } from '../format';
+	import type { ListingCard } from '../listing/cards';
+	import { notify } from '../notify/notify.svelte';
+	import { mapCommands } from '../scope/scope.svelte';
+	import { createFile, deleteFile, FILE_KINDS, hasVisit, KIND_LABEL, listFiles, MAX_TITLE, patchFile, type FileKind, type FileTile } from './api';
+	import { filesStore } from './files.svelte';
+	import './patterns.css';
+	import { stackStep, TILE_H, tileInitials, tileLook } from './tileLook';
+	import { TILE_ADDRESSES, tileListings } from './tileListings';
+
+	type Show = 'all' | 'todo' | 'visited';
+	type Sort = 'recent' | 'todo' | 'visited';
+	const FILTER_KEY = 'scout.filesFilter';
+
+	let error = $state('');
+	let loading = $state(false);
+	let creating = $state(false);
+	let filterOpen = $state(false);
+	let newTitle = $state('');
+	let newKind = $state<FileKind>('house');
+	let busy = $state(false);
+	let show = $state<Show>('all');
+	let sort = $state<Sort>('recent');
+	let listH = $state(600);
+	/** The listing cards of each tile, by "<id>:<version>". */
+	let cards = $state<Record<string, ListingCard[]>>({});
+	/** The address card under the pointer. */
+	let peek = $state<{ tile: number; card: ListingCard; y: number } | null>(null);
+
+	let all = $derived(filesStore.tiles);
+	let visitField = $derived(all.some(hasVisit));
+	let tiles = $derived.by(() => {
+		let list = all;
+		if (visitField && show !== 'all') list = list.filter((t) => (show === 'visited') === !!t.visited_at);
+		if (visitField && sort !== 'recent') {
+			const first = sort === 'visited';
+			list = [...list].sort((a, b) => Number(!!b.visited_at === first) - Number(!!a.visited_at === first));
+		}
+		return list;
+	});
+	let step = $derived(stackStep(tiles.length, listH, TILE_H));
+
+	async function load(): Promise<void> {
+		loading = true;
+		try {
+			filesStore.tiles = (await listFiles()).files;
+			error = '';
+		} catch (err) {
+			error = errorText(err);
+		} finally {
+			loading = false;
+		}
+	}
+
+	// Load on start and on each filesStore.refresh().
+	$effect(() => {
+		void filesStore.version;
+		void load();
+	});
+
+	onMount(() => {
+		try {
+			const saved = JSON.parse(localStorage.getItem(FILTER_KEY) ?? 'null');
+			if (saved && ['all', 'todo', 'visited'].includes(saved.show)) show = saved.show;
+			if (saved && ['recent', 'todo', 'visited'].includes(saved.sort)) sort = saved.sort;
+		} catch {
+			// The filter starts at "All".
+		}
+		filesStore.fromLocation();
+		return notify.start();
+	});
+
+	function setFilter(s: Show, o: Sort): void {
+		show = s;
+		sort = o;
+		try {
+			localStorage.setItem(FILTER_KEY, JSON.stringify({ show: s, sort: o }));
+		} catch {
+			// The choice applies to this page view only.
+		}
+	}
+
+	function keyOf(t: FileTile): string {
+		return `${t.id}:${t.version}`;
+	}
+
+	/** Load the addresses of a tile on its first hover or focus. */
+	function want(t: FileTile): void {
+		const key = keyOf(t);
+		if (key in cards) return;
+		cards = { ...cards, [key]: [] };
+		void tileListings(t).then((c) => (cards = { ...cards, [key]: c }));
+	}
+
+	/** The tile of the last click. It slides back at once, so it does not cover the File window. */
+	let rest = $state<number | null>(null);
+
+	function toggle(t: FileTile): void {
+		rest = t.id;
+		if (filesStore.openId === t.id && filesStore.shown) filesStore.close();
+		else filesStore.open(t.id);
+	}
+
+	function showCard(t: FileTile, c: ListingCard, e: Event): void {
+		const btn = e.currentTarget as HTMLElement;
+		const li = btn.closest('li');
+		if (!li) return;
+		peek = { tile: t.id, card: c, y: btn.getBoundingClientRect().top - li.getBoundingClientRect().top };
+	}
+
+	function openListing(c: ListingCard): void {
+		peek = null;
+		mapCommands.selectListing(c.id);
+	}
+
+	async function create(e: SubmitEvent): Promise<void> {
+		e.preventDefault();
+		const title = newTitle.trim();
+		if (!title) return;
+		busy = true;
+		try {
+			const { file } = await createFile(title, newKind);
+			creating = false;
+			newTitle = '';
+			filesStore.open(file.id);
+			filesStore.refresh();
+		} catch (err) {
+			error = errorText(err);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function act(step: () => Promise<void>): Promise<void> {
+		error = '';
+		try {
+			await step();
+			filesStore.refresh();
+		} catch (err) {
+			error = errorText(err);
+		}
+	}
+
+	function archive(t: FileTile): void {
+		void act(async () => {
+			await patchFile(t.id, { version: t.version, status: 'archived' });
+			if (filesStore.openId === t.id) filesStore.close();
+		});
+	}
+
+	function remove(t: FileTile): void {
+		if (!confirm(`Delete the File "${t.title}"?`)) return;
+		void act(async () => {
+			await deleteFile(t.id);
+			if (filesStore.openId === t.id) filesStore.close();
+		});
+	}
+
+	function addressOf(c: ListingCard): string {
+		return c.address ?? `Listing ${c.id}`;
+	}
+</script>
+
+<div class="stack" data-testid="file-stack" aria-label="Files" role="region">
+	<div class="head">
+		<button
+			type="button"
+			class="tool"
+			data-testid="files-new"
+			aria-label="New File"
+			title="New File"
+			aria-expanded={creating}
+			onclick={() => ((creating = !creating), (filterOpen = false))}>+</button
+		>
+		{#if visitField}
+			<button
+				type="button"
+				class="tool"
+				class:on={show !== 'all' || sort !== 'recent'}
+				data-testid="files-filter"
+				aria-label="Show and sort Files"
+				title="Show and sort Files"
+				aria-expanded={filterOpen}
+				onclick={() => ((filterOpen = !filterOpen), (creating = false))}
+			>
+				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 4h12M4.5 8h7M7 12h2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+			</button>
+		{/if}
+		{#if notify.unread > 0}<span class="badge" data-testid="files-badge" title="Unread">{notify.unread}</span>{/if}
+	</div>
+
+	{#if creating}
+		<form class="pop" onsubmit={create} use:dismiss={{ onclose: () => (creating = false), ignore: '[data-testid="files-new"]' }}>
+			<input aria-label="Title" placeholder="Title" maxlength={MAX_TITLE} bind:value={newTitle} data-testid="files-new-title" />
+			<select aria-label="Kind" bind:value={newKind}>
+				{#each FILE_KINDS as k (k)}<option value={k}>{KIND_LABEL[k]}</option>{/each}
+			</select>
+			<button type="submit" class="primary" disabled={busy || !newTitle.trim()}>Create</button>
+		</form>
+	{/if}
+	{#if filterOpen}
+		<div class="pop filter" role="dialog" aria-label="Show and sort Files" use:dismiss={{ onclose: () => (filterOpen = false), ignore: '[data-testid="files-filter"]' }}>
+			<div class="seg" role="radiogroup" aria-label="Show">
+				{#each [['all', 'All'], ['todo', 'Not visited'], ['visited', 'Visited']] as [k, label] (k)}
+					<button type="button" role="radio" aria-checked={show === k} class:on={show === k} onclick={() => setFilter(k as Show, sort)}>{label}</button>
+				{/each}
+			</div>
+			<div class="seg" role="radiogroup" aria-label="Sort">
+				{#each [['recent', 'Recent'], ['todo', 'Not visited first'], ['visited', 'Visited first']] as [k, label] (k)}
+					<button type="button" role="radio" aria-checked={sort === k} class:on={sort === k} onclick={() => setFilter(show, k as Sort)}>{label}</button>
+				{/each}
+			</div>
+		</div>
+	{/if}
+	{#if error}<p class="error" role="alert">{error}</p>{/if}
+
+	<ul class="tiles" bind:clientHeight={listH} aria-busy={loading}>
+		{#each tiles as t, i (t.id)}
+			{@const look = tileLook(t.id)}
+			{@const open = t.id === filesStore.openId && filesStore.shown}
+			{@const list = cards[keyOf(t)] ?? []}
+			<li
+				class="tile"
+				class:open
+				class:rest={rest === t.id}
+				style:top={`${i * step}px`}
+				style:z-index={i + 1}
+				onpointerenter={() => want(t)}
+				onfocusin={() => want(t)}
+				onpointerleave={() => ((peek = null), (rest = null))}
+			>
+				<button type="button" class="hit" data-testid="file-tile" aria-current={open ? 'true' : undefined} title={t.title} onclick={() => toggle(t)}>
+					<span class="spine fpat" data-pattern={look.pattern} style:--h={look.hue}>
+						<span class="mono">{tileInitials(t.title)}</span>
+						<span class="ptitle">{t.title}</span>
+						<span class="marks">
+							{#if t.unread}<span class="dot" title="Unread" aria-label="Unread"></span>{/if}
+							{#if t.review?.state === 'open'}<span class="flag" data-testid="review-flag" title="In review" aria-label="In review">!</span>{/if}
+							{#if t.visited_at}<span class="seen" data-testid="tile-visited" title="Visited" aria-label="Visited">✓</span>{/if}
+						</span>
+					</span>
+					<span class="face fpat" data-pattern={look.pattern} style:--h={look.hue}>
+						<span class="title">{t.title}</span>
+						<span class="meta">
+							<span>{KIND_LABEL[t.kind] ?? t.kind}</span>
+							{#if t.visited_at}<span class="vbadge">Visited</span>{/if}
+						</span>
+						{#if t.excerpt}<span class="excerpt">{t.excerpt}</span>{/if}
+					</span>
+				</button>
+				{#if list.length}
+					<ul class="addrs" aria-label={`Listings of ${t.title}`}>
+						{#each list.slice(0, TILE_ADDRESSES) as c (c.id)}
+							<li>
+								<button
+									type="button"
+									class="addr"
+									data-testid="tile-address"
+									onpointerenter={(e) => showCard(t, c, e)}
+									onfocus={(e) => showCard(t, c, e)}
+									onblur={() => (peek = null)}
+									onclick={() => openListing(c)}>{addressOf(c)}</button
+								>
+							</li>
+						{/each}
+						{#if list.length > TILE_ADDRESSES}<li class="more-addrs">+{list.length - TILE_ADDRESSES} more</li>{/if}
+					</ul>
+				{/if}
+				<span class="more" data-testid="file-tile-menu">
+					<Menu
+						label={`More for ${t.title}`}
+						buttonClass="kebab"
+						items={[
+							{ label: 'Archive', run: () => archive(t) },
+							{ label: 'Delete', danger: true, run: () => remove(t) }
+						]}>⋮</Menu
+					>
+				</span>
+				{#if peek && peek.tile === t.id}
+					<div class="card" data-testid="address-card" style:top={`${peek.y}px`} role="tooltip">
+						{#if peek.card.thumb}
+							<img src={peek.card.thumb} alt="" referrerpolicy="no-referrer" />
+						{:else}
+							<span class="noimg" aria-hidden="true">⌂</span>
+						{/if}
+						<span class="c-addr">{addressOf(peek.card)}</span>
+						<span class="c-sub">{[peek.card.city, peek.card.price !== null ? price(peek.card.price) : ''].filter(Boolean).join(' · ')}</span>
+					</div>
+				{/if}
+			</li>
+		{:else}
+			{#if !loading}<li class="empty">No Files</li>{/if}
+		{/each}
+	</ul>
+</div>
+
+<style>
+	/* Desktop: the tiles at the right edge. --peek is the part of each tile that shows. */
+	.stack {
+		--tile-w: 300px;
+		--tile-h: 176px;
+		--peek: 72px;
+		position: absolute;
+		z-index: 14;
+		top: calc(64px + var(--safe-top));
+		bottom: 36px;
+		right: var(--safe-right);
+		width: var(--tile-w);
+		pointer-events: none;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+	}
+	.stack > :global(*) {
+		pointer-events: auto;
+	}
+	.head {
+		position: relative;
+		width: var(--peek);
+		display: flex;
+		gap: 4px;
+		justify-content: center;
+		padding-bottom: 6px;
+	}
+	.tool {
+		width: 30px;
+		height: 30px;
+		min-height: 30px;
+		padding: 0;
+		border-radius: 50%;
+		display: grid;
+		place-items: center;
+		font-size: 1.2rem;
+		line-height: 1;
+		box-shadow: var(--shadow);
+		background: var(--surface);
+	}
+	.tool.on {
+		color: var(--accent);
+		border-color: var(--accent);
+	}
+	.badge {
+		position: absolute;
+		top: -6px;
+		right: 0;
+		background: var(--danger);
+		color: #fff;
+		border-radius: 999px;
+		font-size: 0.7rem;
+		min-width: 18px;
+		padding: 1px 5px;
+		text-align: center;
+	}
+	.pop {
+		position: absolute;
+		z-index: 60;
+		top: 0;
+		right: calc(var(--peek) + 8px);
+		width: 260px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		box-shadow: var(--shadow);
+		padding: 10px;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+	.pop input {
+		flex: 1 1 100%;
+	}
+	.pop select {
+		flex: 1;
+		width: auto;
+	}
+	.primary {
+		background: var(--accent);
+		color: var(--accent-text);
+		border-color: var(--accent);
+	}
+	.filter {
+		flex-direction: column;
+	}
+	.seg {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+	.seg button {
+		min-height: 30px;
+		padding: 0 10px;
+		border-radius: 999px;
+		font-size: 0.82rem;
+	}
+	.seg button.on {
+		border-color: var(--accent);
+		color: var(--accent);
+		font-weight: 600;
+	}
+	.error {
+		margin: 0 8px 4px 0;
+		max-width: 220px;
+		color: var(--danger);
+		background: var(--surface);
+		border-radius: var(--radius);
+		padding: 4px 8px;
+		font-size: 0.82rem;
+		box-shadow: var(--shadow);
+	}
+	.tiles {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+		width: 100%;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		pointer-events: none;
+	}
+	.tile {
+		position: absolute;
+		left: 0;
+		width: var(--tile-w);
+		height: var(--tile-h);
+		pointer-events: auto;
+		border-radius: 14px 0 0 14px;
+		box-shadow: -2px 3px 10px rgba(0, 0, 0, 0.18);
+		transform: translateX(calc(var(--tile-w) - var(--peek)));
+		/* Slide back first, then drop below the other tiles. */
+		transition:
+			transform 0.45s cubic-bezier(0.22, 0.8, 0.24, 1),
+			box-shadow 0.45s ease,
+			z-index 0s 0.45s;
+	}
+	.tile.open {
+		transform: translateX(calc(var(--tile-w) - var(--peek) - 14px));
+		box-shadow:
+			0 0 0 2px var(--accent),
+			-2px 3px 10px rgba(0, 0, 0, 0.2);
+	}
+	.tile:not(.rest):hover,
+	.tile:has(:focus-visible) {
+		z-index: 500 !important;
+		transform: translateX(0);
+		box-shadow: -6px 8px 24px rgba(0, 0, 0, 0.3);
+		transition:
+			transform 0.45s cubic-bezier(0.22, 0.8, 0.24, 1) 0.05s,
+			box-shadow 0.45s ease,
+			z-index 0s 0s;
+	}
+	.hit {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: stretch;
+		height: auto;
+		min-height: 0;
+		padding: 0;
+		border: none;
+		border-radius: inherit;
+		overflow: hidden;
+		text-align: left;
+		background: var(--surface);
+		color: var(--text);
+		cursor: pointer;
+	}
+	.spine {
+		flex: none;
+		width: var(--peek);
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 4px;
+		padding-top: 7px;
+		border-right: 2px solid var(--fline);
+	}
+	.mono {
+		min-width: 30px;
+		height: 22px;
+		padding: 0 5px;
+		border-radius: 11px;
+		display: grid;
+		place-items: center;
+		background: color-mix(in srgb, var(--surface) 88%, transparent);
+		color: var(--text);
+		font-size: 0.72rem;
+		font-weight: 750;
+		letter-spacing: 0.03em;
+	}
+	.ptitle {
+		display: none;
+	}
+	.marks {
+		display: flex;
+		gap: 3px;
+		align-items: center;
+	}
+	.dot {
+		width: 9px;
+		height: 9px;
+		border-radius: 50%;
+		background: var(--accent);
+		box-shadow: 0 0 0 2px var(--surface);
+	}
+	.flag,
+	.seen {
+		width: 18px;
+		height: 18px;
+		border-radius: 50%;
+		display: grid;
+		place-items: center;
+		font-size: 0.72rem;
+		font-weight: 800;
+	}
+	.flag {
+		background: var(--warn-bg);
+		color: var(--warn-text);
+	}
+	.seen {
+		background: var(--surface);
+		color: var(--accent);
+	}
+	/* The face: a light wash of the File color over its pattern keeps the text easy to read. */
+	.face {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		padding: 8px 30px 8px 10px;
+		background-image: none;
+		background-color: var(--fsoft);
+	}
+	.title {
+		font-weight: 650;
+		font-size: 0.92rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.meta {
+		display: flex;
+		gap: 6px;
+		font-size: 0.74rem;
+		color: var(--text-2);
+	}
+	.vbadge {
+		color: var(--accent);
+		font-weight: 650;
+	}
+	.excerpt {
+		font-size: 0.78rem;
+		color: var(--text-2);
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+	}
+	.addrs {
+		position: absolute;
+		left: calc(var(--peek) + 8px);
+		right: 8px;
+		bottom: 8px;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+	}
+	.addr {
+		min-height: 0;
+		height: auto;
+		padding: 1px 4px;
+		border: none;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--accent);
+		font-size: 0.78rem;
+		font-weight: 550;
+		text-align: left;
+		width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.addr::before {
+		content: '⌂ ';
+		color: var(--text-2);
+	}
+	.addr:hover,
+	.addr:focus-visible {
+		background: color-mix(in srgb, var(--accent) 12%, transparent);
+		text-decoration: underline;
+	}
+	.more-addrs {
+		font-size: 0.72rem;
+		color: var(--text-2);
+		padding-left: 4px;
+	}
+	.more {
+		position: absolute;
+		top: 4px;
+		right: 2px;
+	}
+	.more :global(.kebab) {
+		min-height: 28px;
+		width: 26px;
+		padding: 0;
+		border: none;
+		background: none;
+		font-size: 1.1rem;
+		color: var(--text-2);
+	}
+	.card {
+		position: absolute;
+		right: calc(100% + 10px);
+		width: 210px;
+		transform: translateY(-40%);
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		box-shadow: var(--shadow);
+		padding: 6px;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		pointer-events: none;
+		animation: card-in 0.18s ease-out;
+	}
+	.card img,
+	.noimg {
+		width: 100%;
+		height: 118px;
+		object-fit: cover;
+		border-radius: 6px;
+		background: var(--surface-2);
+	}
+	.noimg {
+		display: grid;
+		place-items: center;
+		font-size: 2rem;
+		color: var(--text-2);
+	}
+	.c-addr {
+		font-weight: 650;
+		font-size: 0.85rem;
+	}
+	.c-sub {
+		font-size: 0.78rem;
+		color: var(--text-2);
+	}
+	@keyframes card-in {
+		from {
+			opacity: 0;
+			transform: translate(6px, -40%);
+		}
+	}
+	.empty {
+		position: absolute;
+		right: 0;
+		width: var(--peek);
+		font-size: 0.75rem;
+		text-align: center;
+		color: var(--text-2);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.tile,
+		.tile:hover,
+		.tile:has(:focus-visible) {
+			transition: none;
+		}
+		.card {
+			animation: none;
+		}
+	}
+
+	/* Phone: tile tabs in a strip at the bottom edge. The AiR bubble keeps the left corner. */
+	@media (max-width: 799px) {
+		.stack {
+			top: auto;
+			left: 76px;
+			right: 8px;
+			bottom: calc(6px + var(--safe-bottom));
+			width: auto;
+			height: 50px;
+			flex-direction: row;
+			align-items: flex-end;
+			gap: 6px;
+		}
+		.head {
+			width: auto;
+			padding: 0 0 6px;
+		}
+		.pop {
+			position: fixed;
+			top: auto;
+			bottom: calc(64px + var(--safe-bottom));
+			left: 8px;
+			right: 8px;
+			width: auto;
+		}
+		.tiles {
+			display: flex;
+			gap: 6px;
+			height: 100%;
+			overflow-x: auto;
+			overflow-y: hidden;
+			scrollbar-width: none;
+			pointer-events: auto;
+		}
+		.tiles::-webkit-scrollbar {
+			display: none;
+		}
+		.tile,
+		.tile.open,
+		.tile:hover,
+		.tile:has(:focus-visible) {
+			position: relative;
+			flex: none;
+			top: auto !important;
+			width: 136px;
+			height: 46px;
+			margin-top: 4px;
+			border-radius: 12px 12px 0 0;
+			transform: none;
+			transition: none;
+		}
+		.tile.open {
+			margin-top: 0;
+			height: 50px;
+		}
+		.spine {
+			width: 100%;
+			flex-direction: row;
+			align-items: flex-start;
+			gap: 5px;
+			padding: 6px 6px 0;
+			border-right: none;
+		}
+		.ptitle {
+			display: block;
+			flex: 1;
+			min-width: 0;
+			padding: 2px 6px;
+			border-radius: 8px;
+			background: color-mix(in srgb, var(--surface) 88%, transparent);
+			font-size: 0.75rem;
+			font-weight: 650;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.mono {
+			display: none;
+		}
+		.face,
+		.addrs,
+		.more,
+		.card {
+			display: none;
+		}
+	}
+</style>

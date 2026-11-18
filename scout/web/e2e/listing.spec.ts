@@ -285,7 +285,7 @@ test('no clusters: a dot for each listing, a count for each stack, price pills a
 
 test('map search over local data: a listing address and an area name', async ({ page, context, baseURL }) => {
 	const { calls } = await setup(page, context, baseURL!);
-	const box = page.getByRole('combobox', { name: 'Search address or area' });
+	const box = page.getByRole('combobox', { name: 'Search the map and Files' });
 	const before = calls.paths.length;
 	await box.fill('400 tower');
 	const results = page.getByTestId('search-results');
@@ -306,7 +306,7 @@ test('map search over local data: a listing address and an area name', async ({ 
 		)
 		.toBe(true);
 	await box.fill('zzzz');
-	await expect(results).toContainText('No listing address or area matches.');
+	await expect(results).toContainText('No match');
 });
 
 test('listing panel: marks, proxy gallery, tap-only portal links, provenance, no portal request', async ({ page, context, baseURL }) => {

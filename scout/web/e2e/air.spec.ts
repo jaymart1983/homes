@@ -1,8 +1,8 @@
 // S3 AiR browser checks (AIR-PLAN section S3, Web tests).
 // The tests answer each /api/air/ request. A test EventSource replaces the live event stream.
-// The AirDock is part of the layout only after stream S2 merges. Without it, each test skips.
+// AiR is a mascot bubble on the map (owner, 2026-11-18). Each test opens its chat panel first.
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
-import { guardNetwork, mockApi } from './helpers';
+import { guardNetwork, mapCenter, mapPadding, mockApi, samplePadding, waitForMap } from './helpers';
 
 const SPEND = { cap_usd: 100, spent_usd: 12.3, reserved_usd: 0, period_start: '2026-11-01', resets_on: '2026-12-01', paused: false };
 const TID = 7;
@@ -89,9 +89,9 @@ async function open(page: Page, ctx: BrowserContext, baseURL: string, opts: { ca
 	await fakeEventSource(page);
 	await page.goto('/');
 	await page.waitForLoadState('networkidle');
-	if ((await page.getByTestId('air-dock').count()) === 0) {
-		test.skip(true, 'AirDock is not mounted until S2 merges the shell layout');
-	}
+	// AiR is a mascot bubble in the lower left corner. A click opens the chat panel.
+	await page.getByTestId('air-bubble-button').click();
+	await expect(page.getByTestId('air-panel')).toBeVisible();
 	await expect(page.getByTestId('air-thread').first()).toBeVisible();
 	await expect(page.locator('[data-testid=air-msg]').first()).toContainText('Ask me about homes');
 	return air;
@@ -164,4 +164,44 @@ test('the cap shows the limit text', async ({ page, context, baseURL }) => {
 test('the spend line shows the cost of the month', async ({ page, context, baseURL }) => {
 	await open(page, context, baseURL!);
 	await expect(page.getByTestId('air-spend')).toHaveText('$12.30 this month');
+});
+
+test('the bubble closes and opens the chat, shows the unread dot for a reply, and the mascot thinks while AiR works', async ({ page, context, baseURL }) => {
+	await open(page, context, baseURL!);
+	const bubble = page.getByTestId('air-bubble-button');
+	// The mascot thinks while a reply streams.
+	await emit(page, 'message', { message: msg(3, { state: 'streaming', body: '' }) });
+	await expect(bubble).toHaveAttribute('data-busy', 'true');
+	await expect(bubble.getByTestId('mascot-thinking')).toHaveCount(1);
+	// Close the chat. The reply lands while it is closed: the unread dot shows.
+	await page.getByTestId('air-close').click();
+	await expect(page.getByTestId('air-panel')).toBeHidden();
+	await emit(page, 'message', { message: msg(3, { body: 'Done.' }) });
+	await expect(bubble).toHaveAttribute('data-busy', 'false');
+	await expect(bubble.getByTestId('mascot-unread')).toHaveCount(1);
+	await bubble.click();
+	await expect(page.getByTestId('air-panel')).toBeVisible();
+	await expect(bubble.getByTestId('mascot-unread')).toHaveCount(0);
+});
+
+test('the map keeps its center point while the AiR chat opens and closes, with an eased move', async ({ page, context, baseURL }) => {
+	test.skip(test.info().project.name === 'phone-375', 'The phone chat covers the bottom edge. The desktop test covers the move.');
+	await open(page, context, baseURL!);
+	await waitForMap(page);
+	await page.getByTestId('air-close').click();
+	await expect.poll(() => mapPadding(page)).toMatchObject({ left: 0 });
+	const before = await mapCenter(page);
+	const seen = samplePadding(page, 'left', 1100);
+	await page.getByTestId('air-bubble-button').click();
+	const lefts = await seen;
+	await expect.poll(() => mapPadding(page)).toMatchObject({ left: 398 });
+	// No jump: the padding passes through values between the start and the end.
+	expect(lefts.some((v) => v > 20 && v < 378)).toBe(true);
+	const after = await mapCenter(page);
+	expect(Math.abs(after[0] - before[0])).toBeLessThan(1e-6);
+	expect(Math.abs(after[1] - before[1])).toBeLessThan(1e-6);
+	// A click on an empty part of the map closes the chat. The padding goes back.
+	await page.mouse.click(700, 500);
+	await expect(page.getByTestId('air-panel')).toBeHidden();
+	await expect.poll(() => mapPadding(page)).toMatchObject({ left: 0 });
 });
