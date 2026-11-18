@@ -79,6 +79,16 @@ describe('map filter', () => {
 		assert.deepEqual(ids(mergePlaces({ coffee: fc } as never, ['coffee'], false)), [1, 3]);
 	});
 
+	it('follows the server flag "unverified" (setting places.show_unverified false)', () => {
+		const flagged = {
+			type: 'FeatureCollection' as const,
+			features: fc.features.map((f) => ({ ...f, properties: { ...f.properties, unverified: f.id !== 1 } }))
+		};
+		assert.deepEqual(ids(mergePlaces({ coffee: flagged } as never, ['coffee'], false)), [1]);
+		assert.deepEqual(ids(mergePlaces({ coffee: flagged } as never, ['coffee'], false, true)), [1, 2, 3]);
+		assert.equal(isUnverified({ location_class: 'suspect', unverified: false }), false);
+	});
+
 	it('shows it with Show unverified places', () => {
 		assert.deepEqual(ids(mergePlaces({ coffee: fc } as never, ['coffee'], false, true)), [1, 2, 3]);
 	});

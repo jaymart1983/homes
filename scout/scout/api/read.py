@@ -23,6 +23,8 @@ router = APIRouter(prefix="/api", tags=["read"], dependencies=[Depends(require_u
 
 GEOJSON_MEDIA_TYPE = "application/geo+json"
 LEGACY_NOTE = "data from before 2026-11-03"
+#: Setting of the map default of the location check (migration 1351).
+SHOW_UNVERIFIED = "places.show_unverified"
 
 
 def _bbox(bbox: str | None) -> tuple[float, float, float, float] | None:
@@ -56,12 +58,16 @@ async def places_geojson(
 ) -> Response:
     """Return the visible, accepted places as GeoJSON. Use category=campground for the campground layer.
 
-    Each feature has location_class. The web map hides the class suspect unless the person shows it.
+    Each feature has location_class and unverified. The web map hides a place with unverified true unless the
+    person turns on "Show unverified places". The setting places.show_unverified (default true) gives
+    the rule:
+    true: only the class suspect is unverified. false: each place is unverified except the classes verified
+    and moved and the class unknown with an address point near the point (reason address-near).
     """
     box = _bbox(bbox)
     where = "p.hidden_at IS NULL AND p.duplicate_of IS NULL AND p.review_state = 'accepted'"
     where += " AND p.geom IS NOT NULL"
-    params: dict[str, Any] = {}
+    params: dict[str, Any] = {"show_all": True}
     if category:
         where += " AND p.category = %(category)s"
         params["category"] = category
@@ -85,6 +91,12 @@ async def places_geojson(
                            'google_place_id', p.google_place_id, 'alcohol_licence', p.alcohol_licence,
                            -- Location check: the map hides the class suspect by default.
                            'location_class', p.location_class,
+                           'unverified', CASE WHEN %(show_all)s
+                                              THEN coalesce(p.location_class = 'suspect', false)
+                                              ELSE NOT coalesce(p.location_class IN ('verified', 'moved')
+                                                                OR (p.location_class = 'unknown'
+                                                                    AND p.location_reason = 'address-near'),
+                                                                false) END,
                            -- PLC-02: the attribution of each source of the row (for example ODbL for OSM).
                            'attribution', (SELECT coalesce(json_agg(DISTINCT a.attribution), '[]'::json)
                                              FROM core.source a
@@ -97,6 +109,9 @@ async def places_geojson(
                  WHERE {where}) f
     """  # noqa: S608 - the WHERE text is built from constants. Values are bound.
     async with get_pools(request).app.connection() as conn:
+        cur = await conn.execute("SELECT value FROM ops.setting WHERE key = %s", (SHOW_UNVERIFIED,))
+        setting = await cur.fetchone()
+        params["show_all"] = setting is None or setting[0] is not False
         cur = await conn.execute(sql, params)
         row = await cur.fetchone()
     return etag_response(

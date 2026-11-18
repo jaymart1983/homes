@@ -62,7 +62,11 @@ export function locationView(loc: LocationInfo | null): LocationView {
 	return { note: null, title: '', hide: false, report: true, undo: false };
 }
 
-/** True when the map hides the place by default (the class suspect). */
+/**
+ * True when the map hides the place by default. The server sets "unverified" from the setting
+ * places.show_unverified. An older answer with no flag hides the class suspect only.
+ */
 export function isUnverified(props: Record<string, unknown> | null | undefined): boolean {
+	if (typeof props?.unverified === 'boolean') return props.unverified;
 	return props?.location_class === 'suspect';
 }

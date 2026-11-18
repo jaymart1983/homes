@@ -25,6 +25,7 @@ from scout.auth import totp
 from scout.auth.sessions import CSRF_COOKIE, CSRF_HEADER
 from scout.connectors.arcgis import ArcgisClient
 from scout.core import location_check as lc
+from scout.jobs import place_lookups as pl
 from tests.air import dbutil
 from tests.app.conftest import ORIGIN, ROLE_PASSWORD, apply_migrations, make_env
 
@@ -473,3 +474,126 @@ def test_wrong_location_hides_for_both_and_undo_restores(
 def test_wrong_location_of_a_missing_place_is_404(client: TestClient) -> None:
     r = client.post("/api/places/987654321/location", headers=_csrf(client))
     assert r.status_code == 404
+
+
+# ---------------------------------------------------------------- lookup job (fake layer)
+
+
+def _job_run(adb: dict[str, Any], fake: FakeArcgis) -> pl.JobResult:
+    async def fn(pool: AsyncConnectionPool) -> pl.JobResult:
+        async with pool.connection() as conn:
+            run_id = await pl._start_run(conn)
+        return await pl.run_job(pool, ArcgisClient(fake, max_pages=1), run_id=run_id)
+
+    return run(adb, fn)
+
+
+def test_job_run_looks_up_writes_the_class_and_alerts_once(
+    adb: dict[str, Any], su: psycopg.Connection
+) -> None:
+    su.execute("DELETE FROM ops.notification WHERE kind = %s", (pl.ALERT_KIND,))
+    pid = make_place(su)  # Starbucks: Microsoft only, confidence 0.85.
+    make_place(su, "Harmons", address=None)  # No address: no lookup.
+
+    first = _job_run(adb, FakeArcgis([]))
+    assert (first.sent, first.pending, first.alert) == (1, 1, False)
+    assert first.classes_written == 1
+    assert klass(su, pid) == ("suspect", "address-not-found-single-source")
+    row = su.execute(
+        "SELECT outcome, records_seen, rows_updated, requested_by, finished_at IS NOT NULL"
+        " FROM jobs.run WHERE id = %s",
+        (first.run_id,),
+    ).fetchone()
+    assert row == ("ok", 1, 1, pl.REQUESTED_BY, True)
+
+    # Each place is covered: the run sends nothing and posts the alert one time.
+    second = _job_run(adb, FakeArcgis([]))
+    assert (second.sent, second.pending, second.alert) == (0, 0, True)
+    assert _job_run(adb, FakeArcgis([])).alert is False
+    assert one(su, "SELECT count(*) FROM ops.notification WHERE kind = %s", pl.ALERT_KIND) == 1
+    assert (
+        one(su, "SELECT title FROM ops.notification WHERE kind = %s", pl.ALERT_KIND)
+        == "Place lookups complete"
+    )
+
+
+def test_job_respects_the_daily_cap(adb: dict[str, Any], su: psycopg.Connection) -> None:
+    make_place(su)
+    su.execute("UPDATE ops.setting SET value = '0'::jsonb WHERE key = %s", (pl.SETTING_DAILY_CAP,))
+    try:
+        res = _job_run(adb, FakeArcgis([]))
+    finally:
+        su.execute("UPDATE ops.setting SET value = '1500'::jsonb WHERE key = %s", (pl.SETTING_DAILY_CAP,))
+    assert (res.limit, res.sent, res.pending) == (0, 0, 1)
+
+
+def test_tick_queues_one_run_only_when_due_and_on(adb: dict[str, Any], su: psycopg.Connection) -> None:
+    su.execute("DELETE FROM jobs.procrastinate_jobs WHERE task_name = %s", (pl.TASK,))
+    su.execute(
+        "DELETE FROM jobs.run r USING core.source s WHERE s.id = r.source_id AND s.slug = 'location-check'"
+        " AND NOT EXISTS (SELECT 1 FROM core.place_location_fix f WHERE f.run_id = r.id)"
+    )
+    pause = one(su, "SELECT value FROM ops.setting WHERE key = 'egress.global_pause'")
+
+    def tick() -> bool:
+        return bool(run(adb, lambda pool: pl.tick(pool)))
+
+    try:
+        su.execute("UPDATE jobs.provider SET enabled = false WHERE key = ANY(%s)", (list(pl.PROVIDERS),))
+        su.execute("UPDATE ops.setting SET value = 'false'::jsonb WHERE key = 'egress.global_pause'")
+        assert tick() is False  # Both providers are off.
+        su.execute("UPDATE jobs.provider SET enabled = true WHERE key = 'arcgis-services1'")
+        su.execute("UPDATE ops.setting SET value = 'true'::jsonb WHERE key = 'egress.global_pause'")
+        assert tick() is False  # The global pause is on.
+        su.execute("UPDATE ops.setting SET value = 'false'::jsonb WHERE key = 'egress.global_pause'")
+        assert tick() is True
+        assert tick() is False  # One run waits already.
+        assert one(su, "SELECT lock FROM jobs.procrastinate_jobs WHERE task_name = %s", pl.TASK) == pl.LOCK
+        su.execute("DELETE FROM jobs.procrastinate_jobs WHERE task_name = %s", (pl.TASK,))
+        su.execute(
+            "INSERT INTO jobs.run (source_id, kind, requested_by)"
+            " SELECT id, 'enrich', %s FROM core.source WHERE slug = 'location-check'",
+            (pl.REQUESTED_BY,),
+        )
+        assert tick() is False  # The last run started less than 60 minutes ago.
+    finally:
+        su.execute("UPDATE jobs.provider SET enabled = false WHERE key = ANY(%s)", (list(pl.PROVIDERS),))
+        su.execute(
+            "UPDATE ops.setting SET value = %s::jsonb WHERE key = 'egress.global_pause'", (json.dumps(pause),)
+        )
+        su.execute("DELETE FROM jobs.procrastinate_jobs WHERE task_name = %s", (pl.TASK,))
+
+
+# ---------------------------------------------------------------- map default (places.show_unverified)
+
+
+def test_the_setting_gates_the_map_default(su: psycopg.Connection, client: TestClient) -> None:
+    verified = make_place(su, "Smith's Marketplace", datasets=("meta", "Microsoft"))
+    near = make_place(su, "Harmons")
+    plain = make_place(su, "Dutch Bros Coffee")
+    suspect = make_place(su, "Starbucks")
+    for pid, cls, reason in (
+        (verified, "verified", "overture-datasets"),
+        (near, "unknown", "address-near"),
+        (plain, "unknown", "single-source"),
+        (suspect, "suspect", "google-name-far"),
+    ):
+        su.execute(
+            "UPDATE core.place SET location_class = %s, location_reason = %s WHERE id = %s",
+            (cls, reason, pid),
+        )
+
+    def flags() -> dict[int, bool]:
+        feats = client.get("/api/places.geojson?category=coffee").json()["features"]
+        return {
+            int(f["id"]): f["properties"]["unverified"]
+            for f in feats
+            if f["id"] in (verified, near, plain, suspect)
+        }
+
+    assert flags() == {verified: False, near: False, plain: False, suspect: True}
+    su.execute("UPDATE ops.setting SET value = 'false'::jsonb WHERE key = 'places.show_unverified'")
+    try:
+        assert flags() == {verified: False, near: False, plain: True, suspect: True}
+    finally:
+        su.execute("UPDATE ops.setting SET value = 'true'::jsonb WHERE key = 'places.show_unverified'")
