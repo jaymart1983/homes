@@ -1,15 +1,16 @@
 <!--
-	Listing panel (PLAN.md section 9.4, work package UI-01): facts, marks, proxy gallery, outside links,
+	Listing panel (PLAN.md section 9.4, work package UI-01): facts, ratings, proxy gallery, outside links,
 	open houses, price and status history, detail text and the provenance drawer.
+	- 2026-11-18: round icon buttons across the top (./ListingActions.svelte): thumb up and down, area report,
+	  research, Add to Files and the outside links. The thumbs replace Favorite, Not for us, Visited and the stars.
 	- Outside links open only on a tap, in a new tab, with no referrer. The page never loads a portal URL.
-	- Z-02: the buttons "Open in Redfin" and "Open in Zillow" use the two link forms of ./links.ts.
+	- Z-02: the links "Open in Redfin" and "Open in Zillow" use the two link forms of ./links.ts.
 	  A badge shows the Zillow subtype FSBO, auction or new construction.
 	- Each text comes from the API as plain text. No value reaches the page as HTML.
 	- AG-9: the tabs Details and Research. The Research tab shows the report of the research agent.
-	  A status line under the marks shows the state of the research.
+	  A status line under the facts shows the state of the research.
 -->
 <script lang="ts">
-	import AddToFiles from '../files/AddToFiles.svelte';
 	import { tick } from 'svelte';
 	import { api, errorText } from '../api';
 	import ResearchStatus from '../candidates/ResearchStatus.svelte';
@@ -17,8 +18,8 @@
 	import { count, date, price } from '../format';
 	import AreaReport from './AreaReport.svelte';
 	import Gallery from './Gallery.svelte';
-	import { outsideLinks, subtypeBadge } from './links';
-	import MarkBar from './MarkBar.svelte';
+	import ListingActions from './ListingActions.svelte';
+	import { subtypeBadge } from './links';
 	import PropertyContext from './PropertyContext.svelte';
 	import Provenance from './Provenance.svelte';
 	import ResearchTab from './ResearchTab.svelte';
@@ -34,6 +35,14 @@
 
 	let tab = $state<'details' | 'research'>('details');
 	let root = $state<HTMLElement | null>(null);
+	let areaReport = $state<{ ask: () => void } | null>(null);
+
+	/** The report button of the action bar: show the Details tab, then ask the area report section. */
+	async function openReport() {
+		tab = 'details';
+		await tick();
+		areaReport?.ask();
+	}
 
 	$effect(() => {
 		void listingId;
@@ -136,17 +145,16 @@
 		{@const dom = daysOnMarket(l)}
 		{@const opens = openHouses(l)}
 		{@const badge = subtypeBadge(l)}
+		<ListingActions listing={l} title={[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city)].filter(Boolean).join(', ') || price(l.list_price)} onreport={openReport} onresearch={() => (tab = 'research')} />
 		<p class="kind">{STATUS_TEXT[text(l.status)] ?? text(l.status)}{l.status_detail ? ` (${text(l.status_detail)})` : ''} · {text(l.source)}</p>
 		<h2>{price(l.list_price)}</h2>
 		<p class="addr">{[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city), [text(l.state), text(l.postal_code)].filter(Boolean).join(' ')].filter(Boolean).join(', ')}</p>
 		<p>{facts(l).join(' · ')}</p>
-		<div class="filebar"><AddToFiles link={{ listing_id: l.id }} title={[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city)].filter(Boolean).join(', ') || price(l.list_price)} kind="house" /></div>
 		{#if badge}<p class="badges"><span class="badge" data-testid="subtype-badge" data-subtype={badge.key} title={badge.title}>{badge.label}</span></p>{/if}
 		{#if l.is_builder_plan}<p class="note">Builder plan: not a built home.</p>{/if}
 		{#if l.in_band === false}<p class="note">Outside the price band (225,000 to 1,200,000 USD).</p>{/if}
 		{#if l.data_note}<p class="note" data-testid="legacy-note">{text(l.data_note)}</p>{/if}
 
-		<MarkBar listingId={l.id} />
 		<ResearchStatus listingId={l.id} onopen={() => (tab = 'research')} />
 
 		<div class="ptabs" role="tablist" aria-label="Listing">
@@ -161,22 +169,6 @@
 		<ListingClusters listingId={l.id} />
 
 		<Gallery listingId={l.id} summary={l.photos} />
-
-		<div class="links" data-testid="outside-links">
-			{#each outsideLinks(l) as link (link.key)}
-				<!-- An outside link on a tap only. resolve() is for app routes, not for an outside host. -->
-				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-				<a href={link.url}
-					class="button"
-					target="_blank"
-					rel="noopener noreferrer"
-					referrerpolicy="no-referrer"
-					data-sveltekit-preload-data="off"
-					data-sveltekit-preload-code="off"
-					data-sveltekit-reload>{link.label}</a
-				>
-			{/each}
-		</div>
 
 		{#if opens.length}
 			<h3>Open houses</h3>
@@ -213,7 +205,7 @@
 		<PropertyContext listingId={l.id} />
 
 		<!-- AI-8b: the area report. The map draws its parcel polygon and items while the panel is open. -->
-		<AreaReport listingId={l.id} />
+		<AreaReport listingId={l.id} bind:this={areaReport} />
 
 		<Provenance listingId={l.id} />
 		{/if}
@@ -222,9 +214,6 @@
 </aside>
 
 <style>
-	.filebar {
-		margin: 4px 0 8px;
-	}
 	.panel {
 		position: absolute;
 		z-index: 15;
@@ -317,23 +306,6 @@
 		color: var(--accent);
 		font-size: 0.8rem;
 		font-weight: 600;
-	}
-	.links {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-		margin: 12px 0;
-	}
-	a.button {
-		display: inline-flex;
-		align-items: center;
-		min-height: var(--touch);
-		padding: 0 12px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		color: var(--accent);
-		text-decoration: none;
-		font-size: 0.9rem;
 	}
 	.list {
 		padding-left: 18px;

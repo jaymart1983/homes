@@ -1,7 +1,8 @@
 <!--
 	Filter sheet of the listing layer (PLAN.md section 9.2, work package UI-01).
-	Filters: price, beds, baths, size, status, list date, area and amenity clusters (AI-11b). Builder plans, out-of-band rows and
-	"not for us" rows stay hidden until the person includes them. Each change applies to the map at once.
+	Filters: price, beds, baths, size, status, list date, area, amenity clusters (AI-11b) and ratings. Builder plans,
+	out-of-band rows and rows that a person rated down stay hidden until the person includes them.
+	Each change applies to the map at once.
 	The person can save the filters as a saved search with a notify choice (feed or push).
 -->
 <script lang="ts">
@@ -9,9 +10,9 @@
 	import { errorText } from '../api';
 	import { dismiss } from '../components/dismiss';
 	import { session } from '../session.svelte';
-	import { actorOf, listingMarks, type FavoritedBy } from './marks.svelte';
+	import { actorOf, listingMarks, type Rater } from './marks.svelte';
 	import type { Area } from '../search/search';
-	import { CLUSTER_DISTANCES, DEFAULT_FILTERS, normalizeFilters, STATUSES, type ListingFilters, type Status } from './filters';
+	import { CLUSTER_DISTANCES, DEFAULT_FILTERS, normalizeFilters, STATUSES, type ListingFilters, type RatingFilter, type Status } from './filters';
 	import { createSaved, deleteSaved, listSaved, NOTIFY_CHOICES, updateSaved, type Notify, type SavedSearch } from './saved';
 
 	interface Props {
@@ -78,17 +79,22 @@
 	let otherName = $derived(
 		listingMarks.rows.find((m) => actorOf(m) === 'user' && m.user_id !== null && m.user_id !== session.user?.id)?.user_name || 'Other'
 	);
-	let favChoices = $derived<{ id: FavoritedBy; label: string }[]>([
+	let raterChoices = $derived<{ id: Rater; label: string }[]>([
 		{ id: 'me', label: 'Me' },
 		{ id: 'other', label: otherName },
 		{ id: 'air', label: 'AiR' },
 		{ id: 'aif', label: 'AiF' }
 	]);
 
-	function toggleFavBy(w: FavoritedBy) {
-		const next = filters.favorited_by.includes(w) ? filters.favorited_by.filter((x) => x !== w) : [...filters.favorited_by, w];
-		set('favorited_by', next);
+	function toggleRater(w: Rater) {
+		const next = filters.rated_by.includes(w) ? filters.rated_by.filter((x) => x !== w) : [...filters.rated_by, w];
+		set('rated_by', next);
 	}
+	const RATING_CHOICES: { id: RatingFilter; label: string; tip: string }[] = [
+		{ id: 'any', label: 'Any', tip: 'Up or down' },
+		{ id: 'up', label: '👍', tip: 'Thumb up' },
+		{ id: 'down', label: '👎', tip: 'Thumb down' }
+	];
 
 	function toggleArea(id: number) {
 		const next = filters.area_ids.includes(id) ? filters.area_ids.filter((x) => x !== id) : [...filters.area_ids, id];
@@ -184,13 +190,18 @@
 		</div>
 	</fieldset>
 
-	<fieldset data-testid="favorited-by-filter">
-		<legend title="Show only the listings that one of these favorited. None checked: any listing.">
-			Favorited by {filters.favorited_by.length ? '' : '(any)'}
+	<fieldset data-testid="rating-filter">
+		<legend title="Show only the listings that one of these rated. None checked and Any: all listings. None checked with 👍 or 👎: rated by anyone.">
+			Rated by {filters.rated_by.length ? '' : '(anyone)'}
 		</legend>
 		<div class="checks">
-			{#each favChoices as c (c.id)}
-				<label class="check"><input type="checkbox" checked={filters.favorited_by.includes(c.id)} onchange={() => toggleFavBy(c.id)} />{c.label}</label>
+			{#each raterChoices as c (c.id)}
+				<label class="check"><input type="checkbox" checked={filters.rated_by.includes(c.id)} onchange={() => toggleRater(c.id)} />{c.label}</label>
+			{/each}
+		</div>
+		<div class="checks" role="radiogroup" aria-label="Rating">
+			{#each RATING_CHOICES as c (c.id)}
+				<label class="check" title={c.tip}><input type="radio" name="rating-dir" value={c.id} checked={filters.rating === c.id} onchange={() => set('rating', c.id)} aria-label={c.tip} />{c.label}</label>
 			{/each}
 		</div>
 	</fieldset>
@@ -199,7 +210,7 @@
 		<legend>Also show</legend>
 		<label class="check"><input type="checkbox" checked={filters.include_builder_plans} onchange={(e) => set('include_builder_plans', e.currentTarget.checked)} />Builder plans</label>
 		<label class="check"><input type="checkbox" checked={filters.include_out_of_band} onchange={(e) => set('include_out_of_band', e.currentTarget.checked)} />Outside the price band</label>
-		<label class="check"><input type="checkbox" checked={filters.include_dismissed} onchange={(e) => set('include_dismissed', e.currentTarget.checked)} />Marked "not for us"</label>
+		<label class="check"><input type="checkbox" checked={filters.include_dismissed} onchange={(e) => set('include_dismissed', e.currentTarget.checked)} />Rated 👎 by a person</label>
 	</fieldset>
 
 	<fieldset>
