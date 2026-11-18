@@ -34,7 +34,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     # L3: the SDK transport test (PLAN.md section 6.2). Move an SDK to the dependencies when a package uses it.
-    "boto3==1.43.123",
+    "boto3==1.44.0",
     # AG-0: tests validate the agent contract schemas in contracts/agent/.
     "jsonschema==4.26.0",
     "pytest==9.2.0",
