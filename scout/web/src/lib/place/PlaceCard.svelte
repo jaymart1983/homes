@@ -4,13 +4,16 @@
 	"Open in Google Maps", contact data, the source attribution.
 	No rating (owner decision). Google photos with their attributions load only when the card opens
 	(./PlacePhotos.svelte, owner 2026-11-18). Each outside link opens only on a tap.
+	Location check (./location.ts): "Location unverified" with "Hide" for a suspect point, a small
+	"Wrong location" action, and "Undo" after a report.
 -->
 <script lang="ts">
 	import AddToFiles from '../files/AddToFiles.svelte';
 	import PlacePhotos from './PlacePhotos.svelte';
 	import { errorText } from '../api';
 	import { LEGACY_NOTE } from '../map/config';
-	import { loadStatus, sendVote } from './api';
+	import { loadStatus, reportWrongLocation, sendVote, undoWrongLocation } from './api';
+	import { locationView, readLocation } from './location';
 	import { googleMapsUrl, linkHost, safeExternal } from './links';
 	import { isStatus, reasonLine, STATUS_LABEL, voteLines, type PlaceStatus, type StatusPayload } from './status';
 
@@ -21,8 +24,9 @@
 		categoryLabel: string;
 		onclose: () => void;
 		onstatus: (id: number, status: PlaceStatus) => void;
+		onhidden?: (id: number, hidden: boolean) => void;
 	}
-	let { placeId, properties, point, categoryLabel, onclose, onstatus }: Props = $props();
+	let { placeId, properties, point, categoryLabel, onclose, onstatus, onhidden }: Props = $props();
 
 	let st = $state<StatusPayload | null>(null);
 	let loadError = $state('');
@@ -64,6 +68,42 @@
 	let website = $derived(safeExternal(properties.website));
 	let attribution = $derived(Array.isArray(properties.attribution) ? properties.attribution.map(text).filter(Boolean) : []);
 
+	let loc = $derived(st ? readLocation(st.location) : null);
+	let locView = $derived(locationView(loc));
+
+	async function reportLocation() {
+		if (busy) return;
+		busy = true;
+		voteError = '';
+		try {
+			const r = await reportWrongLocation(placeId);
+			st = r;
+			onstatus(placeId, r.status);
+			onhidden?.(placeId, true);
+		} catch (err) {
+			voteError = errorText(err);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function undoLocation() {
+		const id = loc?.report_change_set_id;
+		if (busy || !id) return;
+		busy = true;
+		voteError = '';
+		try {
+			const r = await undoWrongLocation(placeId, id);
+			st = r;
+			onstatus(placeId, r.status);
+			onhidden?.(placeId, false);
+		} catch (err) {
+			voteError = errorText(err);
+		} finally {
+			busy = false;
+		}
+	}
+
 	async function vote(v: 'open' | 'closed' | null) {
 		if (busy) return;
 		busy = true;
@@ -99,6 +139,18 @@
 		{/if}
 	</div>
 
+	{#if locView.note}
+		<p class="locnote" data-testid="location-note" title={locView.title}>
+			<span>{locView.note}</span>
+			{#if locView.hide}
+				<button class="link" disabled={busy} onclick={reportLocation} data-testid="location-hide">Hide</button>
+			{/if}
+			{#if locView.undo}
+				<button class="link" disabled={busy} onclick={undoLocation} data-testid="location-undo">Undo</button>
+			{/if}
+		</p>
+	{/if}
+
 	<div class="votes" role="group" aria-label="Your vote">
 		<button class:on={mine === 'closed'} aria-pressed={mine === 'closed'} disabled={busy || !st} onclick={() => vote('closed')}>
 			Mark closed
@@ -108,6 +160,11 @@
 		</button>
 		{#if mine}
 			<button class="link" disabled={busy} onclick={() => vote(null)}>Clear my mark</button>
+		{/if}
+		{#if locView.report}
+			<button class="link small" disabled={busy} onclick={reportLocation} title="Hide this place for both of you" data-testid="location-report">
+				Wrong location
+			</button>
 		{/if}
 	</div>
 	{#if voteError}<p class="error" role="alert">{voteError}</p>{/if}
@@ -231,6 +288,24 @@
 		border: none;
 		background: none;
 		text-decoration: underline;
+	}
+	.locnote {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+		margin: 0 0 10px;
+		padding: 6px 10px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		font-size: 0.9rem;
+		font-weight: 600;
+	}
+	.locnote .link {
+		border: none;
+		background: none;
+		text-decoration: underline;
+		padding: 0 6px;
 	}
 	.lines {
 		padding-left: 18px;

@@ -41,6 +41,8 @@ export interface PlaceLayerPrefs {
 	categories: string[];
 	events: boolean;
 	hideClosed: boolean;
+	/** Show the places of the location class suspect (hidden by default). */
+	showUnverified?: boolean;
 	preset: WindowPreset;
 	from?: string;
 	to?: string;
@@ -80,6 +82,7 @@ export function readPrefs(): PlaceLayerPrefs {
 			categories: Array.isArray(raw.categories) ? raw.categories.filter((c: unknown) => typeof c === 'string' && CATEGORY_RE.test(c)) : [],
 			events: raw.events === true,
 			hideClosed: raw.hideClosed === true,
+			showUnverified: raw.showUnverified === true,
 			preset: PRESETS.includes(raw.preset) ? raw.preset : 'month',
 			from: typeof raw.from === 'string' ? raw.from : undefined,
 			to: typeof raw.to === 'string' ? raw.to : undefined

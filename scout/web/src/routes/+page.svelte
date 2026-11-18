@@ -66,7 +66,7 @@
 	import LayerPill from '../lib/map/layers/LayerPill.svelte';
 	import LayerPopover from '../lib/map/layers/LayerPopover.svelte';
 	import LayerSheet from '../lib/map/layers/LayerSheet.svelte';
-	import { categoryColor, mergePlaces, withStatus } from '../lib/map/layers/places';
+	import { categoryColor, mergePlaces, withHidden, withStatus } from '../lib/map/layers/places';
 	import { eventPins, loadCategories, loadEvents, loadPlaces, type PlaceCategory } from '../lib/place/api';
 	import type { EventWindow } from '../lib/place/dates';
 	import EventCard from '../lib/place/EventCard.svelte';
@@ -175,7 +175,7 @@
 	/** Categories with a request sent. A plain object: the view does not depend on it. */
 	const requested: Record<string, true> = {};
 
-	let places = $derived(mergePlaces(loadedPlaces, placePrefs.categories, placePrefs.hideClosed));
+	let places = $derived(mergePlaces(loadedPlaces, placePrefs.categories, placePrefs.hideClosed, placePrefs.showUnverified === true));
 	// The master search: listing addresses, areas, the loaded places and the File titles.
 	let index = $derived(buildIndex(listings, areas, [campgrounds, ...Object.values(loadedPlaces)], filesStore.tiles));
 
@@ -617,7 +617,7 @@
 		for (const key of placePrefs.categories) {
 			const c = categories.find((x) => x.key === key);
 			const n = places.features.filter((f) => f.properties?.category === key).length;
-			out.push({ key: `cat:${key}`, label: c ? chipLabel(c) : key, count: n, color: categoryColor(key), changed: placePrefs.hideClosed ? 1 : 0 });
+			out.push({ key: `cat:${key}`, label: c ? chipLabel(c) : key, count: n, color: categoryColor(key), changed: placePrefs.hideClosed || placePrefs.showUnverified ? 1 : 0 });
 		}
 		if (clustersOn) out.push({ key: 'clusters', label: 'Clusters', count: clusterData.features.length, color: clusterColor });
 		if (heatConfig.enabled && heatOn) out.push({ key: 'heat', label: 'Price heat', count: null });
@@ -724,6 +724,13 @@
 		for (const [k, fc] of Object.entries(loadedPlaces)) next[k] = withStatus(fc, id, status);
 		loadedPlaces = next;
 		campgrounds = withStatus(campgrounds, id, status);
+	}
+
+	function onPlaceHidden(id: number, hidden: boolean) {
+		const next: Record<string, FeatureCollection> = {};
+		for (const [k, fc] of Object.entries(loadedPlaces)) next[k] = withHidden(fc, id, hidden);
+		loadedPlaces = next;
+		campgrounds = withHidden(campgrounds, id, hidden);
 	}
 
 	function toggle(key: 'listings' | 'campgrounds') {
@@ -866,6 +873,10 @@
 						<input type="checkbox" checked={placePrefs.hideClosed} onchange={(e) => setPlacePrefs({ ...placePrefs, hideClosed: e.currentTarget.checked })} />
 						Hide closed places
 					</label>
+					<label class="switch" title="Places with one source and a sign of a wrong point">
+						<input type="checkbox" checked={placePrefs.showUnverified === true} onchange={(e) => setPlacePrefs({ ...placePrefs, showUnverified: e.currentTarget.checked })} />
+						Show unverified places
+					</label>
 				{:else if key === 'heat'}
 					<div class="seg" role="group" aria-label="Heat measure">
 						<button class:on={heatKind === 'price'} aria-pressed={heatKind === 'price'} onclick={() => (heatKind = 'price')}>Price</button>
@@ -959,6 +970,7 @@
 				categoryLabel={categoryLabel(selection.properties.category)}
 				onclose={() => (selection = null)}
 				onstatus={onPlaceStatus}
+				onhidden={onPlaceHidden}
 			/>
 		{/key}
 	{:else if selection?.kind === 'cluster' && selectedCluster}

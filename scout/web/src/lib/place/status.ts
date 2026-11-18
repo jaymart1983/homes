@@ -26,6 +26,8 @@ export interface StatusPayload {
 	};
 	changed?: boolean;
 	change_set_id?: number | null;
+	/** The location check (./location.ts). Read it with readLocation(). */
+	location?: unknown;
 }
 
 export const STATUS_LABEL: Record<PlaceStatus, string> = { open: 'Open', closed: 'Closed', unknown: 'Status unknown' };

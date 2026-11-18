@@ -102,6 +102,16 @@ export function sendVote(placeId: number, status: 'open' | 'closed' | null): Pro
 	return api(`/api/places/${placeId}/status`, { method: 'POST', body: { status } });
 }
 
+/** "Wrong location" (and "Hide" of the unverified note): hide the place for both persons. */
+export function reportWrongLocation(placeId: number): Promise<StatusPayload> {
+	return api(`/api/places/${placeId}/location`, { method: 'POST' });
+}
+
+/** Undo one "Wrong location" report. */
+export function undoWrongLocation(placeId: number, changeSetId: number): Promise<StatusPayload> {
+	return api(`/api/places/${placeId}/location/undo`, { method: 'POST', body: { change_set_id: changeSetId } });
+}
+
 /** The place card opened: ask for its photos. The server starts a search only when none is fresh. */
 export function openPhotos(placeId: number, signal?: AbortSignal): Promise<unknown> {
 	return api(`/api/places/${placeId}/photos`, { method: 'POST', signal });
