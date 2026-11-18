@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import math
 import secrets
 import time
 from collections.abc import Iterator
@@ -268,3 +269,77 @@ def test_the_worker_saves_an_ai_area_and_replaces_only_its_own(one: TestClient, 
     assert second["listing_count"] == len(BOX_IDS)
     areas = {a["name"]: a for a in one.get("/api/saved-areas").json()["areas"]}
     assert areas[name]["source"] == "aif" and areas[person["name"]]["source"] == "bounds"
+
+
+def _box_ring(w: float, s: float, e: float, n: float) -> list[list[float]]:
+    return [[w, s], [e, s], [e, n], [w, n], [w, s]]
+
+
+def test_a_drawn_polygon_with_a_spike_is_repaired(one: TestClient) -> None:
+    """Owner, 2026-11-18: a snapped segment can go out and back on a road. ST_MakeValid removes the spike."""
+    w, s, e, n = BOX
+    spiky = [[w, s], [e, s], [e, n], [e + 0.001, n], [e, n], [w, n], [w, s]]
+    area = _create(one, name=_name("Spike"), geometry={"type": "Polygon", "coordinates": [spiky]})
+    assert area["geometry"]["type"] == "Polygon"
+    assert area["listing_count"] == len(BOX_IDS)
+    assert max(p[0] for p in area["geometry"]["coordinates"][0]) == pytest.approx(e)
+
+
+def test_the_worker_saves_complex_areas(database: dict) -> None:
+    """AiR and AiF save a MultiPolygon, a repaired bow tie and a boundary with many points (cap 2000)."""
+    part_a = _box_ring(-116.19995, 43.60005, -116.19945, 43.60055)  # listings 1 to 5
+    part_b = _box_ring(-116.19895, 43.60105, -116.19845, 43.60155)  # listings 11 to 15
+    multi = {"type": "MultiPolygon", "coordinates": [[part_a], [part_b]]}
+    w, s, e, n = BOX
+    bow_tie = {"type": "Polygon", "coordinates": [[[w, s], [e, n], [e, s], [w, n], [w, s]]]}
+    lon0, lat0 = -116.199, 43.601
+    circle = [
+        [lon0 + 0.003 * math.cos(2 * math.pi * i / 1500), lat0 + 0.002 * math.sin(2 * math.pi * i / 1500)]
+        for i in range(1500)
+    ]
+    too_many = circle + [[lon0 + 0.0031, lat0 + i * 1e-7] for i in range(sa.MAX_VERTICES)]
+
+    async def run() -> tuple[dict, list[int], dict, dict, list[int]]:
+        async with await psycopg.AsyncConnection.connect(database["dsn"], autocommit=True) as conn:
+            await conn.execute("SET ROLE scout_worker")
+            two, _ = await sa.save_ai_area(
+                conn, name=_name("Two parts"), actor="aif", note="GIS", geometry=multi
+            )
+            ids = await sa.listing_ids(conn, two["id"])
+            tie, _ = await sa.save_ai_area(conn, name=_name("Tie"), actor="air", note="x", geometry=bow_tie)
+            round_area, _ = await sa.save_ai_area(
+                conn,
+                name=_name("Round"),
+                actor="aif",
+                note="x",
+                geometry={"type": "Polygon", "coordinates": [circle]},
+            )
+            with pytest.raises(sa.BadShape):
+                await sa.save_ai_area(
+                    conn,
+                    name=_name("Huge"),
+                    actor="aif",
+                    note="x",
+                    geometry={"type": "Polygon", "coordinates": [too_many]},
+                )
+            inside = await sa.ids_in_geometry(conn, {"type": "Polygon", "coordinates": [part_a]})
+            return two, ids, tie, round_area, inside
+
+    two, ids, tie, round_area, inside = asyncio.run(run())
+    assert two["geometry"]["type"] == "MultiPolygon" and len(two["geometry"]["coordinates"]) == 2
+    assert ids == [1, 2, 3, 4, 5, 11, 12, 13, 14, 15] and two["listing_count"] == 10
+    assert tie["geometry"]["type"] == "MultiPolygon"
+    assert (
+        round_area["geometry"]["type"] == "Polygon" and len(round_area["geometry"]["coordinates"][0]) == 1501
+    )
+    assert inside == [1, 2, 3, 4, 5]
+
+
+def test_a_person_cannot_save_a_multipolygon(one: TestClient) -> None:
+    ring = _box_ring(*BOX)
+    r = one.post(
+        "/api/saved-areas",
+        json={"name": _name("Multi"), "geometry": {"type": "MultiPolygon", "coordinates": [[ring]]}},
+        headers=_csrf(one),
+    )
+    assert r.status_code == 422, r.text
