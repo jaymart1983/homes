@@ -66,6 +66,6 @@
 	.content {
 		position: fixed;
 		inset: 0;
-		overflow: hidden;
+		overflow: clip;
 	}
 </style>

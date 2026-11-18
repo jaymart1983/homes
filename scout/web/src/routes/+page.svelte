@@ -934,7 +934,8 @@
 	.wrap {
 		position: absolute;
 		inset: 0;
-		overflow: hidden;
+		/* clip, not hidden: a focused tile at the edge must not scroll the map sideways. */
+		overflow: clip;
 	}
 	/* The bar and its drop-down lists stay above the floating panels (the listing panel is 15). */
 	.bar {

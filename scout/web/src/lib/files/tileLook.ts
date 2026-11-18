@@ -5,10 +5,10 @@
 
 /** The tile size in pixels. Only the left part (TILE_PEEK) shows at the right edge of the map. */
 export const TILE_W = 300;
-export const TILE_H = 176;
+export const TILE_H = 204;
 export const TILE_PEEK = 72;
 
-export const PATTERNS =['stripes', 'dots', 'grid', 'waves', 'chevrons', 'checks', 'hatch', 'rings', 'bars', 'diamonds'] as const;
+export const PATTERNS = ['stripes', 'dots', 'grid', 'waves', 'chevrons', 'checks', 'hatch', 'rings', 'bars', 'diamonds'] as const;
 export type Pattern = (typeof PATTERNS)[number];
 
 export interface TileLook {

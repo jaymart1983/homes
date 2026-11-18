@@ -357,7 +357,7 @@
 	<header class="head">
 		<span class="chip fpat" data-pattern={look.pattern} style:--h={look.hue} aria-hidden="true"></span>
 		<input class="title" aria-label="Title" data-testid="file-title" maxlength={MAX_TITLE} bind:value={title} oninput={onTitle} onblur={onTitleBlur} />
-		<span class="save" data-testid="save-state" aria-live="polite">{doc ? saveText : ''}</span>
+		<span class="save" class:quiet={saveText === 'Saved'} data-testid="save-state" aria-live="polite">{doc ? saveText : ''}</span>
 		{#if hasVisit(doc)}
 			<button
 				type="button"
@@ -367,7 +367,8 @@
 				aria-pressed={!!doc.visited_at}
 				disabled={busy}
 				title={doc.visited_at ? `Visited ${doc.visited_at.slice(0, 10)}` : 'Mark visited'}
-				onclick={toggleVisited}>✓ Visited</button
+				aria-label="Visited"
+				onclick={toggleVisited}>✓<span class="vword">Visited</span></button
 			>
 		{/if}
 		<span class="flag-wrap">
@@ -735,6 +736,9 @@
 	}
 	.visit {
 		flex: none;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
 		min-height: 28px;
 		padding: 0 10px;
 		border-radius: 999px;
@@ -916,7 +920,9 @@
 			border-radius: 18px 18px 0 0;
 			border-bottom: none;
 		}
-		.wide-only {
+		.wide-only,
+		.vword,
+		.save.quiet {
 			display: none;
 		}
 		.file[data-mode='wide'],

@@ -187,7 +187,7 @@
 			aria-label="New File"
 			title="New File"
 			aria-expanded={creating}
-			onclick={() => ((creating = !creating), (filterOpen = false))}>+</button
+			onclick={() => ((creating = !creating), (filterOpen = false))}><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M9.5 1.5H4a1 1 0 00-1 1v11a1 1 0 001 1h8a1 1 0 001-1V5L9.5 1.5zM9.5 1.5V5H13M8 7.5v4.5M5.8 9.75h4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg></button
 		>
 		{#if visitField}
 			<button
@@ -315,7 +315,7 @@
 	/* Desktop: the tiles at the right edge. --peek is the part of each tile that shows. */
 	.stack {
 		--tile-w: 300px;
-		--tile-h: 176px;
+		--tile-h: 204px;
 		--peek: 72px;
 		position: absolute;
 		z-index: 14;
@@ -634,7 +634,7 @@
 		position: absolute;
 		right: calc(100% + 10px);
 		width: 210px;
-		transform: translateY(-40%);
+		margin-top: -24px;
 		background: var(--surface);
 		border: 1px solid var(--border);
 		border-radius: var(--radius);
@@ -671,7 +671,7 @@
 	@keyframes card-in {
 		from {
 			opacity: 0;
-			transform: translate(6px, -40%);
+			transform: translateX(6px);
 		}
 	}
 	.empty {
