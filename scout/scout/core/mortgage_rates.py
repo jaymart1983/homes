@@ -243,8 +243,33 @@ def pick_market(
     pmms = [r for r in rows if r.get("source") == "pmms" and int(r.get("term_years") or 0) == term_years]
     if pmms:
         best = max(pmms, key=lambda r: _as_date(r["as_of"]) or date.min)
-        return _market(best, today, f"Freddie Mac PMMS national average, {term_years}-year fixed")
+        adjust = pmms_adjust(rate_type, want_band, ltv_pct)
+        out = _market(best, today, f"Freddie Mac PMMS {term_years}-year average, adjusted for our profile")
+        out["national_pct"] = out["rate_pct"]
+        out["adjust_pct"] = adjust
+        out["rate_pct"] = round(out["rate_pct"] + adjust, 3)
+        return out
     return None
+
+
+#: PMMS is the national average of strong conventional loans with about 20 % down. These rough steps move it
+#: to our credit band, LTV and loan type (typical loan-level price adjustments as rate). An estimate.
+PMMS_BAND_ADJUST = {760: 0.0, 740: 0.125, 720: 0.25, 700: 0.375, 680: 0.5, 660: 0.75, 640: 1.0, 620: 1.25}
+PMMS_TYPE_ADJUST = {"conventional": 0.0, "jumbo": 0.125, "fha": -0.25, "va": -0.375}
+
+
+def pmms_adjust(rate_type: str, band: int, ltv_pct: float) -> float:
+    """Return the points to add to the PMMS average for our credit band, LTV and loan type."""
+    floor = max(k for k in PMMS_BAND_ADJUST if k <= max(band, 620))
+    adjust = PMMS_BAND_ADJUST[floor] + PMMS_TYPE_ADJUST.get(rate_type, 0.0)
+    if rate_type in ("conventional", "jumbo"):
+        if ltv_pct > 95:
+            adjust += 0.25
+        elif ltv_pct > 90:
+            adjust += 0.125
+        elif ltv_pct <= 60:
+            adjust -= 0.125
+    return round(adjust, 3)
 
 
 def _market(row: Mapping[str, Any], today: date, label: str) -> dict[str, Any]:

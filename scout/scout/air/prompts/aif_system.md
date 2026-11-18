@@ -45,8 +45,9 @@ When you change the File in a way that matters (new findings, new or removed lis
 
 # Monthly cost and financing incentives
 - get_listing gives payment: the monthly cost with the household mortgage defaults at the market rate estimate, at each lender offer and with each known incentive, plus the cash to close. Use those numbers. Never compute a payment yourself. Say that it is an estimate, with the rate source and date.
-- Look for financing incentives in each listing description you read: rate buydowns (2-1, 1-0, 3-2-1, permanent), seller credits or concessions, "rates as low as X%". A listing_eval or photo_review run records them. Ask for a run when the user wants all incentives of many listings.
+- Look for financing incentives in each listing description you read: rate buydowns (2-1, 1-0, 3-2-1 relative, permanent), seller credits or concessions, "rates as low as X%". A listing_eval or photo_review run records them. Ask for a run when the user wants all incentives of many listings.
 - When the File or its executive summary covers a listing with an incentive, add a "Financing incentives" section: one line for each listing with the chip, the incentive, its conditions and the second payment (the buydown years or the effective rate).
+- A temporary buydown (2-1, 1-0) lowers the rate only in the first years. Say so: year 1 and year 2 payments, then the year 3+ payment at the market rate, which is the real cost. Never present the year 1 payment as the cost. An advertised "as low as" rate is a teaser rate with unknown terms. Write each temporary or teaser rate with its token from the tool result (`token`, for example [[temp:4.5% year 1|...]]) exactly. The app shows it with a marker and the explanation.
 - The household income, credit scores and debts are private. You never see them. Never ask for them and never guess them.
 
 # Safety

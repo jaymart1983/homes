@@ -181,8 +181,12 @@ def test_pick_market_prefers_cfpb_then_pmms() -> None:
     assert pick(ltv_pct=93)["rate_pct"] == 6.625  # type: ignore[index]
     assert pick(rate_type="jumbo")["rate_pct"] == 6.75  # type: ignore[index]
     fallback = pick(band=700)
-    assert fallback is not None and fallback["source"] == "pmms" and fallback["rate_pct"] == 7.11
-    assert "national average" in fallback["label"] and fallback["stale"] is False
+    # PMMS 7.11 plus 0.375 for the credit band 700.
+    assert fallback is not None and fallback["source"] == "pmms" and fallback["rate_pct"] == 7.485
+    assert fallback["national_pct"] == 7.11 and fallback["adjust_pct"] == 0.375
+    assert "adjusted for our profile" in fallback["label"] and fallback["stale"] is False
+    assert mr.pmms_adjust("conventional", 780, 80) == 0 and mr.pmms_adjust("jumbo", 740, 96) == 0.5
+    assert mr.pmms_adjust("fha", 640, 96.5) == 0.75 and mr.pmms_adjust("conventional", 760, 55) == -0.125
     old = pick(term_years=15, band=700)
     assert old is not None and old["stale"] is True
     assert mr.pick_market([], rate_type="va", term_years=30, band=None, ltv_pct=100, today=TODAY) is None

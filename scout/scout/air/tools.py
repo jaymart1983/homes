@@ -1655,15 +1655,20 @@ TOOLS: tuple[AirTool, ...] = (
             {
                 "listing_id": _ID,
                 "kind": _enum(
-                    ("temporary_buydown", "permanent_buydown", "seller_credit", "advertised_rate", "other"),
+                    ("relative_buydown", "permanent_buydown", "seller_credit", "advertised_rate", "other"),
                     "Kind of incentive.",
                 ),
-                "schedule": _text('Temporary buydown years, for example "2-1", "1-0" or "3-2-1". "": none.'),
+                "schedule": _text(
+                    'relative_buydown: points below the base rate by year, for example "2-1" (2 points off '
+                    'in year 1, 1 in year 2), "1-0" or "3-2-1". "": none.'
+                ),
                 "rate_pct": {
                     "type": "number",
                     "description": "Permanent or advertised rate in percent. 0: none.",
                 },
                 "credit_usd": {"type": "number", "description": "Seller credit in USD. 0: none."},
+                "points": {"type": "number", "description": "Points that the buyer pays for it. 0: none."},
+                "fees_usd": {"type": "number", "description": "Fees of the offer in USD. 0: none."},
                 "conditions": _text(
                     'Conditions, for example "with the preferred lender, close by Dec 31". "": none.'
                 ),

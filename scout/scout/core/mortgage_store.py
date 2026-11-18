@@ -52,9 +52,13 @@ OFFER_FIELDS = (
     "lock_expires",
     "fees",
     "notes",
+    "kind",
+    "steps",
 )
 MAX_OFFERS = 10
-INCENTIVE_KINDS = ("temporary_buydown", "permanent_buydown", "seller_credit", "advertised_rate", "other")
+INCENTIVE_KINDS = ("relative_buydown", "permanent_buydown", "seller_credit", "advertised_rate", "other")
+#: Older names that the AI or a cloud task can still send.
+INCENTIVE_ALIASES = {"temporary_buydown": "relative_buydown"}
 INCENTIVE_SOURCES = ("description", "photo", "research")
 CONFORMING_KEY = "mortgage.conforming_limit"
 RATE_DAYS = 45
@@ -68,8 +72,10 @@ async def _rows(conn: AsyncConnection, sql: str, params: Any = ()) -> list[dict[
 
 def _plain(value: Any) -> Any:
     """Return a JSON-friendly value: a Decimal gives a float, a date gives its ISO text."""
-    if value is None or isinstance(value, bool | int | str):
+    if value is None or isinstance(value, bool | int | str | dict):
         return value
+    if isinstance(value, list | tuple):
+        return [_plain(v) for v in value]
     if isinstance(value, date):
         return value.isoformat()
     try:
@@ -162,13 +168,40 @@ async def listing_facts(conn: AsyncConnection, listing_id: int) -> dict[str, Any
         conn,
         """
         SELECT l.id, l.list_price, l.county, l.state, l.hoa_fee_monthly,
+               d.insurance_estimate AS redfin_insurance, d.property_tax_rate, d.tax_history,
                (SELECT e.ho3_mid FROM core.insurance_estimate e WHERE e.listing_id = l.id
                  ORDER BY e.computed_at DESC LIMIT 1) AS insurance_estimate
-          FROM core.listing l WHERE l.id = %s AND l.hidden_at IS NULL
+          FROM core.listing l LEFT JOIN core.listing_detail d ON d.listing_id = l.id
+         WHERE l.id = %s AND l.hidden_at IS NULL
         """,
         (listing_id,),
     )
-    return {k: _plain(v) for k, v in rows[0].items()} if rows else None
+    if not rows:
+        return None
+    facts = {k: _plain(v) for k, v in rows[0].items()}
+    facts.update(await _tax_amounts(conn, listing_id))
+    return facts
+
+
+async def _tax_amounts(conn: AsyncConnection, listing_id: int) -> dict[str, Any]:
+    """Return tax_paid (the newest bill of core.tax_history) and tax_parcel (the parcel estimate for a new
+    owner) of scout.records.tax_estimate. A failure gives no value. The caller then uses a rate.
+    """
+    from scout.records import tax_estimate
+
+    try:
+        async with conn.transaction():
+            raw = await tax_estimate.estimate_for_listing(conn, listing_id)
+    except Exception:  # noqa: BLE001 - the payment works with a rate.
+        return {}
+    out: dict[str, Any] = {}
+    paid = raw.get("current_owner")
+    if isinstance(paid, Mapping) and paid.get("amount") is not None:
+        out["tax_paid"] = {"amount": float(paid["amount"]), "year": paid.get("year")}
+    new = raw.get("new_owner") or {}
+    if new.get("status") == "ok" and new.get("amount_usd"):
+        out["tax_parcel"] = float(new["amount_usd"])
+    return out
 
 
 async def listing_incentives(
@@ -176,7 +209,8 @@ async def listing_incentives(
 ) -> dict[int, list[dict[str, Any]]]:
     rows = await _rows(
         conn,
-        "SELECT id, listing_id, kind, schedule, rate_pct, credit_usd, conditions, lender, expires_on, source,"
+        "SELECT id, listing_id, kind, schedule, rate_pct, credit_usd, points, fees_usd, conditions, lender,"
+        " expires_on, source,"
         " source_ref, quote, found_by, found_at FROM core.listing_incentive"
         " WHERE listing_id = ANY(%s) AND hidden_at IS NULL ORDER BY found_at DESC, id DESC",
         (list(listing_ids),),
@@ -233,9 +267,17 @@ def _text(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
+def _small(value: Any, name: str, high: float) -> float | None:
+    if not isinstance(value, int | float) or isinstance(value, bool) or not value:
+        return None
+    if not 0 < value <= high:
+        raise ValueError(f"{name} must be more than 0 and {high:g} or less.")
+    return float(value)
+
+
 def clean_incentive(a: Mapping[str, Any]) -> dict[str, Any]:
     """Return a checked incentive row. Raise ValueError with a short reason."""
-    kind = a.get("kind")
+    kind = INCENTIVE_ALIASES.get(str(a.get("kind")), a.get("kind"))
     if kind not in INCENTIVE_KINDS:
         raise ValueError(f"kind must be one of: {', '.join(INCENTIVE_KINDS)}.")
     source = a.get("source")
@@ -254,8 +296,12 @@ def clean_incentive(a: Mapping[str, Any]) -> dict[str, Any]:
     )
     if credit is not None and not 0 < credit <= 1_000_000:
         raise ValueError("credit_usd must be more than 0 and 1,000,000 or less.")
-    if kind == "temporary_buydown" and schedule is None:
-        raise ValueError("A temporary buydown needs a schedule, for example 2-1.")
+    if kind == "relative_buydown" and schedule is None:
+        raise ValueError("A relative buydown needs a schedule, for example 2-1 (points below the base rate).")
+    if schedule is not None and not m.steps_of(schedule):
+        raise ValueError("The schedule must have a step above 0, for example 2-1 or 1-0.")
+    points = _small(a.get("points"), "points", 5)
+    fees = _small(a.get("fees_usd"), "fees_usd", 100_000)
     if kind in ("permanent_buydown", "advertised_rate") and rate is None:
         raise ValueError("This kind needs rate_pct.")
     if kind == "seller_credit" and credit is None:
@@ -270,6 +316,8 @@ def clean_incentive(a: Mapping[str, Any]) -> dict[str, Any]:
         "schedule": schedule,
         "rate_pct": rate,
         "credit_usd": credit,
+        "points": points,
+        "fees_usd": fees,
         "conditions": _text(a.get("conditions"), 500),
         "lender": _text(a.get("lender"), 120),
         "expires_on": expires,
@@ -299,7 +347,8 @@ async def record_incentive(
                lender = coalesce(nullif(%(lender)s, ''), lender),
                expires_on = coalesce(%(expires_on)s, expires_on),
                source = %(source)s, source_ref = coalesce(nullif(%(source_ref)s, ''), source_ref),
-               quote = coalesce(nullif(%(quote)s, ''), quote)
+               quote = coalesce(nullif(%(quote)s, ''), quote),
+               points = coalesce(%(points)s, points), fees_usd = coalesce(%(fees_usd)s, fees_usd)
          WHERE id = (SELECT id FROM core.listing_incentive
                       WHERE listing_id = %(listing)s AND kind = %(kind)s AND hidden_at IS NULL
                         AND schedule IS NOT DISTINCT FROM %(schedule)s
@@ -315,10 +364,12 @@ async def record_incentive(
         return int(found[0]), False
     cur = await conn.execute(
         """
-        INSERT INTO core.listing_incentive (listing_id, kind, schedule, rate_pct, credit_usd, conditions,
-                                            lender, expires_on, source, source_ref, quote, found_by)
-        VALUES (%(listing)s, %(kind)s, %(schedule)s, %(rate_pct)s, %(credit_usd)s, %(conditions)s, %(lender)s,
-                %(expires_on)s, %(source)s, %(source_ref)s, %(quote)s, %(by)s)
+        INSERT INTO core.listing_incentive (listing_id, kind, schedule, rate_pct, credit_usd, points,
+                                            fees_usd, conditions, lender, expires_on, source, source_ref,
+                                            quote, found_by)
+        VALUES (%(listing)s, %(kind)s, %(schedule)s, %(rate_pct)s, %(credit_usd)s, %(points)s,
+                %(fees_usd)s,
+                %(conditions)s, %(lender)s, %(expires_on)s, %(source)s, %(source_ref)s, %(quote)s, %(by)s)
         RETURNING id
         """,
         {**row, "listing": listing_id, "by": who},
@@ -333,12 +384,32 @@ def _usd(value: float) -> str:
 
 
 def financing_line(est: Mapping[str, Any], inc: Mapping[str, Any]) -> str:
-    """Return one short line of a File summary: the incentive and its second payment."""
+    """Return one short line of a File summary: the incentive and its second payment.
+
+    A temporary rate goes out as its rich-text token [[temp:...|...]]. The web shows it with a marker and the
+    explanation on hover, focus or tap. The real cost of a relative buydown is the payment from year 3 on.
+    """
     base = next((s for s in est.get("scenarios") or [] if s["key"] == "market"), None)
     head = f"[[listing:{est['listing_id']}]] {inc['label']} ({inc.get('source')})"
     if inc.get("years"):
-        steps = ", ".join(f"year {y['year']} {_usd(y['monthly']['total'])}" for y in inc["years"])
-        return f"{head}: {steps} a month (estimate)."
+        years = inc["years"]
+        early = ", ".join(f"year {y['year']} {_usd(y['monthly']['total'])}" for y in years[:-1])
+        last = years[-1]
+        return (
+            f"{head}: {inc['token']}: {early}, then {_usd(last['monthly']['total'])} a month from year "
+            f"{last['year'].rstrip('+')} at {last['rate']:g}%. "
+            f"The real cost is the year {last['year']} payment "
+            "(estimate)."
+        )
+    if inc.get("kind") == "advertised_rate" and inc.get("teaser_monthly"):
+        real = (
+            f" The real cost at the market rate is {_usd(inc['monthly']['total'])} a month."
+            if inc.get("monthly")
+            else ""
+        )
+        return (
+            f"{head}: {inc['token']} gives {_usd(inc['teaser_monthly']['total'])} a month.{real} (estimate)"
+        )
     if inc.get("monthly"):
         tail = f" vs {_usd(base['monthly']['total'])} at the market rate" if base else ""
         rate = inc.get("effective_rate_pct")

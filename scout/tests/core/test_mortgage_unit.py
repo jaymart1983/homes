@@ -128,6 +128,8 @@ def test_derive_terms_holds_no_private_input() -> None:
     assert [o["lender"] for o in terms["offers"]] == ["Wasatch Lending"]
     assert set(terms["offers"][0]) == {
         "id",
+        "kind",
+        "steps",
         "lender",
         "rate_pct",
         "points",
@@ -177,7 +179,7 @@ def test_estimate_lines_at_the_market_rate_and_offers() -> None:
         "credits": 1_000.0,
         "total": 117_500.0,
     }
-    assert est["tax"]["source"] == "county typical" and est["insurance"]["source"] == "listing estimate"
+    assert est["tax"]["source"] == "county typical" and est["insurance"]["source"] == "listing (Scout model)"
 
 
 def test_estimate_overrides_pmi_jumbo_and_counties() -> None:
@@ -187,7 +189,7 @@ def test_estimate_overrides_pmi_jumbo_and_counties() -> None:
     assert low["loan_amount"] == 450_000
     assert low["scenarios"][0]["monthly"]["pmi"] == round(450_000 * 0.38 / 100 / 12, 2)
     utah = m.estimate(terms, {**FACTS, "county": "Utah"}, MARKET)
-    assert utah["tax"] == {"annual": 3000.0, "rate_pct": 0.6, "source": "profile"}
+    assert utah["tax"] == {"annual": 3000.0, "rate_pct": 0.6, "source": "your default"}
     jumbo = m.estimate(terms, {**FACTS, "list_price": 1_200_000}, MARKET)
     # The cash of 150,000 caps the 20 % down payment of 240,000.
     assert jumbo["rate_type"] == "jumbo" and jumbo["base_loan"] == 1_050_000
@@ -227,14 +229,28 @@ def test_incentive_second_payments() -> None:
     )
     assert temp["years"][2]["monthly"]["principal_interest"] == 2528.27
     assert temp["subsidy_usd"] > 0 and temp["label"] == "2-1 temporary buydown"
-    assert adv["effective_rate_pct"] == 3.49 and adv["label"] == "Rates as low as 3.49%"
+    assert adv["label"] == "Advertised teaser rate 3.49%" and adv["temporary"] is True
+    assert adv["teaser_monthly"]["principal_interest"] == round(m.monthly_pi(400_000, 3.49, 30), 2)
+    # The real cost of a teaser rate is the market payment.
+    assert adv["monthly"]["total"] == 2911.6 and adv["token"].startswith(
+        "[[temp:3.49% teaser|Advertised teaser"
+    )
+    # The real cost of a 2-1 buydown is the year 3+ payment.
+    assert temp["kind"] == "relative_buydown" and temp["monthly"]["total"] == 2911.6
+    assert temp["explain"] == (
+        "Temporary discounted rate: 2 points below the estimated market rate (6.5%) in year 1, "
+        "1 point below in "
+        "year 2, then 6.5% from year 3. Source: listing description."
+    )
+    assert temp["token"].startswith("[[temp:4.5% year 1|Temporary discounted rate: 2 points")
     assert credit["points_bought"] == 2.0 and credit["effective_rate_pct"] == 6.0
     assert credit["monthly"]["principal_interest"] == 2398.2
     assert perm["monthly"]["principal_interest"] == round(m.monthly_pi(400_000, 5.875, 30), 2)
     # The seller credit lowers the cash to close.
     assert est["cash_to_close"]["credits"] == 8_000
     line = store.financing_line(est, temp)
-    assert line.startswith("[[listing:5]] 2-1 temporary buydown (description): year 1 $")
+    assert line.startswith("[[listing:5]] 2-1 temporary buydown (description): [[temp:4.5% year 1|")
+    assert "then $2,912 a month from year 3 at 6.5%. The real cost is the year 3+ payment" in line
 
 
 def test_no_market_rate_uses_the_first_offer_for_a_buydown() -> None:
@@ -293,7 +309,75 @@ def test_clean_incentive_rules() -> None:
 def test_pmi_steps_for_the_web_calculator() -> None:
     terms = m.derive_terms(PROFILE, [])
     assert m.pmi_steps(terms, "conventional", 30) == [[95, 0.70], [90, 0.51], [85, 0.38], [80, 0.23]]
-    assert m.pmi_steps({**terms, "pmi_rate_pct": 0.4}, "jumbo", 30) == [[95, 0.4], [90, 0.4], [85, 0.4], [80, 0.4]]
+    assert m.pmi_steps({**terms, "pmi_rate_pct": 0.4}, "jumbo", 30) == [
+        [95, 0.4],
+        [90, 0.4],
+        [85, 0.4],
+        [80, 0.4],
+    ]
     assert m.pmi_steps(terms, "fha", 30) == [[95, 0.55], [0, 0.50]]
     assert m.pmi_steps(terms, "fha", 15) == [[90, 0.40], [0, 0.15]]
     assert m.pmi_steps(terms, "va", 30) == []
+
+
+def test_relative_buydown_offer_uses_the_market_base_and_the_long_term_headline() -> None:
+    offers = [
+        {
+            "id": 4,
+            "kind": "relative_buydown",
+            "lender": "Ivory Homes",
+            "steps": [2, 1, 0],
+            "points": 0,
+            "fees": 900,
+        }
+    ]
+    terms = m.derive_terms(PROFILE, offers)
+    assert terms["offers"][0]["steps"] == [2.0, 1.0] and terms["offers"][0]["rate_pct"] is None
+    est = m.estimate(terms, FACTS, MARKET)
+    offer = next(s for s in est["scenarios"] if s["key"] == "offer:4")
+    assert offer["kind"] == "relative_buydown" and offer["rate_pct"] == 6.5
+    assert offer["monthly"]["total"] == 2911.6
+    temp = offer["temporary"]
+    assert [(y["year"], y["rate"]) for y in temp["years"]] == [("1", 4.5), ("2", 5.5), ("3+", 6.5)]
+    assert temp["explain"].endswith("then 6.5% from year 3. Source: lender offer, Ivory Homes.")
+    assert offer["cash_to_close"]["closing_costs"] == 15_900
+    no_market = m.estimate(terms, FACTS, None)
+    assert no_market["scenarios"] == [] and "no market rate" in no_market["notes"][-1]
+    assert m.steps_of("1-0") == [1.0] and m.steps_of([0, 0]) == [] and m.steps_of([9]) == []
+    assert m.rate_token("4.5% [x]", "a|b\nc") == "[[temp:4.5%  x |a b c]]"
+
+
+def test_tax_and_insurance_come_from_the_listing_first() -> None:
+    terms = m.derive_terms({**PROFILE, "tax_rate_other_pct": 0.9, "insurance_annual": 2000}, [])
+    facts = {
+        "list_price": 500_000,
+        "county": "Salt Lake",
+        "redfin_insurance": 1100,
+        "insurance_estimate": 1300,
+        "tax_history": [{"year": 2024, "taxes_due": 2500}, {"year": 2025, "taxes_due": 2750}],
+        "property_tax_rate": 0.58,
+    }
+    b = m.basis(terms, facts)
+    assert (b.tax_annual, b.tax_source) == (2750, "listing tax bill 2025")
+    assert (b.insurance_annual, b.insurance_source) == (1100, "listing (Redfin)")
+    # core.tax_history wins over the JSON copy. Then the parcel estimate.
+    b = m.basis(terms, {**facts, "tax_paid": {"amount": 2600.0, "year": 2025}})
+    assert (b.tax_annual, b.tax_source) == (2600, "listing tax bill 2025")
+    b = m.basis(terms, {**facts, "tax_history": [], "tax_parcel": 3100})
+    assert (b.tax_annual, b.tax_source) == (3100, "parcel estimate")
+    # A bill below 0.1 % of the price is refused. Then the listing rate in percent.
+    b = m.basis(terms, {**facts, "tax_history": [{"year": 2025, "taxes_due": 120}], "redfin_insurance": 90})
+    assert (b.tax_annual, b.tax_source) == (2900, "listing tax rate")
+    assert b.insurance_source == "listing (Scout model)"
+    b = m.basis(terms, {**facts, "tax_history": [], "property_tax_rate": 1.11})
+    assert (b.tax_annual, b.tax_source) == (5550, "listing (state estimate)")
+    # The rate 0.0002 of the owner report is refused. The profile default and insurance follow.
+    b = m.basis(
+        terms,
+        {"list_price": 500_000, "county": "Ada", "property_tax_rate": 0.0002, "redfin_insurance": 99_000},
+    )
+    assert (b.tax_annual, b.tax_source) == (4500, "your default")
+    assert (b.insurance_annual, b.insurance_source) == (2000, "your default")
+    assert m.listing_tax_rate_pct(0.56) == 0.56 and m.listing_tax_rate_pct(0.0056) is None
+    assert m.listing_tax_rate_pct(0.0002) is None and m.listing_tax_rate_pct(7) is None
+    assert m.latest_tax_bill([{"year": 2023, "taxes_due": 10}, {"taxes_due": 5}, "x"]) == (10, 2023)

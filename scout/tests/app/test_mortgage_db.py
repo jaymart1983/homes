@@ -145,7 +145,7 @@ def test_profile_save_and_listing_estimate(client: TestClient, db: psycopg.Conne
         "front_end": None,
         "back_end": None,
     }
-    assert body["market"]["source"] == "pmms" and body["market"]["rate_pct"] == 6.5
+    assert body["market"]["source"] == "pmms" and body["market"]["rate_pct"] == 6.75
     assert client.get("/api/mortgage/profile").json()["offers"][0]["notes"] == "private note"
     terms = db.execute("SELECT terms FROM core.mortgage_terms").fetchone()
     assert terms is not None
@@ -159,7 +159,7 @@ def test_profile_save_and_listing_estimate(client: TestClient, db: psycopg.Conne
     assert [s["key"] for s in est["scenarios"]][:2] == ["market", f"offer:{body['offers'][0]['id']}"]
     total = est["scenarios"][0]["monthly"]["total"]
     assert est["ratios"]["front_end"] == round(total / (171717 / 12) * 100, 1)
-    assert est["cash_available"] == 105_000 and est["tax"]["source"] == "profile"
+    assert est["cash_available"] == 105_000 and est["tax"]["source"] == "your default"
     tweak = client.get("/api/mortgage/listings/1", params={"down_pct": 10, "rate_pct": 5.5}).json()
     assert tweak["loan_amount"] == 279_000 and tweak["scenarios"][0]["key"] == "custom"
     assert tweak["scenarios"][0]["monthly"]["pmi"] > 0
@@ -191,7 +191,7 @@ async def _worker_calls(dsn: str) -> dict[str, Any]:
             conn,
             {
                 "listing_id": 1,
-                "kind": "temporary_buydown",
+                "kind": "relative_buydown",
                 "schedule": "2-1",
                 "rate_pct": 0,
                 "credit_usd": 0,
@@ -240,14 +240,15 @@ def test_ai_tools_in_the_worker_role_give_outputs_only(
     payment = out["listing"]["payment"]
     temp = payment["incentives"][0]
     assert temp["source"] == "photo" and temp["source_ref"] == "photo 3" and len(temp["years"]) == 3
-    assert temp["years"][0]["rate"] == 4.5
+    # The base is PMMS 6.5 + 0.25 for the credit band 720.
+    assert temp["years"][0]["rate"] == 4.75 and temp["monthly"] == temp["years"][-1]["monthly"]
     for result in (est, out["recorded"], payment):
         text = json.dumps(result).lower()
         for key in ("income", "score", "debt", "reserve", "borrower", "fico", "ratios", "cash_available"):
             assert f'"{key}' not in text, key
         assert "171717" not in text and "private note" not in text
     assert out["lines"] and out["lines"][0].startswith(
-        "[[listing:1]] 2-1 temporary buydown (photo): year 1 $"
+        "[[listing:1]] 2-1 temporary buydown (photo): [[temp:4.75% year 1|Temporary discounted rate"
     )
     row = db.execute("SELECT found_by FROM core.listing_incentive WHERE listing_id = 1").fetchone()
     assert row == ("air:research",)
@@ -287,3 +288,27 @@ def test_cloud_incentives_are_checked() -> None:
     ):
         with pytest.raises(AgentError):
             agent_air._check_incentives(bad, allowed)
+
+
+def test_relative_buydown_offer_saves_and_shows_the_long_term_payment(
+    client: TestClient, db: psycopg.Connection
+) -> None:
+    relative = {"kind": "relative_buydown", "lender": "Ivory Homes", "steps": [2, 1], "fees": 900}
+    r = client.put("/api/mortgage/profile", json={"profile": PROFILE, "offers": [OFFER, relative]})
+    assert r.status_code == 200, r.text
+    saved = r.json()["offers"][1]
+    assert saved["kind"] == "relative_buydown" and saved["steps"] == [2.0, 1.0] and saved["rate_pct"] is None
+    est = client.get("/api/mortgage/listings/1").json()
+    offer = next(s for s in est["scenarios"] if s["key"] == f"offer:{saved['id']}")
+    market = next(s for s in est["scenarios"] if s["key"] == "market")
+    assert offer["rate_pct"] == market["rate_pct"] == 6.75
+    assert offer["monthly"]["total"] == market["monthly"]["total"]
+    assert [y["rate"] for y in offer["temporary"]["years"]] == [4.75, 5.75, 6.75]
+    bad = {"kind": "relative_buydown", "lender": "X", "steps": []}
+    assert client.put("/api/mortgage/profile", json={"profile": PROFILE, "offers": [bad]}).status_code == 422
+    assert (
+        client.put(
+            "/api/mortgage/profile", json={"profile": PROFILE, "offers": [{"lender": "Y"}]}
+        ).status_code
+        == 422
+    )

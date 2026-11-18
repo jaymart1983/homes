@@ -62,7 +62,7 @@ RUN_LABEL = {
 _LOCK_SPACE = 0x41695252  # "AiRR"
 INCENTIVE_KINDS = (
     "none",
-    "temporary_buydown",
+    "relative_buydown",
     "permanent_buydown",
     "seller_credit",
     "advertised_rate",

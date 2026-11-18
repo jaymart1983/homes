@@ -16,7 +16,7 @@ from datetime import date
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from scout.auth.deps import check_change, get_pools, require_user
 from scout.auth.sessions import SessionInfo
@@ -58,8 +58,11 @@ class Profile(BaseModel):
 
 
 class Offer(BaseModel):
+    kind: Literal["fixed", "relative_buydown"] = "fixed"
     lender: Annotated[str, Field(min_length=1, max_length=80)]
-    rate_pct: Annotated[float, Field(gt=0, lt=20)]
+    rate_pct: Annotated[float | None, Field(gt=0, lt=20)] = None
+    #: Points below the market estimate in year 1, 2 and 3 of a relative buydown, for example [2, 1].
+    steps: Annotated[list[Annotated[float, Field(ge=0, le=5)]], Field(max_length=3)] = []
     apr_pct: Annotated[float | None, Field(gt=0, lt=20)] = None
     points: Annotated[float, Field(ge=0, le=5)] = 0
     lender_credits: Annotated[float, Field(ge=0, le=10_000_000)] = 0
@@ -67,6 +70,18 @@ class Offer(BaseModel):
     lock_expires: date | None = None
     fees: Annotated[float, Field(ge=0, le=10_000_000)] = 0
     notes: Annotated[str, Field(max_length=2000)] = ""
+
+    @model_validator(mode="after")
+    def _terms(self) -> Offer:
+        if self.kind == "fixed" and self.rate_pct is None:
+            raise ValueError("A fixed offer needs rate_pct.")
+        if self.kind == "relative_buydown":
+            if not m.steps_of(self.steps):
+                raise ValueError("A temporary buydown needs steps above 0, for example [2, 1].")
+            self.rate_pct = None
+        else:
+            self.steps = []
+        return self
 
 
 class ProfileBody(BaseModel):

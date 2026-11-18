@@ -207,6 +207,76 @@ def credit_points(credit_usd: float, loan_amount: float) -> float:
     return round(credit_usd / loan_amount * 100, 3)
 
 
+def steps_of(value: Any) -> list[float]:
+    """Return the yearly steps (points below the base rate) of a relative buydown, at most 3, no 0 at the end.
+
+    value: a list such as [2, 1] or a schedule text such as "2-1". A bad value gives [].
+    """
+    if isinstance(value, str):
+        try:
+            raw: list[Any] = parse_schedule(value)
+        except ValueError:
+            return []
+    elif isinstance(value, list | tuple):
+        raw = list(value)
+    else:
+        return []
+    steps = [_num(v, 0, 5) for v in raw[:3]]
+    if any(s is None for s in steps):
+        return []
+    out = [float(s) for s in steps if s is not None]
+    while out and out[-1] == 0:
+        out.pop()
+    return out
+
+
+def schedule_text(steps: Sequence[float]) -> str:
+    """Return "2-1" for [2, 1]."""
+    return "-".join(f"{s:g}" for s in steps)
+
+
+def relative_years(base_rate: float, steps: Sequence[float]) -> list[dict[str, Any]]:
+    """Return the rate of each discounted year, then the base rate from the next year on ("3+")."""
+    rows = [{"year": str(i + 1), "rate": round(max(base_rate - s, 0.0), 3)} for i, s in enumerate(steps)]
+    rows.append({"year": f"{len(steps) + 1}+", "rate": round(base_rate, 3)})
+    return rows
+
+
+def _points(n: float) -> str:
+    return f"{n:g} point" + ("" if n == 1 else "s")
+
+
+def explain_relative(base_rate: float, steps: Sequence[float], source: str) -> str:
+    """Return the tooltip text of a relative temporary buydown."""
+    parts = [
+        f"{_points(s)} below the estimated market rate ({base_rate:g}%) in year {i + 1}"
+        if i == 0
+        else f"{_points(s)} below in year {i + 1}"
+        for i, s in enumerate(steps)
+    ]
+    return (
+        f"Temporary discounted rate: {', '.join(parts)}, then {base_rate:g}% from year {len(steps) + 1}. "
+        f"Source: {source}."
+    )
+
+
+def explain_teaser(rate: float, base_rate: float | None, source: str) -> str:
+    """Return the tooltip text of an absolute advertised (teaser) rate."""
+    base = f" The estimated market rate is {base_rate:g}%." if base_rate is not None else ""
+    return (
+        f"Advertised teaser rate {rate:g}%. Its length and terms are not known.{base} The total uses the "
+        f"market rate. Source: {source}."
+    )
+
+
+_TOKEN_BAD = re.compile(r"[\[\]|\n\r]+")
+
+
+def rate_token(text: str, tip: str) -> str:
+    """Return a rich-text token [[temp:<text>|<tip>]]. The web shows the text with a marker and the tip."""
+    return f"[[temp:{_TOKEN_BAD.sub(' ', text)[:40]}|{_TOKEN_BAD.sub(' ', tip)[:400]}]]"
+
+
 # ---------------------------------------------------------------- terms
 
 
@@ -252,19 +322,31 @@ def derive_terms(
         "closing_cost_pct": _num(p.get("closing_cost_pct"), 0, 10)
         if p.get("closing_cost_pct") is not None
         else DEFAULT_CLOSING_PCT,
-        "offers": [
-            {
-                "id": int(o["id"]) if o.get("id") is not None else n + 1,
-                "lender": str(o.get("lender") or f"Offer {n + 1}")[:80],
-                "rate_pct": float(o["rate_pct"]),
-                "points": _num(o.get("points"), 0, 5) or 0.0,
-                "lender_credits": _num(o.get("lender_credits"), 0, 1e7) or 0.0,
-                "fees": _num(o.get("fees"), 0, 1e7) or 0.0,
-                "lock_expires": str(o["lock_expires"]) if o.get("lock_expires") else None,
-            }
-            for n, o in enumerate(offers)
-            if _num(o.get("rate_pct"), 0.001, 19.999) is not None
-        ],
+        "offers": [_offer_terms(n, o) for n, o in enumerate(offers) if _offer_ok(o)],
+    }
+
+
+OFFER_KINDS = ("fixed", "relative_buydown")
+
+
+def _offer_ok(o: Mapping[str, Any]) -> bool:
+    if (o.get("kind") or "fixed") == "relative_buydown":
+        return bool(steps_of(o.get("steps")))
+    return _num(o.get("rate_pct"), 0.001, 19.999) is not None
+
+
+def _offer_terms(n: int, o: Mapping[str, Any]) -> dict[str, Any]:
+    kind = "relative_buydown" if o.get("kind") == "relative_buydown" else "fixed"
+    return {
+        "id": int(o["id"]) if o.get("id") is not None else n + 1,
+        "kind": kind,
+        "lender": str(o.get("lender") or f"Offer {n + 1}")[:80],
+        "rate_pct": float(o["rate_pct"]) if kind == "fixed" else None,
+        "steps": steps_of(o.get("steps")) if kind == "relative_buydown" else [],
+        "points": _num(o.get("points"), 0, 5) or 0.0,
+        "lender_credits": _num(o.get("lender_credits"), 0, 1e7) or 0.0,
+        "fees": _num(o.get("fees"), 0, 1e7) or 0.0,
+        "lock_expires": str(o["lock_expires"]) if o.get("lock_expires") else None,
     }
 
 
@@ -293,6 +375,95 @@ def tax_rate(terms: Mapping[str, Any], county: str | None) -> tuple[float, str]:
     if overrides.get(slot) is not None:
         return float(overrides[slot]), "profile"
     return COUNTY_TAX_PCT.get(key, OTHER_TAX_PCT), "county typical"
+
+
+#: Plausible values (owner, 2026-11-18). A value outside the range falls back to the next source.
+TAX_PCT_RANGE = (0.1, 3.0)
+INSURANCE_RANGE = (300.0, 15_000.0)
+
+
+def listing_tax_rate_pct(value: Any) -> float | None:
+    """Return the listing tax rate in percent, or None when it is not plausible.
+
+    core.listing_detail.property_tax_rate is a percent (0.48 means 0.48 %). On prod 740 rows hold 0.0001 to
+    0.0004, which is not a rate. Each value outside 0.1 to 3 is refused (owner, 2026-11-18).
+    """
+    n = _num(value, 0, 100)
+    low, high = TAX_PCT_RANGE
+    return n if n is not None and low <= n <= high else None
+
+
+#: Meridian, Kuna and Eagle rows hold exactly 1.11: a state-level placeholder, not a parcel rate.
+STATE_PLACEHOLDER_PCT = 1.11
+
+
+def latest_tax_bill(history: Any) -> tuple[float, int | None] | None:
+    """Return (taxes_due, year) of the newest row of core.listing_detail.tax_history, or None."""
+    if not isinstance(history, list):
+        return None
+    best: tuple[float, int | None] | None = None
+    best_year = -1
+    for row in history:
+        if not isinstance(row, Mapping):
+            continue
+        due = _num(row.get("taxes_due"), 1, 1e7)
+        year = row.get("year")
+        year_n = int(year) if isinstance(year, int) and not isinstance(year, bool) else 0
+        if due is not None and year_n > best_year:
+            best, best_year = (due, year_n or None), year_n
+    return best
+
+
+def choose_tax(terms: Mapping[str, Any], facts: Mapping[str, Any], price: float) -> tuple[float, float, str]:
+    """Return (annual tax, rate in percent, source label). Order (owner, 2026-11-18):
+    1. a real annual tax amount: the tax bill of the listing (core.tax_history, else the detail JSON),
+    2. the Scout parcel estimate for a new owner (scout.records.tax_estimate, the parcel value x the rate),
+    3. the listing tax rate x the price (1.11 is a state placeholder and has its own label),
+    4. the profile default, 5. the county typical rate.
+    Each value must give a rate of 0.1 % to 3 % of the price, else the next source applies.
+    """
+    low, high = TAX_PCT_RANGE
+
+    def plausible(amount: Any) -> bool:
+        n = _num(amount, 1, 1e7)
+        return n is not None and price > 0 and low <= n / price * 100 <= high
+
+    paid = facts.get("tax_paid")
+    bill = (
+        (float(paid["amount"]), paid.get("year"))
+        if isinstance(paid, Mapping) and _num(paid.get("amount"), 1, 1e7) is not None
+        else latest_tax_bill(facts.get("tax_history"))
+    )
+    if bill is not None and plausible(bill[0]):
+        label = f"listing tax bill {bill[1]}" if bill[1] else "listing tax bill"
+        return bill[0], bill[0] / price * 100, label
+    parcel = facts.get("tax_parcel")
+    if plausible(parcel):
+        return float(parcel), float(parcel) / price * 100, "parcel estimate"
+    listing_rate = listing_tax_rate_pct(facts.get("property_tax_rate"))
+    if listing_rate is not None:
+        label = "listing (state estimate)" if listing_rate == STATE_PLACEHOLDER_PCT else "listing tax rate"
+        return price * listing_rate / 100, listing_rate, label
+    rate, source = tax_rate(terms, facts.get("county"))
+    return price * rate / 100, rate, "your default" if source == "profile" else source
+
+
+def choose_insurance(terms: Mapping[str, Any], facts: Mapping[str, Any], price: float) -> tuple[float, str]:
+    """Return (annual insurance, source label). Order (owner, 2026-11-18): the Redfin estimate of the listing,
+    then the Scout model estimate of the listing, then the profile default, then 0.35 % of the price.
+    A value outside 300 to 15,000 USD falls back to the next source.
+    """
+    low, high = INSURANCE_RANGE
+    for key, label in (
+        ("redfin_insurance", "listing (Redfin)"),
+        ("insurance_estimate", "listing (Scout model)"),
+    ):
+        value = _num(facts.get(key), low, high)
+        if value is not None:
+            return value, label
+    if terms.get("insurance_annual") is not None:
+        return float(terms["insurance_annual"]), "your default"
+    return price * INSURANCE_PCT / 100, "typical"
 
 
 # ---------------------------------------------------------------- one payment
@@ -372,15 +543,11 @@ def basis(
     elif loan_type == "va":
         upfront = base_loan * va_funding_fee_pct(down_pct) / 100
     loan_amount = base_loan + upfront
-    rate_pct, tax_source = tax_rate(terms, facts.get("county"))
+    tax_annual, rate_pct, tax_source = choose_tax(terms, facts, price)
     if o.get("tax_rate_pct") is not None and _num(o.get("tax_rate_pct"), 0, 5) is not None:
         rate_pct, tax_source = float(o["tax_rate_pct"]), "override"
-    if terms.get("insurance_annual") is not None:
-        insurance, ins_source = float(terms["insurance_annual"]), "profile"
-    elif facts.get("insurance_estimate"):
-        insurance, ins_source = float(facts["insurance_estimate"]), "listing estimate"
-    else:
-        insurance, ins_source = price * INSURANCE_PCT / 100, "typical"
+        tax_annual = price * rate_pct / 100
+    insurance, ins_source = choose_insurance(terms, facts, price)
     hoa = facts.get("hoa_fee_monthly")
     return Basis(
         price=price,
@@ -392,8 +559,8 @@ def basis(
         rate_type=rate_type,
         term_years=term,
         ltv_pct=round(base_loan / price * 100, 2),
-        tax_annual=round(price * rate_pct / 100, 2),
-        tax_rate_pct=rate_pct,
+        tax_annual=round(tax_annual, 2),
+        tax_rate_pct=round(rate_pct, 3),
         tax_source=tax_source,
         insurance_annual=round(insurance, 2),
         insurance_source=ins_source,
@@ -474,45 +641,90 @@ def _scenario(
     return {"key": key, "label": label, "rate_pct": round(rate, 3), "monthly": lines(b, rate, terms), **extra}
 
 
+RELATIVE_KINDS = ("relative_buydown", "temporary_buydown")
+
+
+def temporary_view(
+    base_rate: float, steps: Sequence[float], b: Basis, terms: Mapping[str, Any], source: str
+) -> dict[str, Any]:
+    """Return the years of a relative buydown with their lines, the tooltip and the rich-text token.
+
+    The headline payment of a relative buydown is the long-term payment (the last row, at the base rate).
+    """
+    years = [{**r, "monthly": lines(b, r["rate"], terms)} for r in relative_years(base_rate, steps)]
+    explain = explain_relative(base_rate, steps, source)
+    first = years[0]
+    return {
+        "steps": list(steps),
+        "base_rate_pct": round(base_rate, 3),
+        "years": years,
+        "explain": explain,
+        "token": rate_token(f"{first['rate']:g}% year 1", explain),
+        # The seller or the lender pays the difference to the full payment in the discounted years.
+        "subsidy_usd": round(
+            sum(
+                (years[-1]["monthly"]["principal_interest"] - y["monthly"]["principal_interest"]) * 12
+                for y in years[:-1]
+            ),
+            2,
+        ),
+    }
+
+
+def _source_text(inc: Mapping[str, Any]) -> str:
+    where = str(inc.get("source") or "research")
+    ref = str(inc.get("source_ref") or "")
+    who = str(inc.get("lender") or "")
+    return ", ".join(p for p in (f"listing {where}", ref, who) if p)
+
+
 def incentive_view(
     inc: Mapping[str, Any], note_rate: float | None, b: Basis, terms: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Return one incentive with its second payment line. note_rate: the market estimate (or None)."""
+    """Return one incentive with its second payment line. note_rate: the market estimate (or None).
+
+    monthly is the payment that a person can count on: the long-term payment of a relative buydown,
+    the payment at the effective rate of a permanent buydown or a seller credit. A teaser rate gives
+    teaser_monthly only.
+    """
     kind = str(inc.get("kind") or "other")
+    if kind == "temporary_buydown":
+        kind = "relative_buydown"
     out: dict[str, Any] = {
         "id": inc.get("id"),
         "kind": kind,
         "schedule": inc.get("schedule"),
+        "steps": steps_of(inc.get("schedule")) if kind == "relative_buydown" else [],
         "rate_pct": float(inc["rate_pct"]) if inc.get("rate_pct") is not None else None,
         "credit_usd": float(inc["credit_usd"]) if inc.get("credit_usd") is not None else None,
+        "points": float(inc["points"]) if inc.get("points") is not None else None,
+        "fees_usd": float(inc["fees_usd"]) if inc.get("fees_usd") is not None else None,
         "conditions": inc.get("conditions") or "",
         "lender": inc.get("lender") or "",
         "expires_on": str(inc["expires_on"]) if inc.get("expires_on") else None,
         "source": inc.get("source"),
         "source_ref": inc.get("source_ref") or "",
         "found_at": str(inc["found_at"]) if inc.get("found_at") else None,
-        "label": incentive_label(inc),
+        "label": incentive_label({**inc, "kind": kind}),
+        "temporary": kind in ("relative_buydown", "advertised_rate"),
         "years": [],
         "effective_rate_pct": None,
         "monthly": None,
+        "explain": None,
+        "token": None,
     }
-    if kind == "temporary_buydown" and note_rate is not None and inc.get("schedule"):
-        try:
-            rows = buydown_schedule(note_rate, str(inc["schedule"]))
-        except ValueError:
-            return out
-        years = [{**r, "monthly": lines(b, r["rate"], terms)} for r in rows]
-        out["years"] = years
-        # The seller pays the difference to the full payment in the buydown years.
-        out["subsidy_usd"] = round(
-            sum(
-                (years[-1]["monthly"]["principal_interest"] - y["monthly"]["principal_interest"]) * 12
-                for y in years[:-1]
-            ),
-            2,
-        )
-        out["monthly"] = years[0]["monthly"]
-    elif kind in ("permanent_buydown", "advertised_rate") and out["rate_pct"] is not None:
+    if kind == "relative_buydown" and note_rate is not None and out["steps"]:
+        temp = temporary_view(note_rate, out["steps"], b, terms, _source_text(inc))
+        out.update({k: temp[k] for k in ("years", "explain", "token", "subsidy_usd", "base_rate_pct")})
+        out["monthly"] = temp["years"][-1]["monthly"]
+    elif kind == "advertised_rate" and out["rate_pct"] is not None:
+        rate = out["rate_pct"]
+        out["explain"] = explain_teaser(rate, note_rate, _source_text(inc))
+        out["token"] = rate_token(f"{rate:g}% teaser", out["explain"])
+        out["teaser_monthly"] = lines(b, rate, terms)
+        if note_rate is not None:
+            out["monthly"] = lines(b, note_rate, terms)
+    elif kind == "permanent_buydown" and out["rate_pct"] is not None:
         out["effective_rate_pct"] = out["rate_pct"]
         out["monthly"] = lines(b, out["rate_pct"], terms)
     elif kind == "seller_credit" and out["credit_usd"] and note_rate is not None:
@@ -526,12 +738,14 @@ def incentive_view(
 
 def incentive_label(inc: Mapping[str, Any]) -> str:
     kind = inc.get("kind")
-    if kind == "temporary_buydown":
-        return f"{inc.get('schedule')} temporary buydown"
+    if kind in RELATIVE_KINDS:
+        steps = steps_of(inc.get("schedule"))
+        who = f" ({inc['lender']})" if inc.get("lender") else ""
+        return f"{schedule_text(steps) or inc.get('schedule')} temporary buydown{who}"
     if kind == "permanent_buydown":
         return f"Permanent buydown to {float(inc['rate_pct']):g}%"
     if kind == "advertised_rate":
-        return f"Rates as low as {float(inc['rate_pct']):g}%"
+        return f"Advertised teaser rate {float(inc['rate_pct']):g}%"
     if kind == "seller_credit":
         return f"Seller credit ${float(inc['credit_usd']):,.0f}"
     return "Financing incentive"
@@ -550,10 +764,12 @@ def estimate(
 
     market: {rate_pct, source, as_of, label} of the matching cached rate, or None.
     overrides: down_pct, down_payment, rate_pct, term_years (temporary, never stored).
+    A relative buydown offer uses the market estimate as its base rate. Its monthly is the long-term payment.
     """
     o = overrides or {}
     b = basis(terms, facts, o, conforming_limit=conforming_limit)
     scenarios: list[dict[str, Any]] = []
+    notes = list(b.notes)
     note_rate: float | None = None
     if _num(o.get("rate_pct"), 0.001, 19.999) is not None:
         note_rate = float(o["rate_pct"])
@@ -585,27 +801,37 @@ def estimate(
                     points=points,
                 )
             )
-    for offer in terms.get("offers") or []:
-        scenarios.append(
-            _scenario(
-                f"offer:{offer['id']}",
-                str(offer.get("lender") or "Lender offer"),
-                float(offer["rate_pct"]),
-                b,
-                terms,
-                points=offer.get("points") or 0,
-                lock_expires=offer.get("lock_expires"),
-                cash_to_close=cash_to_close(
-                    b,
-                    terms,
-                    points=float(offer.get("points") or 0),
-                    lender_credits=float(offer.get("lender_credits") or 0),
-                    fees=float(offer.get("fees") or 0),
-                ),
-            )
-        )
+    offers = list(terms.get("offers") or [])
+    for offer in offers:
+        if offer.get("kind") == "relative_buydown" or offer.get("rate_pct") is None:
+            continue
         if note_rate is None:
             note_rate = float(offer["rate_pct"])
+    for offer in offers:
+        key, label = f"offer:{offer['id']}", str(offer.get("lender") or "Lender offer")
+        cash = cash_to_close(
+            b,
+            terms,
+            points=float(offer.get("points") or 0),
+            lender_credits=float(offer.get("lender_credits") or 0),
+            fees=float(offer.get("fees") or 0),
+        )
+        extra = {
+            "points": offer.get("points") or 0,
+            "lock_expires": offer.get("lock_expires"),
+            "cash_to_close": cash,
+        }
+        if offer.get("kind") == "relative_buydown":
+            steps = steps_of(offer.get("steps"))
+            if note_rate is None or not steps:
+                notes.append(f"{label}: no market rate yet for the buydown base.")
+                continue
+            temp = temporary_view(note_rate, steps, b, terms, f"lender offer, {label}")
+            scenarios.append(
+                _scenario(key, label, note_rate, b, terms, kind="relative_buydown", temporary=temp, **extra)
+            )
+        else:
+            scenarios.append(_scenario(key, label, float(offer["rate_pct"]), b, terms, kind="fixed", **extra))
     views = [incentive_view(i, note_rate, b, terms) for i in incentives]
     seller = sum(v["credit_usd"] or 0 for v in views if v["kind"] == "seller_credit")
     return {
@@ -632,7 +858,7 @@ def estimate(
         "scenarios": scenarios,
         "incentives": views,
         "cash_to_close": cash_to_close(b, terms, seller_credit=seller),
-        "notes": list(b.notes),
+        "notes": notes,
         "profile_set": bool(terms.get("profile_set")),
     }
 
