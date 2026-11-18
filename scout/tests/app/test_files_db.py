@@ -466,3 +466,48 @@ def test_executive_summary_and_the_stale_mark(database: dict, people: dict[str, 
             await pool.close()
 
     asyncio.run(run())
+
+
+def test_finished_research_marks_the_tile_until_the_reader_opens_the_file(
+    client: TestClient, who: Who, people: dict[str, int], db: psycopg.Connection
+) -> None:
+    """Owner, 2026-11-18: research_new is true for each reader until that reader opens the File."""
+    f = new_file(client, "Researched")
+    thread = db.execute(
+        "INSERT INTO core.air_thread (kind, file_id) VALUES ('file', %s) RETURNING id", (f["id"],)
+    ).fetchone()
+    assert thread is not None
+
+    def listed() -> dict:
+        return client.get("/api/files", params={"q": f"Researched {TAG}"}).json()["files"][0]
+
+    assert listed()["research_new"] is False
+    db.execute(
+        "INSERT INTO core.air_run (thread_id, kind, task, state, file_id, finished_at)"
+        " VALUES (%s, 'listing_eval', 'x', 'done', %s, now() + interval '1 second')",
+        (thread[0], f["id"]),
+    )
+    assert listed()["research_new"] is True
+    be(who, people, "ben")
+    assert listed()["research_new"] is True
+    be(who, people, "anna")
+    db.execute(
+        "UPDATE core.air_run SET finished_at = now() - interval '1 minute' WHERE file_id = %s", (f["id"],)
+    )
+    assert client.get(f"/api/files/{f['id']}").status_code == 200
+    assert listed()["research_new"] is False
+    be(who, people, "ben")
+    assert listed()["research_new"] is True
+
+
+def test_prefs_follow_the_person(client: TestClient, who: Who, people: dict[str, int]) -> None:
+    """Owner, 2026-11-18: the Saved Area of the map goes with the person to each device."""
+    assert client.get("/api/prefs").json() == {"prefs": {}}
+    assert client.put("/api/prefs/map.saved_area", json={"value": 12}).status_code == 200
+    assert client.get("/api/prefs").json() == {"prefs": {"map.saved_area": 12}}
+    assert client.put("/api/prefs/map.saved_area", json={"value": None}).status_code == 200
+    assert client.get("/api/prefs").json() == {"prefs": {"map.saved_area": None}}
+    assert client.put("/api/prefs/map.saved_area", json={"value": "x"}).status_code == 422
+    assert client.put("/api/prefs/other.key", json={"value": 1}).status_code == 404
+    be(who, people, "ben")
+    assert client.get("/api/prefs").json() == {"prefs": {}}

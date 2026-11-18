@@ -152,6 +152,8 @@ async def list_files(
 ) -> list[dict[str, Any]]:
     """Return the Files, newest change first. Each row has an excerpt, the current review and unread.
 
+    research_new is true when an AiR research run of the File finished after the last open of the reader.
+
     q: words in the title or the text. status: "active", "archived" or None for both.
     user_id: the reader. unread is true when another actor changed the File, wrote a note or a comment after
     the last open of the reader. With no reader, unread is false.
@@ -189,6 +191,9 @@ async def list_files(
                f.body_md AS body_md,
                f.created_by, f.updated_by, f.status, f.version, f.created_at, f.updated_at, f.visited_at,
                f.summary_md, f.summary_at,
+               (SELECT max(ar.finished_at) FROM core.air_run ar
+                 WHERE ar.file_id = f.id AND ar.state = 'done') AS research_done_at,
+               s.seen_at AS seen_at,
                r.id AS review_id, r.state AS review_state, r.reviewer_user_id, r.requested_by,
                CASE WHEN %(me)s::int IS NULL THEN false
                     ELSE coalesce(
@@ -220,6 +225,9 @@ async def list_files(
         body = row.pop("body_md") or ""
         row["excerpt"] = excerpt(body)
         row["listing_ids"] = listing_ids(row.get("listing_id"), body)
+        # Owner, 2026-11-18: a research run finished after the last open of this reader. The tile pulses.
+        done_at, seen_at = row.pop("research_done_at"), row.pop("seen_at")
+        row["research_new"] = done_at is not None and (seen_at is None or done_at > seen_at)
         row["review"] = (
             None
             if review_id is None
