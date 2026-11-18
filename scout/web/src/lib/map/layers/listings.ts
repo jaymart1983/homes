@@ -303,13 +303,13 @@ export function listingLayerSpecs(visible: boolean, colors: ListingColors): Reco
 // --------------------------------------------------------------------------------------- marker images
 
 const RATIO = 2;
-const FONT = '700 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-const FONT_NEW = '700 11.5px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const FONT = '700 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const FONT_NEW = '700 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 /** Pill size in CSS pixels. */
-export const PILL = { line: 22, twoLine: 36, padX: 9, pointer: 5, pointerHalf: 5, icon: 11, gap: 3, radius: 11 } as const;
+export const PILL = { line: 24, twoLine: 39, padX: 10, pointer: 6, pointerHalf: 5, icon: 12, gap: 3, radius: 12 } as const;
 
 const HEART = 'M8 14.2s-5.6-3.4-5.6-7.3C2.4 4.6 4 3.2 5.7 3.2c1 0 1.8.5 2.3 1.3.5-.8 1.3-1.3 2.3-1.3 1.7 0 3.3 1.4 3.3 3.7 0 3.9-5.6 7.3-5.6 7.3z';
-const SPARKLE = 'M6.5 2l1.3 3.7L11.5 7 7.8 8.3 6.5 12 5.2 8.3 1.5 7l3.7-1.3zM12 9.5l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z';
+const SPARKLE = 'M6.5 1.5L8.4 5.1 12 7 8.4 8.9 6.5 12.5 4.6 8.9 1 7 4.6 5.1zM12.6 9.4l.9 1.7 1.7.9-1.7.9-.9 1.7-.9-1.7-1.7-.9 1.7-.9z';
 
 /** Width and height of a pill in CSS pixels. measure gives the text width. */
 export function pillSize(label: string, isNew: boolean, fav: boolean, measure: (text: string, font: string) => number): { w: number; h: number; body: number } {
@@ -387,7 +387,7 @@ export function pillImage(style: PillStyle, isNew: boolean, fav: boolean, label:
 	if (isNew) {
 		ctx.font = FONT_NEW;
 		ctx.textAlign = 'center';
-		ctx.fillText('New', mid, 11);
+		ctx.fillText('New', mid, 12);
 	}
 	let x = mid - priceW / 2;
 	if (fav) {
