@@ -1,5 +1,5 @@
 <!--
-	Admin page: the tabs Settings, Data, Jobs and Profile. Each tab is its own route, so a link can open one tab.
+	Admin page: the tabs Settings, Data and Jobs. The page frame gives the title, Cancel and OK. Each tab is its own route, so a link can open one tab.
 	The old paths /more, /settings, /settings/ai, /data and /jobs redirect to these tabs.
 -->
 <script lang="ts">
@@ -12,8 +12,7 @@
 	const tabs = [
 		{ href: '/admin/settings' as const, label: 'Settings' },
 		{ href: '/admin/data' as const, label: 'Data' },
-		{ href: '/admin/jobs' as const, label: 'Jobs' },
-		{ href: '/admin/profile' as const, label: 'Profile' }
+		{ href: '/admin/jobs' as const, label: 'Jobs' }
 	];
 
 	function active(href: string): boolean {

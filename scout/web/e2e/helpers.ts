@@ -94,6 +94,9 @@ const ROWS = {
 	limit: 100
 };
 
+/** An AiR spend answer (AIR-PLAN 3.5). */
+export const SPEND = { cap_usd: 100, spent_usd: 12.5, reserved_usd: 0, period_start: '2026-11-01', resets_on: '2026-12-01', paused: false };
+
 export interface ApiOptions {
 	signedIn?: boolean;
 	listings?: unknown;
@@ -130,6 +133,10 @@ export async function mockApi(ctx: BrowserContext, opts: ApiOptions = {}) {
 		}
 		if (path === '/api/listings.geojson') return json(200, opts.listings ?? LISTINGS);
 		if (path === '/api/places.geojson') return json(200, CAMPGROUNDS);
+		if (path === '/api/notifications') return json(200, { items: [], unread_count: 0 });
+		if (path === '/api/notifications/read') return json(200, { unread_count: 0 });
+		if (path === '/api/air/spend') return json(200, SPEND);
+		// The map of S5 still reads the Plan notes layer. S5 removes the layer.
 		if (path === '/api/plan/notes.geojson') return json(200, { type: 'FeatureCollection', features: [] });
 		if (path === '/api/plan/context')
 			return json(200, { subject: null, you_are: 'Owner', other_person: null, notes_from_other_person: [], notes_from_you: [], household_criteria: [], disagreements: [], notes_matched: 0 });

@@ -118,11 +118,11 @@ test('the admin adds a client, resets its secret, renames it and deletes it on a
 	const state = await mockClients(context);
 	await guardNetwork(context, baseURL!, 'mock');
 
-	// The section is on the Settings tab of the Admin page, next to "Client registration".
-	await page.goto('/admin/profile');
+	// The section is on the Settings tab of the Admin page, next to "Client registration". The Profile page does not show it.
+	await page.goto('/profile');
 	await expect(page.getByTestId('oauth-clients')).toHaveCount(0);
 	await expect(page.getByTestId('connected-apps')).toHaveCount(0);
-	await page.getByRole('navigation', { name: 'Admin' }).getByRole('link', { name: 'Settings' }).click();
+	await page.goto('/admin/settings');
 	const section = page.getByTestId('oauth-clients');
 	await expect(section.getByRole('heading', { name: 'OAuth Clients' })).toBeVisible();
 	await expect(page.getByTestId('client-registration')).toBeVisible();
@@ -282,7 +282,7 @@ test('a member sees no OAuth clients and no AI service section', async ({ page, 
 	await expect(page.getByRole('heading', { name: 'Sessions' })).toBeVisible();
 	await expect(page.getByTestId('oauth-clients')).toHaveCount(0);
 	await expect(page.getByTestId('ai-service')).toHaveCount(0);
-	await page.goto('/admin/profile');
+	await page.goto('/profile');
 	await expect(page.getByRole('heading', { name: 'Password' })).toBeVisible();
 	await expect(page.getByTestId('oauth-clients')).toHaveCount(0);
 });

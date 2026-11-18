@@ -4,7 +4,7 @@
 // - App shell cache: the built app files and the icons. A new build gets a new cache. The old cache goes.
 // - Page loads: network first. Without a network, the last app page from the cache.
 // - Push: each push shows one notification. A tap opens the app path of the push.
-//   A mail push (M8a) also sets the count on the app icon.
+//   A push with a badge value also sets the count on the app icon.
 //
 // Rules:
 // - The worker never stores an /api/ response, a tile or a request to an other host. Data stays fresh,

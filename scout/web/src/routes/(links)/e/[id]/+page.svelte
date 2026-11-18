@@ -1,6 +1,6 @@
 <!--
 	Deep link /e/<event id> (DL-01): the event page. Phase 2 has no event layer on the map.
-	The page shows the event as text, a link to its point on the map and "Add note" for the Scouting plan.
+	The page shows the event as text, a link to its point on the map.
 	The page shows no source URL, no image and no description of the source.
 -->
 <script lang="ts">
@@ -84,9 +84,6 @@
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
 					<a href={mapHref} data-testid="point-on-map">Show on the map</a>
 				{/if}
-				<!-- The path comes from resolve(). The query names the record of the new note. -->
-				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-				<a href={`${resolve('/plan')}?add=event:${event.id}`}>Add note</a>
 			</p>
 		</div>
 	{:else}

@@ -1,6 +1,6 @@
 // Push payload rules of the service worker (MOB-01). The worker (scout/scout/jobs/push.py) writes the payload:
 // { title, body, url, tag }. The url is an app path. The service worker opens only an app path.
-// A mail push (M8a) also has badge: the count of unread Inbox threads for the app icon.
+// A push can also have badge: the unread count for the app icon.
 
 export interface PushNote {
 	title: string;

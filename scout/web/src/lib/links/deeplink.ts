@@ -1,13 +1,11 @@
 // Deep links of PLAN.md section 7.5 (work package DL-01). scout/scout/core/links.py builds the same URL forms
-// on the server for MCP results, push payloads, mail templates and chat chips.
+// on the server for MCP results, push payloads and AiR chips.
 //
 // Each form opens a view of the app:
 //   /l/<id>          the map with the listing panel (/?listing=<id>). ?tab=research opens the Research tab (AG-9).
 //   /p/<id>          the map with the place selected, or the place page when the map layer does not show it
 //   /e/<id>          the event page (phase 2 has no event layer)
 //   /a/<slug>        the map fitted to the area (/?sel=area:<slug>)
-//   /n/<id>          the Plan page with the note open (/plan?note=<id>)
-//   /s/<id>          the submission page
 //   /map?c=&layers=&sel=   the map with that view
 // The link pages replace the history entry, so the Back button does not open the link page again.
 
@@ -74,10 +72,6 @@ export function parseCenter(value: string | null | undefined): string | null {
 
 export function listingTarget(id: number, view: string | null = null, tab: string | null = null): string {
 	return `/?listing=${id}` + (view === 'photos' ? '&view=photos' : '') + (tab === 'research' ? '&tab=research' : '');
-}
-
-export function noteTarget(id: number): string {
-	return `/plan?note=${id}`;
 }
 
 export function areaTarget(slug: string): string {

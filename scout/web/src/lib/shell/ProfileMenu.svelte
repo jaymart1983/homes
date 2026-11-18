@@ -1,0 +1,352 @@
+<!--
+	The Profile button on the map (AIR-PLAN S2). It replaces the nav bar.
+	The button shows the initials and the unread count. The popup holds the pages Profile, Feed and Admin,
+	the theme picker, the notifications and Log out.
+	The notifications come from GET /api/notifications (AIR-PLAN 3.4). A tap marks one read and opens its link.
+-->
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { api } from '../api';
+	import { date } from '../format';
+	import { notify } from '../notify/notify.svelte';
+	import { disableShellPush } from '../push/push';
+	import { appPath } from '../push/payload';
+	import { session } from '../session.svelte';
+	import { theme } from '../theme.svelte';
+	import type { ThemePref } from '../prefs';
+
+	interface Note {
+		id: number;
+		kind: string;
+		title: string;
+		body: string;
+		link: string;
+		created_at: string;
+		read_at: string | null;
+	}
+
+	const THEMES: { id: ThemePref; label: string }[] = [
+		{ id: 'light', label: 'Light' },
+		{ id: 'dark', label: 'Dark' },
+		{ id: 'system', label: 'System' }
+	];
+	const PAGES = [
+		{ href: '/profile' as const, label: 'Profile' },
+		{ href: '/feed' as const, label: 'Feed' },
+		{ href: '/admin/settings' as const, label: 'Admin' }
+	];
+
+	let open = $state(false);
+	let root = $state<HTMLElement | null>(null);
+	let notes = $state<Note[]>([]);
+	// The unread count of the last list answer. The notify store of S4 polls the live count.
+	let listUnread = $state(0);
+	let notesFailed = $state(false);
+
+	const unread = $derived(Math.max(notify.unread, listUnread));
+	const badge = $derived(unread > 99 ? '99+' : String(unread));
+
+	const initials = $derived.by(() => {
+		const name = (session.user?.display_name || session.user?.username || '').trim();
+		const parts = name.split(/\s+/).filter(Boolean);
+		const letters = parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : name.slice(0, 2);
+		return letters.toUpperCase() || '?';
+	});
+
+	async function loadNotes() {
+		try {
+			const r = await api<{ items: Note[]; unread_count: number }>('/api/notifications');
+			notes = r.items.slice(0, 20);
+			listUnread = r.unread_count;
+			notesFailed = false;
+		} catch {
+			// The popup then shows no list. The other items still work.
+			notesFailed = true;
+		}
+	}
+
+	async function markRead(body: { ids: number[] } | { all: true }) {
+		try {
+			const r = await api<{ unread_count: number }>('/api/notifications/read', { method: 'POST', body });
+			listUnread = r.unread_count;
+			const now = new Date().toISOString();
+			notes = notes.map((n) => ('all' in body || body.ids.includes(n.id) ? { ...n, read_at: n.read_at ?? now } : n));
+		} catch {
+			// The count stays. The next load corrects it.
+		}
+		void notify.load();
+	}
+
+	onMount(() => {
+		void notify.load();
+		void loadNotes();
+	});
+
+	function toggle() {
+		open = !open;
+		if (open) void loadNotes();
+	}
+
+	function outside(e: Event) {
+		if (open && root && e.target instanceof Node && !root.contains(e.target)) open = false;
+	}
+
+	async function openNote(n: Note) {
+		open = false;
+		if (!n.read_at) await markRead({ ids: [n.id] });
+		// appPath() keeps an app path only. Each other value gives the map.
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		await goto(appPath(n.link));
+	}
+
+	async function logout() {
+		open = false;
+		try {
+			// MOB-02: in the phone app, remove the push target of this phone while the session exists.
+			await disableShellPush();
+			await api('/api/auth/logout', { method: 'POST' });
+		} finally {
+			session.signedOut();
+		}
+	}
+</script>
+
+<svelte:window onclick={outside} onkeydown={(e) => e.key === 'Escape' && (open = false)} />
+
+<div class="profile-menu" bind:this={root}>
+	<button
+		type="button"
+		class="avatar-button"
+		aria-label={unread ? `Profile, ${unread} unread` : 'Profile'}
+		title="Profile"
+		aria-haspopup="dialog"
+		aria-expanded={open}
+		onclick={toggle}
+		data-testid="profile-button"
+	>
+		<span class="avatar" data-testid="avatar">{initials}</span>
+		{#if unread > 0}<span class="badge" data-testid="notify-badge">{badge}</span>{/if}
+	</button>
+
+	{#if open}
+		<div class="popup" role="dialog" aria-label="Profile menu" data-testid="profile-popup">
+			<div class="who">
+				<strong>{session.user?.display_name ?? session.user?.username ?? ''}</strong>
+			</div>
+
+			<nav class="pages" aria-label="Pages">
+				{#each PAGES as p (p.href)}
+					<a href={resolve(p.href)} onclick={() => (open = false)}>{p.label}</a>
+				{/each}
+			</nav>
+
+			<div class="theme" role="radiogroup" aria-label="Theme">
+				{#each THEMES as t (t.id)}
+					<button type="button" role="radio" aria-checked={theme.pref === t.id} class:on={theme.pref === t.id} onclick={() => theme.set(t.id)}>{t.label}</button>
+				{/each}
+			</div>
+
+			<section class="notes" aria-label="Notifications">
+				<div class="notes-head">
+					<span class="label">Notifications</span>
+					{#if unread > 0}<button type="button" class="link" onclick={() => markRead({ all: true })}>Mark all read</button>{/if}
+				</div>
+				{#if notes.length}
+					<ul data-testid="notify-list">
+						{#each notes as n (n.id)}
+							<li>
+								<button type="button" class="note-row" class:unread={!n.read_at} onclick={() => openNote(n)}>
+									<span class="note-title">{n.title}</span>
+									{#if n.body}<span class="note-body">{n.body}</span>{/if}
+									<span class="note-when">{date(n.created_at) ?? ''}</span>
+								</button>
+							</li>
+						{/each}
+					</ul>
+				{:else}
+					<p class="muted empty">{notesFailed ? 'Not available' : 'None'}</p>
+				{/if}
+			</section>
+
+			<button type="button" class="logout" onclick={logout}>Log out</button>
+		</div>
+	{/if}
+</div>
+
+<style>
+	.profile-menu {
+		position: fixed;
+		z-index: 30;
+		top: calc(6px + var(--safe-top));
+		right: calc(6px + var(--safe-right));
+	}
+	.avatar-button {
+		position: relative;
+		width: var(--touch);
+		height: var(--touch);
+		min-height: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 50%;
+		background: transparent;
+		display: grid;
+		place-items: center;
+	}
+	.avatar {
+		width: 38px;
+		height: 38px;
+		border-radius: 50%;
+		display: grid;
+		place-items: center;
+		background: var(--accent);
+		color: var(--accent-text);
+		font-size: 0.85rem;
+		font-weight: 700;
+		letter-spacing: 0.02em;
+		box-shadow: var(--shadow);
+	}
+	.badge {
+		position: absolute;
+		top: 0;
+		right: 0;
+		min-width: 18px;
+		height: 18px;
+		padding: 0 5px;
+		border-radius: 9px;
+		background: var(--danger);
+		color: #fff;
+		font-size: 0.7rem;
+		font-weight: 700;
+		line-height: 18px;
+		text-align: center;
+	}
+	.popup {
+		position: absolute;
+		top: calc(100% + 4px);
+		right: 0;
+		width: min(320px, calc(100vw - 12px - var(--safe-left) - var(--safe-right)));
+		max-height: calc(100dvh - 64px - var(--safe-top) - var(--dock-h, 0px));
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 8px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		background: var(--surface);
+		box-shadow: var(--shadow);
+	}
+	.who {
+		padding: 4px 8px 0;
+		overflow-wrap: anywhere;
+	}
+	.pages {
+		display: flex;
+		flex-direction: column;
+	}
+	.pages a {
+		display: flex;
+		align-items: center;
+		min-height: var(--touch);
+		padding: 0 8px;
+		border-radius: 6px;
+		color: var(--text);
+		text-decoration: none;
+	}
+	.pages a:hover,
+	.pages a:focus-visible,
+	.note-row:hover,
+	.note-row:focus-visible,
+	.logout:hover {
+		background: var(--surface-2);
+	}
+	.theme {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 2px;
+		padding: 2px;
+		border-radius: var(--radius);
+		background: var(--surface-2);
+	}
+	.theme button {
+		min-width: 0;
+		padding: 0 4px;
+		border: 0;
+		background: transparent;
+	}
+	.theme button.on {
+		background: var(--surface);
+		color: var(--accent);
+		font-weight: 600;
+		box-shadow: var(--shadow);
+	}
+	.notes {
+		border-top: 1px solid var(--border);
+		padding-top: 4px;
+	}
+	.notes-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 0 8px;
+		min-height: 32px;
+	}
+	.label {
+		font-size: 0.85rem;
+		color: var(--text-2);
+	}
+	.link {
+		min-height: 32px;
+		padding: 0 4px;
+		border: 0;
+		background: transparent;
+		color: var(--accent);
+		font-size: 0.85rem;
+	}
+	.notes ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.note-row {
+		width: 100%;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 2px;
+		padding: 6px 8px;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		text-align: left;
+	}
+	.note-row.unread .note-title {
+		font-weight: 700;
+	}
+	.note-title,
+	.note-body {
+		max-width: 100%;
+		overflow-wrap: anywhere;
+	}
+	.note-body,
+	.note-when {
+		font-size: 0.8rem;
+		color: var(--text-2);
+	}
+	.empty {
+		margin: 4px 8px;
+		font-size: 0.9rem;
+	}
+	.logout {
+		border: 0;
+		border-top: 1px solid var(--border);
+		border-radius: 0 0 6px 6px;
+		background: transparent;
+		color: var(--danger);
+		text-align: left;
+		padding: 0 8px;
+	}
+</style>
