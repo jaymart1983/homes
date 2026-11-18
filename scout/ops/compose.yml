@@ -153,6 +153,8 @@ services:
       - agent_trigger_favorite
       - agent_trigger_candidates
       - agent_trigger_area
+      # AiR cloud research (runbook air-cloud-agent.md).
+      - agent_trigger_air
       # DB-BACKUP: the passphrase of the backup sets. backup.sh on the host reads the same file.
       - backup_passphrase
       # AIR-PLAN S4: the Cloudflare API token of the notification email sender (SCOUT_CF_EMAIL_TOKEN_FILE).
@@ -181,7 +183,7 @@ secrets:
     file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/realtyapi_key
   anthropic_key:
     file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/anthropic_key
-  # Trigger tokens of the three cloud tasks (work packages AG-6 and OPT-RESEARCH). The worker reads a file at
+  # Trigger tokens of the four cloud tasks (AG-6, OPT-RESEARCH, AiR cloud research). The worker reads a file at
   # each fire. An empty file means "no token": the jobs of that task wait in the queue.
   # deploy.sh and rollback.sh make an empty file for each absent token file (ensure_agent_trigger_files).
   agent_trigger_favorite:
@@ -190,6 +192,8 @@ secrets:
     file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_candidates
   agent_trigger_area:
     file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_area
+  agent_trigger_air:
+    file: ${SCOUT_SECRETS_DIR:-/mnt/user/appdata/scout/secrets}/agent_trigger_air
   # DB-BACKUP: the backup passphrase. The default path is the default of SCOUT_BACKUP_PASSPHRASE_FILE in
   # scout/ops/lib/common.sh. The file must exist: deploy.sh needs it for the predeploy backup too.
   backup_passphrase:
