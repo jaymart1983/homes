@@ -41,6 +41,10 @@ INSERT INTO ops.outbox (channel, payload, state)
          ('push', '{}', 'pending');
 INSERT INTO ops.setting (key, value, updated_by)
   VALUES ('mail.test', 'true', 'test'), ('chat.test', 'true', 'test');
+-- Production has runs of the removed schedules (run_schedule_id_fkey). Seed one run on each kind.
+INSERT INTO jobs.schedule (kind, run_interval) VALUES ('mail.ingest', interval '1 hour');
+INSERT INTO jobs.run (kind, requested_by, schedule_id)
+  SELECT 'pull', 's1purge-test', id FROM jobs.schedule WHERE kind IN ('mail.ingest', 'market.app_stats');
 INSERT INTO ops.review_item (kind, refs, summary) VALUES
   ('needs_research', '{"handler": "submission_research"}', 'old'),
   ('needs_research', '{}', 'kept'),
@@ -136,6 +140,13 @@ def test_rows_of_the_removed_features_are_gone(purged: str) -> None:
     assert outbox == [("mail", "sent"), ("push", "pending")]
     assert review == [("old", "expired"), ("kept", "open"), ("old", "expired")]
     assert settings == (0,) and schedules == (0,) and column == (0,)
+    # The old runs stay as history with no schedule link.
+    with psycopg.connect(purged) as conn:
+        runs = conn.execute(
+            "SELECT count(*), count(schedule_id) FROM jobs.run WHERE requested_by = 's1purge-test'"
+        ).fetchone()
+        mail = conn.execute("SELECT count(*) FROM jobs.schedule WHERE kind LIKE 'mail.%'").fetchone()
+    assert runs == (2, 0) and mail == (0,)
 
 
 def test_repair_changes_nothing_on_a_fresh_table(purged: str) -> None:
