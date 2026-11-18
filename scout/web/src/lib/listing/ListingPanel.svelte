@@ -168,7 +168,7 @@
 		<!-- AI-11b: "Inside cluster X" or the distance, for each saved cluster rule. -->
 		<ListingClusters listingId={l.id} />
 
-		<Gallery listingId={l.id} summary={l.photos} />
+		<Gallery listingId={l.id} summary={l.photos} listing={l} onreport={openReport} onresearch={() => (tab = 'research')} />
 
 		{#if opens.length}
 			<h3>Open houses</h3>

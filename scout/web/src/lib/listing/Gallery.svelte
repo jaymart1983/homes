@@ -5,35 +5,35 @@
 	- The panel shows one photo with a left and a right arrow. The arrow keys (when the photo has the focus)
 	  and a swipe on a touch screen also change the photo. The photo list wraps at the two ends (./photoRoll.ts).
 	- The first move loads the other signed URLs. Before that the panel has the cover photo only.
-	- "Show all photos" opens a grid of thumbnails, 4 in each row. A tap on a thumbnail selects that photo.
-	- A tap on the photo opens the photo roll page /listing/<id>/photos?i=<index> in a new tab.
-	- Images use referrerpolicy="no-referrer". The thumbnails use loading="lazy".
+	- A tap on the photo or on "Show all photos" opens the full-screen photo overlay (./PhotoOverlay.svelte).
+	  The overlay adds a history entry, so the Back button closes it. The page behind it does not change.
+	  A click with a modifier key (or a middle click) opens the photo roll page /listing/<id>/photos?i=<index> in a new tab.
+	- Images use referrerpolicy="no-referrer".
 -->
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import { onDestroy, tick } from 'svelte';
 	import { api, errorText } from '../api';
 	import { proxyImage } from './links';
+	import PhotoOverlay from './PhotoOverlay.svelte';
+	import { isPlainClick, swipeStep, type ListingPhoto } from './photoOverlay';
 	import { keyStep, rollQuery, stepIndex } from './photoRoll';
-	import type { PhotoSummary } from './types';
-
-	interface Photo {
-		seq: number;
-		medium: string;
-		large: string | null;
-	}
+	import type { Listing, PhotoSummary } from './types';
 
 	interface Props {
 		listingId: number;
 		summary: PhotoSummary | null | undefined;
+		/** The listing for the data column of the photo overlay. */
+		listing?: Listing | null;
+		onreport?: () => void;
+		onresearch?: () => void;
 	}
-	let { listingId, summary }: Props = $props();
+	let { listingId, summary, listing = null, onreport, onresearch }: Props = $props();
 
-	/** A swipe moves the photo when the finger moves this many pixels sideways. */
-	const SWIPE_PX = 40;
-
-	let photos = $state<Photo[] | null>(null);
+	let photos = $state<ListingPhoto[] | null>(null);
 	let index = $state(0);
-	let grid = $state(false);
 	let busy = $state(false);
 	let error = $state('');
 	let touchX: number | null = null;
@@ -42,13 +42,18 @@
 	let cover = $derived(proxyImage(summary?.cover?.medium));
 	let total = $derived(photos?.length ?? summary?.count ?? 0);
 	let current = $derived(photos ? proxyImage(photos[index]?.medium) : cover);
-	let rollHref = $derived(`${resolve('/listing/[id]/photos', { id: String(listingId) })}${rollQuery(index)}`);
+	let rollHref = $derived(rollLink(index));
+	/** The photos for the overlay: each photo, or the cover while the list loads. */
+	let known = $derived(photos ?? (summary?.cover ? [summary.cover] : []));
+
+	function rollLink(i: number): string {
+		return `${resolve('/listing/[id]/photos', { id: String(listingId) })}${rollQuery(i)}`;
+	}
 
 	$effect(() => {
 		void listingId;
 		photos = null;
 		index = 0;
-		grid = false;
 		error = '';
 	});
 
@@ -59,7 +64,7 @@
 		busy = true;
 		error = '';
 		try {
-			const r = await api<{ photos: Photo[] }>(`/api/listings/${listingId}/photos`);
+			const r = await api<{ photos: ListingPhoto[] }>(`/api/listings/${listingId}/photos`);
 			photos = r.photos.filter((p) => proxyImage(p.medium));
 			return true;
 		} catch (err) {
@@ -73,11 +78,6 @@
 	async function step(delta: number) {
 		if (!(await ensure()) || !photos?.length) return;
 		index = stepIndex(index, delta, photos.length);
-	}
-
-	async function toggleGrid() {
-		if (!grid && !(await ensure())) return;
-		grid = !grid;
 	}
 
 	function onkey(e: KeyboardEvent) {
@@ -96,11 +96,82 @@
 	function ontouchend(e: TouchEvent) {
 		if (touchX === null) return;
 		const t = e.changedTouches[0];
-		const dx = t.clientX - touchX;
-		const dy = t.clientY - touchY;
+		const d = swipeStep(t.clientX - touchX, t.clientY - touchY);
 		touchX = null;
-		// A mostly sideways move is a swipe. A swipe to the left shows the next photo.
-		if (Math.abs(dx) >= SWIPE_PX && Math.abs(dx) > Math.abs(dy)) void step(dx < 0 ? 1 : -1);
+		if (d) void step(d);
+	}
+
+	// The photo overlay. It is a client-side layer, not a page: the map and the panels stay as they are.
+	let overlay = $state(false);
+	/** True when the overlay added its history entry. */
+	let pushed = $state(false);
+	let closing = false;
+	let returnFocus: HTMLElement | null = null;
+	let after: (() => void) | null = null;
+	let backTimer: ReturnType<typeof setTimeout> | null = null;
+
+	async function openOverlay(): Promise<void> {
+		if (overlay) return;
+		returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		overlay = true;
+		void ensure();
+		try {
+			// A history entry with the same URL: the Back button closes the overlay.
+			// eslint-disable-next-line svelte/no-navigation-without-resolve
+			await goto(page.url.href, { state: { ...page.state, photos: listingId }, shallow: true });
+			if (overlay) pushed = true;
+			else history.back();
+		} catch {
+			// The overlay also works with no history entry.
+		}
+	}
+
+	/** Close the overlay. With a history entry, go back one entry. The state change then closes the overlay. */
+	function closeOverlay(then?: () => void): void {
+		if (!overlay || closing) return;
+		closing = true;
+		after = then ?? null;
+		if (pushed && page.state.photos === listingId) {
+			history.back();
+			// The Back step normally closes the overlay at once. This is a safety net.
+			backTimer = setTimeout(() => void finish(), 600);
+		} else {
+			void finish();
+		}
+	}
+
+	async function finish(): Promise<void> {
+		if (backTimer) clearTimeout(backTimer);
+		backTimer = null;
+		if (!overlay) return;
+		overlay = false;
+		pushed = false;
+		closing = false;
+		const el = returnFocus;
+		const run = after;
+		returnFocus = null;
+		after = null;
+		await tick();
+		if (el?.isConnected) el.focus({ preventScroll: true });
+		run?.();
+	}
+
+	// The Back button: the history entry of the overlay is gone, so close the overlay.
+	$effect(() => {
+		const st = page.state.photos;
+		if (overlay && pushed && st !== listingId) void finish();
+	});
+
+	onDestroy(() => {
+		if (backTimer) clearTimeout(backTimer);
+		if (overlay && pushed && page.state.photos === listingId) history.back();
+	});
+
+	function onphoto(e: MouseEvent): void {
+		// A click with a modifier key keeps the link: the photo roll page in a new tab.
+		if (!isPlainClick(e)) return;
+		e.preventDefault();
+		void openOverlay();
 	}
 </script>
 
@@ -126,7 +197,7 @@
 		>
 			<!-- The path comes from resolve(). The query names the photo to show. -->
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-			<a href={rollHref} target="_blank" rel="noopener noreferrer" data-testid="gallery-photo">
+			<a href={rollHref} target="_blank" rel="noopener noreferrer" data-testid="gallery-photo" title="Show all photos" onclick={onphoto}>
 				<img class="cover" src={current ?? cover} alt={`Listing view ${index + 1}`} referrerpolicy="no-referrer" />
 			</a>
 			{#if total > 1}
@@ -136,18 +207,20 @@
 			{/if}
 		</div>
 		{#if total > 1}
-			<button type="button" class="more" aria-expanded={grid} disabled={busy} onclick={toggleGrid}>
-				{grid ? 'Hide photos' : `Show all ${total} photos`}
-			</button>
+			<button type="button" class="more" aria-haspopup="dialog" data-testid="gallery-all" onclick={() => openOverlay()}>Show all {total} photos</button>
 		{/if}
-		{#if grid && photos}
-			<div class="thumbs" data-testid="gallery-thumbs">
-				{#each photos as p, i (p.seq)}
-					<button type="button" class="thumb" class:on={i === index} aria-label={`Photo ${i + 1}`} aria-current={i === index} data-i={i} onclick={() => (index = i)}>
-						<img src={proxyImage(p.medium)} alt="" loading="lazy" referrerpolicy="no-referrer" />
-					</button>
-				{/each}
-			</div>
+		{#if overlay}
+			<PhotoOverlay
+				{listing}
+				photos={known}
+				{total}
+				bind:index
+				rollHref={rollLink}
+				onclose={() => closeOverlay()}
+				onreport={() => closeOverlay(onreport)}
+				onresearch={() => closeOverlay(onresearch)}
+				leave={(action) => closeOverlay(action)}
+			/>
 		{/if}
 	{/if}
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -207,30 +280,6 @@
 	}
 	.more {
 		margin-top: 8px;
-	}
-	.thumbs {
-		display: grid;
-		grid-template-columns: repeat(4, 1fr);
-		gap: 4px;
-		margin-top: 8px;
-	}
-	.thumb {
-		min-height: 0;
-		padding: 0;
-		border: 2px solid transparent;
-		border-radius: 6px;
-		background: none;
-		overflow: hidden;
-	}
-	.thumb.on {
-		border-color: var(--accent);
-	}
-	.thumb img {
-		display: block;
-		width: 100%;
-		aspect-ratio: 1;
-		object-fit: cover;
-		background: var(--surface-2);
 	}
 	.small {
 		font-size: 0.9rem;

@@ -19,6 +19,7 @@
 	import { dismiss } from '../components/dismiss';
 	import { price } from '../format';
 	import type { ListingCard } from '../listing/cards';
+	import PeekCard from '../listing/PeekCard.svelte';
 	import { notify } from '../notify/notify.svelte';
 	import { mapCommands } from '../scope/scope.svelte';
 	import RichText from '../text/RichText.svelte';
@@ -38,21 +39,11 @@
 	let listH = $state(600);
 	/** The listing cards of each tile, by "<id>:<version>". */
 	let cards = $state<Record<string, ListingCard[]>>({});
-	/** The address card under the pointer. */
 	/**
 	 * The address card under the pointer (owner, 2026-11-18): x is the pointer, mid the middle of the hovered row,
-	 * both in window pixels. The card shows right of the pointer, or left of it at the right edge of the window.
+	 * both in window pixels. ../listing/PeekCard.svelte places the card next to the pointer.
 	 */
 	let peek = $state<{ tile: number; card: ListingCard; x: number; mid: number } | null>(null);
-	let cardH = $state(170);
-	let winW = $state(1280);
-	let winH = $state(800);
-	const CARD_W = 210;
-	const CARD_GAP = 14;
-	let cardLeft = $derived(
-		peek ? (peek.x + CARD_GAP + CARD_W <= winW - 8 ? peek.x + CARD_GAP : Math.max(8, peek.x - CARD_GAP - CARD_W)) : 0
-	);
-	let cardTop = $derived(peek ? Math.round(Math.min(winH - cardH - 8, Math.max(8, peek.mid - cardH / 2))) : 0);
 
 	// The Filter panel of the top bar sets the visit filter and the order (files.svelte.ts).
 	let tiles = $derived(shownTiles(filesStore.tiles, filesStore.visitShow, filesStore.visitSort));
@@ -389,19 +380,16 @@
 	</ul>
 	{#if peek}
 		<!-- Outside the tiles: a moved tile would move a fixed card with it. -->
-		<div class="card" data-testid="address-card" style:left={`${cardLeft}px`} style:top={`${cardTop}px`} bind:offsetHeight={cardH} role="tooltip">
-			{#if peek.card.thumb}
-				<img src={peek.card.thumb} alt="" referrerpolicy="no-referrer" />
-			{:else}
-				<span class="noimg" aria-hidden="true">⌂</span>
-			{/if}
-			<span class="c-addr">{addressOf(peek.card)}</span>
-			<span class="c-sub">{[peek.card.city, peek.card.price !== null ? price(peek.card.price) : ''].filter(Boolean).join(' · ')}</span>
-		</div>
+		<PeekCard
+			testid="address-card"
+			x={peek.x}
+			mid={peek.mid}
+			photo={peek.card.thumb}
+			title={addressOf(peek.card)}
+			lines={[[peek.card.city, peek.card.price !== null ? price(peek.card.price) : ''].filter(Boolean).join(' · ')]}
+		/>
 	{/if}
 </div>
-
-<svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
 
 <style>
 	/* Desktop: the tiles at the right edge. --peek is the part of each tile that shows. */
@@ -793,49 +781,6 @@
 		font-size: 1.1rem;
 		color: var(--text-2);
 	}
-	.card {
-		position: fixed;
-		z-index: 700;
-		width: 210px;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		box-shadow: var(--shadow);
-		padding: 6px;
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		pointer-events: none;
-		animation: card-in 0.18s ease-out;
-	}
-	.card img,
-	.noimg {
-		width: 100%;
-		height: 118px;
-		object-fit: cover;
-		border-radius: 6px;
-		background: var(--surface-2);
-	}
-	.noimg {
-		display: grid;
-		place-items: center;
-		font-size: 2rem;
-		color: var(--text-2);
-	}
-	.c-addr {
-		font-weight: 650;
-		font-size: 0.85rem;
-	}
-	.c-sub {
-		font-size: 0.78rem;
-		color: var(--text-2);
-	}
-	@keyframes card-in {
-		from {
-			opacity: 0;
-			transform: translateX(6px);
-		}
-	}
 	.empty {
 		position: absolute;
 		right: 0;
@@ -851,7 +796,6 @@
 		.tile.expanded {
 			transition: none;
 		}
-		.card,
 		.panel {
 			animation: none;
 		}
@@ -947,8 +891,7 @@
 		}
 		.face,
 		.addrs,
-		.more,
-		.card {
+		.more {
 			display: none;
 		}
 	}

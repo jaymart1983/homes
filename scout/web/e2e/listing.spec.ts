@@ -404,19 +404,19 @@ test('listing panel: round icon buttons, ratings, photo arrows and thumbnails, t
 		el.dispatchEvent(new TouchEvent('touchend', { touches: [], changedTouches: [touch(200)], bubbles: true }));
 	});
 	await expect(gallery.getByTestId('gallery-pos')).toHaveText('1 / 3');
-	// "Show all photos" opens a grid of thumbnails, 4 in each row. A tap selects the photo.
+	// "Show all photos" opens the full-screen photo overlay (e2e/photo-overlay.spec.ts). A thumbnail selects the photo.
 	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
-	const thumbs = gallery.getByTestId('gallery-thumbs');
+	const overlay = page.getByTestId('photo-overlay');
+	const thumbs = overlay.getByTestId('overlay-thumbs');
 	await expect(thumbs.locator('img')).toHaveCount(3);
-	expect(await thumbs.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(4);
 	for (const src of await thumbs.locator('img').evaluateAll((els) => els.map((e) => e.getAttribute('src') ?? ''))) {
 		expect(src.startsWith(`${PROXY}/r/`)).toBe(true);
 	}
 	await thumbs.getByRole('button', { name: 'Photo 3' }).click();
-	await expect(photo).toHaveAttribute('src', `${PROXY}/r/m/photo/48/a_2.jpg?e=1&s=x`);
 	await expect(thumbs.getByRole('button', { name: 'Photo 3' })).toHaveAttribute('aria-current', 'true');
-	await gallery.getByRole('button', { name: 'Hide photos' }).click();
-	await expect(thumbs).toHaveCount(0);
+	await page.keyboard.press('Escape');
+	await expect(overlay).toHaveCount(0);
+	await expect(photo).toHaveAttribute('src', `${PROXY}/r/m/photo/48/a_2.jpg?e=1&s=x`);
 
 	// Portal links: round icon links that open only on a tap. The icons are vendored SVG paths.
 	const links = actions.getByTestId('outside-link');
@@ -547,7 +547,7 @@ test('Feed > New shows the new, active and removed counts and the lists', async 
 	await expect(page.getByTestId('listing-panel')).toContainText('$700,000');
 });
 
-test('photos: the arrows pick a photo, and a tap on the photo opens the photo roll in a new tab', async ({ page, context, baseURL }) => {
+test('photos: the arrows pick a photo, and Open in new tab of the overlay opens the photo roll', async ({ page, context, baseURL }) => {
 	await recordCsp(page);
 	await mockApi(context);
 	const net = await guardNetwork(context, baseURL!, 'mock');
@@ -561,8 +561,12 @@ test('photos: the arrows pick a photo, and a tap on the photo opens the photo ro
 	const links = gallery.getByTestId('gallery-photo');
 	await expect(links).toHaveAttribute('href', '/listing/1/photos?i=1');
 
-	// A tap on the second photo opens the roll at index 1 in a new tab.
-	const [roll] = await Promise.all([context.waitForEvent('page'), links.click()]);
+	// A tap on the second photo opens the overlay at index 1. Its "Open in new tab" opens the photo roll page.
+	// A modifier click on the panel photo also opens the roll (the link above keeps href and target).
+	await links.click();
+	const newTab = page.getByTestId('photo-overlay').getByTestId('overlay-newtab');
+	await expect(newTab).toHaveAttribute('href', '/listing/1/photos?i=1');
+	const [roll] = await Promise.all([context.waitForEvent('page'), newTab.click()]);
 	await expect(roll).toHaveURL(/\/listing\/1\/photos\?i=1$/);
 	await expect(roll).toHaveTitle(/1 Test St, Salt Lake City, UT 84101/);
 	const photo = roll.getByTestId('roll-photo');
