@@ -21,7 +21,7 @@ import pytest
 from scout.ai import budget
 from scout.air import spend
 from tests.air import dbutil
-from tests.app.conftest import apply_migrations
+from tests.app.conftest import ROLE_PASSWORD, apply_migrations
 
 DENVER = ZoneInfo("America/Denver")
 NOW = datetime(2026, 11, 17, 12, 0, tzinfo=DENVER)
@@ -29,7 +29,7 @@ NOW = datetime(2026, 11, 17, 12, 0, tzinfo=DENVER)
 
 @pytest.fixture(scope="module")
 def adb() -> Iterator[dict[str, Any]]:
-    with dbutil.air_database("airs", apply_migrations) as data:
+    with dbutil.air_database("airs", apply_migrations, ROLE_PASSWORD) as data:
         yield data
 
 

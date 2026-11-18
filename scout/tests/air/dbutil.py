@@ -18,7 +18,6 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-ROLE_PASSWORD = "air-role-" + secrets.token_hex(8)
 PASSWORD = "correct horse battery staple"
 PHOTO = "https://ssl.cdn-redfin.com/photo/48/islphoto/{n:03d}/genIslnoResize.9{n:06d}_{seq}_1.jpg"
 
@@ -73,8 +72,16 @@ def require_url() -> str:
 
 
 @contextmanager
-def air_database(prefix: str, apply_migrations: Callable[[str], None]) -> Iterator[dict[str, Any]]:
-    """Make a new database with all migrations and the AiR test rows. Yield its DSNs and user ids."""
+def air_database(
+    prefix: str,
+    apply_migrations: Callable[[str], None],
+    password: str,
+    roles: tuple[str, ...] = ("scout_app", "scout_explorer", "scout_readonly", "scout_worker"),
+) -> Iterator[dict[str, Any]]:
+    """Make a new database with all migrations and the AiR test rows. Yield its DSNs and user ids.
+
+    Roles are global to the server. Give the password that the other tests of the suite use for them.
+    """
     from scout.auth.passwords import hash_password
 
     url = require_url()
@@ -87,10 +94,10 @@ def air_database(prefix: str, apply_migrations: Callable[[str], None]) -> Iterat
     try:
         apply_migrations(dsn)
         with psycopg.connect(dsn, autocommit=True) as conn:
-            for role in ("scout_app", "scout_explorer", "scout_readonly", "scout_worker"):
+            for role in roles:
                 conn.execute(
                     sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(
-                        sql.Identifier(role), sql.Literal(ROLE_PASSWORD)
+                        sql.Identifier(role), sql.Literal(password)
                     )
                 )
             conn.execute(
@@ -105,9 +112,9 @@ def air_database(prefix: str, apply_migrations: Callable[[str], None]) -> Iterat
         role = {k: v for k, v in params.items() if k not in ("user", "password")}
         yield {
             "dsn": dsn,
-            "app": make_conninfo(**dict(role, user="scout_app", password=ROLE_PASSWORD)),
-            "worker": make_conninfo(**dict(role, user="scout_worker", password=ROLE_PASSWORD)),
-            "readonly": make_conninfo(**dict(role, user="scout_readonly", password=ROLE_PASSWORD)),
+            "app": make_conninfo(**dict(role, user="scout_app", password=password)),
+            "worker": make_conninfo(**dict(role, user="scout_worker", password=password)),
+            "readonly": make_conninfo(**dict(role, user="scout_readonly", password=password)),
             "host": params.get("host", "127.0.0.1"),
             "port": params.get("port", "5432"),
             "name": name,

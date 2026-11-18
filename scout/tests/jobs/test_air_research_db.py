@@ -21,7 +21,7 @@ from psycopg_pool import AsyncConnectionPool
 from scout.air import research, tools
 from scout.api import photos
 from tests.air import dbutil
-from tests.jobs.conftest import apply_migrations
+from tests.jobs.conftest import WORKER_PASSWORD, apply_migrations
 
 PROXY = photos.ProxyConfig(key=bytes(range(32)), origin=photos.DEFAULT_PROXY_ORIGIN)
 TASK = "Find mountain views. Judge window or door views against generic mountains."
@@ -29,7 +29,9 @@ TASK = "Find mountain views. Judge window or door views against generic mountain
 
 @pytest.fixture(scope="module")
 def adb() -> Iterator[dict[str, Any]]:
-    with dbutil.air_database("airr", apply_migrations) as data:
+    with dbutil.air_database(
+        "airr", apply_migrations, WORKER_PASSWORD, ("scout_worker", "scout_readonly")
+    ) as data:
         yield data
 
 

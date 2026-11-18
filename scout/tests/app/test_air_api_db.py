@@ -22,7 +22,7 @@ from scout.api.config import Settings, load_settings
 from scout.auth import totp
 from scout.auth.sessions import CSRF_COOKIE, CSRF_HEADER
 from tests.air import dbutil
-from tests.app.conftest import ORIGIN, apply_migrations, make_env
+from tests.app.conftest import ORIGIN, ROLE_PASSWORD, apply_migrations, make_env
 
 SCOPE = {
     "mode": "view",
@@ -40,7 +40,7 @@ SCOPE = {
 
 @pytest.fixture(scope="module")
 def adb() -> Iterator[dict[str, Any]]:
-    with dbutil.air_database("aira", apply_migrations) as data:
+    with dbutil.air_database("aira", apply_migrations, ROLE_PASSWORD) as data:
         yield data
 
 
@@ -51,9 +51,9 @@ def asettings(adb: dict[str, Any]) -> Settings:
             SCOUT_DB_HOST=adb["host"],
             SCOUT_DB_PORT=str(adb["port"]),
             SCOUT_DB_NAME=adb["name"],
-            SCOUT_DB_APP_PASSWORD=dbutil.ROLE_PASSWORD,
-            SCOUT_DB_EXPLORER_PASSWORD=dbutil.ROLE_PASSWORD,
-            SCOUT_DB_READONLY_PASSWORD=dbutil.ROLE_PASSWORD,
+            SCOUT_DB_APP_PASSWORD=ROLE_PASSWORD,
+            SCOUT_DB_EXPLORER_PASSWORD=ROLE_PASSWORD,
+            SCOUT_DB_READONLY_PASSWORD=ROLE_PASSWORD,
         )
     )
 

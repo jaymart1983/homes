@@ -18,12 +18,14 @@ from psycopg_pool import AsyncConnectionPool
 
 from scout.air import turn
 from tests.air import dbutil
-from tests.jobs.conftest import apply_migrations
+from tests.jobs.conftest import WORKER_PASSWORD, apply_migrations
 
 
 @pytest.fixture(scope="module")
 def adb() -> Iterator[dict[str, Any]]:
-    with dbutil.air_database("airt", apply_migrations) as data:
+    with dbutil.air_database(
+        "airt", apply_migrations, WORKER_PASSWORD, ("scout_worker", "scout_readonly")
+    ) as data:
         yield data
 
 
