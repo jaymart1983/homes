@@ -63,6 +63,25 @@ export async function clearThread(threadId: number): Promise<void> {
 	await api<null>(`/api/air/threads/${threadId}/clear`, { method: 'POST' });
 }
 
+/** Stop the AiR turn of the thread. Return the replies that stopped. */
+export async function stopTurn(threadId: number): Promise<Msg[]> {
+	const r = await api<{ messages: Msg[] }>(`/api/air/threads/${threadId}/stop`, { method: 'POST' });
+	return r.messages ?? [];
+}
+
+export interface Reverted {
+	/** Ids of the messages that left the thread. */
+	hidden: number[];
+	/** Text of the user message that left the thread. */
+	text: string | null;
+}
+
+/** Undo the last exchange: the last user message and each message after it leave the view and the context. */
+export async function revertLast(threadId: number): Promise<Reverted> {
+	const r = await api<Reverted>(`/api/air/threads/${threadId}/revert`, { method: 'POST' });
+	return { hidden: r.hidden ?? [], text: r.text ?? null };
+}
+
 export async function getRun(runId: number): Promise<Run> {
 	return (await api<{ run: Run }>(`/api/air/runs/${runId}`)).run;
 }

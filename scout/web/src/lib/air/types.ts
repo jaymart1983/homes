@@ -9,7 +9,7 @@ export interface AirRef {
 }
 
 export type MsgRole = 'user' | 'air' | 'event';
-export type MsgState = 'streaming' | 'done' | 'failed' | 'cap_reached';
+export type MsgState = 'streaming' | 'done' | 'failed' | 'cap_reached' | 'stopped';
 
 export interface Msg {
 	id: number;

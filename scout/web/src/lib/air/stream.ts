@@ -97,25 +97,27 @@ export function shownBody(msg: Msg, buf: StreamBuf | undefined): string {
 
 export type ScopeMode = 'view' | 'saved_area' | 'all';
 
-/** The short label of the scope chip. */
-export function scopeLabel(mode: ScopeMode, savedAreaName: string | null): string {
-	if (mode === 'all') return 'All areas';
-	if (mode === 'saved_area' && savedAreaName) return savedAreaName;
-	return 'In view';
+/** The default scope of a message: saved_area when a Saved Area is selected, else view. AiR asks when the text is not clear. */
+export function defaultMode(hasSavedArea: boolean): ScopeMode {
+	return hasSavedArea ? 'saved_area' : 'view';
 }
 
-/** The next mode when a person taps the scope chip. saved_area only when an area is selected. */
-export function nextMode(mode: ScopeMode, hasSavedArea: boolean): ScopeMode {
-	if (mode === 'view') return hasSavedArea ? 'saved_area' : 'all';
-	if (mode === 'saved_area') return 'all';
-	return 'view';
+/** A reply with no event for this time shows as failed, with Retry. */
+export const STALE_MS = 60_000;
+
+/** True when a streaming reply had no event for STALE_MS. */
+export function isStale(msg: Msg, lastEventAt: number, now: number): boolean {
+	return msg.state === 'streaming' && now - lastEventAt > STALE_MS;
 }
 
-/** The mode that applies: the override of the person, else the map mode. A saved_area without an area is view. */
-export function effectiveMode(mapMode: ScopeMode, override: ScopeMode | null, hasSavedArea: boolean): ScopeMode {
-	const mode = override ?? mapMode;
-	if (mode === 'saved_area' && !hasSavedArea) return 'view';
-	return mode;
+/** The last user message and the AiR reply after it, or null. Revert and Retry act on this pair. */
+export function lastExchange(list: Msg[]): { user: Msg; reply: Msg | null } | null {
+	for (let i = list.length - 1; i >= 0; i--) {
+		if (list[i].role !== 'user') continue;
+		const reply = list.slice(i + 1).find((m) => m.role === 'air') ?? null;
+		return { user: list[i], reply };
+	}
+	return null;
 }
 
 function usd(value: number, digits: number): string {

@@ -14,6 +14,8 @@ Rules:
 - A refusal gives the state failed with the reason. The stop reason is read before the content.
 - A request error after the send can be billed. The turn then writes one estimated usage row.
 - The API key is a file secret of the worker. This module never reads or logs it.
+- A person can stop the reply (state stopped). The writer sees it at the next flush or round. The turn
+  then ends and writes nothing more to the reply.
 """
 
 from __future__ import annotations
@@ -75,6 +77,10 @@ SUMMARY_SYSTEM = (
 )
 
 ClientFactory = Callable[[AsyncConnectionPool], AbstractAsyncContextManager[Any]]
+
+
+class TurnStopped(Exception):
+    """A person stopped the reply. The turn ends."""
 
 
 @asynccontextmanager
@@ -160,7 +166,7 @@ class Plan:
 _ROWS_SQL = """
 SELECT id, role, author_user_id, author_name, body, state, scope, created_at
   FROM core.air_message
- WHERE thread_id = %s AND id > %s AND id < %s
+ WHERE thread_id = %s AND id > %s AND id < %s AND hidden_at IS NULL
  ORDER BY id
 """
 
@@ -312,15 +318,25 @@ class ReplyWriter:
             self.body += gap
             self._pending += gap
 
+    async def check(self) -> None:
+        """Raise TurnStopped when the reply is not streaming any more."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute("SELECT state FROM core.air_message WHERE id = %s", (self._reply_id,))
+            row = await cur.fetchone()
+        if row is None or row[0] != "streaming":
+            raise TurnStopped
+
     async def flush(self) -> None:
         self._last_flush = time.monotonic()
         if not self._pending:
             return
         async with self._pool.connection() as conn, conn.transaction():
-            await conn.execute(
+            cur = await conn.execute(
                 "UPDATE core.air_message SET body = %s WHERE id = %s AND state = 'streaming'",
                 (self.body[:BODY_MAX], self._reply_id),
             )
+            if cur.rowcount == 0:
+                raise TurnStopped
             self._seq = await events.emit_delta(
                 conn, self._thread_id, self._reply_id, self._seq, self._pending
             )
@@ -359,12 +375,13 @@ async def _finish(
         for run_id in ctx.runs_started:
             refs.append({"type": "run", "id": run_id, "label": allowed.get(("run", run_id), f"Run {run_id}")})
     async with pool.connection() as conn, conn.transaction():
-        await conn.execute(
+        # A stopped reply keeps its state and text. It gets no new message event.
+        cur = await conn.execute(
             "UPDATE core.air_message SET body = %s, refs = %s, state = %s, model = coalesce(%s, model),"
-            " finished_at = now() WHERE id = %s",
+            " finished_at = now() WHERE id = %s AND state = 'streaming'",
             (text.strip()[:BODY_MAX], Jsonb(refs[:60]), state, model, reply_id),
         )
-        view = await events.emit_message(conn, reply_id)
+        view = await events.emit_message(conn, reply_id) if cur.rowcount else None
         if ctx is not None:
             for file_id, title in ctx.files_written:
                 await events.emit(conn, thread_id, "file", {"file_id": file_id, "title": title})
@@ -464,6 +481,7 @@ async def _with_client(
     final_state, notice, used_model, rounds = "done", "", None, 0
     try:
         for round_no in range(1, MAX_ROUNDS + 1):
+            await writer.check()
             writer.new_round()
             round_start = len(writer.body)
             request = session.request()
@@ -478,6 +496,20 @@ async def _with_client(
             try:
                 result = await session.send(writer.on_text)
             except asyncio.CancelledError:
+                raise
+            except TurnStopped:
+                # The request ran and can be billed. Write one estimated usage row.
+                async with pool.connection() as conn:
+                    attempt = budget.estimate_attempt(model, session.request_chars(), turn.max_tokens)
+                    await spend.settle(
+                        conn,
+                        reservation,
+                        FEATURE,
+                        [attempt],
+                        estimated=True,
+                        tool_rounds=round_no,
+                        thread_id=thread_id,
+                    )
                 raise
             except Exception as exc:  # noqa: BLE001 - each API error gets a class below.
                 log.warning(
@@ -548,6 +580,9 @@ async def _with_client(
             session.add_results(result, results, note=LAST_ROUND_TEXT if round_no == MAX_ROUNDS - 1 else None)
             await writer.flush()
         await writer.flush()
+    except TurnStopped:
+        log.info("Thread %s: a person stopped the AiR reply %s.", thread_id, reply_id)
+        final_state, notice = "stopped", ""
     except BaseException:
         await asyncio.shield(
             _finish(

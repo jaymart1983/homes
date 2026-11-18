@@ -202,6 +202,29 @@ def test_a_done_reply_does_not_run_again(adb: dict[str, Any]) -> None:
     assert run_turn(adb, dbutil.FakeClient([]), thread_id, reply_id)["skipped"] == "reply_done"
 
 
+def test_a_stopped_reply_ends_the_turn(adb: dict[str, Any]) -> None:
+    thread_id, reply_id = dbutil.make_thread(adb["dsn"], adb["users"]["jason"])
+
+    def stop_then_answer(request: dict[str, Any]) -> Any:
+        # The person presses Stop while the first request runs.
+        with psycopg.connect(adb["dsn"], autocommit=True) as conn:
+            conn.execute("UPDATE core.air_message SET state = 'stopped' WHERE id = %s", (reply_id,))
+        return dbutil.message(
+            "tool_use", [dbutil.text("Let me look."), dbutil.tool_use("list_listings", {"scope": "view"})]
+        )
+
+    client = dbutil.FakeClient([stop_then_answer])
+    out = run_turn(adb, client, thread_id, reply_id)
+    assert out["state"] == "stopped" and len(client.requests) == 1
+    reply = _reply(adb, reply_id)
+    assert reply["state"] == "stopped" and reply["body"] == ""
+    with psycopg.connect(adb["dsn"]) as conn:
+        open_res = conn.execute(
+            "SELECT count(*) FROM ops.ai_reservation WHERE released_at IS NULL"
+        ).fetchone()
+    assert open_res[0] == 0
+
+
 def test_each_read_tool_runs_as_the_worker(adb: dict[str, Any]) -> None:
     from scout.air import tools
 

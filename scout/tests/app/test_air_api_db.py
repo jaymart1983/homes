@@ -203,6 +203,37 @@ def test_clear_moves_the_context(jason: TestClient, adb: dict[str, Any]) -> None
     assert len(jason.get(f"/api/air/threads/{thread_id}/messages").json()["messages"]) == 2
 
 
+def test_stop_marks_the_reply_stopped(jason: TestClient, anna: TestClient) -> None:
+    thread_id = jason.get("/api/air/thread").json()["thread"]["id"]
+    reply_id = _send(jason, thread_id).json()["reply_id"]
+    assert anna.post(f"/api/air/threads/{thread_id}/stop", headers=_csrf(anna)).status_code == 404
+    r = jason.post(f"/api/air/threads/{thread_id}/stop", headers=_csrf(jason))
+    assert r.status_code == 200, r.text
+    assert [(m["id"], m["state"]) for m in r.json()["messages"]] == [(reply_id, "stopped")]
+    again = jason.post(f"/api/air/threads/{thread_id}/stop", headers=_csrf(jason))
+    assert again.json()["messages"] == []
+
+
+def test_revert_hides_the_last_exchange(jason: TestClient, adb: dict[str, Any]) -> None:
+    thread_id = jason.get("/api/air/thread").json()["thread"]["id"]
+    _send(jason, thread_id, text="First question")
+    second = _send(jason, thread_id, text="Second question").json()
+    r = jason.post(f"/api/air/threads/{thread_id}/revert", headers=_csrf(jason))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"hidden": [second["message"]["id"], second["reply_id"]], "text": "Second question"}
+    shown = jason.get(f"/api/air/threads/{thread_id}/messages").json()["messages"]
+    assert [m["body"] for m in shown if m["role"] == "user"] == ["First question"]
+    with psycopg.connect(adb["dsn"]) as conn:
+        state = conn.execute(
+            "SELECT state FROM core.air_message WHERE id = %s", (second["reply_id"],)
+        ).fetchone()[0]
+    assert state == "stopped"
+    jason.post(f"/api/air/threads/{thread_id}/revert", headers=_csrf(jason))
+    empty = jason.post(f"/api/air/threads/{thread_id}/revert", headers=_csrf(jason))
+    assert empty.json() == {"hidden": [], "text": None}
+    assert jason.get(f"/api/air/threads/{thread_id}/messages").json()["messages"] == []
+
+
 def test_run_read_and_cancel(jason: TestClient, anna: TestClient, adb: dict[str, Any]) -> None:
     thread_id = jason.get("/api/air/thread").json()["thread"]["id"]
     with psycopg.connect(adb["dsn"], autocommit=True) as conn:

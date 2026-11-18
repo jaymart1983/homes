@@ -201,6 +201,52 @@ async def post_message(
     return {"message": message, "reply_id": reply_id, "created": True}
 
 
+async def stop(conn: AsyncConnection, thread_id: int) -> list[dict[str, Any]]:
+    """Stop each streaming AiR reply of the thread. Return the stopped replies.
+
+    The worker sees the state stopped at its next write and ends the turn. A queued turn skips the reply.
+    Run this in a transaction.
+    """
+    rows = await events.fetch(
+        conn,
+        "UPDATE core.air_message SET state = 'stopped', finished_at = now()"
+        " WHERE thread_id = %s AND role = 'air' AND state = 'streaming' RETURNING id",
+        (thread_id,),
+    )
+    out = []
+    for row in sorted(rows, key=lambda r: int(r["id"])):
+        view = await events.emit_message(conn, int(row["id"]))
+        if view is not None:
+            out.append(view)
+    return out
+
+
+async def revert(conn: AsyncConnection, thread_id: int) -> dict[str, Any]:
+    """Undo the last exchange: hide the last user message and each message after it.
+
+    A hidden message leaves the view and the model context. A streaming reply stops first.
+    Return {hidden: [ids], text: the text of the hidden user message or None}. Run this in a transaction.
+    """
+    await stop(conn, thread_id)
+    rows = await events.fetch(
+        conn,
+        "SELECT id, body FROM core.air_message"
+        " WHERE thread_id = %s AND role = 'user' AND hidden_at IS NULL ORDER BY id DESC LIMIT 1",
+        (thread_id,),
+    )
+    if not rows:
+        return {"hidden": [], "text": None}
+    first = int(rows[0]["id"])
+    hidden = await events.fetch(
+        conn,
+        "UPDATE core.air_message SET hidden_at = now()"
+        " WHERE thread_id = %s AND id >= %s AND hidden_at IS NULL RETURNING id",
+        (thread_id, first),
+    )
+    await conn.execute("UPDATE core.air_thread SET updated_at = now() WHERE id = %s", (thread_id,))
+    return {"hidden": sorted(int(r["id"]) for r in hidden), "text": rows[0]["body"]}
+
+
 async def clear(conn: AsyncConnection, thread_id: int) -> None:
     """Start a new model context. The history stays visible."""
     await conn.execute(

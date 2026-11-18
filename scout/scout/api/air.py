@@ -6,6 +6,8 @@ Routes:
 - GET  /api/air/threads/{id}/messages?after=    Poll fallback.
 - GET  /api/air/threads/{id}/events             Server-sent events (Last-Event-ID replay).
 - POST /api/air/threads/{id}/clear              New model context. The history stays visible.
+- POST /api/air/threads/{id}/stop               Stop the reply in progress. {messages: the stopped replies}.
+- POST /api/air/threads/{id}/revert             Hide the last exchange. {hidden: [ids], text}.
 - GET  /api/air/runs/{id}, POST /api/air/runs/{id}/cancel
 - GET  /api/air/spend
 
@@ -151,6 +153,25 @@ async def clear_thread(request: Request, session: Person, thread_id: int) -> Res
         await _thread(conn, thread_id, session)
         await store.clear(conn, thread_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/threads/{thread_id}/stop")
+async def stop_turn(request: Request, session: Person, thread_id: int) -> dict[str, Any]:
+    """Stop the AiR reply in progress. The worker ends the turn at its next write."""
+    async with get_pools(request).app.connection() as conn:
+        await _thread(conn, thread_id, session)
+        async with conn.transaction():
+            stopped = await store.stop(conn, thread_id)
+    return {"messages": stopped}
+
+
+@router.post("/threads/{thread_id}/revert")
+async def revert_turn(request: Request, session: Person, thread_id: int) -> dict[str, Any]:
+    """Undo the last exchange. The last user message and each later message leave the view and the context."""
+    async with get_pools(request).app.connection() as conn:
+        await _thread(conn, thread_id, session)
+        async with conn.transaction():
+            return await store.revert(conn, thread_id)
 
 
 async def _run(conn: psycopg.AsyncConnection, run_id: int, session: SessionInfo) -> dict[str, Any]:

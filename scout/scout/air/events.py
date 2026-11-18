@@ -106,14 +106,14 @@ async def load_messages(
         rows = await fetch(
             conn,
             f"SELECT {MESSAGE_COLUMNS} FROM core.air_message"  # noqa: S608 - constant columns.
-            " WHERE thread_id = %s AND id > %s ORDER BY id LIMIT %s",
+            " WHERE thread_id = %s AND id > %s AND hidden_at IS NULL ORDER BY id LIMIT %s",
             (thread_id, after, limit),
         )
     else:
         rows = await fetch(
             conn,
             f"SELECT {MESSAGE_COLUMNS} FROM core.air_message"  # noqa: S608 - constant columns.
-            " WHERE thread_id = %s ORDER BY id DESC LIMIT %s",
+            " WHERE thread_id = %s AND hidden_at IS NULL ORDER BY id DESC LIMIT %s",
             (thread_id, limit),
         )
         rows.reverse()

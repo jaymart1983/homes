@@ -7,16 +7,16 @@ import {
 	backoffMs,
 	capReachedText,
 	chipRefs,
-	effectiveMode,
+	defaultMode,
 	hasGap,
 	lastId,
 	pollAfter,
 	newClientId,
 	newStream,
-	nextMode,
 	progressText,
 	runActive,
-	scopeLabel,
+	isStale,
+	lastExchange,
 	shownBody,
 	spendLine,
 	textRefs,
@@ -87,25 +87,25 @@ describe('lists', () => {
 	});
 });
 
-describe('scope', () => {
-	it('labels the modes', () => {
-		assert.equal(scopeLabel('view', null), 'In view');
-		assert.equal(scopeLabel('saved_area', 'Lehi'), 'Lehi');
-		assert.equal(scopeLabel('saved_area', null), 'In view');
-		assert.equal(scopeLabel('all', 'Lehi'), 'All areas');
+describe('scope and turns', () => {
+	it('defaults to the selected Saved Area, else the view', () => {
+		assert.equal(defaultMode(true), 'saved_area');
+		assert.equal(defaultMode(false), 'view');
 	});
 
-	it('cycles the modes and skips saved_area with no area', () => {
-		assert.equal(nextMode('view', true), 'saved_area');
-		assert.equal(nextMode('view', false), 'all');
-		assert.equal(nextMode('saved_area', true), 'all');
-		assert.equal(nextMode('all', true), 'view');
+	it('marks a streaming reply with no event for 60 s as stale', () => {
+		const m = { id: 3, role: 'air', author_user_id: null, body: '', state: 'streaming', refs: [], created_at: '' } as Msg;
+		assert.equal(isStale(m, 0, 59_000), false);
+		assert.equal(isStale(m, 0, 61_000), true);
+		assert.equal(isStale({ ...m, state: 'done' }, 0, 61_000), false);
 	});
 
-	it('uses the override first and never a saved_area with no area', () => {
-		assert.equal(effectiveMode('saved_area', null, true), 'saved_area');
-		assert.equal(effectiveMode('saved_area', 'all', true), 'all');
-		assert.equal(effectiveMode('view', 'saved_area', false), 'view');
+	it('finds the last question and its reply', () => {
+		const u = (id: number) => ({ id, role: 'user', author_user_id: 1, body: 'q', state: 'done', refs: [], created_at: '' }) as Msg;
+		const a = (id: number) => ({ ...u(id), role: 'air' }) as Msg;
+		assert.equal(lastExchange([]), null);
+		assert.deepEqual(lastExchange([a(1), u(2), a(3)]), { user: u(2), reply: a(3) });
+		assert.deepEqual(lastExchange([u(2)]), { user: u(2), reply: null });
 	});
 });
 
