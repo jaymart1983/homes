@@ -1,7 +1,7 @@
 <!--
 	Map (start view). AiR rebuild, stream S5 (AIR-PLAN section 4, "S5 Map").
 	Row 1: Drive, the Saved Areas dropdown, the map search.
-	Row 2: one pill for each layer that is on in Layers, then the Layers pill. A pill opens the filters of its layer.
+	Row 2: the Layers pill, then one pill for each layer that is on in Layers. A pill opens the filters of its layer.
 	The listing filters apply in the browser (lib/listing/filters.ts). The search uses local data only.
 	A link /?listing=<id> opens one listing (the Feed uses it).
 	DL-01: the deep links of section 7.5 open this page with ?c=, ?layers= and ?sel=<type>:<id>
@@ -699,12 +699,12 @@
 			<SearchBox {index} {onpick} />
 		</div>
 		<div class="pills" role="group" aria-label="Layers" data-testid="pill-bar">
-			{#each pills as p (p.key)}
-				<LayerPill key={p.key} label={p.label} count={p.count} color={p.color} changed={p.changed} title={p.title} open={openPill === p.key} onclick={() => togglePill(p.key)} />
-			{/each}
 			<button class="chip layers" aria-expanded={layersOpen} onclick={() => ((layersOpen = !layersOpen), (openPill = null))} data-testid="layers-chip">
 				<span aria-hidden="true">≡</span> Layers
 			</button>
+			{#each pills as p (p.key)}
+				<LayerPill key={p.key} label={p.label} count={p.count} color={p.color} changed={p.changed} title={p.title} open={openPill === p.key} onclick={() => togglePill(p.key)} />
+			{/each}
 		</div>
 		{#if openInfo && openInfo.key !== 'listings' && openInfo.key !== 'clusters'}
 			{@const key = openInfo.key}

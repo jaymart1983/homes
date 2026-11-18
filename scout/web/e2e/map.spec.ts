@@ -298,8 +298,8 @@ test('pills follow Layers, a pill opens its filters, no Plan notes chip', async 
 	await expect(page.getByTestId('chip-plan-notes')).toHaveCount(0);
 	await expect(page.getByText(/Plan notes/)).toHaveCount(0);
 	await expect(page.getByTestId('filters-chip')).toHaveCount(0);
-	// The Layers pill is last.
-	await expect(bar.locator('button').last()).toHaveAttribute('data-testid', 'layers-chip');
+	// The Layers pill is first, left of the layer pills.
+	await expect(bar.locator('button').first()).toHaveAttribute('data-testid', 'layers-chip');
 	// Layers turns the campground layer off: its pill goes away.
 	await page.getByTestId('layers-chip').click();
 	const sheet = page.getByTestId('layer-sheet');
@@ -309,11 +309,15 @@ test('pills follow Layers, a pill opens its filters, no Plan notes chip', async 
 	await sheet.locator('[data-layer="campgrounds"]').click();
 	await expect(bar.locator('[data-pill]')).toHaveText(['Listings (2)', 'Campgrounds (1)']);
 	await expect.poll(() => rendered(page, ['campgrounds-points'])).toBeGreaterThan(0);
-	await sheet.getByRole('button', { name: 'Close the layer list' }).click();
-	// The Listings pill opens the listing filters.
+	// A press on the map outside the sheet closes it.
+	const m = (await page.getByRole('region', { name: 'Map', exact: true }).boundingBox())!;
+	await page.mouse.click(m.x + m.width - 120, m.y + m.height / 2);
+	await expect(sheet).toHaveCount(0);
+	// The Listings pill opens the listing filters. Escape closes them.
 	await page.locator('[data-pill="listings"]').click();
 	await expect(page.getByTestId('filter-sheet')).toBeVisible();
-	await page.getByTestId('filter-sheet').getByRole('button', { name: 'Done' }).click();
+	await page.keyboard.press('Escape');
+	await expect(page.getByTestId('filter-sheet')).toHaveCount(0);
 	// The Campgrounds pill opens its popover. "Hide layer" turns the layer off.
 	await page.locator('[data-pill="campgrounds"]').click();
 	const pop = page.getByTestId('layer-popover');
