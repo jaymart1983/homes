@@ -303,7 +303,7 @@ def test_revert_restores_the_point_and_clears_the_classes(
     add_lookup(su, pid)
     other = make_place(su, "Harmons", address="Fashion Place Mall")
     apply(adb, ids=[pid, other])
-    assert klass(su, other) == ("suspect", "address-unparseable")
+    assert klass(su, other) == ("unknown", "address-unparseable")
     old_src = one(su, "SELECT old_geom_source::text FROM core.place_location_fix WHERE place_id = %s", pid)
 
     async def fn(pool: AsyncConnectionPool) -> lc.RevertResult:

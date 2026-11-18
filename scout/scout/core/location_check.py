@@ -13,8 +13,10 @@ Classes (column core.place.location_class):
   MOVE_MAX_M or less) from the point. The repair moves the point to the address point.
   A moved place keeps the class while the address point stays at its point.
 - suspect: no second source, and one of these signals: the Google name is only beyond 200 m
-  (google-name-far, from the place card), the address does not parse, the address points are spread
-  far from the point (address-elsewhere), or the ZIP code of the address is not the ZIP area of the point.
+  (google-name-far, from the place card), the address points are spread far from the point
+  (address-elsewhere), the ZIP code of the address is not the ZIP area of the point, or one Microsoft or
+  Foursquare record with confidence below 0.9 whose address has no address point
+  (address-not-found-single-source). An address that does not parse alone gives unknown.
   The map hides a suspect place by default. AiR, AiF and MCP still list it with the class.
 - unknown: none of the above.
 - reported: a person used "Wrong location" on the place card. The check never changes this class.
@@ -95,7 +97,16 @@ _TYPES = frozenset(
         "HWY", "TER", "TERRACE", "TRL", "TRAIL", "LOOP", "SQ", "CV", "COVE", "XING", "CRES", "ROW",
     }
 )  # fmt: skip
-_UNIT_RE = re.compile(r"(?:#|\b(?:STE|SUITE|UNIT|APT|BLDG|BUILDING|SPC|SPACE|FL|FLOOR)\b).*$")
+_UNIT_RE = re.compile(
+    r"(?:#|\b(?:STE|SUITE|UNIT|APT|BLDG|BUILDING|SPC|SPACE|FL|FLOOR|FC|RM|ROOM|KIOSK|STALL)\b).*$"
+)
+#: The full word of a street type. A street name that is only a type word ("3031 Pkwy Blvd") uses it.
+_TYPE_WORD = {
+    "ST": "STREET", "AVE": "AVENUE", "AV": "AVENUE", "BLVD": "BOULEVARD", "DR": "DRIVE", "RD": "ROAD",
+    "LN": "LANE", "CIR": "CIRCLE", "CT": "COURT", "PL": "PLACE", "PLZ": "PLAZA", "PKWY": "PARKWAY",
+    "HWY": "HIGHWAY", "TER": "TERRACE", "TRL": "TRAIL", "SQ": "SQUARE", "CV": "COVE", "XING": "CROSSING",
+    "CRES": "CRESCENT",
+}  # fmt: skip
 _NUMBER_RE = re.compile(r"^(\d{1,6})([A-Z]?)(?:-\d{1,6})?\s+(.+)$")
 _NAME_RE = re.compile(r"^[A-Z0-9 ]{1,40}$")
 
@@ -114,31 +125,46 @@ class Address:
         return f"{self.number}|{self.predir or ''}|{self.name}|{state}"
 
 
-def parse_address(line: str | None) -> tuple[str, Address | None]:
-    """Return ("ok", address), ("missing", None) or ("unparseable", None). A pure function."""
-    if line is None or not line.strip():
-        return "missing", None
-    text = re.sub(r"\([^)]*\)", " ", line).split(",")[0].upper().replace(".", " ")
-    text = _UNIT_RE.sub(" ", text)
-    text = " ".join(text.split())
-    m = _NUMBER_RE.match(text)
+def _segment(text: str) -> Address | None:
+    """Return the address of one comma part, or None when the part is not a street address."""
+    text = _UNIT_RE.sub(" ", text.upper().replace(".", " "))
+    m = _NUMBER_RE.match(" ".join(text.split()))
     if not m:
-        return "unparseable", None
+        return None
     number, words = m.group(1), m.group(3).split()
-    predir = None
-    if len(words) > 1 and words[0] in _DIRS:
+    predir = sufdir = street_type = None
+    # "28 South Street": a direction word before a street type only is the street name.
+    if len(words) > 1 and words[0] in _DIRS and not (len(words) == 2 and words[1] in _TYPES):
         predir = _DIRS[words.pop(0)]
-    sufdir = street_type = None
     if len(words) > 1 and words[-1] in _DIRS:
         sufdir = _DIRS[words.pop()]
     while len(words) > 1 and words[-1] in _TYPES:
         street_type = words.pop()
     if len(words) > 1 and words[-1] in _DIRS and sufdir is None:
         sufdir = _DIRS[words.pop()]
+    if len(words) == 1 and words[0] in _TYPES:
+        # "951 E Plaza Dr" and "3031 Pkwy Blvd": the street name is a type word.
+        words = [_TYPE_WORD.get(words[0], words[0])]
     name = " ".join(words)
-    if not name or not _NAME_RE.fullmatch(name) or name in _TYPES:
-        return "unparseable", None
-    return "ok", Address(number=number, predir=predir, name=name, sufdir=sufdir, street_type=street_type)
+    if not name or not _NAME_RE.fullmatch(name):
+        return None
+    return Address(number=number, predir=predir, name=name, sufdir=sufdir, street_type=street_type)
+
+
+def parse_address(line: str | None) -> tuple[str, Address | None]:
+    """Return ("ok", address), ("missing", None) or ("unparseable", None). A pure function.
+
+    The address is the first comma part that starts with a house number and a street, so a leading name
+    ("Valley Fair Mall, 3601 S. 2700 W.") and a trailing unit ("28 South Street, Fc 114A") do not matter.
+    A text with no house number ("Serving", "S 700 W") is unparseable.
+    """
+    if line is None or not line.strip():
+        return "missing", None
+    for part in re.sub(r"\([^)]*\)", " ", line).split(","):
+        addr = _segment(part)
+        if addr is not None:
+            return "ok", addr
+    return "unparseable", None
 
 
 def state_of(state: str | None, lon: float) -> str:
@@ -242,6 +268,7 @@ class Evidence:
     #: Google signal of the place card: near, match (an old match), spot, far, none or None.
     google: str | None = None
     moved_by_check: bool = False
+    confidence: float | None = None
 
 
 @dataclass(frozen=True)
@@ -249,6 +276,24 @@ class Verdict:
     cls: str
     reason: str
     move: bool = False
+
+
+#: Overture datasets that alone, with no address point and a low confidence, make a place suspect.
+WEAK_DATASETS = frozenset({"Microsoft", "Foursquare"})
+WEAK_CONFIDENCE = 0.9
+
+
+def lone_weak_record(e: Evidence) -> bool:
+    """True for one Microsoft or Foursquare record (confidence below 0.9) with no address point."""
+    ds = set(e.datasets)
+    return (
+        e.lookup == "none"
+        and e.source == "overture"
+        and len(ds) == 1
+        and ds <= WEAK_DATASETS
+        and e.confidence is not None
+        and e.confidence < WEAK_CONFIDENCE
+    )
 
 
 def classify(e: Evidence) -> Verdict:
@@ -271,12 +316,12 @@ def classify(e: Evidence) -> Verdict:
         return Verdict("moved", "address-point", move=True)
     if e.google == "far":
         return Verdict("suspect", "google-name-far")
-    if e.address_status == "unparseable":
-        return Verdict("suspect", "address-unparseable")
     if e.lookup == "ambiguous" or far_point:
         return Verdict("suspect", "address-elsewhere")
     if e.zip_mismatch:
         return Verdict("suspect", "zip-mismatch")
+    if lone_weak_record(e):
+        return Verdict("suspect", "address-not-found-single-source")
     if e.lookup == "match":
         return Verdict("unknown", "address-near")
     if e.google == "spot":
@@ -285,6 +330,9 @@ def classify(e: Evidence) -> Verdict:
         return Verdict("unknown", "google-none")
     if e.lookup == "none":
         return Verdict("unknown", "address-not-found")
+    if e.address_status == "unparseable":
+        # An address that does not parse alone is not a sign of a wrong point.
+        return Verdict("unknown", "address-unparseable")
     if e.address_status == "missing":
         return Verdict("unknown", "no-address")
     return Verdict("unknown", "single-source")
@@ -442,6 +490,7 @@ def evaluate(row: Mapping[str, Any]) -> Checked:
         zip_mismatch=bool(row.get("zip_mismatch")),
         google=google_signal(row.get("google_outcome"), row.get("name_signal")),
         moved_by_check=bool(row.get("moved_by_check")),
+        confidence=None if row.get("confidence") is None else float(row["confidence"]),
     )
     verdict = classify(ev)
     prow = PlaceRow(

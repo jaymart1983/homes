@@ -37,6 +37,13 @@ def test_parse_the_starbucks_address() -> None:
         ("123A Main Street #4", "123", None, "MAIN", None),
         ("1550 W 12th Ave", "1550", "W", "12TH", None),
         ("400 North Main", "400", "N", "MAIN", None),
+        # App-test audit 2026-11-18: these were counted as unparseable.
+        ("951 E Plaza Dr Suite 120", "951", "E", "PLAZA", None),
+        ("Valley Fair Mall, 3601 S. 2700 W.", "3601", "S", "2700", "W"),
+        ("28 South Street, Fc 114A", "28", None, "SOUTH", None),
+        ("West View Park, 6036 W 4100 S", "6036", "W", "4100", "S"),
+        ("3031 Pkwy Blvd", "3031", None, "PARKWAY", None),
+        ("Glendale Shopping Plaza, 1133 Glendale Dr", "1133", None, "GLENDALE", None),
     ],
 )
 def test_parse_common_forms(
@@ -53,7 +60,10 @@ def test_no_address_is_missing(line: str | None) -> None:
     assert lc.parse_address(line) == ("missing", None)
 
 
-@pytest.mark.parametrize("line", ["Fashion Place Mall", "PO Box 12", "Suite 4", "12", "!!!"])
+@pytest.mark.parametrize(
+    "line",
+    ["Fashion Place Mall", "PO Box 12", "Suite 4", "12", "!!!", "Serving", "S 700 W", "Salt Lake, UT 84101"],
+)
 def test_unparseable_addresses(line: str) -> None:
     assert lc.parse_address(line) == ("unparseable", None)
 
@@ -176,7 +186,6 @@ def test_a_move_beyond_the_limit_is_suspect() -> None:
 @pytest.mark.parametrize(
     ("kw", "reason"),
     [
-        ({"address_status": "unparseable"}, "address-unparseable"),
         ({"lookup": "ambiguous"}, "address-elsewhere"),
         ({"zip_mismatch": True}, "zip-mismatch"),
     ],
@@ -189,6 +198,8 @@ def test_single_source_signals_give_suspect(kw: dict[str, object], reason: str) 
     ("kw", "reason"),
     [
         ({"address_status": "missing"}, "no-address"),
+        # An address that does not parse alone is not a sign of a wrong point.
+        ({"address_status": "unparseable"}, "address-unparseable"),
         ({"google": "spot"}, "google-other-name"),
         ({"google": "none"}, "google-none"),
         ({}, "single-source"),
@@ -196,6 +207,34 @@ def test_single_source_signals_give_suspect(kw: dict[str, object], reason: str) 
 )
 def test_unknown_reasons(kw: dict[str, object], reason: str) -> None:
     assert lc.classify(ev(**kw)) == lc.Verdict("unknown", reason)
+
+
+@pytest.mark.parametrize("dataset", ["Microsoft", "Foursquare"])
+def test_a_lone_weak_record_with_no_address_point_is_suspect(dataset: str) -> None:
+    v = lc.classify(ev(datasets=(dataset,), lookup="none", confidence=0.85))
+    assert v == lc.Verdict("suspect", "address-not-found-single-source")
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"datasets": ("meta",), "lookup": "none", "confidence": 0.85},
+        {"datasets": ("AllThePlaces",), "lookup": "none", "confidence": 0.5},
+        {"lookup": "none", "confidence": 0.9},
+        {"lookup": "none", "confidence": None},
+        {"lookup": None, "confidence": 0.5},
+        {"lookup": "none", "confidence": 0.5, "nearby": True},
+        {"source": "osm", "datasets": (), "lookup": "none", "confidence": 0.5},
+    ],
+)
+def test_the_weak_record_rule_needs_each_condition(kw: dict[str, object]) -> None:
+    assert lc.classify(ev(**kw)).reason != "address-not-found-single-source"
+
+
+def test_starbucks_case_with_a_lookup_none_and_confidence_085_is_suspect() -> None:
+    # Place 12255: Microsoft only, confidence 0.85, UGRC has no point for its address.
+    v = lc.classify(ev(lookup="none", confidence=0.85))
+    assert (v.cls, v.reason) == ("suspect", "address-not-found-single-source")
 
 
 def test_classes_and_reasons_fit_the_table_checks() -> None:
