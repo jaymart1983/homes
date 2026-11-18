@@ -395,6 +395,48 @@ def _check_items(items: object, allowed: set[int]) -> list[tuple[int, str, dict[
     return out
 
 
+MAX_INCENTIVES_PER_WRITE = 25
+
+
+def _check_incentives(incentives: object, allowed: set[int]) -> list[tuple[int, dict[str, Any]]]:
+    """Check the financing incentives of a save. Each one names a listing of the run."""
+    from scout.core import mortgage_store
+
+    if not isinstance(incentives, list) or len(incentives) > MAX_INCENTIVES_PER_WRITE:
+        raise AgentError(
+            "validation_failed",
+            f"incentives must be a list of {MAX_INCENTIVES_PER_WRITE} or fewer.",
+            details=["incentives"],
+        )
+    out: list[tuple[int, dict[str, Any]]] = []
+    for n, item in enumerate(incentives):
+        if not isinstance(item, Mapping):
+            raise AgentError(
+                "validation_failed", "Each incentive must be an object.", details=[f"incentives[{n}]"]
+            )
+        lid = item.get("listing_id")
+        if not isinstance(lid, int) or isinstance(lid, bool):
+            raise AgentError(
+                "validation_failed",
+                "Each incentive needs a listing_id.",
+                details=[f"incentives[{n}].listing_id"],
+            )
+        if lid not in allowed:
+            raise AgentError(
+                "not_in_claim", "The listing is not part of the run.", details=[f"listing_id {lid}"]
+            )
+        if _PORTAL_IMAGE.search(json.dumps(item, default=str)):
+            raise AgentError(
+                "validation_failed", "The incentive names a portal image host.", details=[f"incentives[{n}]"]
+            )
+        try:
+            row = mortgage_store.clean_incentive(item)
+        except ValueError as exc:
+            raise AgentError("validation_failed", str(exc), details=[f"incentives[{n}]"]) from None
+        out.append((lid, row))
+    return out
+
+
 async def save_air_research_progress(
     claim_token: str,
     job_id: int,
@@ -402,10 +444,12 @@ async def save_air_research_progress(
     items: list[dict[str, Any]] | None = None,
     progress: dict[str, int] | None = None,
     executive_summary_md: str = "",
+    incentives: list[dict[str, Any]] | None = None,
 ) -> Any:
     """Append one section to the File, save listing results and update the progress of the run.
 
     executive_summary_md: the new executive summary of the File (its listings and the findings so far).
+    incentives: financing incentives found for listings of the run (core.listing_incentive).
     """
 
     async def body(ctx: AgentContext, conn: AsyncConnection, now: datetime) -> ToolOutput:
@@ -421,12 +465,20 @@ async def save_air_research_progress(
             return ToolOutput(result, rows=0, record={"job_id": claim.job_id, "air_run_id": run_id})
         allowed = await run_listing_ids(conn, claim.job_id)
         checked = _check_items(items or [], allowed)
-        if not text and not checked and progress is None and not exec_summary:
+        found = _check_incentives(incentives or [], allowed)
+        if not text and not checked and progress is None and not exec_summary and not found:
             raise AgentError(
                 "validation_failed",
-                "Give append_md, items, progress or executive_summary_md.",
+                "Give append_md, items, progress, executive_summary_md or incentives.",
                 details=["append_md"],
             )
+        saved_incentives: list[dict[str, int]] = []
+        if found:
+            from scout.core import mortgage_store
+
+            for lid, row in found:
+                incentive_id, _ = await mortgage_store.record_incentive(conn, lid, row, f"cloud:air:{run_id}")
+                saved_incentives.append({"listing_id": lid, "incentive_id": incentive_id})
         for lid, state, result in checked:
             await conn.execute(
                 "UPDATE core.air_run_item SET state = %s, result = %s, updated_at = now()"
@@ -480,6 +532,7 @@ async def save_air_research_progress(
             "version": version,
             "progress": {"done": done, "total": total},
             "items": counts,
+            "incentives": saved_incentives,
             "lease_until": lease.isoformat() if lease else None,
         }
         record = {
@@ -491,6 +544,7 @@ async def save_air_research_progress(
                 "executive_summary_chars": len(exec_summary),
                 "items": [{"listing_id": lid, "state": state, "result": res} for lid, state, res in checked],
                 "progress": dict(progress) if isinstance(progress, Mapping) else None,
+                "incentives": saved_incentives,
             },
         }
         audits = [

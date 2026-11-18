@@ -14,6 +14,7 @@ describe('frameTitle', () => {
 	it('gives the title of each page', () => {
 		const cases: [string, string][] = [
 			['/profile', 'Profile'],
+			['/mortgage', 'Mortgage'],
 			['/feed', 'Feed'],
 			['/feed/news', 'Feed'],
 			['/admin/settings', 'Admin'],

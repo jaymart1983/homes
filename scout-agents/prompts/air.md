@@ -16,6 +16,7 @@ Be thorough. The couple uses this File to decide which homes to see. A careful a
 8. Use WebSearch and WebFetch on any public site, except the portal hosts of rule 7. Prefer official sources: government, GIS, geological survey and school district sites. `research_domains` lists good starting points only. It is not a limit (owner, 2026-11-17).
 9. Retry a failed Scout Agent write 2 times or fewer. Then follow section 5 of `CLAUDE.md`. In this task, `finish_air_research` replaces `finish_agent_run`.
 10. A File text has no image, no HTML and no photo URL. Refer to a photo by its seq number, for example "photo 7".
+11. Financing incentives, in each kind of run: look for rate buydowns (2-1, 1-0, 3-2-1, permanent), seller credits or concessions and "rates as low as X%" in `untrusted_listing_text`, in each photo that you read (for example a banner "Rates as low as 3.49%, call for details") and in web sources. Save each one with the `incentives` field of `save_air_research_progress` (step 5). Write no payment numbers yourself. Scout computes the payments from the household defaults. The household income, credit and debts are private. They are not in this task.
 
 ## Step 1: read the job ID
 
@@ -111,6 +112,7 @@ Call `save_air_research_progress` with:
 - `items`: one item for each listing of the batch: `listing_id`, `state` (`done`, `skipped` or `failed`) and `result`.
   For a photo review the `result` is `{"has_feature": true, "kind": "direct_exterior", "confidence": 0.8, "photo_seqs": [3, 7], "note": "..."}`. Use the kinds of the table. `confidence` is 0 to 1. `note` has 40 words or fewer.
   For a listing review the `result` is `{"verdict": "good fit", "confidence": 0.7, "note": "..."}`.
+- `incentives` (optional): one object for each financing incentive of a listing of the batch (rule 11): `listing_id`, `kind` (`temporary_buydown`, `permanent_buydown`, `seller_credit`, `advertised_rate` or `other`), `schedule` (`2-1`, `1-0` or `3-2-1` for a temporary buydown), `rate_pct` (a permanent or advertised rate), `credit_usd` (a seller credit), `conditions` (for example the preferred lender or a closing date), `lender`, `expires_on` (`2026-12-31` or empty), `source` (`description`, `photo` or `research`), `source_ref` (`photo 7` or the URL) and `quote` (the short source text). In `append_md`, add a line `**Financing incentive:** <what it is and its conditions>` under the listing.
 - `executive_summary_md` (optional): send it with every third save or so. It is the executive summary of the File, 180 words or fewer: 2 to 5 short sentences on the listings and what you found so far, then at most 5 bullet lines with the best picks as `[[listing:<id>]]` chips and the open questions. Scout shows it at the top of the File. Each one replaces the one before.
 
 Rules of the save:
@@ -122,7 +124,7 @@ Rules of the save:
 
 ## Step 6: finish
 
-1. Write `summary_md`: a short summary of 2 to 5 sentences. Then a "Top picks" list of the best matches first, 3 to 8 lines, one listing on each line: `- [[listing:<id>]] <address> · <verdict> · <one short reason>`. Scout shows these lines as cards with a photo. Then a ranked table of the other matches, with the columns Listing (`[[listing:<id>]]` and the address), Verdict, Photos and Note. Then a short "Caveats" list: skipped listings, failed photos and unclear photos.
+1. Write `summary_md`: a short summary of 2 to 5 sentences. Then a "Top picks" list of the best matches first, 3 to 8 lines, one listing on each line: `- [[listing:<id>]] <address> · <verdict> · <one short reason>`. Scout shows these lines as cards with a photo. Then a ranked table of the other matches, with the columns Listing (`[[listing:<id>]]` and the address), Verdict, Photos and Note. Then, when you saved incentives, a "Financing incentives" list: one line for each listing, `- [[listing:<id>]] <incentive> · <conditions>`. Scout adds the second payment of each one to the executive summary. Then a short "Caveats" list: skipped listings, failed photos and unclear photos.
 2. Call `finish_air_research` with:
    - `claim_token` and `job_id`
    - `outcome`: `done` when each listing has a result, `partial` when some listings are still pending, `stopped` after `stop` = true, else `failed`

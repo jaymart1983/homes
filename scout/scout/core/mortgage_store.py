@@ -1,0 +1,367 @@
+"""Database steps of the mortgage feature (owner, 2026-11-18). The math is in scout.core.mortgage.
+
+Roles:
+- The profile and the offers (core.mortgage_profile, core.mortgage_offer): scout_app only.
+  load_profile(), load_offers() and save_profile() run in the app.
+- The derived terms (core.mortgage_terms), the rate cache (core.mortgage_rate) and the incentives
+  (core.listing_incentive): the app and the worker. estimate_for_listing() runs in both.
+  In the worker it reads no private table. Its result goes to an AI tool only through mortgage.ai_view().
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from datetime import date
+from typing import Any
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from scout.core import mortgage as m
+from scout.core import mortgage_rates as mr
+
+PROFILE_FIELDS = (
+    "income_amount",
+    "income_period",
+    "borrower1_score",
+    "borrower2_score",
+    "monthly_debts",
+    "down_cash",
+    "down_pct",
+    "closing_reserve",
+    "loan_type",
+    "jumbo_aware",
+    "term_years",
+    "points_max",
+    "pmi_rate_pct",
+    "tax_rate_slco_pct",
+    "tax_rate_utah_pct",
+    "tax_rate_other_pct",
+    "insurance_annual",
+    "closing_cost_pct",
+)
+OFFER_FIELDS = (
+    "lender",
+    "rate_pct",
+    "apr_pct",
+    "points",
+    "lender_credits",
+    "lock_days",
+    "lock_expires",
+    "fees",
+    "notes",
+)
+MAX_OFFERS = 10
+INCENTIVE_KINDS = ("temporary_buydown", "permanent_buydown", "seller_credit", "advertised_rate", "other")
+INCENTIVE_SOURCES = ("description", "photo", "research")
+CONFORMING_KEY = "mortgage.conforming_limit"
+RATE_DAYS = 45
+
+
+async def _rows(conn: AsyncConnection, sql: str, params: Any = ()) -> list[dict[str, Any]]:
+    cur = conn.cursor(row_factory=dict_row)
+    await cur.execute(sql, params)  # type: ignore[arg-type]
+    return list(await cur.fetchall())
+
+
+def _plain(value: Any) -> Any:
+    """Return a JSON-friendly value: a Decimal gives a float, a date gives its ISO text."""
+    if value is None or isinstance(value, bool | int | str):
+        return value
+    if isinstance(value, date):
+        return value.isoformat()
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+# ---------------------------------------------------------------- profile (app only)
+
+
+async def load_profile(conn: AsyncConnection) -> dict[str, Any] | None:
+    # The column names are constants of this module. No value of a person goes into the SQL text.
+    sql = f"SELECT {', '.join(PROFILE_FIELDS)}, updated_at FROM core.mortgage_profile"  # noqa: S608
+    rows = await _rows(conn, sql)
+    if not rows:
+        return None
+    return {k: _plain(v) for k, v in rows[0].items()}
+
+
+async def load_offers(conn: AsyncConnection) -> list[dict[str, Any]]:
+    sql = f"SELECT id, {', '.join(OFFER_FIELDS)} FROM core.mortgage_offer ORDER BY sort, id"  # noqa: S608
+    rows = await _rows(conn, sql)
+    return [{k: _plain(v) for k, v in r.items()} for r in rows]
+
+
+async def save_profile(
+    conn: AsyncConnection, profile: Mapping[str, Any], offers: Sequence[Mapping[str, Any]], actor: str
+) -> dict[str, Any]:
+    """Store the profile, replace the offers and write the derived terms, in one transaction."""
+    async with conn.transaction():
+        values = [profile.get(f) for f in PROFILE_FIELDS]
+        cols = ", ".join(PROFILE_FIELDS)
+        marks = ", ".join(["%s"] * len(PROFILE_FIELDS))
+        updates = ", ".join(f"{f} = EXCLUDED.{f}" for f in PROFILE_FIELDS)
+        sql = (
+            f"INSERT INTO core.mortgage_profile (id, {cols}, updated_by) VALUES (1, {marks}, %s)"  # noqa: S608
+            f" ON CONFLICT (id) DO UPDATE SET {updates}, updated_by = EXCLUDED.updated_by,"
+            " updated_at = now()"
+        )
+        await conn.execute(sql, (*values, actor))
+        await conn.execute("DELETE FROM core.mortgage_offer")
+        for n, offer in enumerate(offers[:MAX_OFFERS]):
+            await conn.execute(
+                f"INSERT INTO core.mortgage_offer ({', '.join(OFFER_FIELDS)}, sort)"  # noqa: S608
+                f" VALUES ({', '.join(['%s'] * len(OFFER_FIELDS))}, %s)",
+                (*[offer.get(f) for f in OFFER_FIELDS], n),
+            )
+        stored_profile = await load_profile(conn)
+        stored_offers = await load_offers(conn)
+        terms = m.derive_terms(stored_profile, stored_offers)
+        await conn.execute(
+            "INSERT INTO core.mortgage_terms (id, terms) VALUES (1, %s)"
+            " ON CONFLICT (id) DO UPDATE SET terms = EXCLUDED.terms, updated_at = now()",
+            (Jsonb(terms),),
+        )
+    return {"profile": stored_profile, "offers": stored_offers, "terms": terms}
+
+
+# ---------------------------------------------------------------- shared reads (app and worker)
+
+
+async def load_terms(conn: AsyncConnection) -> dict[str, Any]:
+    """Return the derived terms, or the defaults when the household saved no profile yet."""
+    cur = await conn.execute("SELECT terms FROM core.mortgage_terms WHERE id = 1")
+    row = await cur.fetchone()
+    return dict(row[0]) if row and isinstance(row[0], dict) else m.default_terms()
+
+
+async def conforming_limit(conn: AsyncConnection) -> int:
+    cur = await conn.execute("SELECT value FROM ops.setting WHERE key = %s", (CONFORMING_KEY,))
+    row = await cur.fetchone()
+    value = row[0] if row else None
+    if isinstance(value, int) and not isinstance(value, bool) and 300_000 <= value <= 3_000_000:
+        return value
+    return m.CONFORMING_LIMIT
+
+
+async def load_rates(conn: AsyncConnection) -> list[dict[str, Any]]:
+    return await _rows(
+        conn,
+        "SELECT source, query_key, as_of, loan_type, term_years, ltv_pct, query, median_rate"
+        " FROM core.mortgage_rate WHERE as_of > current_date - %s ORDER BY as_of DESC, id DESC LIMIT 200",
+        (RATE_DAYS,),
+    )
+
+
+async def listing_facts(conn: AsyncConnection, listing_id: int) -> dict[str, Any] | None:
+    rows = await _rows(
+        conn,
+        """
+        SELECT l.id, l.list_price, l.county, l.state, l.hoa_fee_monthly,
+               (SELECT e.ho3_mid FROM core.insurance_estimate e WHERE e.listing_id = l.id
+                 ORDER BY e.computed_at DESC LIMIT 1) AS insurance_estimate
+          FROM core.listing l WHERE l.id = %s AND l.hidden_at IS NULL
+        """,
+        (listing_id,),
+    )
+    return {k: _plain(v) for k, v in rows[0].items()} if rows else None
+
+
+async def listing_incentives(
+    conn: AsyncConnection, listing_ids: Sequence[int]
+) -> dict[int, list[dict[str, Any]]]:
+    rows = await _rows(
+        conn,
+        "SELECT id, listing_id, kind, schedule, rate_pct, credit_usd, conditions, lender, expires_on, source,"
+        " source_ref, quote, found_by, found_at FROM core.listing_incentive"
+        " WHERE listing_id = ANY(%s) AND hidden_at IS NULL ORDER BY found_at DESC, id DESC",
+        (list(listing_ids),),
+    )
+    out: dict[int, list[dict[str, Any]]] = {}
+    for r in rows:
+        out.setdefault(int(r["listing_id"]), []).append({k: _plain(v) for k, v in r.items()})
+    return out
+
+
+def market_for(
+    terms: Mapping[str, Any], b: m.Basis, rows: Sequence[Mapping[str, Any]], today: date
+) -> dict[str, Any] | None:
+    return mr.pick_market(
+        rows,
+        rate_type=b.rate_type,
+        term_years=b.term_years,
+        band=terms.get("fico_band"),
+        ltv_pct=b.ltv_pct,
+        today=today,
+    )
+
+
+async def estimate_for_listing(
+    conn: AsyncConnection,
+    listing_id: int,
+    overrides: Mapping[str, Any] | None = None,
+    *,
+    today: date | None = None,
+) -> dict[str, Any] | None:
+    """Return the full estimate of a listing with the household defaults. None: no visible listing.
+
+    Raise ValueError when the listing has no price.
+    """
+    facts = await listing_facts(conn, listing_id)
+    if facts is None:
+        return None
+    terms = await load_terms(conn)
+    limit = await conforming_limit(conn)
+    day = today or date.today()
+    b = m.basis(terms, facts, overrides, conforming_limit=limit)
+    market = market_for(terms, b, await load_rates(conn), day)
+    incentives = (await listing_incentives(conn, [listing_id])).get(listing_id, [])
+    return m.estimate(terms, facts, market, incentives, overrides, conforming_limit=limit)
+
+
+# ---------------------------------------------------------------- incentives
+
+
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _text(value: Any, limit: int) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def clean_incentive(a: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a checked incentive row. Raise ValueError with a short reason."""
+    kind = a.get("kind")
+    if kind not in INCENTIVE_KINDS:
+        raise ValueError(f"kind must be one of: {', '.join(INCENTIVE_KINDS)}.")
+    source = a.get("source")
+    if source not in INCENTIVE_SOURCES:
+        raise ValueError("source must be description, photo or research.")
+    schedule = _text(a.get("schedule"), 20) or None
+    if schedule is not None:
+        m.parse_schedule(schedule)
+    rate = a.get("rate_pct")
+    rate = float(rate) if isinstance(rate, int | float) and not isinstance(rate, bool) and rate else None
+    if rate is not None and not 0 < rate < 20:
+        raise ValueError("rate_pct must be more than 0 and less than 20.")
+    credit = a.get("credit_usd")
+    credit = (
+        float(credit) if isinstance(credit, int | float) and not isinstance(credit, bool) and credit else None
+    )
+    if credit is not None and not 0 < credit <= 1_000_000:
+        raise ValueError("credit_usd must be more than 0 and 1,000,000 or less.")
+    if kind == "temporary_buydown" and schedule is None:
+        raise ValueError("A temporary buydown needs a schedule, for example 2-1.")
+    if kind in ("permanent_buydown", "advertised_rate") and rate is None:
+        raise ValueError("This kind needs rate_pct.")
+    if kind == "seller_credit" and credit is None:
+        raise ValueError("A seller credit needs credit_usd.")
+    expires = _text(a.get("expires_on"), 10) or None
+    if expires is not None:
+        if not _DATE.match(expires):
+            raise ValueError("expires_on must be a date like 2026-12-31.")
+        date.fromisoformat(expires)
+    return {
+        "kind": kind,
+        "schedule": schedule,
+        "rate_pct": rate,
+        "credit_usd": credit,
+        "conditions": _text(a.get("conditions"), 500),
+        "lender": _text(a.get("lender"), 120),
+        "expires_on": expires,
+        "source": source,
+        "source_ref": _text(a.get("source_ref"), 500),
+        "quote": _text(a.get("quote"), 300),
+    }
+
+
+async def record_incentive(
+    conn: AsyncConnection, listing_id: int, data: Mapping[str, Any], found_by: str
+) -> tuple[int, bool]:
+    """Store one incentive. The same kind and terms again update the row. Return (id, created).
+
+    Raise ValueError for bad data or LookupError for an unknown listing.
+    """
+    row = clean_incentive(data)
+    cur = await conn.execute("SELECT 1 FROM core.listing WHERE id = %s AND hidden_at IS NULL", (listing_id,))
+    if await cur.fetchone() is None:
+        raise LookupError(f"Scout has no visible listing {listing_id}.")
+    who = _text(found_by, 80) or "air"
+    cur = await conn.execute(
+        """
+        UPDATE core.listing_incentive
+           SET found_at = now(), found_by = %(by)s,
+               conditions = coalesce(nullif(%(conditions)s, ''), conditions),
+               lender = coalesce(nullif(%(lender)s, ''), lender),
+               expires_on = coalesce(%(expires_on)s, expires_on),
+               source = %(source)s, source_ref = coalesce(nullif(%(source_ref)s, ''), source_ref),
+               quote = coalesce(nullif(%(quote)s, ''), quote)
+         WHERE id = (SELECT id FROM core.listing_incentive
+                      WHERE listing_id = %(listing)s AND kind = %(kind)s AND hidden_at IS NULL
+                        AND schedule IS NOT DISTINCT FROM %(schedule)s
+                        AND rate_pct IS NOT DISTINCT FROM %(rate_pct)s::numeric
+                        AND credit_usd IS NOT DISTINCT FROM %(credit_usd)s::numeric
+                      ORDER BY id LIMIT 1)
+        RETURNING id
+        """,
+        {**row, "listing": listing_id, "by": who},
+    )
+    found = await cur.fetchone()
+    if found is not None:
+        return int(found[0]), False
+    cur = await conn.execute(
+        """
+        INSERT INTO core.listing_incentive (listing_id, kind, schedule, rate_pct, credit_usd, conditions,
+                                            lender, expires_on, source, source_ref, quote, found_by)
+        VALUES (%(listing)s, %(kind)s, %(schedule)s, %(rate_pct)s, %(credit_usd)s, %(conditions)s, %(lender)s,
+                %(expires_on)s, %(source)s, %(source_ref)s, %(quote)s, %(by)s)
+        RETURNING id
+        """,
+        {**row, "listing": listing_id, "by": who},
+    )
+    created = await cur.fetchone()
+    assert created is not None
+    return int(created[0]), True
+
+
+def _usd(value: float) -> str:
+    return f"${value:,.0f}"
+
+
+def financing_line(est: Mapping[str, Any], inc: Mapping[str, Any]) -> str:
+    """Return one short line of a File summary: the incentive and its second payment."""
+    base = next((s for s in est.get("scenarios") or [] if s["key"] == "market"), None)
+    head = f"[[listing:{est['listing_id']}]] {inc['label']} ({inc.get('source')})"
+    if inc.get("years"):
+        steps = ", ".join(f"year {y['year']} {_usd(y['monthly']['total'])}" for y in inc["years"])
+        return f"{head}: {steps} a month (estimate)."
+    if inc.get("monthly"):
+        tail = f" vs {_usd(base['monthly']['total'])} at the market rate" if base else ""
+        rate = inc.get("effective_rate_pct")
+        at = f" at {rate:g}%" if rate is not None else ""
+        return f"{head}: {_usd(inc['monthly']['total'])} a month{at}{tail} (estimate)."
+    return f"{head}: no payment estimate."
+
+
+async def financing_lines(conn: AsyncConnection, listing_ids: Sequence[int], *, limit: int = 12) -> list[str]:
+    """Return the financing incentive lines of the listings of a File (for the executive summary)."""
+    found = await listing_incentives(conn, listing_ids)
+    lines: list[str] = []
+    for lid in listing_ids:
+        if lid not in found:
+            continue
+        try:
+            est = await estimate_for_listing(conn, lid)
+        except ValueError:
+            continue
+        if est is None:
+            continue
+        for inc in est["incentives"]:
+            lines.append(financing_line(est, inc))
+            if len(lines) >= limit:
+                return lines
+    return lines
