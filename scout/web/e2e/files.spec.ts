@@ -1,7 +1,7 @@
 // AIR-PLAN S4: the Files drawer. Tiles, open and back, autosave of the title, the text and the note,
 // the 409 notice, flag for review with the badge of the other person, comments and the ?file= deep link.
 // The tests answer /api/files, /api/users and /api/notifications with an in-memory mock.
-import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { expect, test, type BrowserContext, type Locator, type Page, type Route } from '@playwright/test';
 import { guardNetwork, mapCenter, mapPadding, mockApi, samplePadding, USER, waitForMap } from './helpers';
 
 /** True in the phone project. Below 800 px the File is one panel at a time, and its parts are tabs (FileView.svelte). */
@@ -657,4 +657,77 @@ test('Show more opens a tile downward with the executive summary and each listin
 	await expect(sum).not.toHaveAttribute('open', '');
 	await sum.locator('summary').click();
 	await expect(sum).toContainText('Five listings.');
+});
+
+/** Open the last tile with Show more. Its File holds listings 1 to 5. Return the tile panel. */
+async function openTilePanel(page: Page, context: BrowserContext, baseURL: string) {
+	const server = new FilesServer();
+	server.files[1].body_md = [1, 2, 3, 4, 5].map((id) => `[[listing:${id}]]`).join(' ');
+	server.files[1].summary_md = 'Five listings.';
+	const cards = [1, 2, 3, 4, 5].map((id) => ({ id, address: `${id} Test St`, city: 'Lehi', price: 500000, beds: 3, baths: 2, sqft: 1800, status: 'active', lat: 40.7, lon: -111.8, thumb: null }));
+	await openMap(page, context, baseURL, server);
+	await context.route('**/api/listings/cards?*', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ cards }) }));
+	await waitForMap(page);
+	const b = (await page.getByTestId('file-tile').last().boundingBox())!;
+	await page.mouse.move(b.x + 20, b.y + 20);
+	await page.getByTestId('tile-show-more').click();
+	const panel = page.getByTestId('tile-panel');
+	await expect(panel.getByTestId('tile-address')).toHaveCount(5);
+	return panel;
+}
+
+/** Move the pointer over an address until its card shows (an address arms after the slide of the tile). */
+async function hoverAddress(page: Page, addr: Locator): Promise<{ x: number; y: number }> {
+	const box = (await addr.boundingBox())!;
+	const at = { x: box.x + 30, y: box.y + box.height / 2 };
+	await expect(async () => {
+		await page.mouse.move(at.x - 4, at.y);
+		await page.mouse.move(at.x, at.y);
+		await expect(page.getByTestId('address-card')).toContainText((await addr.textContent())!.replace('⌂', '').trim(), { timeout: 500 });
+	}).toPass();
+	return at;
+}
+
+test('the address card sits next to the pointer at the height of the row, and follows the row', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), 'A phone has no hover.');
+	const panel = await openTilePanel(page, context, baseURL!);
+	const addrs = panel.getByTestId('tile-address');
+	const card = page.getByTestId('address-card');
+	const p1 = await hoverAddress(page, addrs.nth(0));
+	const c1 = (await card.boundingBox())!;
+	// The tiles are at the right edge: the card flips to the left of the pointer, close to it.
+	expect(c1.x + c1.width).toBeLessThanOrEqual(p1.x);
+	expect(p1.x - (c1.x + c1.width)).toBeLessThan(30);
+	expect(Math.abs(c1.y + c1.height / 2 - p1.y)).toBeLessThan(4);
+	const p3 = await hoverAddress(page, addrs.nth(2));
+	const c3 = (await card.boundingBox())!;
+	expect(c3.y - c1.y).toBeCloseTo(p3.y - p1.y, 0);
+	expect(c3.y).toBeGreaterThanOrEqual(0);
+	expect(c3.y + c3.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+});
+
+test('a click on an address of an open tile folds the tile, closes the card and shows the listing panel in full', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), 'A phone has no hover.');
+	const panel = await openTilePanel(page, context, baseURL!);
+	const addr = panel.getByTestId('tile-address').first();
+	await hoverAddress(page, addr);
+	await addr.click();
+	const pane = page.getByTestId('listing-panel');
+	await expect(pane).toBeVisible();
+	await expect(page.getByTestId('tile-panel')).toHaveCount(0);
+	await expect(page.getByTestId('address-card')).toHaveCount(0);
+	// The File of the listing shows half out, and the listing panel sits left of it with no overlap.
+	const half = page.locator('li[data-pulled="half"]');
+	await expect(half).toHaveCount(1);
+	await expect
+		.poll(async () => {
+			const p = (await pane.boundingBox())!;
+			const t = (await half.boundingBox())!;
+			return p.x + p.width <= t.x + 1;
+		})
+		.toBe(true);
+	// Nothing covers the close button of the panel.
+	const close = (await pane.getByRole('button', { name: 'Close' }).first().boundingBox())!;
+	const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-testid="listing-panel"]') !== null, [close.x + close.width / 2, close.y + close.height / 2]);
+	expect(hit).toBe(true);
 });

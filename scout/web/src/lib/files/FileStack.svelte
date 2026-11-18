@@ -38,7 +38,20 @@
 	/** The listing cards of each tile, by "<id>:<version>". */
 	let cards = $state<Record<string, ListingCard[]>>({});
 	/** The address card under the pointer. */
-	let peek = $state<{ tile: number; card: ListingCard; y: number } | null>(null);
+	/**
+	 * The address card under the pointer (owner, 2026-11-18): x is the pointer, mid the middle of the hovered row,
+	 * both in window pixels. The card shows right of the pointer, or left of it at the right edge of the window.
+	 */
+	let peek = $state<{ tile: number; card: ListingCard; x: number; mid: number } | null>(null);
+	let cardH = $state(170);
+	let winW = $state(1280);
+	let winH = $state(800);
+	const CARD_W = 210;
+	const CARD_GAP = 14;
+	let cardLeft = $derived(
+		peek ? (peek.x + CARD_GAP + CARD_W <= winW - 8 ? peek.x + CARD_GAP : Math.max(8, peek.x - CARD_GAP - CARD_W)) : 0
+	);
+	let cardTop = $derived(peek ? Math.round(Math.min(winH - cardH - 8, Math.max(8, peek.mid - cardH / 2))) : 0);
 
 	// The Filter panel of the top bar sets the visit filter and the order (files.svelte.ts).
 	let tiles = $derived(shownTiles(filesStore.tiles, filesStore.visitShow, filesStore.visitSort));
@@ -105,8 +118,9 @@
 	}
 
 	function arm(t: FileTile, c: ListingCard, e: PointerEvent): void {
-		if (armed === c.id || performance.now() - outAt < SLIDE_MS) return;
+		if (performance.now() - outAt < SLIDE_MS) return;
 		armed = c.id;
+		// The card follows the pointer along the row and moves to each new row.
 		showCard(t, c, e);
 	}
 
@@ -160,18 +174,25 @@
 			toggle(t);
 			return;
 		}
-		openListing(c);
+		openListing(c, t);
 	}
 
 	function showCard(t: FileTile, c: ListingCard, e: Event): void {
-		const btn = e.currentTarget as HTMLElement;
-		const li = btn.closest('li');
-		if (!li) return;
-		peek = { tile: t.id, card: c, y: btn.getBoundingClientRect().top - li.getBoundingClientRect().top };
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		const x = e instanceof PointerEvent ? e.clientX : r.left + Math.min(r.width, 40);
+		peek = { tile: t.id, card: c, x, mid: r.top + r.height / 2 };
 	}
 
-	function openListing(c: ListingCard): void {
+	/**
+	 * Open a listing of a tile. The card closes, an open tile folds, and the tile slides back until the pointer
+	 * leaves it. The tile of a File that holds the listing then shows half out, and the listing panel opens left
+	 * of it, with no overlap (the make-room shift of the map page).
+	 */
+	function openListing(c: ListingCard, t?: FileTile): void {
 		peek = null;
+		armed = null;
+		collapse();
+		if (t) rest = t.id;
 		mapCommands.selectListing(c.id);
 	}
 
@@ -223,9 +244,9 @@
 		return list.map((c) => ({ entity_type: 'listing' as const, entity_id: c.id, name: c.address }));
 	}
 
-	function openRef(type: string, id: number): boolean {
+	function openRef(type: string, id: number, t: FileTile): boolean {
 		if (type !== 'listing') return false;
-		openListing({ id } as ListingCard);
+		openListing({ id } as ListingCard, t);
 		return true;
 	}
 
@@ -302,7 +323,7 @@
 						{#if t.summary_md?.trim()}
 							<h4>Executive summary</h4>
 							<div class="sum" data-testid="tile-summary">
-								<RichText text={t.summary_md} refs={chipRefs(list)} onref={(type, id) => openRef(type, id)} />
+								<RichText text={t.summary_md} refs={chipRefs(list)} onref={(type, id) => openRef(type, id, t)} />
 							</div>
 						{/if}
 						<h4>Listings ({list.length})</h4>
@@ -359,23 +380,26 @@
 						]}>⋮</Menu
 					>
 				</span>
-				{#if peek && peek.tile === t.id}
-					<div class="card" data-testid="address-card" style:top={`${peek.y}px`} role="tooltip">
-						{#if peek.card.thumb}
-							<img src={peek.card.thumb} alt="" referrerpolicy="no-referrer" />
-						{:else}
-							<span class="noimg" aria-hidden="true">⌂</span>
-						{/if}
-						<span class="c-addr">{addressOf(peek.card)}</span>
-						<span class="c-sub">{[peek.card.city, peek.card.price !== null ? price(peek.card.price) : ''].filter(Boolean).join(' · ')}</span>
-					</div>
-				{/if}
 			</li>
 		{:else}
 			{#if !loading}<li class="empty">No Files</li>{/if}
 		{/each}
 	</ul>
+	{#if peek}
+		<!-- Outside the tiles: a moved tile would move a fixed card with it. -->
+		<div class="card" data-testid="address-card" style:left={`${cardLeft}px`} style:top={`${cardTop}px`} bind:offsetHeight={cardH} role="tooltip">
+			{#if peek.card.thumb}
+				<img src={peek.card.thumb} alt="" referrerpolicy="no-referrer" />
+			{:else}
+				<span class="noimg" aria-hidden="true">⌂</span>
+			{/if}
+			<span class="c-addr">{addressOf(peek.card)}</span>
+			<span class="c-sub">{[peek.card.city, peek.card.price !== null ? price(peek.card.price) : ''].filter(Boolean).join(' · ')}</span>
+		</div>
+	{/if}
 </div>
+
+<svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
 
 <style>
 	/* Desktop: the tiles at the right edge. --peek is the part of each tile that shows. */
@@ -765,10 +789,9 @@
 		color: var(--text-2);
 	}
 	.card {
-		position: absolute;
-		right: calc(100% + 10px);
+		position: fixed;
+		z-index: 700;
 		width: 210px;
-		margin-top: -24px;
 		background: var(--surface);
 		border: 1px solid var(--border);
 		border-radius: var(--radius);
