@@ -15,6 +15,7 @@
 	import DetailPanel from '../lib/components/DetailPanel.svelte';
 	import DriveMode from '../lib/drive/DriveMode.svelte';
 	import FilesDrawer from '../lib/files/FilesDrawer.svelte';
+	import { filesStore } from '../lib/files/files.svelte';
 	import FilterSheet from '../lib/listing/FilterSheet.svelte';
 	import { applyFilters, changedCount, hiddenByDefault, isoDate, loadFilters, saveFilters, type ListingFilters } from '../lib/listing/filters';
 	import ListingPanel from '../lib/listing/ListingPanel.svelte';
@@ -219,6 +220,7 @@
 
 	/** Select a listing and move the map to it (a map command of AiR). */
 	function showListing(id: number) {
+		filesStore.minimize();
 		selection = { kind: 'listing', id };
 		const c = pointOf(listings, id);
 		if (c) camera = { center: c, zoom: 15, nonce: Date.now() };
@@ -587,6 +589,8 @@
 
 	/** Use the stored feature, because the map turns nested values (for example the attribution list) into text. */
 	function select(s: Selection | null) {
+		// A tap on the map folds the Files drawer, so the map and the panel have room.
+		filesStore.minimize();
 		if (s?.kind !== 'place') {
 			selection = s;
 			return;
@@ -629,6 +633,7 @@
 			return;
 		}
 		camera = { center: hit.center, zoom: 16, nonce: Date.now() };
+		filesStore.minimize();
 		selection = { kind: 'listing', id: hit.id };
 	}
 </script>

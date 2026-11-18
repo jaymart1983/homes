@@ -34,6 +34,10 @@ export const filesStore = {
 	close(): void {
 		openId = null;
 	},
+	/** Fold the drawer to its tab. An open File stays open and shows again with the drawer. */
+	minimize(): void {
+		drawerOpen = false;
+	},
 	refresh(): void {
 		version += 1;
 	},

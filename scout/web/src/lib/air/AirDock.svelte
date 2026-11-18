@@ -1,78 +1,180 @@
 <!-- The AiR dock in place of the nav bar (AIR-PLAN 3.2). Owner: stream S3 (AiR).
-	Desktop: a left dock of 380 px that collapses to a 56 px rail.
-	Phone (below 800 px): a bottom bar that opens a sheet.
-	The dock sets the CSS variable --air-dock-w on the document root, so the layout can make room. -->
+	The thread is always visible. Nothing hides it.
+	Desktop (800 px and wider): a left column. Drag its right edge to change the width.
+	Phone: a bottom sheet. Drag the handle to change the height. A tap on the handle steps the height.
+	The dock sets --dock-w (desktop) or --dock-h (phone) on the document root. The map stays clear of the dock. -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import AirThread from './AirThread.svelte';
 
-	const WIDE = 380;
-	const RAIL = 56;
-	const KEY = 'scout.airDock';
+	const KEY_W = 'scout.airDockW';
+	const KEY_H = 'scout.airSheet';
+	const MIN_W = 300;
+	const MAX_W = 560;
+	const DEF_W = 380;
+	/** The lowest sheet height: the handle and the composer. */
+	const PEEK = 112;
 
-	let collapsed = $state(false);
 	let phone = $state(false);
-	let sheetOpen = $state(false);
+	let width = $state(DEF_W);
+	/** Sheet height as a fraction of the window height. 0 is the peek height. */
+	let frac = $state(0.42);
+	let dragging = $state(false);
+	let vh = $state(800);
 	let query: MediaQueryList | null = null;
 
+	let sheetPx = $derived(frac <= 0 ? PEEK : Math.max(PEEK, Math.round(frac * vh)));
+
+	function root(): CSSStyleDeclaration | null {
+		return typeof document === 'undefined' ? null : document.documentElement.style;
+	}
+
 	function apply(): void {
-		const w = phone ? 0 : collapsed ? RAIL : WIDE;
-		document.documentElement.style.setProperty('--air-dock-w', `${w}px`);
+		const s = root();
+		if (!s) return;
+		if (phone) {
+			s.setProperty('--dock-w', '0px');
+			s.setProperty('--dock-h', `${sheetPx}px`);
+		} else {
+			s.setProperty('--dock-w', `calc(${width}px + var(--safe-left, 0px))`);
+			s.setProperty('--dock-h', '0px');
+		}
 	}
 
 	function onMedia(): void {
 		phone = !!query?.matches;
+		vh = window.innerHeight;
 		apply();
 	}
 
-	onMount(() => {
+	function read(key: string): number | null {
 		try {
-			collapsed = localStorage.getItem(KEY) === 'rail';
+			const v = Number(localStorage.getItem(key));
+			return Number.isFinite(v) && localStorage.getItem(key) !== null ? v : null;
 		} catch {
-			collapsed = false;
+			return null;
 		}
+	}
+
+	function save(key: string, value: number): void {
+		try {
+			localStorage.setItem(key, String(value));
+		} catch {
+			// Storage can be off. The value stays for this page only.
+		}
+	}
+
+	onMount(() => {
+		const w = read(KEY_W);
+		if (w !== null) width = Math.min(MAX_W, Math.max(MIN_W, w));
+		const h = read(KEY_H);
+		if (h !== null) frac = Math.min(0.88, Math.max(0, h));
 		query = window.matchMedia('(max-width: 799px)');
 		query.addEventListener('change', onMedia);
+		window.addEventListener('resize', onMedia);
 		onMedia();
 	});
 
 	onDestroy(() => {
 		query?.removeEventListener('change', onMedia);
-		if (typeof document !== 'undefined') document.documentElement.style.removeProperty('--air-dock-w');
+		if (typeof window !== 'undefined') window.removeEventListener('resize', onMedia);
+		const s = root();
+		s?.removeProperty('--dock-w');
+		s?.removeProperty('--dock-h');
 	});
 
-	function toggle(): void {
-		collapsed = !collapsed;
-		try {
-			localStorage.setItem(KEY, collapsed ? 'rail' : 'open');
-		} catch {
-			// Storage can be off. The state stays for this page only.
-		}
+	// Desktop: drag the right edge.
+	function startWidth(e: PointerEvent): void {
+		e.preventDefault();
+		const el = e.currentTarget as HTMLElement;
+		el.setPointerCapture(e.pointerId);
+		dragging = true;
+		const move = (ev: PointerEvent) => {
+			width = Math.min(MAX_W, Math.max(MIN_W, ev.clientX));
+		};
+		const up = () => {
+			dragging = false;
+			el.removeEventListener('pointermove', move);
+			el.removeEventListener('pointerup', up);
+			el.removeEventListener('pointercancel', up);
+			save(KEY_W, width);
+			apply();
+		};
+		el.addEventListener('pointermove', move);
+		el.addEventListener('pointerup', up);
+		el.addEventListener('pointercancel', up);
+	}
+
+	function onWidthKey(e: KeyboardEvent): void {
+		if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+		e.preventDefault();
+		width = Math.min(MAX_W, Math.max(MIN_W, width + (e.key === 'ArrowRight' ? 20 : -20)));
+		save(KEY_W, width);
 		apply();
+	}
+
+	// Phone: drag the handle. A short tap steps peek, half, tall.
+	const STEPS = [0, 0.42, 0.85];
+
+	function startHeight(e: PointerEvent): void {
+		const el = e.currentTarget as HTMLElement;
+		el.setPointerCapture(e.pointerId);
+		const y0 = e.clientY;
+		const h0 = sheetPx;
+		let moved = false;
+		dragging = true;
+		const move = (ev: PointerEvent) => {
+			if (Math.abs(ev.clientY - y0) > 6) moved = true;
+			if (!moved) return;
+			const h = Math.min(vh * 0.88, Math.max(PEEK, h0 + (y0 - ev.clientY)));
+			frac = h <= PEEK + 4 ? 0 : h / vh;
+		};
+		const up = () => {
+			dragging = false;
+			el.removeEventListener('pointermove', move);
+			el.removeEventListener('pointerup', up);
+			el.removeEventListener('pointercancel', up);
+			if (!moved) {
+				const at = STEPS.findIndex((s) => s > frac + 0.01);
+				frac = at < 0 ? 0 : STEPS[at];
+			}
+			save(KEY_H, frac);
+			apply();
+		};
+		el.addEventListener('pointermove', move);
+		el.addEventListener('pointerup', up);
+		el.addEventListener('pointercancel', up);
+	}
+
+	/** Phone: open the sheet to half height when the person starts to type in the peek state. */
+	function onFocusIn(e: FocusEvent): void {
+		if (!phone || frac > 0) return;
+		if ((e.target as HTMLElement | null)?.tagName === 'TEXTAREA') {
+			frac = STEPS[1];
+			save(KEY_H, frac);
+			apply();
+		}
 	}
 </script>
 
 {#if phone}
-	<div class="air-dock phone" class:open={sheetOpen} data-testid="air-dock">
-		{#if sheetOpen}
-			<div class="sheet">
-				<button class="grab" onclick={() => (sheetOpen = false)} aria-label="Close AiR" title="Close">▾</button>
-				<AirThread />
-			</div>
-		{:else}
-			<button class="bar" onclick={() => (sheetOpen = true)} data-testid="air-open" title="Open AiR">Ask AiR…</button>
-		{/if}
-	</div>
-{:else}
-	<aside class="air-dock desk" class:rail={collapsed} data-testid="air-dock">
-		<button class="toggle" onclick={toggle} aria-label={collapsed ? 'Open AiR' : 'Collapse AiR'} title={collapsed ? 'Open AiR' : 'Collapse'}>
-			{collapsed ? '»' : '«'}
+	<aside
+		class="air-dock phone"
+		class:peek={frac <= 0}
+		class:dragging
+		style:height={`${sheetPx}px`}
+		data-testid="air-dock"
+		onfocusin={onFocusIn}
+	>
+		<button class="grab" onpointerdown={startHeight} aria-label="Resize AiR" title="Drag to resize" data-testid="air-grab">
+			<span></span>
 		</button>
-		{#if !collapsed}
-			<AirThread />
-		{:else}
-			<button class="rail-label" onclick={toggle} title="Open AiR">AiR</button>
-		{/if}
+		<AirThread />
+	</aside>
+{:else}
+	<aside class="air-dock desk" class:dragging style:width={`calc(${width}px + var(--safe-left, 0px))`} data-testid="air-dock">
+		<AirThread />
+		<button class="edge" aria-label="Resize AiR" title="Drag to resize" onpointerdown={startWidth} onkeydown={onWidthKey}></button>
 	</aside>
 {/if}
 
@@ -81,46 +183,40 @@
 		position: fixed;
 		top: 0;
 		bottom: 0;
-		left: var(--safe-left, 0px);
-		width: 380px;
+		left: 0;
 		z-index: 20;
 		background: var(--surface);
 		border-right: 1px solid var(--border);
-		box-shadow: var(--shadow);
 		display: flex;
 		flex-direction: column;
 		padding-top: var(--safe-top, 0px);
+		padding-left: var(--safe-left, 0px);
 	}
-	.desk.rail {
-		width: 56px;
-		align-items: center;
-	}
-	.toggle {
+	.edge {
 		position: absolute;
-		top: calc(6px + var(--safe-top, 0px));
-		right: 6px;
-		z-index: 1;
-		background: transparent;
+		top: 0;
+		bottom: 0;
+		right: -4px;
+		width: 8px;
+		height: auto;
+		min-height: 0;
+		padding: 0;
 		border: none;
-		color: var(--text-2);
-		cursor: pointer;
-		font-size: 1rem;
-	}
-	.desk.rail .toggle {
-		position: static;
-		margin-top: 8px;
-	}
-	.rail-label {
-		writing-mode: vertical-rl;
-		margin-top: 12px;
+		border-radius: 0;
 		background: transparent;
-		border: none;
-		color: var(--text);
-		font-weight: 600;
-		cursor: pointer;
+		box-shadow: none;
+		cursor: col-resize;
+		z-index: 2;
+		touch-action: none;
 	}
-	.desk :global(.air-thread .bar) {
-		padding-right: 32px;
+	.edge:hover,
+	.edge:focus-visible,
+	.dragging .edge {
+		background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
+		outline: none;
+	}
+	.dragging {
+		user-select: none;
 	}
 	.phone {
 		position: fixed;
@@ -128,34 +224,41 @@
 		right: 0;
 		bottom: 0;
 		z-index: 30;
-	}
-	.bar {
-		display: block;
-		width: calc(100% - 16px);
-		margin: 0 8px calc(8px + var(--safe-bottom, 0px));
-		min-height: var(--touch, 44px);
-		text-align: left;
-		padding: 8px 14px;
-		border-radius: 999px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--text-2);
-		box-shadow: var(--shadow);
-	}
-	.sheet {
-		height: 75vh;
 		background: var(--surface);
 		border-top: 1px solid var(--border);
-		border-radius: 14px 14px 0 0;
-		box-shadow: var(--shadow);
+		border-radius: 16px 16px 0 0;
+		box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.12);
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
+		transition: height 0.18s ease;
+	}
+	.phone.dragging {
+		transition: none;
 	}
 	.grab {
-		background: transparent;
+		flex: none;
+		display: grid;
+		place-items: center;
+		height: 20px;
+		min-height: 20px;
+		width: 100%;
+		padding: 0;
 		border: none;
-		color: var(--text-2);
-		padding: 4px;
+		border-radius: 0;
+		background: transparent;
+		cursor: grab;
+		touch-action: none;
+	}
+	.grab span {
+		width: 40px;
+		height: 4px;
+		border-radius: 2px;
+		background: var(--border);
+	}
+	/* Peek: the composer only. */
+	.phone.peek :global(.air-thread .bar),
+	.phone.peek :global(.air-thread .list) {
+		display: none;
 	}
 </style>

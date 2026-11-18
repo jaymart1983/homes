@@ -156,7 +156,7 @@
 	@media (min-width: 800px) {
 		.panel {
 			left: auto;
-			right: 12px;
+			right: calc(8px + var(--files-w, 0px));
 			top: 72px;
 			bottom: 12px;
 			width: 360px;

@@ -41,6 +41,12 @@
 		};
 	});
 
+	// The width of the Files drawer at the right edge of the map. Map panels keep clear of it.
+	$effect(() => {
+		const w = !filesStore.drawerOpen ? 44 : filesStore.openId !== null ? 480 : 340;
+		document.documentElement.style.setProperty('--files-w', `${w}px`);
+	});
+
 	// Reload the tiles when the drawer opens and on each filesStore.refresh().
 	$effect(() => {
 		void filesStore.version;
@@ -89,7 +95,7 @@
 				<h2>Files</h2>
 				<InfoTip text="Notes on houses and neighborhoods. AiR can write Files too. Changes save automatically." />
 				<span class="grow"></span>
-				<button type="button" class="icon" aria-label="Close Files" onclick={() => (filesStore.drawerOpen = false)}
+				<button type="button" class="icon" aria-label="Close Files" onclick={() => filesStore.minimize()}
 					>×</button
 				>
 			</header>
@@ -137,7 +143,22 @@
 			</ul>
 		</aside>
 	{/if}
-	{#if filesStore.openId !== null}
+	{#if filesStore.drawerOpen}
+		<button
+			type="button"
+			class="fold"
+			class:wide={filesStore.openId !== null}
+			data-testid="files-collapse"
+			aria-label="Collapse Files"
+			title="Collapse"
+			onclick={() => filesStore.minimize()}
+		>
+			<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"
+				><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg
+			>
+		</button>
+	{/if}
+	{#if filesStore.drawerOpen && filesStore.openId !== null}
 		{#key filesStore.openId}
 			<FileView id={filesStore.openId} />
 		{/key}
@@ -298,10 +319,38 @@
 	.empty {
 		padding: 12px 4px;
 	}
+	.fold {
+		position: absolute;
+		z-index: 14;
+		top: 50%;
+		right: calc(min(340px, 100%) - 14px);
+		transform: translateY(-50%);
+		width: 28px;
+		height: 28px;
+		min-height: 28px;
+		padding: 0;
+		border-radius: 50%;
+		display: grid;
+		place-items: center;
+		background: var(--surface);
+		color: var(--text-2);
+		border: 1px solid var(--border);
+		box-shadow: var(--shadow);
+	}
+	.fold.wide {
+		right: calc(min(480px, 100%) - 14px);
+	}
+	.fold:hover {
+		color: var(--accent);
+		border-color: var(--accent);
+	}
 	@media (max-width: 700px) {
+		.fold {
+			display: none;
+		}
 		.tab {
 			top: auto;
-			bottom: calc(76px + var(--safe-bottom));
+			bottom: calc(12px + var(--safe-bottom));
 			transform: none;
 			writing-mode: horizontal-tb;
 			padding: 8px 14px;
