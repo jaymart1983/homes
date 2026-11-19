@@ -13,7 +13,9 @@
 	import { date } from '../format';
 	import { loadEvidence, type ProxyPhoto } from '../gallery/evidence';
 	import { proxyImage } from './links';
-	import { listingMarks } from './marks.svelte';
+	import { session } from '../session.svelte';
+	import { actorOf, listingMarks } from './marks.svelte';
+	import { ratingValue } from './ratings';
 
 	interface Props {
 		listingId: number;
@@ -28,8 +30,33 @@
 	let error = $state('');
 	let busy = $state(false);
 	let nonce = $state(0);
-	// "Start research" shows only for a favorite. Each job starts a cloud session and uses a weekly slot.
+	// Research needs a favorite (design 3.2). Each job starts a cloud session and uses a weekly slot.
 	let favorite = $derived(listingMarks.of(listingId).some((m) => m.is_favorite));
+	let me = $derived(session.user?.id ?? null);
+	/** The rating of the person who is logged in, or null. */
+	let mine = $derived(listingMarks.of(listingId).find((m) => actorOf(m) === 'user' && m.user_id === me)?.rating ?? null);
+	/** True while a research job waits or runs. */
+	let running = $derived(!!view?.status && view.status.code !== 'failed' && view.status.code !== 'ready');
+
+	/**
+	 * Owner, 2026-11-18: a listing with no report always offers "Start research". With no favorite, the button
+	 * first sets a thumb up ("Like") for this person, so that the server accepts the job. A thumb down blocks it.
+	 */
+	async function start() {
+		if (!favorite) {
+			busy = true;
+			error = '';
+			try {
+				await listingMarks.set(listingId, { rating: ratingValue('up', 2) });
+			} catch (err) {
+				error = errorText(err);
+				busy = false;
+				return;
+			}
+			busy = false;
+		}
+		await again();
+	}
 
 	$effect(() => {
 		const id = listingId;
@@ -101,7 +128,17 @@
 		{#if !view.report}
 			<p class="muted" data-testid="research-none">No report yet.</p>
 			<!-- The server refuses research for a listing with no report and no favorite (design 3.2). -->
-			{#if favorite}<button data-testid="research-start" disabled={busy || (view.status !== null && view.status.code !== 'failed' && view.status.code !== 'ready')} onclick={again}>Start research</button>{/if}
+			{#if favorite || mine === null}
+				<button
+					class="primary"
+					data-testid="research-start"
+					title={favorite ? 'Queue a research job' : 'Thumb up (Like), then queue a research job'}
+					disabled={busy || running}
+					onclick={start}>{favorite ? 'Start research' : 'Thumb up and research'}</button
+				>
+			{:else}
+				<button data-testid="research-start" disabled title="Research needs a thumb up. Your thumb down blocks it.">Start research</button>
+			{/if}
 		{:else}
 			{@const rep = view.report}
 			<header class="head">

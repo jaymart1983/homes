@@ -1,8 +1,9 @@
 // Unit tests of the photo overlay layout and index rules and of the hover card rules. The tests send no request.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isPlainClick, overlayKey, overlayLayout, preloadOrder, stripScroll, swipeStep, STACK_BELOW } from '../../src/lib/listing/photoOverlay.ts';
-import { peekPosition, PEEK_GAP, PEEK_W } from '../../src/lib/listing/peek.ts';
+import { gridColumns, gridMove, isPlainClick, overlayKey, overlayLayout, paneColumns, paneGridHeight, preloadOrder, swipeStep, STACK_BELOW, zoomOrigin } from '../../src/lib/listing/photoOverlay.ts';
+import { peekPosition, PEEK_GAP, PEEK_W, previewPlace } from '../../src/lib/listing/peek.ts';
+import { clampPan, MAX_ZOOM, NO_ZOOM, panBy, toggleAt, wheelFactor, zoomAt } from '../../src/lib/listing/zoom.ts';
 import { HoverDelay, HOVER_MS, TOUCH_GRACE_MS, type PeekData, type Timers } from '../../src/lib/map/listingHover.ts';
 
 describe('overlayLayout', () => {
@@ -58,22 +59,6 @@ describe('swipeStep', () => {
 		assert.equal(swipeStep(-30, 0), 0);
 		assert.equal(swipeStep(-50, 80), 0);
 		assert.equal(swipeStep(50, 50), 0);
-	});
-});
-
-describe('stripScroll', () => {
-	it('keeps the scroll when the thumbnail shows fully', () => {
-		assert.equal(stripScroll(100, 90, 0, 400), 0);
-	});
-
-	it('scrolls right to show a thumbnail past the right edge', () => {
-		// The thumbnail ends at 590. The view shows 0 to 400. 590 + 8 - 400 = 198.
-		assert.equal(stripScroll(500, 90, 0, 400), 198);
-	});
-
-	it('scrolls left to show a thumbnail before the left edge', () => {
-		assert.equal(stripScroll(100, 90, 300, 400), 92);
-		assert.equal(stripScroll(4, 90, 300, 400), 0);
 	});
 });
 
@@ -182,5 +167,102 @@ describe('HoverDelay', () => {
 		h.move(data(1));
 		advance(HOVER_MS);
 		assert.deepEqual(seen, [1]);
+	});
+});
+
+describe('gridColumns', () => {
+	it('gives 2 on a phone and about 4 on a desktop', () => {
+		assert.equal(gridColumns(390, 'stack'), 2);
+		assert.equal(gridColumns(1280, 'split'), 4);
+		assert.equal(gridColumns(800, 'split'), 3);
+		assert.equal(gridColumns(2560, 'split'), 6);
+	});
+});
+
+describe('gridMove', () => {
+	it('moves one tile sideways and stops at the ends', () => {
+		assert.equal(gridMove('ArrowRight', 0, 10, 4), 1);
+		assert.equal(gridMove('ArrowRight', 9, 10, 4), 9);
+		assert.equal(gridMove('ArrowLeft', 0, 10, 4), 0);
+	});
+
+	it('moves one row up and down, and stays with no tile there', () => {
+		assert.equal(gridMove('ArrowDown', 1, 10, 4), 5);
+		assert.equal(gridMove('ArrowDown', 7, 10, 4), 7);
+		assert.equal(gridMove('ArrowUp', 5, 10, 4), 1);
+		assert.equal(gridMove('ArrowUp', 2, 10, 4), 2);
+	});
+
+	it('goes to the ends with Home and End and ignores other keys', () => {
+		assert.equal(gridMove('End', 0, 10, 4), 9);
+		assert.equal(gridMove('Home', 7, 10, 4), 0);
+		assert.equal(gridMove('Enter', 3, 10, 4), null);
+		assert.equal(gridMove('ArrowRight', 0, 0, 4), null);
+	});
+});
+
+describe('zoomOrigin', () => {
+	const view = { left: 0, top: 0, right: 1000, bottom: 600 };
+	it('grows from the center in the middle of the grid', () => {
+		assert.equal(zoomOrigin({ left: 400, top: 200, right: 600, bottom: 333 }, view), 'center center');
+	});
+	it('grows away from a near edge', () => {
+		assert.equal(zoomOrigin({ left: 10, top: 10, right: 210, bottom: 143 }, view), 'left top');
+		assert.equal(zoomOrigin({ left: 790, top: 460, right: 990, bottom: 593 }, view), 'right bottom');
+	});
+});
+
+describe('pane grid', () => {
+	it('has 4 tiles in each row, 3 on a phone', () => {
+		assert.equal(paneColumns(1280), 4);
+		assert.equal(paneColumns(390), 3);
+	});
+	it('is 2.5 rows high', () => {
+		// 4 tiles of (348 - 12) / 4 = 84 px wide, 56 px high. 2.5 rows and 2 gaps: 140 + 8.
+		assert.equal(paneGridHeight(348, 4, 4), 148);
+	});
+});
+
+describe('previewPlace', () => {
+	const area = { left: 900, top: 300, right: 1248, bottom: 450 };
+	it('shows the preview above the tile with a gap, as wide as the photo area', () => {
+		const p = previewPlace({ left: 900, top: 400, right: 984, bottom: 456 }, area, 1280, 800);
+		assert.deepEqual(p, { left: 900, top: 400 - 16 - 218, width: 348, height: 218, below: false });
+	});
+	it('shows the preview below the tile with no room above', () => {
+		const p = previewPlace({ left: 900, top: 120, right: 984, bottom: 176 }, area, 1280, 800);
+		assert.equal(p.below, true);
+		assert.equal(p.top, 176 + 16);
+	});
+	it('stays inside the window', () => {
+		const p = previewPlace({ left: 0, top: 400, right: 84, bottom: 456 }, { left: -20, top: 0, right: 2000, bottom: 0 }, 1280, 800);
+		assert.equal(p.left, 8);
+		assert.equal(p.width, 1280 - 16);
+	});
+});
+
+describe('zoom', () => {
+	it('zooms around the point and keeps that point in place', () => {
+		const z = zoomAt(NO_ZOOM, 2, 100, 50, 400, 300);
+		assert.deepEqual(z, { s: 2, x: -100, y: -50 });
+	});
+	it('stays between 1 and the maximum scale', () => {
+		assert.deepEqual(zoomAt(NO_ZOOM, 0.5, 100, 50, 400, 300), NO_ZOOM);
+		assert.equal(zoomAt(NO_ZOOM, 100, 0, 0, 400, 300).s, MAX_ZOOM);
+	});
+	it('keeps the photo over the frame when it pans', () => {
+		const z = { s: 2, x: -100, y: -50 };
+		assert.deepEqual(panBy(z, 500, 500, 400, 300), { s: 2, x: 0, y: 0 });
+		assert.deepEqual(panBy(z, -900, -900, 400, 300), { s: 2, x: -400, y: -300 });
+		assert.deepEqual(clampPan({ s: 1, x: 30, y: 30 }, 400, 300), NO_ZOOM);
+	});
+	it('toggles 2x at the point with a double tap', () => {
+		const z = toggleAt(NO_ZOOM, 200, 150, 400, 300);
+		assert.deepEqual(z, { s: 2, x: -200, y: -150 });
+		assert.deepEqual(toggleAt(z, 10, 10, 400, 300), NO_ZOOM);
+	});
+	it('zooms in for a pinch out on a trackpad', () => {
+		assert.ok(wheelFactor(-10) > 1);
+		assert.ok(wheelFactor(10) < 1);
 	});
 });

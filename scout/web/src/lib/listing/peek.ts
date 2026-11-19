@@ -17,3 +17,29 @@ export function peekPosition(x: number, mid: number, cardH: number, winW: number
 	const top = Math.round(Math.min(winH - cardH - EDGE, Math.max(EDGE, mid - cardH / 2)));
 	return { left, top };
 }
+
+/** A rectangle in window px. */
+export interface Rect {
+	left: number;
+	top: number;
+	right: number;
+	bottom: number;
+}
+
+/** The room between the hovered tile and the photo preview, in px. */
+export const PREVIEW_GAP = 16;
+
+/**
+ * The place of the large photo preview of the panel grid (./Gallery.svelte, owner 2026-11-18). The preview has the
+ * width of the photo area and a 16:10 ratio. It shows above the hovered tile with a gap, so it never covers the tile.
+ * With no room above, it shows below the tile. It stays inside the window.
+ */
+export function previewPlace(tile: Rect, area: Rect, winW: number, winH: number, gap = PREVIEW_GAP): { left: number; top: number; width: number; height: number; below: boolean } {
+	const width = Math.min(area.right - area.left, winW - 2 * EDGE);
+	const height = Math.round(width / 1.6);
+	const left = Math.round(Math.min(winW - EDGE - width, Math.max(EDGE, area.left)));
+	const above = tile.top - gap - height;
+	if (above >= EDGE) return { left, top: Math.round(above), width, height, below: false };
+	const below = Math.min(winH - EDGE - height, tile.bottom + gap);
+	return { left, top: Math.round(below), width, height, below: true };
+}
