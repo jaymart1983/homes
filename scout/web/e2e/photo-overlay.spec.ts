@@ -304,7 +304,7 @@ test('photo grid: pane preview, overlay grid, lightbox zoom and keys, Research t
 	await expect(side).toContainText('Bright home with a large yard.');
 	await side.getByTestId('action-research').click();
 	await expect(side.getByTestId('tab-research')).toHaveAttribute('aria-selected', 'true');
-	await expect(side.getByTestId('research-start')).toHaveText('Thumb up and research');
+	await expect(side.getByTestId('research-start')).toHaveText('Start research');
 	await expect(side.getByTestId('research-start')).toBeEnabled();
 	// The panel behind did not change its tab (the overlay is inside the panel in the DOM, so take the first tab).
 	await expect(panel.getByTestId('tab-research').first()).toHaveAttribute('aria-selected', 'false');

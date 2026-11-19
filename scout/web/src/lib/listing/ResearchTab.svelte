@@ -15,7 +15,6 @@
 	import { proxyImage } from './links';
 	import { session } from '../session.svelte';
 	import { actorOf, listingMarks } from './marks.svelte';
-	import { ratingValue } from './ratings';
 
 	interface Props {
 		listingId: number;
@@ -30,31 +29,17 @@
 	let error = $state('');
 	let busy = $state(false);
 	let nonce = $state(0);
-	// Research needs a favorite (design 3.2). Each job starts a cloud session and uses a weekly slot.
-	let favorite = $derived(listingMarks.of(listingId).some((m) => m.is_favorite));
+	// Owner, 2026-11-18: "Start research" is an explicit request. The server needs no favorite for it.
+	// Each job starts a cloud session and uses a weekly slot. The AI monthly cap applies on the server.
 	let me = $derived(session.user?.id ?? null);
 	/** The rating of the person who is logged in, or null. */
 	let mine = $derived(listingMarks.of(listingId).find((m) => actorOf(m) === 'user' && m.user_id === me)?.rating ?? null);
 	/** True while a research job waits or runs. */
 	let running = $derived(!!view?.status && view.status.code !== 'failed' && view.status.code !== 'ready');
 
-	/**
-	 * Owner, 2026-11-18: a listing with no report always offers "Start research". With no favorite, the button
-	 * first sets a thumb up ("Like") for this person, so that the server accepts the job. A thumb down blocks it.
-	 */
+	/** Start research. After an own thumb down, ask first. The button sets no rating. */
 	async function start() {
-		if (!favorite) {
-			busy = true;
-			error = '';
-			try {
-				await listingMarks.set(listingId, { rating: ratingValue('up', 2) });
-			} catch (err) {
-				error = errorText(err);
-				busy = false;
-				return;
-			}
-			busy = false;
-		}
+		if (mine !== null && mine < 0 && !confirm('You marked this not for us. Research anyway?')) return;
 		await again();
 	}
 
@@ -127,18 +112,7 @@
 		{#if view.agents_paused && view.status && view.status.code !== 'ready'}<p class="muted small" title="The owner paused the cloud agents. Queued jobs wait.">Agents paused</p>{/if}
 		{#if !view.report}
 			<p class="muted" data-testid="research-none">No report yet.</p>
-			<!-- The server refuses research for a listing with no report and no favorite (design 3.2). -->
-			{#if favorite || mine === null}
-				<button
-					class="primary"
-					data-testid="research-start"
-					title={favorite ? 'Queue a research job' : 'Thumb up (Like), then queue a research job'}
-					disabled={busy || running}
-					onclick={start}>{favorite ? 'Start research' : 'Thumb up and research'}</button
-				>
-			{:else}
-				<button data-testid="research-start" disabled title="Research needs a thumb up. Your thumb down blocks it.">Start research</button>
-			{/if}
+			<button class="primary" data-testid="research-start" title="Queue a research job" disabled={busy || running} onclick={start}>Start research</button>
 		{:else}
 			{@const rep = view.report}
 			<header class="head">
