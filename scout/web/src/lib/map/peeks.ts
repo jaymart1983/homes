@@ -98,6 +98,7 @@ const REPORT_KIND: Record<string, string> = { parcel: 'Parcel', permit: 'Permit'
 /** The peek function of each layer. The layer ids are the MapLibre layer ids. */
 export const PEEKS: Record<string, PeekFn> = {
 	'listings-selected': listing,
+	'listings-pinned': listing,
 	'listings-price': listing,
 	'listings-stacks': listing,
 	'listings-dots': listing,

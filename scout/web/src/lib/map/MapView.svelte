@@ -53,7 +53,7 @@
 	import { addAreaReportLayers, AREA_REPORT, readAreaReportColors, setAreaReportData } from './layers/areaReport';
 	import { addClusterLayers, AMENITY_CLUSTER_CLICK_LAYERS, AMENITY_CLUSTER_LAYERS, AMENITY_CLUSTERS, setClusterColor, setClusterData } from './layers/clusters';
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
-	import { SELECTED_LAYERS, selectedFilter, stackIds } from './layers/listings';
+	import { SELECTED_LAYERS, selectedFilter, setPinnedData, stackIds } from './layers/listings';
 	import { HoverDelay, type MapPeek } from './listingHover';
 	import { CLICK_SLOP, HOVER_SLOP, around, hitBox, inBox, pickAt, type Box } from './pick';
 	import { PEEKS, peekOf, type PeekContext } from './peeks';
@@ -99,6 +99,8 @@
 		onoptional?: OptionalListener;
 		/** The page labels of the hover cards: the place category labels and the name of the cluster rule. */
 		peekText?: { category: (key: unknown) => string; rule: string };
+		/** The selected listing and the listings of the open File that the filters hide (./pinned.ts). */
+		pinned?: FeatureCollection;
 		/** Round 4: the selected listing. Its marker is a large dark pill on top, with a short pulse. */
 		selectedListing?: number | null;
 		/** The map edges that the floating panels cover, in pixels. The map center is the center of the rest. */
@@ -134,6 +136,7 @@
 		optionalOn = [],
 		onoptional,
 		selectedListing = null,
+		pinned = EMPTY_FC,
 		peekText = { category: () => 'Place', rule: '' },
 		insets = NO_INSETS,
 		instantInsets = false
@@ -146,6 +149,7 @@
 	/** Each layer that takes a tap. The pick (./pick.ts) takes the one that draws on top. */
 	const TAP_LAYERS: string[] = [
 		'listings-selected',
+		'listings-pinned',
 		...CLICK_LAYERS,
 		...EVENT_CLICK_LAYERS,
 		...PLACE_CLICK_LAYERS,
@@ -222,6 +226,7 @@
 			addAreaReportLayers(m, areaReportOverlay.data, readAreaReportColors());
 			addOverlays(m, overlayData(), visible, readColors());
 			applySelected(m, selectedListing, false);
+			setPinnedData(m, pinned);
 		});
 		const report = () => {
 			const b = m.getBounds();
@@ -725,6 +730,11 @@
 	$effect(() => {
 		const id = selectedListing;
 		if (map) applySelected(map, id, true);
+	});
+
+	$effect(() => {
+		const data = pinned;
+		if (map) setPinnedData(map, data);
 	});
 
 	// Theme change: the fallback style has a dark flavor. The overlays take new colors.

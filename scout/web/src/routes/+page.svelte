@@ -42,6 +42,8 @@
 	import { parseFocus, readSessionCamera } from '../lib/map/camera';
 	import { EMPTY, listingCounts, type FeatureCollection } from '../lib/map/layers';
 	import { prepareListings } from '../lib/map/layers/listings';
+	import { cardIds, pinIds, pinnedFeatures } from '../lib/map/pinned';
+	import { loadCards, type ListingCard } from '../lib/listing/cards';
 	import MapView from '../lib/map/MapView.svelte';
 	import HeatLegendView from '../lib/map/HeatLegend.svelte';
 	import { HEAT_OFF, loadHeatConfig, type HeatConfig, type HeatLegend, type HeatMeasure } from '../lib/map/heat';
@@ -114,6 +116,22 @@
 	// The Files of each listing: a File tab on its pill, and a half-pulled tile while it is selected.
 	let byListing = $derived(filesByListing(filesStore.tiles));
 	let mapData = $derived(prepareListings(shown, listingMarks.favorites, viewedListings.ids, new Date(), listingMarks.aiOnly, tabHues(byListing)));
+	// Owner, 2026-11-18: the selected listing and the listings of the open File always show (lib/map/pinned.ts).
+	let selectedId = $derived(selection?.kind === 'listing' ? selection.id : null);
+	let openFileListings = $derived(filesStore.openId === null ? [] : (filesStore.tiles.find((t) => t.id === filesStore.openId)?.listing_ids ?? []));
+	let pins = $derived(pinIds(selectedId, openFileListings));
+	let shownIds = $derived(new Set(mapData.features.map((f) => Number(f.id))));
+	let pinCards = $state<ListingCard[]>([]);
+	$effect(() => {
+		const want = cardIds(pins, shownIds, listings.features);
+		if (!want.length || want.every((id) => pinCards.some((c) => c.id === id))) return;
+		loadCards(want)
+			.then((c) => (pinCards = c))
+			.catch(() => {
+				// No card: the listing gets no pinned pill.
+			});
+	});
+	let pinned = $derived(pinnedFeatures(pins, selectedId, shownIds, listings.features, pinCards));
 	$effect(() => {
 		const s = selection;
 		const ids = s?.kind === 'listing' ? (byListing.get(s.id) ?? []) : [];
@@ -780,6 +798,7 @@
 <div
 	class="wrap"
 	data-basemap={basemapKind ?? ''}
+	data-pane={selection?.kind === 'listing' ? 'listing' : undefined}
 	style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}
 	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown, pull, widths.file)}px` : '0px'}
 	style:--file-w={`${fileWidth(winW, widths.file)}px`}
@@ -816,6 +835,7 @@
 		optionalOn={optOn}
 		onoptional={(info) => (optInfo = info)}
 		selectedListing={selection?.kind === 'listing' ? selection.id : null}
+		{pinned}
 		{insets}
 		instantInsets={widths.dragging}
 	/>

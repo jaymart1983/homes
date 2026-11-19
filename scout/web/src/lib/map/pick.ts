@@ -3,7 +3,7 @@
 //   In one symbol layer a higher rank (the symbol-sort-key) draws on top, for example the price pills.
 // - A hit at the pointer point wins. Only when the point has no hit does the pick look in a small box around it.
 import type { Map as MapLibreMap, MapGeoJSONFeature, PointLike } from 'maplibre-gl';
-import { SELECTED_PREFIX } from './layers/listings';
+import { PINNED, PINNED_PREFIX, SELECTED_PREFIX } from './layers/listings';
 
 /** The pick boxes of the hover card, in px around the pointer. 0 is the pointer point. */
 export const HOVER_SLOP = [0, 3] as const;
@@ -83,9 +83,11 @@ export function hitBox(m: MapLibreMap, hit: MapGeoJSONFeature, x: number, y: num
 	const g = hit.geometry;
 	if (g.type !== 'Point') return { x0: x - AREA_BOX, y0: y - AREA_BOX, x1: x + AREA_BOX, y1: y + AREA_BOX };
 	const p = m.project(g.coordinates as [number, number]);
-	const selected = hit.layer.id === 'listings-selected';
-	const id = selected ? `${SELECTED_PREFIX}${String(hit.properties.price_label ?? '')}` : hit.properties.pill;
-	const pill = selected || hit.layer.id === 'listings-price';
+	const pinned = hit.layer.id === PINNED;
+	const selected = hit.layer.id === 'listings-selected' || (pinned && hit.properties.pin_selected === true);
+	const label = String(hit.properties.price_label ?? '');
+	const id = pinned ? `${PINNED_PREFIX}${label}` : selected ? `${SELECTED_PREFIX}${label}` : hit.properties.pill;
+	const pill = pinned || selected || hit.layer.id === 'listings-price';
 	const img = pill && typeof id === 'string' && id && m.hasImage(id) ? m.getImage(id) : null;
 	if (!img) return { x0: p.x - DOT_BOX, y0: p.y - DOT_BOX, x1: p.x + DOT_BOX, y1: p.y + DOT_BOX };
 	// The selected pill has icon-size 1.4 (layers/listings.ts).

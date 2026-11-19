@@ -538,6 +538,16 @@
 			box-shadow 0.45s ease,
 			z-index 0s 0s;
 	}
+	/*
+	 * Owner bug, 2026-11-18: a half-pulled tile covered the listing pane. With the pane open (data-pane on the page),
+	 * a half-pulled tile stays half out on hover and on focus. The pane sits left of it (the make-room shift).
+	 */
+	@media (min-width: 800px) {
+		:global(.wrap[data-pane='listing']) .tile.half:hover,
+		:global(.wrap[data-pane='listing']) .tile.half:has(:focus-visible) {
+			transform: translateX(calc((var(--tile-w) - var(--peek)) / 2));
+		}
+	}
 	.hit {
 		position: absolute;
 		inset: 0;

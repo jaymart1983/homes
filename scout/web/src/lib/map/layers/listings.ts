@@ -47,6 +47,10 @@ export const LISTING_LAYERS = [
 export const SELECTED_LAYERS = ['listings-selected-pulse', 'listings-selected'];
 /** Prefix of the image id of the selected pill: "lps|<label>". */
 export const SELECTED_PREFIX = 'lps|';
+/** Prefix of the image id of a pinned pill that the filters hide: "lpx|<label>". The selected look with a dashed edge. */
+export const PINNED_PREFIX = 'lpx|';
+/** The source and the layer of the pinned listings (../pinned.ts). They show with each filter and each layer choice. */
+export const PINNED = 'listings-pinned';
 /** The filter of the selected layers. -1: no listing is selected. */
 export function selectedFilter(id: number | null): unknown[] {
 	return ['==', ['to-number', ['get', 'id']], id ?? -1];
@@ -502,7 +506,8 @@ export function pillImage(
 	label: string,
 	ai = false,
 	emojis: readonly string[] = [],
-	tabs: readonly number[] = []
+	tabs: readonly number[] = [],
+	dashed = false
 ): { data: ImageData; w: number; h: number } | null {
 	const probe = canvas2d(1, 1);
 	if (!probe) return null;
@@ -541,10 +546,15 @@ export function pillImage(
 	ctx.arcTo(inset, inset, inset + r, inset, r);
 	ctx.closePath();
 	ctx.fillStyle = fill;
+	// A pinned listing that the filters hide: a lighter body and a dashed edge.
+	if (dashed) ctx.globalAlpha = 0.72;
 	ctx.fill();
+	ctx.globalAlpha = 1;
 	ctx.lineWidth = style === 's' ? 2.5 : 1.5;
 	ctx.strokeStyle = MARKER.edge;
+	if (dashed) ctx.setLineDash([4, 3]);
 	ctx.stroke();
+	ctx.setLineDash([]);
 
 	ctx.fillStyle = ink;
 	ctx.textBaseline = 'middle';
@@ -604,6 +614,11 @@ export function watchMarkerImages(map: MapLibreMap): void {
 	withImages.add(map);
 	map.setMissingStyleImageResolver((id: string) => {
 		if (map.hasImage(id)) return;
+		if (id.startsWith(PINNED_PREFIX)) {
+			const img = pillImage('s', false, false, id.slice(PINNED_PREFIX.length) || '•', false, [], [], true);
+			if (img) map.addImage(id, img.data, { pixelRatio: RATIO });
+			return;
+		}
 		if (id.startsWith(SELECTED_PREFIX)) {
 			const img = pillImage('s', false, false, id.slice(SELECTED_PREFIX.length) || '•');
 			if (img) map.addImage(id, img.data, { pixelRatio: RATIO });
@@ -629,6 +644,32 @@ export function watchMarkerImages(map: MapLibreMap): void {
 export function addListingLayers(map: MapLibreMap, data: FeatureCollection, visible: boolean, colors: ListingColors): void {
 	if (!map.getSource(LISTINGS)) map.addSource(LISTINGS, listingSource(data));
 	watchMarkerImages(map);
-	if (map.getLayer('listings-dots')) return;
-	for (const spec of listingLayerSpecs(visible, colors)) map.addLayer(spec as never);
+	if (!map.getLayer('listings-dots')) for (const spec of listingLayerSpecs(visible, colors)) map.addLayer(spec as never);
+	addPinnedLayer(map);
+}
+
+/** The layer of the pinned listings, below the selected pill. The selected one is large, as the selected pill. */
+function addPinnedLayer(map: MapLibreMap): void {
+	if (!map.getSource(PINNED)) map.addSource(PINNED, listingSource({ type: 'FeatureCollection', features: [] }));
+	if (map.getLayer(PINNED)) return;
+	map.addLayer(
+		{
+			id: PINNED,
+			type: 'symbol',
+			source: PINNED,
+			layout: {
+				'icon-image': ['concat', PINNED_PREFIX, ['coalesce', ['get', 'price_label'], '']],
+				'icon-size': ['case', ['==', ['get', 'pin_selected'], true], 1.4, 1],
+				'icon-anchor': 'bottom',
+				'icon-allow-overlap': true,
+				'icon-ignore-placement': true,
+				'symbol-sort-key': ['case', ['==', ['get', 'pin_selected'], true], 1, 0]
+			}
+		},
+		map.getLayer('listings-selected') ? 'listings-selected' : undefined
+	);
+}
+
+export function setPinnedData(map: MapLibreMap, data: FeatureCollection): void {
+	(map.getSource(PINNED) as GeoJSONSource | undefined)?.setData(data as SourceData);
 }

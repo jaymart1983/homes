@@ -172,11 +172,16 @@ test('listing panel: the mortgage lines under the price, and the Mortgage sectio
 	// The two lines under the price: always visible, one estimate request.
 	await expect(panel.getByTestId('mortgage-line')).toHaveText('Mortgage $2,912/mo');
 	const incLine = panel.getByTestId('incentive-line');
-	await expect(incLine).toContainText('With incentive');
-	await expect(incLine).toContainText('$2,410/mo yr 1');
-	await expect(incLine).toContainText('→ $2,912 from yr 3');
+	// Owner, 2026-11-18: one compact line. The years are in the tooltip of the temp marker.
+	await expect(incLine).toHaveText(/^Incentive\s*\$2,410\s*temp\s*→ \$2,912\/mo$/);
 	await incLine.getByTestId('temp-rate').focus();
 	await expect(incLine.getByTestId('temp-rate-tip')).toContainText('2 points below the estimated market rate (6.5%)');
+	await expect(incLine.getByTestId('temp-rate-tip')).toContainText('$2,410/mo in yr 1, then $2,912/mo from yr 3');
+	// Each line is one line high at the narrowest pane.
+	for (const id of ['mortgage-line', 'incentive-line']) {
+		const h = (await panel.getByTestId(id).boundingBox())!.height;
+		expect(h).toBeLessThan(26);
+	}
 
 	// The section under the photos: collapsed, then two columns.
 	const section = panel.getByTestId('mortgage-section');
