@@ -141,3 +141,7 @@ These decisions replace the sections "Mail" and "Shared AI chat" above, the mail
 - The MCP endpoint `/mcp` is read-only. The tool `send_to_scout`, the submission parser and its review handlers are removed. The tables `core.submission` and `core.submission_item` stay. Claude and Gemini cannot read mail any more. (D1)
 - The cloud-agent stack (`/mcp/agent`, the agent jobs, the candidates, `scout-agents/`) stays for now. Only its ties to the old chat are removed. A later change can remove it. (D2)
 - CLAUDE.md changes are left to the owner. (D7)
+
+## Decisions of 2026-11-19
+
+- 2026-11-19 owner: sessions slide to 90 days of no use, so the installed app stays signed in.

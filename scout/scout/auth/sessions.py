@@ -4,6 +4,13 @@
 - The table auth.session holds only HMAC hashes of the session token and the CSRF token.
 - A session starts in the pending state after the password step. The TOTP step makes it a full session.
   The full session gets a new token (no session fixation).
+- A pending session lasts 10 minutes. It does not slide.
+- A full session slides (owner, 2026-11-19). Each use moves expires_at to now() + 90 days.
+  The lookup does this at most one time each day for each session. Thus a session ends after 90 days
+  with no use, and the installed app stays signed in.
+- When the lookup extends a session, the route guard sets the session cookie and the CSRF cookie again
+  with the new Max-Age (scout.auth.deps).
+- Logout and revoke set revoked_at. The lookup refuses a revoked or expired session. It never extends one.
 """
 
 from __future__ import annotations
@@ -22,9 +29,11 @@ SESSION_COOKIE = "__Host-scout_session"
 CSRF_COOKIE = "__Host-scout_csrf"
 CSRF_HEADER = "X-CSRF-Token"
 
-FULL_SESSION_LIFETIME = timedelta(days=30)
+FULL_SESSION_LIFETIME = timedelta(days=90)
 PENDING_SESSION_LIFETIME = timedelta(minutes=10)
 LAST_SEEN_UPDATE_SECONDS = 60
+# The lookup extends a full session at most one time in this interval.
+SESSION_EXTEND_INTERVAL = timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -39,6 +48,8 @@ class SessionInfo:
     mfa_passed: bool
     totp_enrolled: bool
     csrf_token_hash: bytes | None
+    # True when this lookup moved expires_at to now() + FULL_SESSION_LIFETIME.
+    extended: bool = False
 
 
 def token_hash(key: bytes, token: str) -> bytes:
@@ -92,7 +103,8 @@ async def lookup_session(conn: AsyncConnection, key: bytes, token: str) -> Sessi
                    s.mfa_passed_at IS NOT NULL AS mfa_passed,
                    u.totp_enrolled_at IS NOT NULL AS totp_enrolled,
                    s.csrf_token_hash,
-                   s.last_seen_at < now() - make_interval(secs => %s) AS stale
+                   s.last_seen_at < now() - make_interval(secs => %s) AS stale,
+                   (s.mfa_passed_at IS NOT NULL AND s.expires_at < now() + %s - %s) AS extend
               FROM auth.session s
               JOIN auth.app_user u ON u.id = s.user_id
              WHERE s.token_hash = %s
@@ -101,12 +113,29 @@ async def lookup_session(conn: AsyncConnection, key: bytes, token: str) -> Sessi
                AND u.disabled_at IS NULL
                AND u.role IN ('admin', 'member')
             """,
-            (LAST_SEEN_UPDATE_SECONDS, token_hash(key, token)),
+            (
+                LAST_SEEN_UPDATE_SECONDS,
+                FULL_SESSION_LIFETIME,
+                SESSION_EXTEND_INTERVAL,
+                token_hash(key, token),
+            ),
         )
         row = await cur.fetchone()
     if row is None:
         return None
-    if row.pop("stale"):
+    stale = row.pop("stale")
+    if row.pop("extend"):
+        # Slide the full session. The WHERE clause repeats the checks. Thus a session that a parallel
+        # request revoked does not get a new end.
+        cur = await conn.execute(
+            """
+            UPDATE auth.session SET last_seen_at = now(), expires_at = now() + %s
+             WHERE id = %s AND revoked_at IS NULL AND mfa_passed_at IS NOT NULL AND expires_at > now()
+            """,
+            (FULL_SESSION_LIFETIME, row["id"]),
+        )
+        return SessionInfo(**row, extended=cur.rowcount > 0)
+    if stale:
         await conn.execute("UPDATE auth.session SET last_seen_at = now() WHERE id = %s", (row["id"],))
     return SessionInfo(**row)
 
@@ -142,7 +171,36 @@ def set_session_cookies(response: Response, token: str, csrf: str, lifetime: tim
     )
 
 
+def refresh_session_cookies(response: Response, token: str, csrf: str | None) -> None:
+    """Set the cookies of an extended session again with the full Max-Age.
+
+    The server keeps only hashes. Thus the values come from the cookies of the request.
+    When csrf is None, only the session cookie gets the new Max-Age.
+    """
+    max_age = int(FULL_SESSION_LIFETIME.total_seconds())
+    response.set_cookie(
+        SESSION_COOKIE, token, max_age=max_age, path="/", secure=True, httponly=True, samesite="lax"
+    )
+    if csrf is not None:
+        response.set_cookie(
+            CSRF_COOKIE, csrf, max_age=max_age, path="/", secure=True, httponly=False, samesite="lax"
+        )
+
+
+def _drop_set_cookie(response: Response, name: str) -> None:
+    prefix = name.encode("latin-1") + b"="
+    # Change the list in place. The cached MutableHeaders object uses the same list.
+    response.raw_headers[:] = [
+        (k, v) for k, v in response.raw_headers if not (k == b"set-cookie" and v.startswith(prefix))
+    ]
+
+
 def clear_session_cookies(response: Response) -> None:
-    """Remove the session cookie and the CSRF cookie."""
+    """Remove the session cookie and the CSRF cookie.
+
+    A route guard can set these cookies earlier in the same response (a slide). Remove those headers first.
+    """
+    for name in (SESSION_COOKIE, CSRF_COOKIE):
+        _drop_set_cookie(response, name)
     for name, http_only in ((SESSION_COOKIE, True), (CSRF_COOKIE, False)):
         response.delete_cookie(name, path="/", secure=True, httponly=http_only, samesite="lax")
