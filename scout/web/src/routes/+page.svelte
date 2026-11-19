@@ -20,7 +20,7 @@
 	import DetailPanel from '../lib/components/DetailPanel.svelte';
 	import DriveMode from '../lib/drive/DriveMode.svelte';
 	import { driveMode } from '../lib/drive/driving.svelte';
-	import { driveInsets, driveWide, type DriveView } from '../lib/drive/layout';
+	import { COLUMN_SHARE, driveInsets, driveWide, type DriveView } from '../lib/drive/layout';
 	import AirBubble from '../lib/air/AirBubble.svelte';
 	import { airBubble } from '../lib/air/bubble.svelte';
 	import FileStack from '../lib/files/FileStack.svelte';
@@ -328,6 +328,14 @@
 			? driveInsets(winW, winH, driveHeight + 8)
 			: mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open, pull, wants })
 	);
+
+	/**
+	 * Owner bug, 2026-11-18: the map controls (zoom) sit in the free part of the map, CTRL_MARGIN px from its right
+	 * edge. The edge comes from the insets of the camera padding, so the controls never go under the listing pane,
+	 * the File window or the half-pulled tiles. In the wide drive mode they stay left of the right drive column.
+	 */
+	const CTRL_MARGIN = 12;
+	let ctrlRight = $derived(Math.max(insets.right, driving && driveWide(winW) ? Math.round(winW * COLUMN_SHARE) : 0) + CTRL_MARGIN);
 
 	function mapZoom(): number {
 		return viewZoom ?? 0;
@@ -810,6 +818,8 @@
 	data-basemap={basemapKind ?? ''}
 	data-pane={selection?.kind === 'listing' ? 'listing' : undefined}
 	data-drive={driving ? (driveWide(winW) ? 'wide' : 'phone') : undefined}
+	data-resizing={widths.dragging ? 'true' : undefined}
+	style:--ctrl-right={`${ctrlRight}px`}
 	style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}
 	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown, pull, widths.file)}px` : '0px'}
 	style:--file-w={`${fileWidth(winW, widths.file)}px`}
@@ -1054,10 +1064,6 @@
 		top: calc(8px + var(--safe-top));
 		max-height: none;
 	}
-	/* The map zoom buttons move left of the right Drive column. */
-	.wrap[data-drive='wide'] :global(.maplibregl-map .maplibregl-ctrl-top-right) {
-		right: 25%;
-	}
 	/* The bar and its drop-down lists stay above the floating panels (the listing panel is 15). */
 	.bar {
 		position: absolute;
@@ -1135,9 +1141,24 @@
 		line-height: 18px;
 		text-align: center;
 	}
-	/* The zoom buttons stay left of the tile stack. */
+	/*
+	 * The map controls stay in the free part of the map (--ctrl-right: the right inset of the camera padding plus a
+	 * margin). They slide with the panels: the same 700 ms ease-out curve (lib/map/camera.ts, MOVE_MS and moveEase).
+	 */
 	.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
-		right: calc(var(--peek) + 4px);
+		right: var(--ctrl-right, 12px);
+		transition: right 700ms cubic-bezier(0.33, 1, 0.68, 1);
+	}
+	.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right .maplibregl-ctrl) {
+		margin-right: 0;
+	}
+	.wrap[data-resizing] :global(.maplibregl-map .maplibregl-ctrl-top-right) {
+		transition: none;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
+			transition: none;
+		}
 	}
 	/* Phone: the same one row. The Filter button shows its icon only. */
 	@media (max-width: 799px) {
@@ -1156,7 +1177,6 @@
 		}
 		.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
 			top: calc(var(--safe-top) + 64px);
-			right: 0;
 		}
 	}
 	.chip {

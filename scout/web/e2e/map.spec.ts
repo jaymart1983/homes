@@ -467,3 +467,24 @@ test('a control that shows only a symbol gets a quick styled tooltip, with no se
 	await zoom.focus();
 	await expect(tip).toHaveText('Zoom in');
 });
+
+test('the zoom buttons stay in the free part of the map: the listing pane never covers them', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/?listing=1');
+	await waitForMap(page);
+	const pane = page.getByTestId('listing-panel');
+	await expect(pane).toBeVisible();
+	const zoomIn = page.locator('.maplibregl-ctrl-zoom-in');
+	await expect(zoomIn).toBeVisible();
+	// Wait for the 700 ms slide, then check that the button is on top at its middle and left of the pane.
+	await expect
+		.poll(async () => {
+			const b = (await zoomIn.boundingBox())!;
+			const p = (await pane.boundingBox())!;
+			const top = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.maplibregl-ctrl-zoom-in'), [b.x + b.width / 2, b.y + b.height / 2]);
+			const mobile = (page.viewportSize()?.width ?? 0) < 800;
+			return top && (mobile || b.x + b.width + 12 <= p.x + 1);
+		})
+		.toBe(true);
+});
