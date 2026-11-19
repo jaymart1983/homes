@@ -488,3 +488,35 @@ test('the zoom buttons stay in the free part of the map: the listing pane never 
 		})
 		.toBe(true);
 });
+
+test('Locate me: a tap moves the map to the location at street zoom with a blue dot, a refusal shows a note', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/');
+	await waitForMap(page);
+	const locate = page.getByTestId('locate-me');
+	await expect(locate).toHaveAttribute('aria-label', 'Zoom to my location');
+	// No permission: a short note shows and the map does not move.
+	await locate.click();
+	await expect(page.getByTestId('locate-error')).toHaveText('Location access is off');
+	await expect(page.getByTestId('locate-dot')).toHaveCount(0);
+	// The button sits under the zoom buttons, in the same column.
+	const z = (await page.locator('.maplibregl-ctrl-zoom-out').boundingBox())!;
+	const l = (await locate.boundingBox())!;
+	expect(l.y).toBeGreaterThan(z.y + z.height);
+	expect(Math.abs(l.x + l.width - (z.x + z.width))).toBeLessThan(2);
+	await context.grantPermissions(['geolocation']);
+	await context.setGeolocation({ longitude: SLC[0], latitude: SLC[1], accuracy: 20 });
+	await locate.click();
+	await expect(page.getByTestId('locate-dot')).toBeVisible();
+	const at = () =>
+		page.evaluate(() => {
+			const m = (window as unknown as { __scoutMap: { map: { getZoom(): number; getCenter(): { lng: number; lat: number }; isMoving(): boolean } } }).__scoutMap.map;
+			const c = m.getCenter();
+			return { zoom: m.getZoom(), lng: c.lng, lat: c.lat, moving: m.isMoving() };
+		});
+	await expect.poll(async () => (await at()).moving === false && (await at()).zoom >= 15).toBe(true);
+	const end = await at();
+	expect(Math.abs(end.lng - SLC[0])).toBeLessThan(0.002);
+	expect(Math.abs(end.lat - SLC[1])).toBeLessThan(0.002);
+});

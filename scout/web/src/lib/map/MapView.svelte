@@ -64,6 +64,7 @@
 	import type { CameraRequest, Selection } from './types';
 	// Drive with me: the location marker and the drive camera (lib/drive/mapDrive.ts).
 	import { DriveMapLayer } from '../drive/mapDrive';
+	import { LocateControl } from './locate';
 	import type { DriveView } from '../drive/layout';
 
 	interface Props {
@@ -224,6 +225,14 @@
 		padding = insets;
 		m.setPadding(padding);
 		m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+		// Owner, 2026-11-19: "Locate me" under the zoom buttons. The move uses the padding of the page.
+		m.addControl(
+			new LocateControl((center, zoom) => {
+				padding = insets;
+				aimAt(m, { center, zoom }, insets);
+			}),
+			'top-right'
+		);
 		m.on('style.load', () => {
 			// The cluster polygons come first, then the place and event layers. The listing layers draw above them.
 			// The outline of the selected Saved Area draws below the places and the listings.
@@ -829,5 +838,28 @@
 		height: 40px;
 		min-height: 40px;
 		padding: 0;
+	}
+	/* "Locate me" (./locate.ts): one round button. Its error note shows to the left of it. */
+	.map :global(.scout-locate) {
+		position: relative;
+		border-radius: 50%;
+	}
+	.map :global(.scout-locate button) {
+		border-radius: 50%;
+	}
+	.map :global(.scout-locate-note) {
+		position: absolute;
+		top: 50%;
+		right: calc(100% + 8px);
+		transform: translateY(-50%);
+		padding: 6px 10px;
+		border-radius: 999px;
+		background: var(--surface, #fff);
+		color: var(--text, #111);
+		border: 1px solid var(--border, #ddd);
+		box-shadow: var(--shadow, 0 1px 4px rgb(0 0 0 / 0.3));
+		font-size: 0.85rem;
+		white-space: nowrap;
+		pointer-events: none;
 	}
 </style>
