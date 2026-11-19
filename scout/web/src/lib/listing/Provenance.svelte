@@ -103,7 +103,7 @@
 			<p class="sub">Raw records</p>
 			<ul class="mono small">
 				{#each data.raw_records as r (r.id)}
-					<li>#{r.id} {r.source} {r.external_id}, {when(r.last_seen_at)}{r.is_current ? '' : ' (old)'}{r.parse_status !== 'ok' ? `, ${r.parse_status}` : ''}</li>
+					<li>#{r.id} {r.source.startsWith('legacy-') ? `${r.source} (old app import, history only)` : r.source} {r.external_id}, {r.source.startsWith('legacy-') ? 'last' : 'seen'} {when(r.last_seen_at)}{r.is_current ? '' : ' (old)'}{r.parse_status !== 'ok' ? `, ${r.parse_status}` : ''}</li>
 				{/each}
 			</ul>
 		{/if}
