@@ -893,6 +893,8 @@ DETAIL_KEEP: Mapping[str, Any] = {
         },
         "openHouseInfo": True,
         "homeViewFactsDTO": {"propertyId": True},
+        # The photo list of the listing page (detail refresh, 2026-11-18). Builders add photos later.
+        "mediaBrowserInfo": {"photos": True},
     },
     "belowTheFold": {
         "publicRecordsInfo": {

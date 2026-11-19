@@ -141,3 +141,17 @@ To turn the guard on again, delete the row. An import run that ended `ok` also t
 `listing_missing` means that the listing does not exist yet. It is not an error.
 To request a detail again for a listing with `error`, set its `detail_state` to `none`.
 The next refresh queues it, and the next detail run pays 1 credit for it.
+
+## Detail refresh (migration 1380, 2026-11-18)
+
+- The migration creates `jobs.listing_refresh`, queues the one-off backfill, adds the setting `listings.refresh`,
+  turns on the hourly schedule row `listings.detail_refresh` and raises the `realtyapi-redfin` daily credit limit
+  from 300 to 600. Its NOTICE line gives the backfill counts.
+- On-demand: `POST /api/listings/{id}/refresh` (the listing panel calls it). Interactive connector
+  `realtyapi-redfin-refresh-now`. Bulk: connector `realtyapi-redfin-refresh`.
+- Money guards: at 15,000 RealtyAPI credits in the period one alert (`listings.refresh_budget`, level alert).
+  At 20,000 the bulk run sends on-demand rows only (level stop). A setting can lower both values, not raise them.
+- Check the progress:
+  `SELECT mode, state, count(*) FROM jobs.listing_refresh GROUP BY 1, 2 ORDER BY 1, 2;`
+  `SELECT avg(photos_after - photos_before) FROM jobs.listing_refresh WHERE state = 'done';`
+- After the backfill ends, set the daily limit back with the Jobs page if the owner wants it lower.
