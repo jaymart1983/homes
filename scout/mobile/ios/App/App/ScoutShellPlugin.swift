@@ -8,8 +8,8 @@ import Capacitor
 //   mail frame or in the main web view. A link to the app origin from a sub-frame opens the view in the
 //   main frame (event "appLink" to scout/mobile/src/shell.ts).
 // - info(): the build number and the version for the TestFlight reminder.
-// - setBadge(count): the number on the app icon (M8b). It is the count of unread Inbox threads.
-//   Each mail push also sets it (aps.badge). The count 0 also removes the delivered mail notifications.
+// - setBadge(count): the number on the app icon. It is the count of unread notifications (Profile button).
+//   A push with a badge value also sets it (aps.badge). The count 0 also removes the delivered File and AiR notifications.
 @objc(ScoutShellPlugin)
 public class ScoutShellPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "ScoutShellPlugin"
@@ -21,8 +21,8 @@ public class ScoutShellPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// The largest badge number. The server uses the same limit (scout/scout/jobs/push.py, MAX_BADGE).
     static let maxBadge = 9999
-    /// The server sets the APNs thread-id of each mail notification to "mail-<thread id>" or "mail-held".
-    static let mailThreadPrefix = "mail-"
+    /// The server sets the APNs thread-id to the notification kind. File kinds start with "file.", AiR kinds with "air.".
+    static let filesThreadPrefixes = ["file.", "air."]
 
     @objc func info(_ call: CAPPluginCall) {
         let bundle = Bundle.main
@@ -48,10 +48,10 @@ public class ScoutShellPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
         if count == 0 {
-            // No unread mail: remove the mail notifications from the notification list. Other alerts stay.
+            // No unread notifications: remove the File and AiR notifications from the list. Other alerts stay.
             center.getDeliveredNotifications { delivered in
                 let ids = delivered
-                    .filter { $0.request.content.threadIdentifier.hasPrefix(ScoutShellPlugin.mailThreadPrefix) }
+                    .filter { n in ScoutShellPlugin.filesThreadPrefixes.contains { n.request.content.threadIdentifier.hasPrefix($0) } }
                     .map { $0.request.identifier }
                 if !ids.isEmpty {
                     center.removeDeliveredNotifications(withIdentifiers: ids)

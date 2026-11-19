@@ -189,18 +189,22 @@ test('the built shell script is a classic script with no import or export', () =
 	}
 });
 
-test('M8b: the badge method exists in both native plugins with the same limits as the shell script', () => {
+test('the badge method exists in both native plugins with the same limits as the shell script', () => {
 	const swift = read(`${IOS}/ScoutShellPlugin.swift`);
 	assert.match(swift, /CAPPluginMethod\(name: "setBadge", returnType: CAPPluginReturnPromise\)/);
 	assert.match(swift, /@objc func setBadge\(_ call: CAPPluginCall\)/);
 	assert.match(swift, /static let maxBadge = 9999\b/);
-	assert.match(swift, /static let mailThreadPrefix = "mail-"/);
+	assert.match(swift, /static let filesThreadPrefixes = \["file\.", "air\."\]/);
 	const java = read('android/app/src/main/java/net/scoutguide/app/ScoutShellPlugin.java');
 	assert.match(java, /@PluginMethod\s+public void setBadge\(PluginCall call\)/);
-	const mail = read('android/app/src/main/java/net/scoutguide/app/MailPush.java');
-	assert.match(mail, /MAX_BADGE = 9999;/);
-	assert.match(mail, /MAIL_TAG_PREFIX = "mail-";/);
+	const badge = read('android/app/src/main/java/net/scoutguide/app/BadgePush.java');
+	assert.match(badge, /MAX_BADGE = 9999;/);
+	assert.match(badge, /FILES_TAG_PREFIXES = \{"file\.", "air\."\};/);
 	assert.match(read('src/push.ts'), /export const MAX_BADGE = 9999;/);
+	// The Mail feature is removed. No shell file reads the mail API or uses the mail channel.
+	for (const f of ['src/push.ts', 'src/shell.ts', `${IOS}/ScoutShellPlugin.swift`, 'android/app/src/main/res/values/strings.xml']) {
+		assert.doesNotMatch(read(f), /api\/mail|scout_mail|mailThreadPrefix|unread Inbox/, f);
+	}
 	// The iPhone shows the alert, the badge and the sound also while the app is open.
 	assert.match(read('capacitor.config.ts'), /presentationOptions: \['badge', 'sound', 'alert'\]/);
 });

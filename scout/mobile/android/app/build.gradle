@@ -4,6 +4,8 @@ apply plugin: 'com.android.application'
 //
 // Signing: the upload key stays outside the repository (owner action 6.8).
 // The build reads one properties file with these keys: storeFile, storePassword, keyAlias, keyPassword.
+// Without storePassword and keyPassword in the file, the build reads SCOUT_ANDROID_KEYSTORE_PASSWORD and
+// SCOUT_ANDROID_KEY_PASSWORD (default: the keystore password) from the environment.
 // The default path is ~/.scout-guide/android/upload-keystore.properties.
 // Set the Gradle property scoutSigningProperties or the environment variable
 // SCOUT_ANDROID_SIGNING_PROPERTIES to use another path.
@@ -29,6 +31,17 @@ if (!signingPropsFile.isFile()) {
     signingProblem = "The signing properties file is in the repository. Move it outside: ${signingPropsPath}"
 } else {
     signingPropsFile.withInputStream { signingProps.load(it) }
+    // scripts/release-wsl.sh writes no password to a file. It gives the passwords in these environment variables.
+    def envStorePassword = System.getenv('SCOUT_ANDROID_KEYSTORE_PASSWORD')
+    if (!signingProps.getProperty('storePassword') && envStorePassword) {
+        signingProps.setProperty('storePassword', envStorePassword)
+    }
+    if (!signingProps.getProperty('keyPassword')) {
+        def envKeyPassword = System.getenv('SCOUT_ANDROID_KEY_PASSWORD') ?: envStorePassword
+        if (envKeyPassword) {
+            signingProps.setProperty('keyPassword', envKeyPassword)
+        }
+    }
     def missing = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].findAll { !signingProps.getProperty(it) }
     if (!missing.isEmpty()) {
         signingProblem = "The signing properties file has no value for: ${missing.join(', ')}"

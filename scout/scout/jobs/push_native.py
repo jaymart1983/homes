@@ -78,8 +78,10 @@ FCM_ASSERTION_LIFETIME_S = 3600
 FCM_TOKEN_MARGIN_S = 300
 FCM_MAX_RESPONSE_BYTES = 64 * 1024
 # Notification channels of the Android app (scout/mobile/android, PushChannels.java).
-CHANNEL_MAIL = "scout_mail"
+CHANNEL_FILES = "scout_files"
 CHANNEL_ALERTS = "scout_alerts"
+# The kinds of scout.notify are the push tags. File kinds start with "file.", AiR kinds with "air.".
+FILES_TAG_PREFIXES = ("file.", "air.")
 
 _IOS_TOKEN = re.compile(r"^[0-9A-Fa-f]{64,200}$")
 _ANDROID_TOKEN = re.compile(r"^[A-Za-z0-9_:.\-]{32,1024}$")
@@ -363,7 +365,8 @@ class Fcm:
 def fcm_body(message: Mapping[str, Any], device_token: str) -> dict[str, Any]:
     """Return the FCM HTTP v1 message of one push message (mob-03-android.md step 7).
 
-    A tag that starts with "mail" uses the channel scout_mail. Each other tag uses scout_alerts.
+    A File or AiR notification of scout.notify (tag "file.*" or "air.*") uses the channel
+    scout_files. Each other tag uses scout_alerts.
     notification_count is the number that the launcher shows for the notification.
     """
     notification: dict[str, str] = {"title": str(message.get("title") or "Scout Guide")}
@@ -371,7 +374,7 @@ def fcm_body(message: Mapping[str, Any], device_token: str) -> dict[str, Any]:
         notification["body"] = str(message["body"])
     tag = str(message.get("tag") or "scout")
     android: dict[str, Any] = {
-        "channel_id": CHANNEL_MAIL if tag.startswith("mail") else CHANNEL_ALERTS,
+        "channel_id": CHANNEL_FILES if tag.startswith(FILES_TAG_PREFIXES) else CHANNEL_ALERTS,
         "tag": tag,
     }
     badge = _badge(message)

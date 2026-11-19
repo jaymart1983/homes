@@ -5,7 +5,7 @@ Checks:
   40 minutes. The request has the topic, the push type "alert" and a collapse ID of 64 bytes or fewer.
 - APNs body: the title, the text, the badge, the thread ID and the app path. It never holds an image.
 - FCM: the assertion is an RS256 JWT for the Google token host. The message has the form of
-  docs/rebuild/runbooks/mob-03-android.md step 7, with the channel scout_mail for a mail notification.
+  docs/rebuild/runbooks/mob-03-android.md step 7, with the channel scout_files for a File or AiR notification.
 - The loaders refuse a bad key, a bad Key ID, a bad Team ID and a service account with an other token host.
 - No repr, log line or error text holds a key or a token.
 - Each response status maps to one verdict.
@@ -303,9 +303,12 @@ def test_fcm_body_for_a_listing_alert_and_for_hide() -> None:
     zero = native.fcm_body(_badged(0), FCM_TOKEN)
     # Android shows no number for the count 0.
     assert "notification_count" not in zero["message"]["android"]["notification"]
-    # A tag that starts with "mail" still uses the channel of the phone apps.
+    # A File or AiR notification uses the channel scout_files. The old mail tags use scout_alerts.
+    for kind in ("file.comment", "file.review_requested", "air.run_done"):
+        files = native.fcm_body(push.make_payload("Comment", "Offer notes", "/?file=12", kind), FCM_TOKEN)
+        assert files["message"]["android"]["notification"] == {"channel_id": "scout_files", "tag": kind}
     old = native.fcm_body(_badged(1, "mail-T1"), FCM_TOKEN)
-    assert old["message"]["android"]["notification"]["channel_id"] == "scout_mail"
+    assert old["message"]["android"]["notification"]["channel_id"] == "scout_alerts"
 
 
 def test_load_fcm_from_file(tmp_path: Path, rsa_key: rsa.RSAPrivateKey) -> None:
@@ -457,18 +460,21 @@ def test_push_tick_loads_the_native_keys_and_logs_no_value(
 
 
 def test_the_server_and_the_phone_apps_use_the_same_names() -> None:
-    """The channel IDs, the mail tag prefix, the app ID and the badge limit are equal in each part."""
+    """The channel IDs, the File tag prefixes, the app ID and the badge limit are equal in each part."""
     mobile = Path(__file__).resolve().parents[2] / "mobile"
     strings = (mobile / "android/app/src/main/res/values/strings.xml").read_text(encoding="utf-8")
-    assert f'name="scout_channel_mail_id" translatable="false">{native.CHANNEL_MAIL}<' in strings
+    assert f'name="scout_channel_files_id" translatable="false">{native.CHANNEL_FILES}<' in strings
+    assert "scout_mail" not in strings
     assert f'name="scout_channel_alerts_id" translatable="false">{native.CHANNEL_ALERTS}<' in strings
-    java = (mobile / "android/app/src/main/java/net/scoutguide/app/MailPush.java").read_text(encoding="utf-8")
+    java = (mobile / "android/app/src/main/java/net/scoutguide/app/BadgePush.java").read_text("utf-8")
     swift = (mobile / "ios/App/App/ScoutShellPlugin.swift").read_text(encoding="utf-8")
     shell = (mobile / "src/push.ts").read_text(encoding="utf-8")
     assert f"MAX_BADGE = {push.MAX_BADGE};" in java
     assert f"static let maxBadge = {push.MAX_BADGE}" in swift
     assert f"export const MAX_BADGE = {push.MAX_BADGE};" in shell
-    assert 'MAIL_TAG_PREFIX = "mail-";' in java and 'mailThreadPrefix = "mail-"' in swift
+    prefixes = ", ".join(f'"{p}"' for p in native.FILES_TAG_PREFIXES)
+    assert f"FILES_TAG_PREFIXES = {{{prefixes}}};" in java
+    assert f"static let filesThreadPrefixes = [{prefixes}]" in swift
     config = (mobile / "capacitor.config.ts").read_text(encoding="utf-8")
     assert f"APP_ID = '{native.APP_ID}'" in config
     # The shell reads the app path from "link" in both payloads.
