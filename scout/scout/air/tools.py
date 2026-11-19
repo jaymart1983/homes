@@ -848,6 +848,8 @@ async def saved_areas_tool(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any
         "shape": str((area.get("geometry") or {}).get("type") or "Polygon").lower() if shape else "bbox",
         "bounds": area["bounds"],
         "listing_count": area["listing_count"],
+        # Owner, 2026-11-18: a new area joins the data pulls. Tell the user the searches it adds a day.
+        "data_pulls": area.get("coverage"),
     }
 
 

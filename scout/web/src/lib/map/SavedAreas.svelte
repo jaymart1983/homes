@@ -14,8 +14,12 @@
 		deleteArea,
 		NAME_MAX,
 		areaTitle,
+		coverageStatus,
+		coverageText,
 		nameTaken,
+		previewCoverage,
 		renameArea,
+		type AreaCoverage,
 		type Bounds,
 		type PolygonGeometry,
 		type SavedArea
@@ -46,6 +50,23 @@
 	let confirmId = $state<number | null>(null);
 
 	let selected = $derived(areas.find((a) => a.id === selectedId) ?? null);
+
+	// Owner, 2026-11-18: a new area joins the data pulls. The name form shows what it adds, for example
+	// "Adds about 3 searches a day". The preview saves nothing. A failure shows no line.
+	let preview = $state<AreaCoverage | null>(null);
+	$effect(() => {
+		const kind = form?.kind;
+		const shape = kind === 'drawn' && pending ? { geometry: pending } : kind === 'view' && viewBounds ? { bounds: cleanBounds(viewBounds) } : null;
+		preview = null;
+		if (!shape) return;
+		const ctrl = new AbortController();
+		previewCoverage(shape, ctrl.signal)
+			.then((c) => (preview = c))
+			.catch(() => {
+				// The save still works. The area row shows its data state after the save.
+			});
+		return () => ctrl.abort();
+	});
 
 	// A drawn polygon opens the name form.
 	$effect(() => {
@@ -178,6 +199,7 @@
 							<button class="row" class:current={selectedId === a.id} onclick={() => pick(a)} title={areaTitle(a, num.format(a.listing_count))}>
 								<span class="name-text">{a.name}</span>
 								{#if a.source === 'air' || a.source === 'aif'}<span class="ai" aria-label={a.source === 'air' ? 'by AiR' : 'by AiF'} data-testid="area-ai">✦</span>{/if}
+								{#if coverageStatus(a)}<span class="status" class:loading={a.coverage?.data === 'loading'} title={a.coverage?.note ?? ''} data-testid="area-status">{coverageStatus(a)}</span>{/if}
 								<span class="count">{num.format(a.listing_count)}</span>
 							</button>
 							<button class="icon" aria-label={`Rename ${a.name}`} title="Rename" onclick={() => startForm({ kind: 'rename', id: a.id }, a.name)}>✎</button>
@@ -195,6 +217,7 @@
 						<button type="submit" class="primary" disabled={busy}>Save</button>
 						<button type="button" onclick={reset}>Cancel</button>
 					</div>
+					{#if preview}<p class="cov" title={preview.note ?? 'Listings, places and events of the area are pulled each day.'} data-testid="area-coverage-preview">{coverageText(preview)}</p>{/if}
 				</form>
 			{:else}
 				<div class="actions">
@@ -301,6 +324,21 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.status {
+		flex: none;
+		margin-left: auto;
+		color: var(--text-2);
+		font-size: 0.75rem;
+		font-weight: 400;
+	}
+	.status.loading {
+		color: var(--accent);
+	}
+	.cov {
+		margin: 2px 0 0;
+		color: var(--text-2);
+		font-size: 0.8rem;
 	}
 	.count {
 		color: var(--text-2);

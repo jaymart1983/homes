@@ -3,7 +3,7 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { areasButton, expectOnlyAllowedHosts, guardNetwork, mockApi, noHorizontalScroll, recordCsp, rendered, waitForMap } from './helpers';
 
-type Area = { id: number; name: string; bounds: number[]; geometry: { type: string; coordinates: number[][][] }; source: string; listing_count: number; created_by: number | null };
+type Area = { id: number; name: string; bounds: number[]; geometry: { type: string; coordinates: number[][][] }; source: string; listing_count: number; created_by: number | null; coverage?: unknown };
 type Call = { method: string; path: string; body: Record<string, unknown> | null; csrf: string | null };
 
 function box(id: number, name: string, b: number[], source = 'seed'): Area {
@@ -148,7 +148,7 @@ test('save the view, select it, zoom to it, rename it, delete it', async ({ page
 	await menu.getByLabel('Name this view').fill('Downtown SLC');
 	await menu.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect(await areasButton(page)).toHaveText(/Downtown SLC/);
-	const post = rec.calls.find((c) => c.method === 'POST')!;
+	const post = rec.calls.find((c) => c.method === 'POST' && c.path === '/api/saved-areas')!;
 	expect(post.csrf).not.toBeNull();
 	expect(post.body!.name).toBe('Downtown SLC');
 	const [w, s, e, n] = post.body!.bounds as number[];
@@ -164,7 +164,7 @@ test('save the view, select it, zoom to it, rename it, delete it', async ({ page
 	await menu.getByLabel('Name this view').fill('downtown slc');
 	await menu.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect(menu.getByRole('alert')).toHaveText('This name is in use.');
-	expect(rec.calls.filter((c) => c.method === 'POST').length).toBe(1);
+	expect(rec.calls.filter((c) => c.method === 'POST' && c.path === '/api/saved-areas').length).toBe(1);
 	await menu.getByRole('button', { name: 'Cancel' }).click();
 	await page.keyboard.press('Escape');
 	await expect(menu).toHaveCount(0);
@@ -239,7 +239,7 @@ test('draw an area: click the points, finish, name it', async ({ page, context, 
 	await menu.getByLabel('Name the drawn area').fill('Drawn block');
 	await menu.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect((await areasButton(page))).toHaveText(/Drawn block/);
-	const post = rec.calls.find((c) => c.method === 'POST')!;
+	const post = rec.calls.find((c) => c.method === 'POST' && c.path === '/api/saved-areas')!;
 	const g = post.body!.geometry as { type: string; coordinates: number[][][] };
 	expect(g.type).toBe('Polygon');
 	expect(g.coordinates[0].length).toBe(5);
@@ -387,7 +387,7 @@ test('a drawn segment snaps to the road between two clicks', async ({ page, cont
 	await menu.getByLabel('Name the drawn area').fill('Along the road');
 	await menu.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect((await areasButton(page))).toHaveText(/Along the road/);
-	const ring = (rec.calls.find((c) => c.method === 'POST')!.body!.geometry as { coordinates: number[][][] }).coordinates[0];
+	const ring = (rec.calls.find((c) => c.method === 'POST' && c.path === '/api/saved-areas')!.body!.geometry as { coordinates: number[][][] }).coordinates[0];
 	expect(ring.length).toBeGreaterThanOrEqual(5);
 	expect(ring.some((p) => Math.abs(p[0] - bend[0]) < 0.001 && Math.abs(p[1] - bend[1]) < 0.001)).toBe(true);
 	await expect(page.getByTestId('draw-straight')).toHaveCount(0);
@@ -439,7 +439,7 @@ test('straight segments, undo, Escape and a click on the first point', async ({ 
 	await menu.getByLabel('Name the drawn area').fill('Straight one');
 	await menu.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect((await areasButton(page))).toHaveText(/Straight one/);
-	const ring = (rec.calls.find((c) => c.method === 'POST')!.body!.geometry as { coordinates: number[][][] }).coordinates[0];
+	const ring = (rec.calls.find((c) => c.method === 'POST' && c.path === '/api/saved-areas')!.body!.geometry as { coordinates: number[][][] }).coordinates[0];
 	expect(ring.length).toBe(4);
 });
 
@@ -498,7 +498,7 @@ test('the draw cursor stays a crosshair over other layers, and the first point s
 	await menu.getByLabel('Name the drawn area').fill('Hexagon');
 	await menu.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect(page.getByTestId('saved-areas')).toHaveText(/Hexagon/);
-	const ring = (rec.calls.find((c) => c.method === 'POST')!.body!.geometry as { coordinates: number[][][] }).coordinates[0];
+	const ring = (rec.calls.find((c) => c.method === 'POST' && c.path === '/api/saved-areas')!.body!.geometry as { coordinates: number[][][] }).coordinates[0];
 	expect(ring.length).toBe(7);
 });
 
@@ -544,4 +544,24 @@ test('a crossing segment shows red with a fix, and Undo clears it', async ({ pag
 	await bar.getByRole('button', { name: 'Undo' }).click();
 	await expect(bar.getByTestId('draw-crossing')).toHaveCount(0);
 	await expect(bar).toContainText('3 points');
+});
+
+test('a new area shows what it adds to the data pulls, and its row shows the data state', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	const rec = await mockAreas(context);
+	rec.areas[1] = { ...rec.areas[1], coverage: { state: 'added', searches_per_day: 2, note: null, data: 'loading' } };
+	rec.areas[0] = { ...rec.areas[0], coverage: { state: 'covered', searches_per_day: 0, note: null, data: 'ready' } };
+	// The preview of the new shape. Playwright checks the last route first.
+	await context.route('**/api/saved-areas/coverage', (route) =>
+		route.fulfill({ contentType: 'application/json', body: JSON.stringify({ state: 'added', searches_per_day: 3, credits_per_day: 4, note: null }) })
+	);
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await (await areasButton(page)).click();
+	const menu = page.getByTestId('saved-areas-menu');
+	await expect(menu.locator('li.item', { hasText: 'Boise' }).getByTestId('area-status')).toHaveText('Loading data…');
+	await expect(menu.locator('li.item', { hasText: 'Utah' }).getByTestId('area-status')).toHaveText('Up to date');
+	await menu.getByRole('button', { name: 'Save current view…' }).click();
+	await expect(menu.getByTestId('area-coverage-preview')).toHaveText('Adds about 3 searches a day');
 });

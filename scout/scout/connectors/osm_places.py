@@ -203,8 +203,49 @@ class OverpassQuery:
     last: bool = False
 
 
-def plan_queries() -> list[OverpassQuery]:
-    """Return the 3 queries of one run."""
+#: The most query boxes for the Saved Areas that added a collection area (scout.core.area_coverage).
+MAX_SAVED_BOXES = 3
+#: A box wider or taller than this (degrees) is not queried. Such a Saved Area adds no listing pull either.
+MAX_SAVED_BOX_DEG = 1.0
+
+_SAVED_BOXES_SQL = """
+SELECT ST_YMin(g), ST_XMin(g), ST_YMax(g), ST_XMax(g)
+  FROM (SELECT ST_Envelope(a.geom::geometry) AS g FROM core.area a
+         WHERE a.kind = 'custom' AND a.collect AND NOT a.is_rule_area AND a.hidden_at IS NULL
+         ORDER BY a.id) x
+"""
+
+
+def saved_boxes(rows: Iterable[Sequence[float]]) -> list[tuple[float, float, float, float]]:
+    """Return the query boxes (south, west, north, east) of the Saved Area collection areas.
+
+    Owner, 2026-11-18: a new Saved Area joins the layer pulls. All boxes go into one box when that box is
+    small enough. Else each box is a query, at most MAX_SAVED_BOXES. A box inside a fixed box needs no query.
+    """
+    fixed = (UTAH_PLACES_BOX, ADA_BOX)
+    boxes = []
+    for r in rows:
+        b = (round(float(r[0]), 5), round(float(r[1]), 5), round(float(r[2]), 5), round(float(r[3]), 5))
+        if b[2] - b[0] > MAX_SAVED_BOX_DEG or b[3] - b[1] > MAX_SAVED_BOX_DEG:
+            continue
+        if any(f[0] <= b[0] and f[1] <= b[1] and f[2] >= b[2] and f[3] >= b[3] for f in fixed):
+            continue
+        boxes.append(b)
+    if not boxes:
+        return []
+    union = (
+        min(b[0] for b in boxes),
+        min(b[1] for b in boxes),
+        max(b[2] for b in boxes),
+        max(b[3] for b in boxes),
+    )
+    if union[2] - union[0] <= MAX_SAVED_BOX_DEG and union[3] - union[1] <= MAX_SAVED_BOX_DEG:
+        return [union]
+    return boxes[:MAX_SAVED_BOXES]
+
+
+def plan_queries(extra: Sequence[tuple[float, float, float, float]] = ()) -> list[OverpassQuery]:
+    """Return the 3 queries of one run, and one query for each box of the Saved Areas (extra)."""
     queries = [
         OverpassQuery("utah_places", build_query(places_query_parts(UTAH_PLACES_BOX))),
         OverpassQuery(
@@ -213,6 +254,8 @@ def plan_queries() -> list[OverpassQuery]:
         ),
         OverpassQuery("utah_campgrounds", build_query([campground_query_part(UTAH_CAMPGROUND_BOX)])),
     ]
+    for i, box in enumerate(extra, start=1):
+        queries.insert(-1, OverpassQuery(f"saved_places_{i}", build_query(places_query_parts(box))))
     last = queries[-1]
     queries[-1] = OverpassQuery(last.key, last.text, last=True)
     return queries
@@ -431,8 +474,15 @@ class OsmPlacesConnector(Connector):
     retry_waits_s: tuple[float, ...] = RETRY_WAITS_S
     sleep: Callable[[float], Awaitable[None]] = staticmethod(asyncio.sleep)
 
+    #: The query boxes of the Saved Areas of this run (prepare()).
+    _saved_boxes: tuple[tuple[float, float, float, float], ...] = ()
+
+    async def prepare(self, conn: AsyncConnection, ctx: RunContext) -> None:
+        cur = await conn.execute(_SAVED_BOXES_SQL)
+        self._saved_boxes = tuple(saved_boxes(await cur.fetchall()))
+
     def plan(self, area: Any, params: Mapping[str, Any]) -> Sequence[Any]:
-        return plan_queries()
+        return plan_queries(self._saved_boxes)
 
     async def _check_daily_limit(self, ctx: RunContext) -> None:
         async with ctx.http.pool.connection() as conn:
@@ -577,8 +627,13 @@ PLACE_MERGE_FILL = (
 _SCOPE_PLACE_SQL = """
 WITH pt AS (SELECT ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326) AS g)
 SELECT EXISTS (SELECT 1 FROM core.area a
-                WHERE a.slug = ANY(%(utah)s) AND ST_Intersects(a.geom::geometry, pt.g)),
-       EXISTS (SELECT 1 FROM core.area a WHERE a.slug = %(ada)s AND ST_Intersects(a.geom::geometry, pt.g)),
+                WHERE (a.slug = ANY(%(utah)s) OR (a.kind = 'custom' AND a.collect AND a.hidden_at IS NULL
+                                                  AND a.region = 'utah'))
+                  AND ST_Intersects(a.geom::geometry, pt.g)),
+       EXISTS (SELECT 1 FROM core.area a
+                WHERE (a.slug = %(ada)s OR (a.kind = 'custom' AND a.collect AND a.hidden_at IS NULL
+                                            AND a.region = 'boise'))
+                  AND ST_Intersects(a.geom::geometry, pt.g)),
        (SELECT a.id FROM core.area a
          WHERE a.kind IN ('city', 'township') AND ST_Intersects(a.geom::geometry, pt.g)
          ORDER BY ST_Area(a.geom), a.id LIMIT 1)

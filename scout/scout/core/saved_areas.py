@@ -28,6 +28,8 @@ from typing import Any
 from psycopg import AsyncConnection, errors
 from psycopg.rows import dict_row
 
+from scout.core import area_coverage
+
 NAME_MAX = 60
 NOTE_MAX = 1000
 #: The sources of an area that AiR or AiF saved.
@@ -150,7 +152,11 @@ SELECT a.id, a.name, a.source, a.note, a.sort, a.user_id AS created_by, a.create
        ST_XMin(g.box) AS west, ST_YMin(g.box) AS south, ST_XMax(g.box) AS east, ST_YMax(g.box) AS north,
        ST_AsGeoJSON(a.geom, 6) AS geojson,
        (SELECT count(*) FROM core.listing l
-         WHERE l.hidden_at IS NULL AND ST_Covers(a.geom, l.geom)) AS listing_count
+         WHERE l.hidden_at IS NULL AND ST_Covers(a.geom, l.geom)) AS listing_count,
+       a.coverage_state, a.coverage_searches, a.coverage_note,
+       a.coverage_area_id IS NULL
+         OR EXISTS (SELECT 1 FROM jobs.run_area ra WHERE ra.area_id = a.coverage_area_id AND ra.complete)
+         AS coverage_ready
   FROM core.saved_area a
   CROSS JOIN LATERAL (SELECT ST_Envelope(a.geom::geometry) AS box) g
  WHERE a.deleted_at IS NULL
@@ -169,6 +175,22 @@ def _view(row: dict[str, Any]) -> dict[str, Any]:
         "listing_count": int(row["listing_count"]),
         "created_by": row["created_by"],
         "sort": int(row["sort"]),
+        "coverage": _coverage_view(row),
+    }
+
+
+def _coverage_view(row: dict[str, Any]) -> dict[str, Any]:
+    """The data pull state of an area (owner, 2026-11-18). data: ready, loading or none (no pull added)."""
+    state = row.get("coverage_state") or "covered"
+    if state in ("covered", "added"):
+        data = "ready" if row.get("coverage_ready", True) else "loading"
+    else:
+        data = "none"
+    return {
+        "state": state,
+        "searches_per_day": int(row.get("coverage_searches") or 0),
+        "note": row.get("coverage_note"),
+        "data": data,
     }
 
 
@@ -302,6 +324,7 @@ async def create_area(
     except errors.UniqueViolation:
         raise DuplicateName(f'An area with the name "{clean}" exists.') from None
     assert row is not None
+    await area_coverage.safe_add(conn, int(row[0]), f"user:{user_id}" if user_id else "user")
     area = await get_area(conn, int(row[0]))
     assert area is not None
     return area
@@ -346,6 +369,9 @@ async def update_area(
             raise DuplicateName(f'An area with the name "{params["name"]}" exists.') from None
         if row is None:
             raise AreaNotFound("The saved area does not exist.")
+        if params["geojson"] is not None:
+            await area_coverage.safe_remove(conn, area_id)
+            await area_coverage.safe_add(conn, area_id, "user")
     area = await get_area(conn, area_id)
     if area is None:
         raise AreaNotFound("The saved area does not exist.")
@@ -363,6 +389,7 @@ async def delete_area(conn: AsyncConnection, area_id: int) -> None:
         row = await cur.fetchone()
     if row is None:
         raise AreaNotFound("The saved area does not exist.")
+    await area_coverage.safe_remove(conn, area_id)
 
 
 def _shape_of(bounds: Any, geometry: Any) -> dict[str, Any]:
@@ -438,6 +465,18 @@ async def save_ai_area(
     except errors.UniqueViolation:
         raise DuplicateName(f'An area with the name "{clean}" exists.') from None
     assert row is not None
+    if found is not None:
+        await area_coverage.safe_remove(conn, int(row[0]))
+    await area_coverage.safe_add(conn, int(row[0]), actor)
     area = await get_area(conn, int(row[0]))
     assert area is not None
     return area, found is None
+
+
+async def coverage_preview(
+    conn: AsyncConnection, *, bounds: Any = None, geometry: Any = None
+) -> dict[str, Any]:
+    """Return what a new area of this shape adds to the data pulls (area_coverage.Plan.view). Save nothing."""
+    polygon, _ = _shape(bounds, geometry)
+    polygon = await clean_geometry(conn, polygon, allow_multi=False)
+    return (await area_coverage.plan(conn, polygon)).view()
