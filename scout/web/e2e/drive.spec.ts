@@ -167,7 +167,9 @@ test('driving along a street fills the left and right stacks and turns the map h
 	await page.goto('/');
 	await waitForMap(page);
 	await startDrive(page);
-	await expect(page.getByTestId('drive-mode')).toHaveAttribute('data-layout', 'columns');
+	// From 700 px the stacks float at the sides. A 375 px phone shows the strips under the map.
+	const phone = page.viewportSize()!.width < 700;
+	await expect(page.getByTestId('drive-mode')).toHaveAttribute('data-layout', phone ? 'strips' : 'columns');
 	await expect(page.getByTestId('drive-mode')).toHaveAttribute('data-fixes', /[1-9]/);
 	await expect(page.getByTestId('drive-finding')).toHaveCount(0);
 	// Drive east in steps of 20 m.
@@ -180,7 +182,7 @@ test('driving along a street fills the left and right stacks and turns the map h
 	const left = page.getByTestId('drive-left').getByTestId('drive-card');
 	await expect(left.nth(0)).toContainText('$450,000');
 	await expect(left.nth(0)).toContainText('11 Drive St');
-	await expect(left.nth(0)).toContainText('3 bd · 2 ba · 1,800 sq ft');
+	await expect(left.nth(0)).toContainText(phone ? '3 bd · 2 ba · 1.8k sf' : '3 bd · 2 ba · 1,800 sq ft');
 	await expect(left.nth(0)).toContainText(/\d+ ft · abeam/);
 	await expect(left.nth(0)).toContainText('New');
 	const right = page.getByTestId('drive-right').getByTestId('drive-card');
@@ -191,11 +193,15 @@ test('driving along a street fills the left and right stacks and turns the map h
 	await expect.poll(() => shownInStack(page, 'left')).toEqual([11, 12, 13, 15]);
 	await expect(page.getByTestId('drive-more-left')).toHaveText('+2 more');
 	await expect(page.getByTestId('drive-more-right')).toHaveCount(0);
-	await page.getByTestId('drive-stack-left').hover();
-	await page.mouse.wheel(0, 600);
+	if (phone) {
+		await page.getByTestId('drive-stack-left').evaluate((el) => el.scrollBy(0, 600));
+	} else {
+		await page.getByTestId('drive-stack-left').hover();
+		await page.mouse.wheel(0, 600);
+	}
 	await expect.poll(() => shownInStack(page, 'left')).toContain(17);
 	await expect(page.getByTestId('drive-more-left')).toHaveCount(0);
-	await page.mouse.wheel(0, -600);
+	await page.getByTestId('drive-stack-left').evaluate((el) => el.scrollTo(0, 0));
 
 	// The map turns heading-up: the car drives east, so the bearing is about 90 degrees.
 	await expect.poll(async () => Math.abs((await bearing(page)) - 90), { timeout: 5000 }).toBeLessThan(3);
@@ -210,9 +216,17 @@ test('driving along a street fills the left and right stacks and turns the map h
 	const box = (await page.getByTestId('drive-location').boundingBox())!;
 	const vp = page.viewportSize()!;
 	expect(Math.abs(box.x + box.width / 2 - vp.width / 2)).toBeLessThan(vp.width * 0.05);
-	const y = (box.y + box.height / 2) / vp.height;
-	expect(y).toBeGreaterThan(0.5);
-	expect(y).toBeLessThan(0.7);
+	if (phone) {
+		// About 62 % of the free map height between the top bar and the strips.
+		const dock = (await page.getByTestId('drive-mode').boundingBox())!;
+		const share = (box.y + box.height / 2 - 60) / (dock.y - 60);
+		expect(share).toBeGreaterThan(0.55);
+		expect(share).toBeLessThan(0.7);
+	} else {
+		const y = (box.y + box.height / 2) / vp.height;
+		expect(y).toBeGreaterThan(0.5);
+		expect(y).toBeLessThan(0.7);
+	}
 
 	// The compass button changes to north-up.
 	await page.getByTestId('drive-compass').click();
