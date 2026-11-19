@@ -188,6 +188,7 @@ test('overlapping pills: the click opens the listing of the hover card', async (
 });
 
 test('photo grid: pane preview, overlay grid, lightbox zoom and keys, Research tab, close keeps the page', async ({ page, context, baseURL }) => {
+	test.skip(test.info().project.name === 'phone-375', 'A phone has no hover preview. The phone test below covers the touch grid.');
 	const calls = await setup(page, context, baseURL!, '/?listing=1');
 	const panel = page.getByTestId('listing-panel');
 	const gallery = panel.getByTestId('gallery');

@@ -333,9 +333,9 @@ test('on a 375 px phone the strips sit under the map and the listing panel opens
 		})
 		.toBeGreaterThanOrEqual(0);
 	// Full screen: the panel starts at the top.
-	const box = (await panel.boundingBox())!;
-	expect(box.y).toBeLessThan(40);
-	expect(box.height).toBeGreaterThan(600);
+	// The drive mode shrinks to its status row first. Then the panel grows to its full height.
+	await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeGreaterThan(600);
+	expect((await panel.boundingBox())!.y).toBeLessThan(40);
 	await noHorizontalScroll(page);
 	// The strips come back when the panel closes.
 	await panel.getByRole('button', { name: 'Close' }).click();

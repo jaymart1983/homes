@@ -109,6 +109,13 @@ export class DriveMapLayer {
 		const m = this.map;
 		const v = this.view!;
 		if (this.wantZoom && m.getZoom() >= DRIVE_ZOOM - 0.05) this.wantZoom = false;
+		if (this.wantZoom) {
+			// A padding ease of the page stops a zoom animation part of the way. A jump cannot stop. The follow eases continue after it.
+			m.jumpTo({ center: v.pos, bearing: v.bearing, padding: this.padding(), zoom: DRIVE_ZOOM });
+			this.wantZoom = false;
+			this.first = false;
+			return;
+		}
 		m.easeTo({
 			center: v.pos,
 			bearing: v.bearing,
