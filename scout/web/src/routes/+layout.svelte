@@ -10,6 +10,7 @@
 	import { onNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import Login from '../lib/components/Login.svelte';
+	import { installTooltips } from '../lib/components/tooltip';
 	import PageFrame from '../lib/shell/PageFrame.svelte';
 	import ProfileMenu from '../lib/shell/ProfileMenu.svelte';
 	import { pageFrame } from '../lib/shell/frame.svelte';
@@ -25,6 +26,8 @@
 	onMount(() => {
 		theme.init();
 		session.load();
+		// One tooltip for each control that shows only a symbol (owner, 2026-11-18).
+		return installTooltips();
 	});
 
 	// Each page sets its own frame title and OK action. A move to an other path clears them.

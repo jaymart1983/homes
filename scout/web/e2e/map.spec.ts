@@ -438,3 +438,32 @@ test('the AiR map scope updates on pan', async ({ page, context, baseURL }) => {
 	const cam = await page.evaluate(() => JSON.parse(sessionStorage.getItem('scout.camera') ?? 'null'));
 	expect(cam.zoom).toBe(15);
 });
+
+test('a control that shows only a symbol gets a quick styled tooltip, with no second native one', async ({ page, context, baseURL }) => {
+	test.skip(test.info().project.name === 'phone-375', 'A phone has no hover. A long press shows the tooltip.');
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	const zoom = page.getByRole('button', { name: 'Zoom in' });
+	await zoom.hover();
+	const tip = page.getByTestId('app-tip');
+	await expect(tip).toHaveText('Zoom in', { timeout: 1000 });
+	// The native title waits while the tooltip shows. The accessible name stays.
+	await expect(zoom).not.toHaveAttribute('title');
+	await expect(zoom).toHaveAttribute('aria-label', 'Zoom in');
+	const t = (await tip.boundingBox())!;
+	const z = (await zoom.boundingBox())!;
+	expect(t.y + t.height).toBeLessThanOrEqual(z.y);
+	await page.keyboard.press('Escape');
+	await expect(tip).toHaveCount(0);
+	// A text button gets no tooltip. Leaving gives the title back.
+	await page.getByTestId('layers-chip').hover();
+	await page.waitForTimeout(400);
+	await expect(tip).toHaveCount(0);
+	await expect(zoom).toHaveAttribute('title', 'Zoom in');
+	// Keyboard focus shows it at once.
+	await page.keyboard.press('Shift');
+	await zoom.focus();
+	await expect(tip).toHaveText('Zoom in');
+});
