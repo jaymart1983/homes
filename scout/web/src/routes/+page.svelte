@@ -20,6 +20,7 @@
 	import DetailPanel from '../lib/components/DetailPanel.svelte';
 	import DriveMode from '../lib/drive/DriveMode.svelte';
 	import { driveMode } from '../lib/drive/driving.svelte';
+	import { driveInsets, driveWide, type DriveView } from '../lib/drive/layout';
 	import AirBubble from '../lib/air/AirBubble.svelte';
 	import { airBubble } from '../lib/air/bubble.svelte';
 	import FileStack from '../lib/files/FileStack.svelte';
@@ -151,6 +152,8 @@
 	let driving = $derived(driveMode.on);
 	// The height of the Drive overlay. An open panel stays above the overlay (CSS variable --drive-h).
 	let driveHeight = $state(0);
+	// Owner, 2026-11-18: the car, the heading and the side listings for the map (lib/drive/mapDrive.ts).
+	let driveView = $state<DriveView | null>(null);
 
 	// S5: Saved Areas. The selection is in localStorage. The outline of the selected area draws on the map.
 	let savedAreas = $state<SavedArea[]>([]);
@@ -316,8 +319,11 @@
 		untrack(() => widths.load());
 	});
 	/** The map edges that the floating panels cover. A change eases the map and keeps its center point. */
+	// Owner, 2026-11-18: with no open panel the drive mode sets the insets: the side columns and the look-ahead.
 	let insets = $derived(
-		mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open, pull, wants })
+		driving && selection === null
+			? driveInsets(winW, winH, driveHeight + 8)
+			: mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open, pull, wants })
 	);
 
 	function mapZoom(): number {
@@ -799,6 +805,7 @@
 	class="wrap"
 	data-basemap={basemapKind ?? ''}
 	data-pane={selection?.kind === 'listing' ? 'listing' : undefined}
+	data-drive={driving ? (driveWide(winW) ? 'wide' : 'phone') : undefined}
 	style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}
 	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown, pull, widths.file)}px` : '0px'}
 	style:--file-w={`${fileWidth(winW, widths.file)}px`}
@@ -838,6 +845,7 @@
 		{pinned}
 		{insets}
 		instantInsets={widths.dragging}
+		drive={driving ? driveView : null}
 	/>
 
 	<div class="bar">
@@ -910,7 +918,7 @@
 	{#if driving}
 		<DriveMode
 			listings={shown}
-			oncamera={(c) => (camera = { center: c, zoom: 16, nonce: Date.now() })}
+			ondrive={(v) => (driveView = v)}
 			onselect={(id) => (selection = { kind: 'listing', id })}
 			onstop={() => (driveMode.on = false)}
 			compact={selection !== null}
@@ -1033,6 +1041,17 @@
 		inset: 0;
 		/* clip, not hidden: a focused tile at the edge must not scroll the map sideways. */
 		overflow: clip;
+	}
+	/* Owner, 2026-11-18: Drive on a phone opens the listing panel full screen, above the bar. The Drive status row
+	   with Stop stays under it (lib/drive/DriveMode.svelte). */
+	.wrap[data-drive='phone'] :global(aside[data-testid='listing-panel']) {
+		z-index: 18;
+		top: calc(8px + var(--safe-top));
+		max-height: none;
+	}
+	/* The map zoom buttons move left of the right Drive column. */
+	.wrap[data-drive='wide'] :global(.maplibregl-map .maplibregl-ctrl-top-right) {
+		right: 25%;
 	}
 	/* The bar and its drop-down lists stay above the floating panels (the listing panel is 15). */
 	.bar {

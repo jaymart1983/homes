@@ -1,85 +1,137 @@
 <!--
 	"Drive with me" (MOB-01, proposal-data-first.md section 10.5). A passenger operates the phone.
 	- The mode starts watchPosition and a screen wake lock. Stop ends both.
-	- The map follows the position at street zoom.
-	- The 4 nearest listings that pass the map filters show as cards. The browser finds them in the loaded GeoJSON.
-	- The mode loads the "new" and "price change" marks one time at the start (GET /api/drive/marks).
-	  It sends no request for each position. It starts no photo fetch and no data-source request.
-	- An option speaks a short alert for a new listing that comes near.
+	- Owner, 2026-11-18: the map turns with the direction of travel (heading-up) and shows the car low in the middle
+	  of the map. The compass button changes between heading-up and north-up. The map shows a location marker.
+	- Owner, 2026-11-18: two side columns. The left column shows up to 4 listings on the left side of the road within
+	  about one block, the right column the ones on the right side (./sides.ts). From 700 px the columns are at the
+	  left and right quarters. Narrower: two strips under the map (left half, right half).
+	- The listings come from the loaded GeoJSON with the map filters. The mode loads the "new" and "price change"
+	  marks one time at the start (GET /api/drive/marks). The thumbnails of the column cards load one time for each
+	  listing (GET /api/listings/cards). The mode sends no request for each position.
+	- An option speaks a short alert for a new listing that comes near, with its side of the road.
 -->
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { api } from '../api';
-	import { count, price } from '../format';
+	import { price } from '../format';
+	import { factsText, loadCards } from '../listing/cards';
+	import RatingBadge from '../listing/RatingBadge.svelte';
 	import type { FeatureCollection } from '../map/layers';
-	import { distanceM, distanceText, nearest, NO_MARKS, spokenText, toAnnounce, type DriveCard, type DriveMarks } from './nearest';
+	import { driveWide, type DriveView } from './layout';
+	import { SIDE_COLOR } from './mapDrive';
+	import { cardOf, distanceText, nearest, NO_MARKS, spokenText, toAnnounce, withSides, type DriveCard, type DriveMarks } from './nearest';
+	import { columnIds, HeadingTracker, NO_COLUMNS, NO_HITS, pickSides, relateAll, stabilize, type Columns, type Course, type Place, type Side, type SideHit, type Slot } from './sides';
 	import { ScreenWake, type WakeState } from './wake';
 
 	interface Props {
 		listings: FeatureCollection;
-		/** Move the map to the position at street zoom. */
-		oncamera: (center: [number, number]) => void;
+		/** The car, the heading, the map bearing and the side listings for the map. Null at the start and at the end. */
+		ondrive: (view: DriveView | null) => void;
 		onselect: (id: number) => void;
 		onstop: () => void;
 		/** True while a panel is open. The mode then shows the status row only, so the panel has room. */
 		compact?: boolean;
-		/** The height of the overlay in CSS pixels. The map page puts the open panel above it. */
+		/** The height of the drive part at the bottom in CSS pixels. The map page puts the open panel above it. */
 		height?: number;
 	}
 
-	let { listings, oncamera, onselect, onstop, compact = false, height = $bindable(0) }: Props = $props();
+	let { listings, ondrive, onselect, onstop, compact = false, height = $bindable(0) }: Props = $props();
 
-	const FOLLOW_ZOOM_MS = 2500;
-	const FOLLOW_MOVE_M = 25;
 	const VOICE_KEY = 'scout.drive.voice';
+	const NORTH_KEY = 'scout.drive.north';
+	const SIDES: Side[] = ['left', 'right'];
 
 	let pos = $state<[number, number] | null>(null);
+	/** The number of GPS fixes. The browser tests wait on it. */
+	let fixes = $state(0);
 	let accuracy = $state<number | null>(null);
+	let course = $state<Course>({ heading: null, moving: false, speed: null });
 	let geoError = $state('');
 	let wake = $state<WakeState>('off');
 	let marks = $state<DriveMarks>(NO_MARKS);
-	let voice = $state(readVoice());
+	let voice = $state(readFlag(VOICE_KEY));
+	let headingUp = $state(!readFlag(NORTH_KEY));
+	let cols = $state<Columns<Slot>>(NO_COLUMNS);
+	let thumbs = $state<Record<number, string | null>>({});
+	let winW = $state(1280);
+	let rootH = $state(0);
+	let statusH = $state(0);
+	let wide = $derived(driveWide(winW));
 	const today = new Date().toISOString().slice(0, 10);
-	let cards = $derived<DriveCard[]>(pos ? nearest(listings, pos, marks, today) : []);
+	/** The side of a listing needs a direction. Before the first heading the map is north-up, so north is ahead. */
+	let sideHeading = $derived(course.heading ?? 0);
+	let hits = $derived<ReadonlyMap<number, SideHit>>(pos ? relateAll(listings, pos, sideHeading) : NO_HITS);
+	// The nearest listings for the voice alerts (./nearest.ts), with their side of the road.
+	let cards = $derived<DriveCard[]>(pos ? withSides(nearest(listings, pos, marks, today), pos, sideHeading) : []);
+	let columns = $derived({ left: columnCards(cols.left), right: columnCards(cols.right) });
+	let bearing = $derived(headingUp ? (course.heading ?? 0) : 0);
+
+	type SideCard = DriveCard & { place: Place };
+
+	function columnCards(slots: Slot[]): SideCard[] {
+		const out: SideCard[] = [];
+		for (const s of slots) {
+			const h = hits.get(s.id);
+			const f = h ? listings.features[h.index] : undefined;
+			if (h && f) out.push({ ...cardOf(f, h.id, h.distanceM, marks, today), side: h.side, place: h.place });
+		}
+		return out;
+	}
 
 	// The set is not state. No view reads it. It records the spoken listings only.
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity
 	const announced = new Set<number>();
+	/** The ids with a card request sent. A plain object: the view does not depend on it. */
+	const asked: Record<number, true> = {};
+	const tracker = new HeadingTracker();
 	const screen = new ScreenWake((s) => (wake = s));
 	let watchId: number | null = null;
-	let lastCamera = 0;
-	let lastCenter: [number, number] | null = null;
 	const ctrl = new AbortController();
 
-	function readVoice(): boolean {
+	function readFlag(key: string): boolean {
 		try {
-			return localStorage.getItem(VOICE_KEY) === '1';
+			return localStorage.getItem(key) === '1';
 		} catch {
 			return false;
 		}
 	}
 
-	function setVoice(on: boolean) {
-		voice = on;
+	function writeFlag(key: string, on: boolean) {
 		try {
-			localStorage.setItem(VOICE_KEY, on ? '1' : '0');
+			localStorage.setItem(key, on ? '1' : '0');
 		} catch {
 			// The choice then lasts for this drive only.
 		}
+	}
+
+	function setVoice(on: boolean) {
+		voice = on;
+		writeFlag(VOICE_KEY, on);
 		if (!on && 'speechSynthesis' in window) speechSynthesis.cancel();
+	}
+
+	function toggleHeadingUp() {
+		headingUp = !headingUp;
+		writeFlag(NORTH_KEY, !headingUp);
 	}
 
 	function onPosition(p: GeolocationPosition) {
 		geoError = '';
 		const here: [number, number] = [p.coords.longitude, p.coords.latitude];
-		pos = here;
 		accuracy = Number.isFinite(p.coords.accuracy) ? p.coords.accuracy : null;
-		const now = Date.now();
-		if (!lastCenter || (now - lastCamera >= FOLLOW_ZOOM_MS && distanceM(lastCenter, here) >= FOLLOW_MOVE_M)) {
-			lastCamera = now;
-			lastCenter = here;
-			oncamera(here);
-		}
+		course = tracker.push({
+			lon: here[0],
+			lat: here[1],
+			t: p.timestamp || Date.now(),
+			speed: p.coords.speed,
+			heading: p.coords.heading,
+			accuracy
+		});
+		pos = here;
+		fixes++;
+		// One column update for each fix. The hysteresis counts the updates (./sides.ts).
+		cols = stabilize(cols, columnIds(pickSides(hits.values())));
 	}
 
 	function onGeoError(e: GeolocationPositionError) {
@@ -89,6 +141,43 @@
 				: 'The phone has no position now. The mode tries again.';
 	}
 
+	// The map: the car, the marker heading (a dot only while stopped), the bearing and the side tags.
+	$effect(() => {
+		const p = pos;
+		if (!p) return;
+		const sides: DriveView['sides'] = [];
+		for (const side of SIDES)
+			for (const s of cols[side]) {
+				const h = hits.get(s.id);
+				const c = h ? (listings.features[h.index]?.geometry?.coordinates as [number, number] | undefined) : undefined;
+				if (c) sides.push({ id: s.id, lon: c[0], lat: c[1], side });
+			}
+		const view: DriveView = { pos: p, accuracy, heading: course.moving ? course.heading : null, bearing, sides };
+		untrack(() => ondrive(view));
+	});
+
+	// The thumbnails of the column cards. One request for each new listing, never one for each position.
+	$effect(() => {
+		const ids = [...columns.left, ...columns.right].map((c) => c.id).filter((id) => !asked[id]);
+		if (!ids.length) return;
+		for (const id of ids) asked[id] = true;
+		loadCards(ids)
+			.then((list) => {
+				const next = { ...untrack(() => thumbs) };
+				for (const id of ids) next[id] = list.find((c) => c.id === id)?.thumb ?? null;
+				thumbs = next;
+			})
+			.catch(() => {
+				// The cards then show no photo.
+			});
+	});
+
+	// The map page keeps an open panel above the drive part at the bottom.
+	$effect(() => {
+		const next = wide ? statusH : rootH;
+		if (height !== next) height = next;
+	});
+
 	// Speak a new listing that comes near. The voice option is off by default.
 	$effect(() => {
 		const fresh = toAnnounce(cards, announced);
@@ -97,6 +186,7 @@
 	});
 
 	onMount(() => {
+		ondrive(null);
 		if (!('geolocation' in navigator)) {
 			geoError = 'This browser gives no position.';
 		} else {
@@ -123,57 +213,75 @@
 		if (watchId !== null) navigator.geolocation.clearWatch(watchId);
 		void screen.release();
 		if ('speechSynthesis' in window) speechSynthesis.cancel();
+		ondrive(null);
 	});
-
-	function facts(c: DriveCard): string {
-		return [
-			c.beds !== null ? `${c.beds} bd` : null,
-			c.baths !== null ? `${c.baths} ba` : null,
-			count(c.sqft, 'sq ft'),
-			c.daysOnMarket !== null ? `${c.daysOnMarket} d` : null
-		]
-			.filter(Boolean)
-			.join(' · ');
-	}
 </script>
 
-<div class="drive" data-testid="drive-mode" bind:offsetHeight={height}>
-	<div class="status">
+<svelte:window bind:innerWidth={winW} />
+
+<div class="drive" class:wide data-testid="drive-mode" data-layout={wide ? 'columns' : 'strips'} data-fixes={fixes} bind:offsetHeight={rootH}>
+	<div class="status" bind:offsetHeight={statusH}>
 		<strong>Drive with me</strong>
 		<span class="muted small" data-testid="drive-status">
 			{#if geoError}{geoError}{:else if !pos}Finding the position…{:else}Position ±{Math.round(accuracy ?? 0)} m{/if}
 			· Screen {wake === 'on' ? 'stays on' : wake === 'unsupported' ? 'can turn off (no wake lock)' : wake === 'refused' ? 'can turn off' : 'off'}
 		</span>
+		<button
+			class="compass"
+			class:on={headingUp}
+			aria-pressed={headingUp}
+			aria-label={headingUp ? 'Heading up' : 'North up'}
+			title={headingUp ? 'Heading up. Tap for north up.' : 'North up. Tap for heading up.'}
+			onclick={toggleHeadingUp}
+			data-testid="drive-compass"
+		>
+			<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" style:transform={`rotate(${-bearing}deg)`}>
+				<path d="M12 2l4 10h-8z" fill="#d93025" />
+				<path d="M12 22l-4-10h8z" fill="currentColor" opacity="0.55" />
+			</svg>
+			<span class="nlabel">{headingUp ? 'Up' : 'N'}</span>
+		</button>
 		<label class="voice"><input type="checkbox" checked={voice} onchange={(e) => setVoice(e.currentTarget.checked)} /> Voice</label>
 		<button class="stop" onclick={onstop} data-testid="drive-stop">Stop</button>
 	</div>
 	{#if !compact}
-		{#if pos && !cards.length}
-			<p class="empty">No listing passes the map filters.</p>
-		{/if}
-		<div class="grid">
-			{#each cards as c (c.id)}
-				<button class="tile" onclick={() => onselect(c.id)} data-testid="drive-card" data-id={c.id}>
-					<span class="top">
-						<span class="price">{price(c.price)}</span>
-						{#if c.mark === 'new'}<span class="mark new">New</span>{:else if c.mark === 'price_change'}<span class="mark change">Price change</span>{/if}
-					</span>
-					<span class="facts">{facts(c)}</span>
-					<span class="addr">{c.address}</span>
-					<span class="dist">{distanceText(c.distanceM)}</span>
-				</button>
+		<div class="cols">
+			{#each SIDES as side (side)}
+				<section class="col {side}" style:--side={SIDE_COLOR[side]} data-testid={`drive-${side}`} aria-label={side === 'left' ? 'Listings on the left' : 'Listings on the right'}>
+					<h2 class="head">{side === 'left' ? '◀ Left' : 'Right ▶'}</h2>
+					{#each columns[side] as c (c.id)}
+						<button class="card" onclick={() => onselect(c.id)} data-testid="drive-card" data-id={c.id} data-side={side}>
+							<span class="thumb">
+								{#if thumbs[c.id]}<img src={thumbs[c.id]} alt="" loading="lazy" />{/if}
+								<RatingBadge listingId={c.id} />
+							</span>
+							<span class="body">
+								<span class="top">
+									<span class="price">{price(c.price)}</span>
+									{#if c.mark === 'new'}<span class="mark new">New</span>{:else if c.mark === 'price_change'}<span class="mark change">Price change</span>{/if}
+								</span>
+								<span class="facts">{factsText(c)}</span>
+								<span class="addr">{c.address}</span>
+								<span class="dist">{distanceText(c.distanceM)} · {c.place}</span>
+							</span>
+						</button>
+					{:else}
+						<p class="none muted">No listings on this side</p>
+					{/each}
+				</section>
 			{/each}
 		</div>
 	{/if}
 </div>
 
 <style>
+	/* Phone: one dock at the bottom. The status row, then the two strips side by side. */
 	.drive {
 		position: absolute;
 		z-index: 20;
 		left: 8px;
 		right: 8px;
-		bottom: 8px;
+		bottom: calc(8px + var(--safe-bottom));
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
@@ -207,6 +315,23 @@
 		height: 20px;
 		min-height: 20px;
 	}
+	.compass {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		min-width: var(--touch);
+		padding: 0 8px;
+	}
+	.compass svg {
+		transition: transform 0.9s linear;
+	}
+	.compass.on {
+		border-color: var(--accent);
+	}
+	.nlabel {
+		font-size: 0.75rem;
+		font-weight: 700;
+	}
 	.stop {
 		min-width: 72px;
 		background: var(--danger);
@@ -214,38 +339,84 @@
 		border-color: var(--danger);
 		font-weight: 600;
 	}
-	.grid {
+	.cols {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: 6px;
+		max-height: 44vh;
+		overflow-y: auto;
+		overscroll-behavior: contain;
 	}
-	.tile {
+	.col {
 		display: flex;
 		flex-direction: column;
-		align-items: flex-start;
-		gap: 2px;
+		gap: 6px;
+		min-width: 0;
+	}
+	.head {
+		margin: 0;
+		font-size: 0.75rem;
+		font-weight: 700;
+		color: var(--side);
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+	.col.right .head {
+		text-align: right;
+	}
+	.card {
+		display: grid;
+		grid-template-columns: 52px minmax(0, 1fr);
+		gap: 6px;
+		align-items: start;
 		text-align: left;
-		min-height: 88px;
-		padding: 8px;
+		padding: 6px;
+		min-width: 0;
+		border-left: 4px solid var(--side);
+	}
+	.thumb {
+		position: relative;
+		width: 52px;
+		height: 52px;
+		border-radius: 6px;
+		overflow: hidden;
+		background: var(--surface-2);
+	}
+	.thumb img {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+	}
+	/* The rating badge is small on a small thumbnail. */
+	.thumb :global(.rbadge) {
+		top: 2px;
+		left: 2px;
+		padding: 0 3px;
+		font-size: 0.7rem;
+	}
+	.body {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
 		min-width: 0;
 	}
 	.top {
 		display: flex;
-		width: 100%;
-		justify-content: space-between;
-		gap: 4px;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 2px 4px;
 	}
 	.price {
 		font-weight: 700;
-		font-size: 1.05rem;
+		font-size: 0.95rem;
 	}
 	.mark {
-		font-size: 0.7rem;
+		font-size: 0.65rem;
 		font-weight: 700;
 		border-radius: 999px;
-		padding: 1px 6px;
+		padding: 1px 5px;
 		white-space: nowrap;
-		align-self: center;
 	}
 	.mark.new {
 		background: var(--accent);
@@ -256,8 +427,9 @@
 		color: var(--warn-text);
 	}
 	.facts,
-	.addr {
-		font-size: 0.8rem;
+	.addr,
+	.dist {
+		font-size: 0.75rem;
 		max-width: 100%;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -267,10 +439,84 @@
 		color: var(--text-2);
 	}
 	.dist {
-		font-size: 0.85rem;
 		font-weight: 600;
 	}
-	.empty {
+	.none {
 		margin: 0;
+		font-size: 0.8rem;
+		padding: 8px 4px;
+	}
+	/* A phone strip is narrow: a smaller photo, and the facts and the distance can take two lines. */
+	.drive:not(.wide) .card {
+		grid-template-columns: 40px minmax(0, 1fr);
+	}
+	.drive:not(.wide) .thumb {
+		width: 40px;
+		height: 40px;
+	}
+	.drive:not(.wide) .facts,
+	.drive:not(.wide) .dist {
+		white-space: normal;
+	}
+
+	/* From 700 px: the columns at the left and right quarters, the status row under the middle half. */
+	.drive.wide {
+		inset: 0;
+		max-width: none;
+		margin: 0;
+		padding: 0;
+		background: none;
+		box-shadow: none;
+		border-radius: 0;
+		pointer-events: none;
+	}
+	.wide .status {
+		position: absolute;
+		left: calc(25% + 8px);
+		right: calc(25% + 8px);
+		bottom: calc(8px + var(--safe-bottom));
+		padding: 8px;
+		background: var(--surface);
+		border-radius: var(--radius);
+		box-shadow: var(--shadow);
+		pointer-events: auto;
+	}
+	.wide .cols {
+		display: contents;
+	}
+	.wide .col {
+		position: absolute;
+		top: calc(64px + var(--safe-top));
+		bottom: calc(8px + var(--safe-bottom));
+		width: calc(25% - 12px);
+		padding: 8px;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		background: var(--surface);
+		border-radius: var(--radius);
+		box-shadow: var(--shadow);
+		pointer-events: auto;
+	}
+	.wide .col.left {
+		left: 8px;
+	}
+	.wide .col.right {
+		right: 8px;
+	}
+	.wide .card {
+		grid-template-columns: minmax(64px, 38%) minmax(0, 1fr);
+	}
+	.wide .thumb {
+		width: 100%;
+		height: auto;
+		aspect-ratio: 4 / 3;
+	}
+	.wide .price {
+		font-size: 1.05rem;
+	}
+	.wide .facts,
+	.wide .addr,
+	.wide .dist {
+		font-size: 0.8rem;
 	}
 </style>

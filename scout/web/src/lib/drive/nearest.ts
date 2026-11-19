@@ -2,7 +2,8 @@
 //
 // The listing GeoJSON is already in the browser. These functions find the nearest listings in it.
 // They send no request. The map filters apply before: the caller gives the filtered collection.
-import type { FeatureCollection } from '../map/layers';
+import type { Feature, FeatureCollection } from '../map/layers';
+import { relate, type Side } from './sides';
 
 export const NEAREST_COUNT = 4;
 const EARTH_M = 6_371_008.8;
@@ -28,6 +29,8 @@ export interface DriveCard {
 	sqft: number | null;
 	daysOnMarket: number | null;
 	mark: DriveMark;
+	/** The side of the road relative to the direction of travel (./sides.ts). Absent before a side is known. */
+	side?: Side;
 }
 
 export const NO_MARKS: DriveMarks = { new: new Set(), priceChange: new Set() };
@@ -81,26 +84,33 @@ export function nearest(
 		best.sort((x, y) => x.d - y.d || x.id - y.id);
 		if (best.length > n) best.pop();
 	});
-	return best.map(({ d, i, id }) => {
-		const f = fc.features[i];
-		const p = f.properties ?? {};
-		const c = f.geometry!.coordinates as [number, number];
-		const street = [p.address_line, p.unit ? `#${p.unit}` : null].filter((x) => typeof x === 'string' && x).join(' ');
-		const address = [street, typeof p.city === 'string' ? p.city : null].filter(Boolean).join(', ') || `Listing ${id}`;
-		return {
-			id,
-			lon: c[0],
-			lat: c[1],
-			distanceM: d,
-			address,
-			price: num(p.list_price),
-			beds: num(p.beds),
-			baths: num(p.baths),
-			sqft: num(p.sqft),
-			daysOnMarket: daysOnMarket(p.list_date, today),
-			mark: markOf(id, marks)
-		};
-	});
+	return best.map(({ d, i, id }) => cardOf(fc.features[i], id, d, marks, today));
+}
+
+/** The card data of one point listing at the distance d (meters). */
+export function cardOf(f: Feature, id: number, d: number, marks: DriveMarks = NO_MARKS, today: string = new Date().toISOString().slice(0, 10)): DriveCard {
+	const p = f.properties ?? {};
+	const c = f.geometry!.coordinates as [number, number];
+	const street = [p.address_line, p.unit ? `#${p.unit}` : null].filter((x) => typeof x === 'string' && x).join(' ');
+	const address = [street, typeof p.city === 'string' ? p.city : null].filter(Boolean).join(', ') || `Listing ${id}`;
+	return {
+		id,
+		lon: c[0],
+		lat: c[1],
+		distanceM: d,
+		address,
+		price: num(p.list_price),
+		beds: num(p.beds),
+		baths: num(p.baths),
+		sqft: num(p.sqft),
+		daysOnMarket: daysOnMarket(p.list_date, today),
+		mark: markOf(id, marks)
+	};
+}
+
+/** Add the side of the road to each card. heading: the direction of travel in degrees. */
+export function withSides(cards: DriveCard[], pos: [number, number], heading: number): DriveCard[] {
+	return cards.map((c) => ({ ...c, side: relate(pos, heading, [c.lon, c.lat]).side }));
 }
 
 /** Distance text in US units: feet below 0.1 mile, else miles with one decimal. */
@@ -118,7 +128,7 @@ export function toAnnounce(cards: DriveCard[], announced: Set<number>): DriveCar
 
 /** Short spoken text for one new listing. */
 export function spokenText(card: DriveCard): string {
-	const parts = ['New listing nearby'];
+	const parts = [card.side ? `New listing on the ${card.side}` : 'New listing nearby'];
 	if (card.price !== null) parts.push(`${Math.round(card.price / 1000)} thousand dollars`);
 	if (card.beds !== null) parts.push(`${card.beds} bedrooms`);
 	parts.push(`${distanceText(card.distanceM).replace(' mi', ' miles').replace(' ft', ' feet')} away`);
