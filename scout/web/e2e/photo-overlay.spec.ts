@@ -316,10 +316,12 @@ test('photo grid: pane preview, overlay grid, lightbox zoom and keys, Research t
 	expect(await mapCenter(page)).toEqual(center);
 	expect(await panel.evaluate((el) => el.scrollTop)).toBe(scroll);
 
-	// "Show all photos" opens the overlay grid. The Back button closes it and keeps the page.
-	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
-	await expect(ov).toBeVisible();
+	// A tile, then Escape, shows the overlay grid. The Back button closes the overlay and keeps the page.
+	await tiles.nth(0).click();
+	await expect(box).toBeVisible();
+	await page.keyboard.press('Escape');
 	await expect(box).toHaveCount(0);
+	await expect(ov).toBeVisible();
 	await page.goBack();
 	await expect(ov).toHaveCount(0);
 	await expect(panel).toContainText('$450,000');
@@ -328,8 +330,10 @@ test('photo grid: pane preview, overlay grid, lightbox zoom and keys, Research t
 	// "Open File" in the overlay closes the overlay first (the same path as the X), then opens the File window.
 	// The history goes back to the entry from before the overlay, so no extra Back entry stays.
 	const state = await page.evaluate(() => JSON.stringify(history.state));
-	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
-	await expect(ov).toBeVisible();
+	await tiles.nth(0).click();
+	await expect(box).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(box).toHaveCount(0);
 	await ov.getByRole('button', { name: 'Open File' }).click();
 	await expect(ov).toHaveCount(0);
 	await expect.poll(() => calls.paths.includes('/api/files/5')).toBe(true);

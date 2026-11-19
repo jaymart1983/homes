@@ -390,9 +390,12 @@ test('listing panel: round icon buttons, ratings, photo arrows and thumbnails, t
 	}
 	await expect(tiles.first().locator('img')).toHaveAttribute('referrerpolicy', 'no-referrer');
 	await expect(tiles.nth(1)).toHaveAttribute('href', '/listing/1/photos?i=1');
-	// "Show all photos" opens the full-screen photo overlay grid. Escape closes it.
-	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
+	// A tile opens the overlay lightbox. Escape shows the overlay grid. A second Escape closes the overlay.
+	await tiles.nth(0).click();
 	const overlay = page.getByTestId('photo-overlay');
+	await expect(overlay.getByTestId('photo-lightbox')).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(overlay.getByTestId('photo-lightbox')).toHaveCount(0);
 	const thumbs = overlay.getByTestId('overlay-thumbs');
 	await expect(thumbs.locator('img')).toHaveCount(3);
 	for (const src of await thumbs.locator('img').evaluateAll((els) => els.map((e) => e.getAttribute('src') ?? ''))) {

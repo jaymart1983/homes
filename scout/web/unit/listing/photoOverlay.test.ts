@@ -1,7 +1,7 @@
 // Unit tests of the photo overlay layout and index rules and of the hover card rules. The tests send no request.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { gridColumns, gridMove, isPlainClick, overlayKey, overlayLayout, paneColumns, paneGridHeight, preloadOrder, swipeStep, STACK_BELOW, zoomOrigin } from '../../src/lib/listing/photoOverlay.ts';
+import { gridColumns, gridMove, isPlainClick, overlayKey, overlayLayout, paneColumns, preloadOrder, swipeStep, STACK_BELOW, zoomOrigin } from '../../src/lib/listing/photoOverlay.ts';
 import { peekPosition, PEEK_GAP, PEEK_W, previewPlace } from '../../src/lib/listing/peek.ts';
 import { clampPan, MAX_ZOOM, NO_ZOOM, panBy, toggleAt, wheelFactor, zoomAt } from '../../src/lib/listing/zoom.ts';
 import { HoverDelay, HOVER_MS, TOUCH_GRACE_MS, type PeekData, type Timers } from '../../src/lib/map/listingHover.ts';
@@ -216,10 +216,6 @@ describe('pane grid', () => {
 	it('has 4 tiles in each row, 3 on a phone', () => {
 		assert.equal(paneColumns(1280), 4);
 		assert.equal(paneColumns(390), 3);
-	});
-	it('is 2.5 rows high', () => {
-		// 4 tiles of (348 - 12) / 4 = 84 px wide, 56 px high. 2.5 rows and 2 gaps: 140 + 8.
-		assert.equal(paneGridHeight(348, 4, 4), 148);
 	});
 });
 

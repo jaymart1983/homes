@@ -110,15 +110,3 @@ export function zoomOrigin(tile: Box, view: Box, scale = 2): string {
 export function paneColumns(winW: number): number {
 	return winW < 800 ? 3 : 4;
 }
-
-/** The tiles of the panel grid have this ratio of width to height. */
-export const PANE_TILE_RATIO = 3 / 2;
-
-/**
- * The maximum height of the panel photo grid in px: `rows` rows of tiles with the gaps between them.
- * Half a row shows at the bottom, so the person sees that the grid scrolls.
- */
-export function paneGridHeight(width: number, cols: number, gap: number, rows = 2.5): number {
-	const tile = (width - gap * (cols - 1)) / cols / PANE_TILE_RATIO;
-	return Math.round(tile * rows + gap * Math.floor(rows));
-}
