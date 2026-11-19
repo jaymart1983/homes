@@ -34,6 +34,12 @@
 	}
 	let { listingId }: Props = $props();
 
+	/** Owner, 2026-11-18: old-app records add nothing once a current source sees the listing. Show them only alone. */
+	function shownRecords(rows: Provenance['raw_records']): Provenance['raw_records'] {
+		const current = rows.filter((r) => !r.source.startsWith('legacy-'));
+		return current.length ? current : rows;
+	}
+
 	let data = $state<Provenance | null>(null);
 	let error = $state('');
 	let loading = false;
@@ -102,8 +108,8 @@
 		{#if data.raw_records.length}
 			<p class="sub">Raw records</p>
 			<ul class="mono small">
-				{#each data.raw_records as r (r.id)}
-					<li>#{r.id} {r.source.startsWith('legacy-') ? `${r.source} (old app import, history only)` : r.source} {r.external_id}, {r.source.startsWith('legacy-') ? 'last' : 'seen'} {when(r.last_seen_at)}{r.is_current ? '' : ' (old)'}{r.parse_status !== 'ok' ? `, ${r.parse_status}` : ''}</li>
+				{#each shownRecords(data.raw_records) as r (r.id)}
+					<li>#{r.id} {r.source} {r.external_id}, {when(r.last_seen_at)}{r.is_current ? '' : ' (old)'}{r.parse_status !== 'ok' ? `, ${r.parse_status}` : ''}</li>
 				{/each}
 			</ul>
 		{/if}
