@@ -209,6 +209,9 @@ test('photo grid: pane preview, overlay grid, lightbox zoom and keys, Research t
 	await expect(preview.getByTestId('gallery-preview-photo')).toHaveAttribute('src', large(1));
 	const tileBox = (await tiles.nth(1).boundingBox())!;
 	const prevBox = (await preview.boundingBox())!;
+	// Owner bug: the preview never changes its size or place after it shows (the large photo arrives later).
+	await page.waitForTimeout(500);
+	expect(await preview.boundingBox()).toEqual(prevBox);
 	expect(prevBox.y + prevBox.height).toBeLessThanOrEqual(tileBox.y - 15);
 	expect(await tiles.nth(1).evaluate((el) => getComputedStyle(el, '::after').borderTopWidth)).toBe('3px');
 	// The preview moves at once to the next tile. It hides when the pointer leaves the grid.

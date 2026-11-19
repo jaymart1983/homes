@@ -31,15 +31,26 @@ export const PREVIEW_GAP = 16;
 
 /**
  * The place of the large photo preview of the panel grid (./Gallery.svelte, owner 2026-11-18). The preview has the
- * width of the photo area and a 16:10 ratio. It shows above the hovered tile with a gap, so it never covers the tile.
+ * width of the photo area and the ratio of the photo (previewRatio), so the photo fills it with no crop.
+ * It shows above the hovered tile with a gap, so it never covers the tile.
  * With no room above, it shows below the tile. It stays inside the window.
  */
-export function previewPlace(tile: Rect, area: Rect, winW: number, winH: number, gap = PREVIEW_GAP): { left: number; top: number; width: number; height: number; below: boolean } {
+export function previewPlace(tile: Rect, area: Rect, winW: number, winH: number, gap = PREVIEW_GAP, ratio = 1.6): { left: number; top: number; width: number; height: number; below: boolean } {
 	const width = Math.min(area.right - area.left, winW - 2 * EDGE);
-	const height = Math.round(width / 1.6);
+	const height = Math.round(width / ratio);
 	const left = Math.round(Math.min(winW - EDGE - width, Math.max(EDGE, area.left)));
 	const above = tile.top - gap - height;
 	if (above >= EDGE) return { left, top: Math.round(above), width, height, below: false };
 	const below = Math.min(winH - EDGE - height, tile.bottom + gap);
 	return { left, top: Math.round(below), width, height, below: true };
+}
+
+/** The preview ratio range: 4:3 to 16:9. A missing or bad ratio gives 16:10. */
+export const PREVIEW_RATIO_MIN = 4 / 3;
+export const PREVIEW_RATIO_MAX = 16 / 9;
+
+/** Return the width-to-height ratio of the preview box for a photo of naturalWidth x naturalHeight. */
+export function previewRatio(width: number, height: number): number {
+	if (!(width > 0) || !(height > 0)) return 1.6;
+	return Math.min(PREVIEW_RATIO_MAX, Math.max(PREVIEW_RATIO_MIN, width / height));
 }

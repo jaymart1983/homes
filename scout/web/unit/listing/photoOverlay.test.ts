@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { gridColumns, gridMove, isPlainClick, overlayKey, overlayLayout, paneColumns, preloadOrder, swipeStep, STACK_BELOW, zoomOrigin } from '../../src/lib/listing/photoOverlay.ts';
-import { peekPosition, PEEK_GAP, PEEK_W, previewPlace } from '../../src/lib/listing/peek.ts';
+import { peekPosition, PEEK_GAP, PEEK_W, previewPlace, previewRatio } from '../../src/lib/listing/peek.ts';
 import { clampPan, MAX_ZOOM, NO_ZOOM, panBy, toggleAt, wheelFactor, zoomAt } from '../../src/lib/listing/zoom.ts';
 import { HoverDelay, HOVER_MS, TOUCH_GRACE_MS, type PeekData, type Timers } from '../../src/lib/map/listingHover.ts';
 
@@ -260,5 +260,20 @@ describe('zoom', () => {
 	it('zooms in for a pinch out on a trackpad', () => {
 		assert.ok(wheelFactor(-10) > 1);
 		assert.ok(wheelFactor(10) < 1);
+	});
+});
+
+describe('previewRatio', () => {
+	it('uses the photo ratio in the range 4:3 to 16:9', () => {
+		assert.equal(previewRatio(1500, 1000), 1.5);
+		assert.equal(previewRatio(1000, 1000), 4 / 3);
+		assert.equal(previewRatio(3000, 1000), 16 / 9);
+	});
+	it('gives 16:10 with no size', () => {
+		assert.equal(previewRatio(0, 0), 1.6);
+	});
+	it('sizes the preview box to the ratio', () => {
+		const area = { left: 900, top: 300, right: 1200, bottom: 450 };
+		assert.equal(previewPlace({ left: 900, top: 600, right: 984, bottom: 656 }, area, 1280, 800, 16, 1.5).height, 200);
 	});
 });

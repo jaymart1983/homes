@@ -22,7 +22,7 @@
 	import { onDestroy, tick } from 'svelte';
 	import { api, errorText } from '../api';
 	import { proxyImage } from './links';
-	import { previewPlace } from './peek';
+	import { PREVIEW_GAP, previewPlace, previewRatio } from './peek';
 	import PhotoOverlay from './PhotoOverlay.svelte';
 	import { gridMove, isPlainClick, paneColumns, type ListingPhoto } from './photoOverlay';
 	import { rollQuery } from './photoRoll';
@@ -87,14 +87,44 @@
 		return typeof matchMedia === 'function' && matchMedia('(hover: hover) and (pointer: fine)').matches;
 	}
 
+	/** The large photos that the preview loaded early, by URL. The page shows nothing from this list. */
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
+	const early = new Map<string, HTMLImageElement>();
+
+	/** Load the large photos of a tile and of its neighbours early, so that the preview swap is instant. */
+	function warm(i: number): void {
+		for (const j of [i, i + 1, i - 1, i + cols, i - cols]) {
+			if (j < 0 || j >= total) continue;
+			const src = proxyImage(known[j]?.large);
+			if (!src || early.has(src)) continue;
+			const img = new Image();
+			img.referrerPolicy = 'no-referrer';
+			img.src = src;
+			early.set(src, img);
+		}
+	}
+
+	/**
+	 * The ratio of the preview box: the ratio of the large photo when it is loaded, else the ratio of the tile photo.
+	 * The box gets its size one time for each tile. It does not change when the large photo arrives (owner bug).
+	 */
+	function ratioOf(i: number, el: HTMLElement): number {
+		const big = proxyImage(known[i]?.large);
+		const img = big ? early.get(big) : undefined;
+		if (img?.complete && img.naturalWidth) return previewRatio(img.naturalWidth, img.naturalHeight);
+		const tile = el.querySelector('img');
+		return previewRatio(tile?.naturalWidth ?? 0, tile?.naturalHeight ?? 0);
+	}
+
 	function place(i: number, el: HTMLElement): void {
 		if (!wrap) return;
-		preview = { i, ...previewPlace(el.getBoundingClientRect(), wrap.getBoundingClientRect(), winW, winH) };
+		preview = { i, ...previewPlace(el.getBoundingClientRect(), wrap.getBoundingClientRect(), winW, winH, PREVIEW_GAP, ratioOf(i, el)) };
 	}
 
 	function hoverTile(i: number, e: PointerEvent): void {
 		if (e.pointerType !== 'mouse' || !canHover()) return;
 		const el = e.currentTarget as HTMLElement;
+		warm(i);
 		// A preview that shows moves at once. The first preview waits a little, so a sweep shows none.
 		if (preview) {
 			if (preview.i !== i) place(i, el);
@@ -268,7 +298,7 @@
 				{#if previewBig}
 					{#key previewBig}
 						{@const src = previewBig}
-						<img class="big" class:ready={previewLoaded[src]} {src} alt="" referrerpolicy="no-referrer" data-testid="gallery-preview-photo" onload={() => (previewLoaded = { ...previewLoaded, [src]: true })} />
+						<img class="big" class:ready={previewLoaded[src] || !!early.get(src)?.complete} {src} alt="" referrerpolicy="no-referrer" data-testid="gallery-preview-photo" onload={() => (previewLoaded = { ...previewLoaded, [src]: true })} />
 					{/key}
 				{/if}
 			</div>
@@ -348,7 +378,8 @@
 		inset: 0;
 		width: 100%;
 		height: 100%;
-		object-fit: cover;
+		/* The same fit for the tile photo and the large photo, so the swap does not change the framing. */
+		object-fit: contain;
 	}
 	.big {
 		opacity: 0;
@@ -356,6 +387,8 @@
 	}
 	.big.ready {
 		opacity: 1;
+		/* The large photo covers the tile photo under it, also at its edges. */
+		background: var(--surface-2);
 	}
 	@keyframes preview-in {
 		from {
