@@ -201,6 +201,7 @@
 								{#if a.source === 'air' || a.source === 'aif'}<span class="ai" aria-label={a.source === 'air' ? 'by AiR' : 'by AiF'} data-testid="area-ai">✦</span>{/if}
 								{#if coverageStatus(a)}<span class="status" class:loading={a.coverage?.data === 'loading'} title={a.coverage?.note ?? ''} data-testid="area-status">{coverageStatus(a)}</span>{/if}
 								<span class="count">{num.format(a.listing_count)}</span>
+								{#if a.coverage?.parcels === false}<span class="sub" data-testid="area-parcels">No parcel data for this county</span>{/if}
 							</button>
 							<button class="icon" aria-label={`Rename ${a.name}`} title="Rename" onclick={() => startForm({ kind: 'rename', id: a.id }, a.name)}>✎</button>
 							<button class="icon" aria-label={`Delete ${a.name}`} title="Delete" onclick={() => ((confirmId = a.id), (form = null))}>×</button>
@@ -307,7 +308,9 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 8px;
+		flex-wrap: wrap;
+		column-gap: 8px;
+		row-gap: 0;
 		border: none;
 		background: none;
 		text-align: left;
@@ -334,6 +337,13 @@
 	}
 	.status.loading {
 		color: var(--accent);
+	}
+	.sub {
+		flex-basis: 100%;
+		margin-top: -6px;
+		color: var(--text-2);
+		font-size: 0.72rem;
+		font-weight: 400;
 	}
 	.cov {
 		margin: 2px 0 0;

@@ -550,7 +550,7 @@ test('a new area shows what it adds to the data pulls, and its row shows the dat
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
 	const rec = await mockAreas(context);
-	rec.areas[1] = { ...rec.areas[1], coverage: { state: 'added', searches_per_day: 2, note: null, data: 'loading' } };
+	rec.areas[1] = { ...rec.areas[1], coverage: { state: 'added', searches_per_day: 2, note: null, data: 'loading', parcels: false } };
 	rec.areas[0] = { ...rec.areas[0], coverage: { state: 'covered', searches_per_day: 0, note: null, data: 'ready' } };
 	// The preview of the new shape. Playwright checks the last route first.
 	await context.route('**/api/saved-areas/coverage', (route) =>
@@ -562,6 +562,8 @@ test('a new area shows what it adds to the data pulls, and its row shows the dat
 	const menu = page.getByTestId('saved-areas-menu');
 	await expect(menu.locator('li.item', { hasText: 'Boise' }).getByTestId('area-status')).toHaveText('Loading data…');
 	await expect(menu.locator('li.item', { hasText: 'Utah' }).getByTestId('area-status')).toHaveText('Up to date');
+	await expect(menu.locator('li.item', { hasText: 'Boise' }).getByTestId('area-parcels')).toHaveText('No parcel data for this county');
+	await expect(menu.locator('li.item', { hasText: 'Utah' }).getByTestId('area-parcels')).toHaveCount(0);
 	await menu.getByRole('button', { name: 'Save current view…' }).click();
 	await expect(menu.getByTestId('area-coverage-preview')).toHaveText('Adds about 3 searches a day');
 });

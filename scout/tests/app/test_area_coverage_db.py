@@ -13,7 +13,6 @@ Checks:
 
 from __future__ import annotations
 
-import secrets
 from collections.abc import Iterator
 
 import psycopg
@@ -40,11 +39,11 @@ def boise_collect(database: dict) -> None:
         conn.execute(
             """
             INSERT INTO core.area (slug, name, kind, region, geom, collect, source_id, created_by, updated_by)
-            VALUES (%s, 'Test Ada', 'county', 'boise',
+            VALUES ('id-ada-county', 'Test Ada', 'county', 'boise',
                     ST_Multi(ST_MakeEnvelope(-116.5, 43.4, -115.9, 43.9, 4326))::geography, true,
                     (SELECT id FROM core.source WHERE slug = 'user'), 'test', 'test')
+            ON CONFLICT (slug) DO NOTHING
             """,
-            (f"test-ada-{secrets.token_hex(3)}",),
         )
 
 
@@ -59,14 +58,20 @@ def test_an_area_inside_the_coverage_adds_no_pull(one: TestClient, boise_collect
     assert r.status_code == 200, r.text
     assert r.json()["state"] == "covered" and r.json()["searches_per_day"] == 0
     area = _create(one, name=_name("Inside"), geometry=shape)
-    assert area["coverage"] == {"state": "covered", "searches_per_day": 0, "note": None, "data": "ready"}
+    assert area["coverage"] == {
+        "state": "covered",
+        "searches_per_day": 0,
+        "note": None,
+        "data": "ready",
+        "parcels": True,
+    }
 
 
 def test_a_new_area_adds_tiles_and_a_run_and_a_delete_removes_them(
     one: TestClient, database: dict, boise_collect: None
 ) -> None:
     # About 17 x 11 km in Utah, far from each collection area: 2 x 2 tiles.
-    shape = _poly(-111.6, 40.5, -111.4, 40.6)
+    shape = _poly(-111.3, 40.9, -111.1, 41.0)
     preview = one.post("/api/saved-areas/coverage", json={"geometry": shape}, headers=_csrf(one)).json()
     assert preview["state"] == "added" and preview["searches_per_day"] == 4
     first = _create(one, name=_name("Far"), geometry=shape)
@@ -92,9 +97,19 @@ def test_a_new_area_adds_tiles_and_a_run_and_a_delete_removes_them(
         f"run:realtyapi-redfin:{area_id}",
     )
     assert jobs == [("scout:connector.run", "realtyapi-redfin", area_id)]
+    # The Overture places load of the new region is queued too.
+    places = _rows(
+        database,
+        "SELECT args ->> 'connector', args -> 'params' -> 'regions' ->> 0 FROM jobs.procrastinate_jobs"
+        " WHERE queueing_lock = %s AND status = 'todo'",
+        f"run:overture-places:saved-{area_id}",
+    )
+    assert places == [("overture-places", f"saved-{area_id}")]
+    # The area is outside the parcel counties.
+    assert first["coverage"]["parcels"] is False
 
     # A second area inside the first one adds no pull.
-    inner = _create(one, name=_name("Inner"), geometry=_poly(-111.55, 40.52, -111.5, 40.56))
+    inner = _create(one, name=_name("Inner"), geometry=_poly(-111.25, 40.92, -111.2, 40.96))
     assert inner["coverage"]["state"] == "covered"
 
     # A delete of the first area turns its pull off. The second area then gets its own pull.

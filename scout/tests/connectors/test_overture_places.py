@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import socket
 import threading
 from collections.abc import Mapping
@@ -626,3 +627,21 @@ def test_fetch_with_no_old_release_stops(release_files: dict[str, Path]) -> None
 def test_clean_website_scheme_is_lower_case(value: str | None, expected: str | None) -> None:
     # core.place.website has the case-sensitive check '^https?://'. Run 47 failed on an upper case scheme.
     assert op.clean_website(value) == expected
+
+
+def test_saved_area_regions_join_the_load() -> None:
+    """Owner, 2026-11-18: each Saved Area collection area is a load region. A run can load it by itself."""
+    square = {
+        "type": "MultiPolygon",
+        "coordinates": [[[[-111.3, 40.9], [-111.1, 40.9], [-111.1, 41.0], [-111.3, 40.9]]]],
+    }
+    saved = op.saved_regions([(42, json.dumps(square))])
+    region = saved["saved-42"]
+    assert region.contains(-111.15, 40.92) and not region.contains(-111.29, 40.99)
+    assert region.box[0] < -111.3 and region.box[3] > 41.0
+    one = op.LoadRequest.parse({"regions": ["saved-42"]}, saved)
+    assert [r.key for r in one.regions] == ["saved-42"]
+    every = op.LoadRequest.parse({}, saved)
+    assert [r.key for r in every.regions] == ["boise", "saved-42", "utah"]
+    with pytest.raises(ValueError):
+        op.LoadRequest.parse({"regions": ["saved-42"]})

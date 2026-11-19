@@ -8,8 +8,12 @@ Coverage today (before this module):
   (a full tile also gets page 2). The daily job listings.refresh reads all enabled tiles.
 - Events: the event sinks keep the events inside each collection area (scout.ingest.event_match). A new
   collection area thus gets the events of the feeds that reach it.
-- Parcels: the parcel sources cover Salt Lake County, Utah County and Ada County as a whole.
+- Parcels: the parcel sources cover Salt Lake County, Utah County and Ada County as a whole. An area
+  outside them gets no parcel data (the area row says so).
 - OSM places: scout.connectors.osm_places adds one query for the collection areas of this module.
+- Overture places: each collection area of this module is a load region (saved-<core.area id>). add() queues
+  a load of that region at once. The weekly load reads it after that.
+- Ticketmaster events: each collection area of this module gets a query circle (its box) in the daily run.
 
 What this module does:
 1. plan(): the part of the new area that no collection area covers yet (with a margin of about 100 m).
@@ -43,6 +47,8 @@ log = logging.getLogger(__name__)
 
 PROVIDER_KEY = "realtyapi-redfin"
 CONNECTOR_KEY = "realtyapi-redfin"
+#: The Overture places loader (scout.connectors.overture_places). It loads one region by itself.
+OVERTURE_CONNECTOR_KEY = "overture-places"
 RUN_TASK = "scout:connector.run"
 QUEUE = "default"
 #: The tile size in degrees: about 10 km x 10 km at 41 degrees north.
@@ -241,8 +247,16 @@ async def plan(conn: AsyncConnection, geometry: dict[str, Any], *, skip_area: in
     )
 
 
-async def _queue_run(conn: AsyncConnection, area_id: int, actor: str) -> None:
-    """Queue one listing run for the collection area now, as scout.jobs.tasks.defer_connector_run does."""
+async def _defer(
+    conn: AsyncConnection,
+    connector: str,
+    queueing_lock: str,
+    *,
+    area_id: int | None,
+    params: dict[str, Any],
+    actor: str,
+) -> None:
+    """Queue one connector run now, as scout.jobs.tasks.defer_connector_run does. A waiting twin wins."""
     await conn.execute(
         """
         INSERT INTO jobs.procrastinate_jobs (queue_name, task_name, lock, queueing_lock, args)
@@ -252,18 +266,39 @@ async def _queue_run(conn: AsyncConnection, area_id: int, actor: str) -> None:
         (
             QUEUE,
             RUN_TASK,
-            f"connector:{CONNECTOR_KEY}",
-            f"run:{CONNECTOR_KEY}:{area_id}",
+            f"connector:{connector}",
+            queueing_lock,
             Jsonb(
                 {
-                    "connector": CONNECTOR_KEY,
+                    "connector": connector,
                     "area_id": area_id,
                     "schedule_id": None,
                     "requested_by": actor[:120],
-                    "params": {},
+                    "params": params,
                 }
             ),
         ),
+    )
+
+
+async def _queue_run(conn: AsyncConnection, area_id: int, actor: str) -> None:
+    """Queue the first pulls of a new collection area: its listing run and its Overture places load.
+
+    The Overture connector loads one region by itself (params regions). The region of the area is
+    saved-<core.area id> (scout.connectors.overture_places.saved_regions). Ticketmaster, NowPlayingUtah and
+    OSM read the area at their next daily or weekly run.
+    """
+    await _defer(
+        conn, CONNECTOR_KEY, f"run:{CONNECTOR_KEY}:{area_id}", area_id=area_id, params={}, actor=actor
+    )
+    region = f"saved-{area_id}"
+    await _defer(
+        conn,
+        OVERTURE_CONNECTOR_KEY,
+        f"run:{OVERTURE_CONNECTOR_KEY}:{region}",
+        area_id=None,
+        params={"regions": [region]},
+        actor=actor,
     )
 
 

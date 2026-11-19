@@ -156,12 +156,32 @@ SELECT a.id, a.name, a.source, a.note, a.sort, a.user_id AS created_by, a.create
        a.coverage_state, a.coverage_searches, a.coverage_note,
        a.coverage_area_id IS NULL
          OR EXISTS (SELECT 1 FROM jobs.run_area ra WHERE ra.area_id = a.coverage_area_id AND ra.complete)
-         AS coverage_ready
+         AS coverage_ready,
+       a.coverage_area_id IS NULL
+         OR EXISTS (SELECT 1 FROM jobs.overture_load o WHERE o.region = 'saved-' || a.coverage_area_id)
+         OR NOT EXISTS (SELECT 1 FROM jobs.schedule s WHERE s.kind = 'places.overture' AND s.enabled)
+         AS places_ready,
+       EXISTS (SELECT 1 FROM core.area c
+                WHERE c.slug = ANY(%(parcel_slugs)s) AND c.hidden_at IS NULL
+                  AND ST_Intersects(c.geom, a.geom))
+         OR ST_Intersects(a.geom, ST_MakeEnvelope(%(uc_w)s, %(uc_s)s, %(uc_e)s, %(uc_n)s, 4326)::geography)
+         AS parcels
   FROM core.saved_area a
   CROSS JOIN LATERAL (SELECT ST_Envelope(a.geom::geometry) AS box) g
  WHERE a.deleted_at IS NULL
 """
 _ORDER = " ORDER BY a.sort, a.id"
+#: The parcel sources cover Salt Lake County (with Lehi), Utah County and Ada County (connectors/parcels).
+#: Utah County has no polygon in core.area. Its box stands in for it.
+PARCEL_SLUGS = ("ut-salt-lake-county", "ut-lehi", "id-ada-county")
+UTAH_COUNTY_BOX = (-112.21, 39.81, -110.86, 40.58)
+_SELECT_PARAMS = {
+    "parcel_slugs": list(PARCEL_SLUGS),
+    "uc_w": UTAH_COUNTY_BOX[0],
+    "uc_s": UTAH_COUNTY_BOX[1],
+    "uc_e": UTAH_COUNTY_BOX[2],
+    "uc_n": UTAH_COUNTY_BOX[3],
+}
 
 
 def _view(row: dict[str, Any]) -> dict[str, Any]:
@@ -180,10 +200,15 @@ def _view(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _coverage_view(row: dict[str, Any]) -> dict[str, Any]:
-    """The data pull state of an area (owner, 2026-11-18). data: ready, loading or none (no pull added)."""
+    """The data pull state of an area (owner, 2026-11-18).
+
+    data: ready, loading (the first listing run or the first Overture places load has not finished) or none
+    (no pull added). parcels: false when no parcel source covers the area (outside the three counties).
+    """
     state = row.get("coverage_state") or "covered"
     if state in ("covered", "added"):
-        data = "ready" if row.get("coverage_ready", True) else "loading"
+        ready = row.get("coverage_ready", True) and row.get("places_ready", True)
+        data = "ready" if ready else "loading"
     else:
         data = "none"
     return {
@@ -191,20 +216,21 @@ def _coverage_view(row: dict[str, Any]) -> dict[str, Any]:
         "searches_per_day": int(row.get("coverage_searches") or 0),
         "note": row.get("coverage_note"),
         "data": data,
+        "parcels": bool(row.get("parcels", True)),
     }
 
 
 async def list_areas(conn: AsyncConnection) -> list[dict[str, Any]]:
     """Return each area that is not deleted, in dropdown order."""
     cur = conn.cursor(row_factory=dict_row)
-    await cur.execute(_SELECT + _ORDER)  # type: ignore[arg-type]
+    await cur.execute(_SELECT + _ORDER, _SELECT_PARAMS)  # type: ignore[arg-type]
     return [_view(r) for r in await cur.fetchall()]
 
 
 async def get_area(conn: AsyncConnection, area_id: int) -> dict[str, Any] | None:
     """Return one area that is not deleted, or None."""
     cur = conn.cursor(row_factory=dict_row)
-    await cur.execute(_SELECT + " AND a.id = %s", (area_id,))  # type: ignore[arg-type]
+    await cur.execute(_SELECT + " AND a.id = %(id)s", {**_SELECT_PARAMS, "id": area_id})  # type: ignore[arg-type]
     row = await cur.fetchone()
     return _view(row) if row else None
 

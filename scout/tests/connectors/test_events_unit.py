@@ -408,3 +408,29 @@ def test_event_facts_round_trip() -> None:
             local_date=date(2027, 3, 12),
             ends_at=at(12, 19) - timedelta(hours=1),
         )
+
+
+def test_saved_area_circles_join_the_ticketmaster_run() -> None:
+    """Owner, 2026-11-18: a Saved Area collection area outside the fixed circles gets its own circle."""
+    rows = [
+        ("zz-saved-1", "utah", -111.3, 40.9, -111.1, 41.0),  # Park City side: outside the Utah circle.
+        ("zz-saved-2", "utah", -111.95, 40.6, -111.9, 40.65),  # Inside the Utah circle: no query.
+        ("zz-saved-3", "boise", -115.0, 43.0, -114.9, 43.1),
+        ("zz-saved-4", "utah", -114.0, 37.0, -110.0, 41.0),  # Too large.
+    ]
+    circles = ticketmaster.saved_regions(rows)
+    assert [c.key for c in circles] == ["saved-utah-1", "saved-boise-2"]
+    park, boise = circles
+    assert (park.lat, park.lon, park.tz, park.area_slugs) == (
+        40.95,
+        -111.2,
+        "America/Denver",
+        ("zz-saved-1",),
+    )
+    assert 5 <= park.radius_miles <= 8 and boise.tz == "America/Boise"
+    now = datetime(2026, 11, 18, tzinfo=UTC)
+    queries = ticketmaster.plan_queries(now, 6, circles)
+    assert len(queries) == 6 * 4 and queries[-1].last
+    assert {q.region.key for q in queries} == {"utah", "boise", "saved-utah-1", "saved-boise-2"}
+    # Each circle adds 6 queries. The cap keeps the run far below the daily limit.
+    assert 6 * (2 + ticketmaster.MAX_SAVED_CIRCLES) <= ticketmaster.DAILY_LIMIT // 2

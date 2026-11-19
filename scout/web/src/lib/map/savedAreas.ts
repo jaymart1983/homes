@@ -47,6 +47,8 @@ export interface AreaCoverage {
 	note: string | null;
 	/** ready: the data is up to date. loading: the first pull has not finished. none: no pull. */
 	data?: 'ready' | 'loading' | 'none';
+	/** False when no parcel source covers the area (outside Salt Lake, Utah and Ada counties). */
+	parcels?: boolean;
 }
 
 /** What a new area of this shape adds to the data pulls. It saves nothing. */
