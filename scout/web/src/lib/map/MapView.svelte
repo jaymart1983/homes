@@ -62,6 +62,9 @@
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
+	// Drive with me: the location marker and the drive camera (lib/drive/mapDrive.ts).
+	import { DriveMapLayer } from '../drive/mapDrive';
+	import type { DriveView } from '../drive/layout';
 
 	interface Props {
 		listings: FeatureCollection;
@@ -109,6 +112,8 @@
 		insets?: Insets;
 		/** True while a person drags a panel edge. The map follows the insets with no ease. */
 		instantInsets?: boolean;
+		/** Drive with me: the car, the heading, the map bearing and the side listings. Null: no drive. */
+		drive?: DriveView | null;
 	}
 
 	let {
@@ -142,7 +147,8 @@
 		pinned = EMPTY_FC,
 		peekText = { category: () => 'Place', rule: '' },
 		insets = NO_INSETS,
-		instantInsets = false
+		instantInsets = false,
+		drive = null
 	}: Props = $props();
 	/** The padding of the last map move. The map eases to a new padding when the insets change. */
 	let padding: Insets = NO_INSETS;
@@ -751,6 +757,29 @@
 	$effect(() => {
 		const data = pinned;
 		if (map) setPinnedData(map, data);
+	});
+
+	// Drive with me (lib/drive/mapDrive.ts): the location marker, the side tags and the drive camera.
+	// The drive camera uses the insets of the page (lib/drive/layout.ts). No drive: the map turns back to north-up.
+	// A new map after a lost context gets a new drive layer at the next GPS fix.
+	let driveLayer: DriveMapLayer | null = null;
+	$effect(() => {
+		const d = drive;
+		untrack(() => {
+			const m = map;
+			if (driveLayer && (!d || driveLayer.map !== m)) {
+				try {
+					driveLayer.stop();
+				} catch {
+					// The old map can be gone already.
+				}
+				driveLayer = null;
+			}
+			if (!d || !m) return;
+			driveLayer ??= new DriveMapLayer(m, () => insets);
+			padding = insets;
+			driveLayer.update(d);
+		});
 	});
 
 	// Theme change: the fallback style has a dark flavor. The overlays take new colors.
