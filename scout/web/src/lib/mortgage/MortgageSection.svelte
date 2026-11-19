@@ -30,7 +30,8 @@
 		downText = '';
 		rateText = '';
 		loadedFor = 0;
-		if (untrack(() => open)) void load();
+		// Owner, 2026-11-18: the collapsed bar shows the monthly total, so load at once.
+		void untrack(() => load());
 	});
 
 	async function load() {

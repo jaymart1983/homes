@@ -172,6 +172,9 @@
 
 		<Gallery listingId={l.id} summary={l.photos} listing={l} onreport={openReport} onresearch={() => (tab = 'research')} />
 
+		<!-- Owner, 2026-11-18: the monthly cost with the household mortgage defaults, right under the photos. -->
+		<MortgageSection listingId={l.id} />
+
 		{#if opens.length}
 			<h3>Open houses</h3>
 			<ul class="list" data-testid="open-houses">
@@ -206,9 +209,6 @@
 
 		<!-- PC-9: insurance estimate, tax lines, hazards and the permit portal link. Stored values only. -->
 		<PropertyContext listingId={l.id} />
-
-		<!-- Owner, 2026-11-18: the monthly cost with the household mortgage defaults. Collapsed by default. -->
-		<MortgageSection listingId={l.id} />
 
 		<!-- AI-8b: the area report. The map draws its parcel polygon and items while the panel is open. -->
 		<AreaReport listingId={l.id} bind:this={areaReport} />
