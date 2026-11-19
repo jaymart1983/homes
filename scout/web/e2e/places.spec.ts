@@ -475,3 +475,74 @@ test('event layer: date filter and one pin for a series', async ({ page, context
 	await noHorizontalScroll(page);
 	expectOnlyAllowedHosts(net, baseURL!);
 });
+
+/** Move the mouse onto a coordinate, in two steps, so that the map gets a mouse move. */
+async function hoverAt(page: Page, at: [number, number], zoom: number) {
+	await page.evaluate(([c, z]) => (window as unknown as MapHandle).__scoutMap.map.jumpTo({ center: c, zoom: z }), [at, zoom] as const);
+	await waitForMap(page, 'openfreemap');
+	const box = (await page.getByTestId('map').boundingBox())!;
+	const p = await page.evaluate((c) => (window as unknown as MapHandle).__scoutMap.map.project(c), at);
+	await page.mouse.move(box.x + p.x - 1, box.y + p.y);
+	await page.mouse.move(box.x + p.x, box.y + p.y);
+	return { x: box.x + p.x, y: box.y + p.y };
+}
+
+test.describe('hover cards on map layers (owner, 2026-11-18)', () => {
+	test.skip(() => test.info().project.name === 'phone-375', 'A phone has no hover card.');
+
+	test('a place: name, category, status, address and the photo that the server has, then the click opens it', async ({ page, context, baseURL }) => {
+		await mockApi(context);
+		await guardNetwork(context, baseURL!, 'mock');
+		await mockLayers(context);
+		const calls: string[] = [];
+		await context.route(/\/api\/places\/501\/photos/, (route) => {
+			const req = route.request();
+			const path = new URL(req.url()).pathname;
+			calls.push(`${req.method()} ${path}`);
+			if (path.endsWith('/image')) return route.fulfill({ status: 200, contentType: 'image/png', body: PNG });
+			const photos = [{ index: 0, state: 'ready', src: '/api/places/501/photos/0/image?v=7', authors: [] }];
+			return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ place_id: 501, state: 'ready', attribution: 'Google Maps', photos }) });
+		});
+		await page.goto('/');
+		await waitForMap(page, 'openfreemap');
+		await openLayers(page);
+		await page.locator('[data-layer="cat:restaurant"]').click();
+		await page.getByTestId('layer-sheet').getByRole('button', { name: 'Close the layer list' }).click();
+		await hideListings(page);
+		const at = await hoverAt(page, PLACE_POINT, 16);
+		const peek = page.getByTestId('map-peek');
+		await expect(peek).toHaveAttribute('data-kind', 'place');
+		await expect(peek).toContainText('Current Fish & Oyster');
+		await expect(peek).toContainText('Restaurant · Closed');
+		await expect(peek).toContainText('279 E 300 S, Salt Lake City');
+		await expect(peek.locator('img')).toHaveAttribute('src', '/api/places/501/photos/0/image?v=7');
+		// The hover only reads the photo state. It never starts a Google search.
+		expect(calls.filter((c) => c.startsWith('POST'))).toEqual([]);
+		await page.mouse.click(at.x, at.y);
+		await expect(peek).toHaveCount(0);
+		await expect(page.getByTestId('place-card')).toContainText('Current Fish & Oyster');
+	});
+
+	test('an event: title, date and venue, then the click opens the same event', async ({ page, context, baseURL }) => {
+		await mockApi(context);
+		await guardNetwork(context, baseURL!, 'mock');
+		const rec = await mockLayers(context);
+		await page.goto('/');
+		await waitForMap(page, 'openfreemap');
+		await openLayers(page);
+		await page.getByTestId('layer-sheet').locator('[data-layer="events"]').click();
+		await expect.poll(() => rec.eventQueries.length).toBe(1);
+		await page.getByTestId('layer-sheet').getByRole('button', { name: 'Close the layer list' }).click();
+		await hideListings(page);
+		await expect.poll(() => rendered(page, ['events-points'])).toBeGreaterThan(0);
+		const at = await hoverAt(page, EVENT_POINT_2, 15);
+		const peek = page.getByTestId('map-peek');
+		await expect(peek).toHaveAttribute('data-kind', 'event');
+		await expect(peek).toContainText('Farmers Market');
+		await expect(peek).toContainText('Nov 28');
+		await expect(peek).toContainText('Test Hall');
+		await page.mouse.click(at.x, at.y);
+		await expect(peek).toHaveCount(0);
+		await expect(page.getByTestId('event-card')).toContainText('Farmers Market');
+	});
+});

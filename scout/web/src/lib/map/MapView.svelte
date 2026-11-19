@@ -13,12 +13,11 @@
 
 <script lang="ts">
 	import * as maplibregl from 'maplibre-gl';
-	import type { GeoJSONSource, MapLayerMouseEvent, MapMouseEvent, StyleSpecification } from 'maplibre-gl';
+	import type { GeoJSONSource, MapGeoJSONFeature, MapLayerMouseEvent, MapMouseEvent, StyleSpecification } from 'maplibre-gl';
 	import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import { onDestroy, onMount, untrack } from 'svelte';
-	import { price } from '../format';
-	import { factsText, loadCards } from '../listing/cards';
+	import { loadCards } from '../listing/cards';
 	import PeekCard from '../listing/PeekCard.svelte';
 	import { dollars } from '../mortgage/calc';
 	import { getEstimate } from '../mortgage/estimates';
@@ -55,8 +54,11 @@
 	import { addClusterLayers, AMENITY_CLUSTER_CLICK_LAYERS, AMENITY_CLUSTER_LAYERS, AMENITY_CLUSTERS, setClusterColor, setClusterData } from './layers/clusters';
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
 	import { SELECTED_LAYERS, selectedFilter, stackIds } from './layers/listings';
-	import { HoverDelay, type PeekData } from './listingHover';
-	import { CLICK_SLOP, HOVER_SLOP, PICK_LAYERS, inBox, markerBox, pickListing, type Box } from './pick';
+	import { HoverDelay, type MapPeek } from './listingHover';
+	import { CLICK_SLOP, HOVER_SLOP, around, hitBox, inBox, pickAt, type Box } from './pick';
+	import { PEEKS, peekOf, type PeekContext } from './peeks';
+	import { loadPhotos } from '../place/api';
+	import { readView, shown } from '../place/photos';
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
@@ -95,6 +97,8 @@
 		optional?: OptionalLayer[];
 		optionalOn?: string[];
 		onoptional?: OptionalListener;
+		/** The page labels of the hover cards: the place category labels and the name of the cluster rule. */
+		peekText?: { category: (key: unknown) => string; rule: string };
 		/** Round 4: the selected listing. Its marker is a large dark pill on top, with a short pulse. */
 		selectedListing?: number | null;
 		/** The map edges that the floating panels cover, in pixels. The map center is the center of the rest. */
@@ -130,6 +134,7 @@
 		optionalOn = [],
 		onoptional,
 		selectedListing = null,
+		peekText = { category: () => 'Place', rule: '' },
 		insets = NO_INSETS,
 		instantInsets = false
 	}: Props = $props();
@@ -138,8 +143,9 @@
 	let heatCtl: PriceHeat | null = null;
 	let optionalCtl: OptionalLayers | null = null;
 
-	/** Each layer that takes a tap, top layer first: listings, events, places, then cluster polygons. */
-	const TAP_LAYERS = [
+	/** Each layer that takes a tap. The pick (./pick.ts) takes the one that draws on top. */
+	const TAP_LAYERS: string[] = [
+		'listings-selected',
 		...CLICK_LAYERS,
 		...EVENT_CLICK_LAYERS,
 		...PLACE_CLICK_LAYERS,
@@ -232,12 +238,12 @@
 		m.on('webglcontextlost', onContextLost);
 		m.on('webglcontextrestored', onContextRestored);
 		m.on('click', onClick);
-		// Owner, 2026-11-18: a hover card on the listing pins. A move, a press or a pointer leave hides it.
+		// Owner, 2026-11-18: a hover card on each map feature with a card. A move, a press or a pointer leave hides it.
 		m.on('mousemove', onHover);
 		m.on('mouseout', () => hover.hide());
 		m.on('mousedown', () => {
 			// The safety net of a click: keep the hovered pill, because hide() clears the card.
-			pressed = peek && hoverAt?.id === peek.id ? hoverAt : null;
+			pressed = peek && hoverAt?.key === peek.id ? hoverAt : null;
 			hover.hide();
 		});
 		m.on('movestart', () => hover.hide());
@@ -353,35 +359,57 @@
 		}
 	}
 
-	/** The listing hover card (owner, 2026-11-18): the data of the pin, then the photo of its card. */
-	let peek = $state<PeekData | null>(null);
+	/** The map hover card (owner, 2026-11-18): the data of the feature, then the photo of a listing or a place. */
+	let peek = $state<MapPeek | null>(null);
 	let peekPhoto = $state<string | null>(null);
-	/** The first mortgage line of the pin (owner, 2026-11-18): one cached estimate request for each hovered listing. */
+	/** The first mortgage line of a listing (owner, 2026-11-18): one cached estimate request for each hovered listing. */
 	let peekMortgage = $state('');
-	/** The listing of the hover pick and the screen box of its marker. */
-	let hoverAt: { id: number; box: Box } | null = null;
+	/** The feature of the hover pick and its screen box. */
+	let hoverAt: { key: string; hit: MapGeoJSONFeature; box: Box } | null = null;
 	/** hoverAt at the last press, when its card showed. */
-	let pressed: { id: number; box: Box } | null = null;
-	const hover = new HoverDelay((d) => {
+	let pressed: { key: string; hit: MapGeoJSONFeature; box: Box } | null = null;
+	/** The first ready photo of each hovered place, from the photo state that the server already has. */
+	const placePhotos: Record<number, string | null> = {};
+	const hover = new HoverDelay<MapPeek>((d) => {
 		const was = peek?.id ?? null;
 		peek = d;
 		if (!d || d.id === was) return;
 		peekPhoto = null;
 		peekMortgage = '';
-		getEstimate(d.id)
-			.then((e) => {
-				if (peek?.id === d.id && e.conventional) peekMortgage = `Mortgage ${dollars(e.conventional.monthly.total)}/mo`;
-			})
-			.catch(() => {
-				// The card shows no mortgage line when the estimate fails.
-			});
-		loadCards([d.id])
-			.then((c) => {
-				if (peek?.id === d.id) peekPhoto = c[0]?.thumb ?? null;
-			})
-			.catch(() => {
-				// The card shows no photo when the card request fails.
-			});
+		const listingId = d.listingId;
+		if (listingId !== undefined) {
+			getEstimate(listingId)
+				.then((e) => {
+					if (peek?.id === d.id && e.conventional) peekMortgage = `Mortgage ${dollars(e.conventional.monthly.total)}/mo`;
+				})
+				.catch(() => {
+					// The card shows no mortgage line when the estimate fails.
+				});
+			loadCards([listingId])
+				.then((c) => {
+					if (peek?.id === d.id) peekPhoto = c[0]?.thumb ?? null;
+				})
+				.catch(() => {
+					// The card shows no photo when the card request fails.
+				});
+		}
+		const placeId = d.placeId;
+		if (placeId !== undefined) {
+			if (Object.hasOwn(placePhotos, placeId)) {
+				peekPhoto = placePhotos[placeId];
+				return;
+			}
+			// A GET only reads the photo state. It never starts a Google search (the card does that with a POST).
+			loadPhotos(placeId)
+				.then((raw) => {
+					const src = shown(readView(raw, placeId)).find((p) => p.state === 'ready')?.src ?? null;
+					placePhotos[placeId] = src;
+					if (peek?.id === d.id) peekPhoto = src;
+				})
+				.catch(() => {
+					// The card shows no photo when the request fails.
+				});
+		}
 	});
 
 	/** A touch screen shows no hover card. */
@@ -389,8 +417,13 @@
 		return typeof matchMedia === 'function' && matchMedia('(hover: hover) and (pointer: fine)').matches;
 	}
 
-	function prop(v: unknown): number | null {
-		return typeof v === 'number' && Number.isFinite(v) ? v : null;
+	/** The layers with a hover card: each layer of PEEKS and the optional layers that are on. */
+	function hoverLayers(): string[] {
+		return [...Object.keys(PEEKS), ...(optionalCtl?.pointLayers() ?? [])];
+	}
+
+	function peekContext(): PeekContext {
+		return { category: peekText.category, rule: peekText.rule, optional: (id, props) => optionalCtl?.peek(id, props) ?? null };
 	}
 
 	function onHover(e: MapMouseEvent): void {
@@ -399,27 +432,16 @@
 			hover.hide();
 			return;
 		}
-		// The click uses the same pick, so the card and the click show the same listing.
-		const hit = pickListing(m, e.point.x, e.point.y, HOVER_SLOP);
-		// A stack of units opens a list on a click. It has no hover card.
-		if (!hit || Number(hit.properties.stack_n) > 1) {
+		// The click uses the same pick, so the card and the click show the same feature.
+		const hit = pickAt(m, e.point.x, e.point.y, HOVER_SLOP, hoverLayers());
+		const data = hit ? peekOf(hit, peekContext()) : null;
+		if (!hit || !data) {
 			hoverAt = null;
 			hover.hide();
 			return;
 		}
-		const p = hit.properties;
-		const id = Number(hit.id ?? p.id);
-		const box = markerBox(m, hit);
-		hoverAt = box ? { id, box } : null;
-		const text = (v: unknown) => (typeof v === 'string' ? v : '');
-		hover.move({
-			id,
-			x: e.originalEvent.clientX,
-			y: e.originalEvent.clientY,
-			price: price(p.list_price),
-			address: [text(p.address_line), p.unit ? `Unit ${String(p.unit)}` : '', text(p.city)].filter(Boolean).join(', '),
-			facts: factsText({ beds: prop(p.beds), baths: prop(p.baths), sqft: prop(p.sqft) })
-		});
+		hoverAt = { key: data.key, hit, box: hitBox(m, hit, e.point.x, e.point.y) };
+		hover.move({ ...data, id: data.key, x: e.originalEvent.clientX, y: e.originalEvent.clientY });
 	}
 
 	async function onClick(e: MapLayerMouseEvent) {
@@ -428,60 +450,53 @@
 		pressed = null;
 		hover.hide();
 		if (!m || draw) return;
-		// Safety net: a click in the box of the pill of the hover card opens that listing.
-		if (held && inBox(held.box, e.point.x, e.point.y)) {
-			onselect({ kind: 'listing', id: held.id });
+		// Safety net: a click in the box of the feature of the hover card opens that feature.
+		if (held && inBox(held.box, e.point.x, e.point.y) && TAP_LAYERS.includes(held.hit.layer.id)) {
+			await open(m, held.hit);
 			return;
 		}
-		// The listing on top under the pointer: the same pick as the hover card.
-		const pick = pickListing(m, e.point.x, e.point.y, CLICK_SLOP);
-		if (pick && Number(pick.properties.stack_n) > 1) {
-			const key = String(pick.properties.stack_key);
-			onselect({ kind: 'stack', key, ids: stackIds(listings, key) });
-			return;
-		}
-		if (pick) {
-			onselect({ kind: 'listing', id: Number(pick.id ?? pick.properties.id) });
-			return;
-		}
-		const layers = TAP_LAYERS.filter((id) => m.getLayer(id) && !PICK_LAYERS.includes(id as never));
-		// The other layers. A tap target of 20 pixels: query a box around the point, not only the point.
-		const r = 10;
-		const hits = m.queryRenderedFeatures(
-			[
-				[e.point.x - r, e.point.y - r],
-				[e.point.x + r, e.point.y + r]
-			],
-			{ layers }
-		);
-		// TAP_LAYERS lists the top layer first. Take the hit of the first layer that has one.
-		const hit = layers.map((id) => hits.find((h) => h.layer.id === id)).find((h) => h);
+		// The feature on top under the pointer: the same pick as the hover card.
+		const hit = pickAt(m, e.point.x, e.point.y, CLICK_SLOP, TAP_LAYERS);
 		if (!hit) {
 			onselect(null);
 			return;
 		}
-		if (hit.layer.id === 'places-clusters') {
+		await open(m, hit);
+	}
+
+	/** Open the card of one picked feature. */
+	async function open(m: maplibregl.Map, hit: MapGeoJSONFeature): Promise<void> {
+		const id = hit.layer.id;
+		const geom = hit.geometry as unknown as { type: string; coordinates: [number, number] };
+		if (id.startsWith('listings-')) {
+			if (Number(hit.properties.stack_n) > 1) {
+				const key = String(hit.properties.stack_key);
+				onselect({ kind: 'stack', key, ids: stackIds(listings, key) });
+			} else {
+				onselect({ kind: 'listing', id: Number(hit.id ?? hit.properties.id) });
+			}
+			return;
+		}
+		if (id === 'places-clusters') {
 			const source = m.getSource(PLACES) as GeoJSONSource;
 			const zoom = await source.getClusterExpansionZoom(hit.properties.cluster_id as number);
-			const geom = hit.geometry as unknown as { coordinates: [number, number] };
 			m.easeTo({ center: geom.coordinates, zoom });
 			return;
 		}
-		if (hit.layer.id === 'events-points') {
-			// Many series can share one venue point. Take each event pin under the finger.
-			const pins = hits
-				.filter((h) => h.layer.id === 'events-points')
+		if (id === 'events-points') {
+			// Many series can share one venue point. Take each event pin at the point of the picked pin.
+			const p = m.project(geom.coordinates);
+			const pins = [hit, ...m.queryRenderedFeatures(around(p.x, p.y, 3), { layers: ['events-points'] })]
 				.map((h) => ({ ...h.properties, id: Number(h.id ?? h.properties.id) }))
-				.filter((p, i, all) => all.findIndex((q) => q.id === p.id) === i);
+				.filter((q, i, all) => all.findIndex((r) => r.id === q.id) === i);
 			onselect({ kind: 'events', pins });
 			return;
 		}
-		if (hit.layer.id === 'amenity-clusters-fill') {
+		if (id === 'amenity-clusters-fill') {
 			onselect({ kind: 'cluster', id: String(hit.id ?? hit.properties.id) });
 			return;
 		}
 		// A daily life place, a park or a campground: the place card. CH-9: the card shows the Plan notes of the place.
-		const geom = hit.geometry as unknown as { type: string; coordinates: [number, number] };
 		onselect({
 			kind: 'place',
 			id: Number(hit.id ?? hit.properties.id),
@@ -732,7 +747,17 @@
 
 <div class="map" bind:this={container} data-testid="map"></div>
 {#if peek}
-	<PeekCard testid="listing-peek" x={peek.x} mid={peek.y} photo={peekPhoto} title={peek.price} lines={[peek.address, peek.facts, peekMortgage]} />
+	{@const listing = peek.kind === 'listing'}
+	<PeekCard
+		testid={listing ? 'listing-peek' : 'map-peek'}
+		kind={peek.kind}
+		x={peek.x}
+		mid={peek.y}
+		photo={peekPhoto}
+		icon={listing ? '⌂' : null}
+		title={peek.title}
+		lines={listing ? [...peek.lines, peekMortgage] : peek.lines}
+	/>
 {/if}
 
 <style>

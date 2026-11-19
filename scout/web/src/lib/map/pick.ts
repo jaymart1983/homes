@@ -1,12 +1,9 @@
-// The listing under the pointer (owner, 2026-11-18). The hover card and the click use the same pick.
-// - The pick takes the marker that MapLibre draws on top: the selected pill, then the price pills
-//   (a higher rank draws on top), then the stacks, then the dots.
+// The map feature under the pointer (owner, 2026-11-18). The hover card and the click use the same pick.
+// - The pick takes the feature that MapLibre draws on top: the layer that is higher in the style wins.
+//   In one symbol layer a higher rank (the symbol-sort-key) draws on top, for example the price pills.
 // - A hit at the pointer point wins. Only when the point has no hit does the pick look in a small box around it.
 import type { Map as MapLibreMap, MapGeoJSONFeature, PointLike } from 'maplibre-gl';
 import { SELECTED_PREFIX } from './layers/listings';
-
-/** The listing layers, top layer first: the draw order of MapLibre, from the top down. */
-export const PICK_LAYERS = ['listings-selected', 'listings-price', 'listings-stacks', 'listings-dots'] as const;
 
 /** The pick boxes of the hover card, in px around the pointer. 0 is the pointer point. */
 export const HOVER_SLOP = [0, 3] as const;
@@ -25,37 +22,44 @@ function rank(h: PickHit): number {
 }
 
 /**
- * Return the hit that draws on top, or null.
- * The layer order comes first. In one layer a higher rank (the symbol-sort-key) draws on top.
- * Hits with the same rank keep the order of MapLibre.
+ * Return the hit that draws on top, or null. order: the layer ids of the style, bottom layer first.
+ * A layer that is later in the order wins. In one layer a higher rank (the symbol-sort-key) wins.
+ * Hits with the same rank keep the order of MapLibre (the top feature first).
  */
-export function topHit<T extends PickHit>(hits: readonly T[], layers: readonly string[] = PICK_LAYERS): T | null {
+export function topHit<T extends PickHit>(hits: readonly T[], order: readonly string[]): T | null {
 	let best: T | null = null;
-	let bestLayer = Infinity;
+	let bestZ = -1;
 	for (const h of hits) {
-		const li = layers.indexOf(h.layer.id);
-		if (li < 0) continue;
-		if (li < bestLayer || (li === bestLayer && best && rank(h) > rank(best))) {
+		const z = order.indexOf(h.layer.id);
+		if (z < 0) continue;
+		if (z > bestZ || (z === bestZ && best && rank(h) > rank(best))) {
 			best = h;
-			bestLayer = li;
+			bestZ = z;
 		}
 	}
 	return best;
 }
 
-/** The listing marker on top under the point. Each slop is a box size in px; the first box with a hit wins. */
-export function pickListing(m: MapLibreMap, x: number, y: number, slop: readonly number[]): MapGeoJSONFeature | null {
-	const layers = PICK_LAYERS.filter((id) => m.getLayer(id));
-	if (!layers.length) return null;
+/** The query box of one slop step. */
+export function around(x: number, y: number, r: number): PointLike | [PointLike, PointLike] {
+	return r === 0
+		? [x, y]
+		: [
+				[x - r, y - r],
+				[x + r, y + r]
+			];
+}
+
+/**
+ * The feature on top under the point, from the given layers. Each slop is a box size in px.
+ * The first box with a hit wins.
+ */
+export function pickAt(m: MapLibreMap, x: number, y: number, slop: readonly number[], layers: readonly string[]): MapGeoJSONFeature | null {
+	const ids = layers.filter((id) => m.getLayer(id));
+	if (!ids.length) return null;
+	const order = m.getLayersOrder();
 	for (const r of slop) {
-		const geom: PointLike | [PointLike, PointLike] =
-			r === 0
-				? [x, y]
-				: [
-						[x - r, y - r],
-						[x + r, y + r]
-					];
-		const hit = topHit(m.queryRenderedFeatures(geom, { layers }), layers);
+		const hit = topHit(m.queryRenderedFeatures(around(x, y, r), { layers: ids }), order);
 		if (hit) return hit;
 	}
 	return null;
@@ -69,13 +73,15 @@ export interface Box {
 	y1: number;
 }
 
-/** The radius of the box of a dot or a stack, in px. */
+/** The radius of the box of a dot, a stack or a pin, in px. */
 const DOT_BOX = 10;
+/** The radius of the box of a line or a polygon: a small box around the pointer, in px. */
+const AREA_BOX = 4;
 
-/** The screen box of a listing marker. A pill sits above its point (icon-anchor bottom). */
-export function markerBox(m: MapLibreMap, hit: MapGeoJSONFeature): Box | null {
+/** The screen box of a hovered feature. A pill sits above its point (icon-anchor bottom). x, y: the pointer. */
+export function hitBox(m: MapLibreMap, hit: MapGeoJSONFeature, x: number, y: number): Box {
 	const g = hit.geometry;
-	if (g.type !== 'Point') return null;
+	if (g.type !== 'Point') return { x0: x - AREA_BOX, y0: y - AREA_BOX, x1: x + AREA_BOX, y1: y + AREA_BOX };
 	const p = m.project(g.coordinates as [number, number]);
 	const selected = hit.layer.id === 'listings-selected';
 	const id = selected ? `${SELECTED_PREFIX}${String(hit.properties.price_label ?? '')}` : hit.properties.pill;

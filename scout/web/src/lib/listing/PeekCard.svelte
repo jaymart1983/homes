@@ -12,11 +12,15 @@
 		x: number;
 		mid: number;
 		photo: string | null;
+		/** The mark when no photo shows. Null: no photo space. */
+		icon?: string | null;
+		/** The kind of the map feature (./../map/peeks.ts), for the tests. */
+		kind?: string;
 		title: string;
 		lines?: string[];
 		testid?: string;
 	}
-	let { x, mid, photo, title, lines = [], testid = 'peek-card' }: Props = $props();
+	let { x, mid, photo, icon = '⌂', kind, title, lines = [], testid = 'peek-card' }: Props = $props();
 
 	let cardH = $state(170);
 	let winW = $state(1280);
@@ -26,11 +30,11 @@
 
 <svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
 
-<div class="card" data-testid={testid} style:left={`${pos.left}px`} style:top={`${pos.top}px`} style:width={`${PEEK_W}px`} bind:offsetHeight={cardH} role="tooltip">
+<div class="card" data-testid={testid} style:left={`${pos.left}px`} style:top={`${pos.top}px`} style:width={`${PEEK_W}px`} bind:offsetHeight={cardH} role="tooltip" data-kind={kind}>
 	{#if photo}
 		<img src={photo} alt="" referrerpolicy="no-referrer" />
-	{:else}
-		<span class="noimg" aria-hidden="true">⌂</span>
+	{:else if icon !== null}
+		<span class="noimg" aria-hidden="true">{icon}</span>
 	{/if}
 	<span class="c-title">{title}</span>
 	{#each lines.filter(Boolean) as line, i (i)}

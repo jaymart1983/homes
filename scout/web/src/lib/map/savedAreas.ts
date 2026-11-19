@@ -131,7 +131,7 @@ export function outline(area: SavedArea | null): FeatureCollection {
 	if (!area) return { type: 'FeatureCollection', features: [] };
 	return {
 		type: 'FeatureCollection',
-		features: [{ type: 'Feature', id: area.id, geometry: area.geometry, properties: { id: area.id, name: area.name } }]
+		features: [{ type: 'Feature', id: area.id, geometry: area.geometry, properties: { id: area.id, name: area.name, listing_count: area.listing_count } }]
 	};
 }
 

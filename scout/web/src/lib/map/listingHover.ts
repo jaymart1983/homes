@@ -3,6 +3,8 @@
 // - The card hides on pointer leave, on a map move and on a click.
 // - A touch screen shows no card. A mouse event soon after a touch is a touch event in disguise.
 // The class has no map and no page state, so that a unit test can run it with fake timers.
+// Each map layer with a click card has a hover card too (./peeks.ts). The listing card is one of them.
+import type { Peek } from './peeks';
 
 /** The wait before the card shows, in ms. */
 export const HOVER_MS = 150;
@@ -10,7 +12,7 @@ export const HOVER_MS = 150;
 export const TOUCH_GRACE_MS = 800;
 
 export interface PeekData {
-	id: number;
+	id: number | string;
 	/** The pointer position in window px. */
 	x: number;
 	y: number;
@@ -31,18 +33,31 @@ const REAL_TIMERS: Timers = {
 	now: () => Date.now()
 };
 
+/** The card data of a map feature (./peeks.ts). id is the key of the feature. */
+export interface MapPeek extends Peek {
+	id: string;
+	/** The pointer position in window px. */
+	x: number;
+	y: number;
+}
+
+/** The fields that the delay reads: the key of the hovered item. */
+export interface HoverItem {
+	id: number | string;
+}
+
 /** The show delay and the touch rule of the hover card. `show` gets the card data, or null to hide the card. */
-export class HoverDelay {
-	private key: number | null = null;
-	private pending: PeekData | null = null;
+export class HoverDelay<T extends HoverItem = PeekData> {
+	private key: number | string | null = null;
+	private pending: T | null = null;
 	private shown = false;
 	private timer: unknown = null;
 	private touchAt = -Infinity;
-	private readonly show: (data: PeekData | null) => void;
+	private readonly show: (data: T | null) => void;
 	private readonly ms: number;
 	private readonly timers: Timers;
 
-	constructor(show: (data: PeekData | null) => void, ms = HOVER_MS, timers: Timers = REAL_TIMERS) {
+	constructor(show: (data: T | null) => void, ms = HOVER_MS, timers: Timers = REAL_TIMERS) {
 		this.show = show;
 		this.ms = ms;
 		this.timers = timers;
@@ -55,7 +70,7 @@ export class HoverDelay {
 	}
 
 	/** The pointer is over one listing. The card follows the pointer on the same listing. */
-	move(data: PeekData): void {
+	move(data: T): void {
 		if (this.timers.now() - this.touchAt < TOUCH_GRACE_MS) return;
 		if (data.id === this.key) {
 			this.pending = data;

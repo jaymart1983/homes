@@ -799,6 +799,7 @@
 		{clusterColor}
 		{visible}
 		{areaOutline}
+		peekText={{ category: categoryLabel, rule: clusterRuleName }}
 		{drawing}
 		ondrawn={(g) => ((drawing = false), (pendingArea = g), (layersOpen = true))}
 		ondrawpoints={(n) => (drawPoints = n)}
