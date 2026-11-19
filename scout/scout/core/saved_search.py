@@ -10,6 +10,8 @@ Filter rules:
 - Listings that a person marked "not for us" match only when the filter includes them.
 - A bound on price, beds, baths or size excludes a listing with no value for that field.
 - "Listed within N days" excludes a listing with no list date.
+- The home type filter (property_types) is off when it holds all types or no type. Else a listing with no
+  type matches only when the filter holds "other".
 - An area filter matches a listing whose point is inside one of the areas.
 - near_live_m (AI-11b) matches a listing within that distance of a stored cluster of a "Live near" rule.
   The value 0 means inside a cluster. not_near_avoid_m excludes a listing within that distance of a stored
@@ -35,6 +37,17 @@ Status = Literal["active", "coming_soon", "pending", "off_market", "sold", "unkn
 STATUSES: tuple[Status, ...] = ("active", "coming_soon", "pending", "off_market", "sold", "unknown")
 # Legacy rows have the status unknown. The default keeps them on the map.
 DEFAULT_STATUSES: tuple[Status, ...] = ("active", "coming_soon", "pending", "unknown")
+# The values of core.listing.property_type.
+PropertyType = Literal["single_family", "townhouse", "multi_family", "condo", "land", "manufactured", "other"]
+PROPERTY_TYPES: tuple[PropertyType, ...] = (
+    "single_family",
+    "townhouse",
+    "multi_family",
+    "condo",
+    "land",
+    "manufactured",
+    "other",
+)
 NOTIFY_CHOICES = ("none", "feed", "push")
 MAX_SEARCHES_PER_USER = 50
 MAX_AREAS = 20
@@ -66,6 +79,8 @@ class ListingFilters(BaseModel):
     sqft_min: Size | None = None
     sqft_max: Size | None = None
     statuses: tuple[Status, ...] = Field(default=DEFAULT_STATUSES, min_length=1, max_length=len(STATUSES))
+    # All types or no type: no type filter. An old stored value has no field and gets all types.
+    property_types: tuple[PropertyType, ...] = Field(default=PROPERTY_TYPES, max_length=len(PROPERTY_TYPES))
     listed_within_days: Annotated[int, Field(ge=1, le=3650, strict=True)] | None = None
     area_ids: tuple[Annotated[int, Field(ge=1, strict=True)], ...] = Field(default=(), max_length=MAX_AREAS)
     include_builder_plans: StrictBool = False
@@ -75,7 +90,7 @@ class ListingFilters(BaseModel):
     near_live_m: ClusterDistance | None = None
     not_near_avoid_m: ClusterDistance | None = None
 
-    @field_validator("statuses", "area_ids")
+    @field_validator("statuses", "property_types", "area_ids")
     @classmethod
     def _unique(cls, value: tuple[Any, ...]) -> tuple[Any, ...]:
         if len(set(value)) != len(value):
@@ -118,6 +133,11 @@ def where_sql(filters: ListingFilters, alias: str = "l") -> tuple[str, dict[str,
         if value is not None:
             parts.append(f"{a}.{column} {op} %(f_{name})s")
             params[f"f_{name}"] = value
+    types = set(filters.property_types)
+    if 0 < len(types) < len(PROPERTY_TYPES):
+        no_type = f" OR {a}.property_type IS NULL" if "other" in types else ""
+        parts.append(f"({a}.property_type = ANY(%(f_types)s){no_type})")
+        params["f_types"] = [t for t in PROPERTY_TYPES if t in types]
     if filters.listed_within_days is not None:
         parts.append(f"{a}.list_date >= current_date - %(f_days)s::int")
         params["f_days"] = filters.listed_within_days

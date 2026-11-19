@@ -583,3 +583,39 @@ test('photos: a tile opens the lightbox, and Open in new tab of the overlay open
 	expect([...net.hosts].filter((h) => PORTAL_HOSTS.test(h))).toEqual([]);
 	await noHorizontalScroll(roll);
 });
+
+test('home type filter: each type checkbox changes the map, no type passes only with Other, Select all resets', async ({ page, context, baseURL }) => {
+	await recordCsp(page);
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await mockListingApi(context);
+	// Listings 4 to 6 are condos, 7 is land, 8 has no type. The rest are houses.
+	const TYPE: Record<number, string | null> = { 4: 'condo', 5: 'condo', 6: 'condo', 7: 'land', 8: null };
+	const typed = { ...LISTINGS, features: LISTINGS.features.map((f) => ({ ...f, properties: { ...f.properties, property_type: f.id in TYPE ? TYPE[f.id] : 'single_family' } })) };
+	await context.route(/\/api\/listings\.geojson/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(typed) }));
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	const pill = await pillOf(page, 'listings');
+	await pill.click();
+	const types = page.getByTestId('type-filter');
+	const shownCount = page.getByTestId('filter-shown');
+	await expect(shownCount).toHaveText('6 listings');
+	await expect(types.getByRole('button', { name: 'Deselect all' })).toBeVisible();
+	await types.getByLabel('Condos').uncheck();
+	await expect(shownCount).toHaveText('3 listings');
+	await types.getByLabel('Other').uncheck();
+	await expect(shownCount).toHaveText('2 listings');
+	// None checked: no type filter.
+	await types.getByRole('button', { name: 'Select all' }).click();
+	await types.getByRole('button', { name: 'Deselect all' }).click();
+	await expect(types.getByRole('checkbox', { checked: true })).toHaveCount(0);
+	await expect(shownCount).toHaveText('6 listings');
+	await types.getByLabel('Lots/Land').check();
+	await expect(shownCount).toHaveText('1 listings');
+	await types.getByRole('button', { name: 'Select all' }).click();
+	await expect(shownCount).toHaveText('6 listings');
+	// The type filter counts as one changed filter when some types are off.
+	await types.getByLabel('Condos').uncheck();
+	await page.getByTestId('filter-sheet').getByRole('button', { name: 'Done' }).click();
+	await expect(await pillOf(page, 'listings')).toHaveAttribute('data-changed', '1');
+});

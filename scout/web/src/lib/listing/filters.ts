@@ -4,6 +4,7 @@
 //   show only when the filter includes them. A rating filter for down ratings shows them too.
 // - A bound on price, beds, baths or size excludes a listing with no value for that field.
 // - "Listed within N days" excludes a listing with no list date.
+// - The home type filter is off when all types or no types are checked. A listing with no type counts as "other".
 // - An area filter keeps a listing whose point is inside one of the areas (ids from the server).
 // - near_live_m keeps a listing within that distance of a stored cluster of a "Live near" rule (AI-11b).
 //   not_near_avoid_m removes a listing within that distance of a stored cluster of an "Avoid" rule.
@@ -27,6 +28,19 @@ export const STATUSES: { id: Status; label: string }[] = [
 /** Legacy rows have the status unknown. The default keeps them on the map. */
 export const DEFAULT_STATUSES: Status[] = ['active', 'coming_soon', 'pending', 'unknown'];
 
+/** The values of core.listing.property_type (owner, 2026-11-19: the "Home type" filter). */
+export type PropertyType = 'single_family' | 'townhouse' | 'multi_family' | 'condo' | 'land' | 'manufactured' | 'other';
+export const PROPERTY_TYPES: { id: PropertyType; label: string }[] = [
+	{ id: 'single_family', label: 'Houses' },
+	{ id: 'townhouse', label: 'Townhomes' },
+	{ id: 'multi_family', label: 'Multi-family' },
+	{ id: 'condo', label: 'Condos' },
+	{ id: 'land', label: 'Lots/Land' },
+	{ id: 'manufactured', label: 'Manufactured' },
+	{ id: 'other', label: 'Other' }
+];
+const ALL_TYPES: PropertyType[] = PROPERTY_TYPES.map((t) => t.id);
+
 export interface ListingFilters {
 	price_min: number | null;
 	price_max: number | null;
@@ -35,6 +49,11 @@ export interface ListingFilters {
 	sqft_min: number | null;
 	sqft_max: number | null;
 	statuses: Status[];
+	/**
+	 * The home types to show. All or none: no type filter. A listing with no type passes only with "other".
+	 * An old saved filter has no value. It gets all types.
+	 */
+	property_types: PropertyType[];
 	listed_within_days: number | null;
 	area_ids: number[];
 	include_builder_plans: boolean;
@@ -59,6 +78,7 @@ export const DEFAULT_FILTERS: ListingFilters = {
 	sqft_min: null,
 	sqft_max: null,
 	statuses: [...DEFAULT_STATUSES],
+	property_types: [...ALL_TYPES],
 	listed_within_days: null,
 	area_ids: [],
 	include_builder_plans: false,
@@ -84,7 +104,7 @@ function num(v: unknown): number | null {
 /** Make a valid filter value from any input (browser storage, a saved search). Bad parts get the default. */
 export function normalizeFilters(v: unknown): ListingFilters {
 	const src = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-	const out: ListingFilters = { ...DEFAULT_FILTERS, statuses: [...DEFAULT_STATUSES], area_ids: [], rated_by: [] };
+	const out: ListingFilters = { ...DEFAULT_FILTERS, statuses: [...DEFAULT_STATUSES], property_types: [...ALL_TYPES], area_ids: [], rated_by: [] };
 	for (const k of NUMBER_KEYS) {
 		const v = num(src[k]);
 		// The server takes whole numbers for each field except baths.
@@ -99,6 +119,8 @@ export function normalizeFilters(v: unknown): ListingFilters {
 		const ok = STATUSES.map((s) => s.id).filter((s) => (src.statuses as unknown[]).includes(s));
 		if (ok.length) out.statuses = ok;
 	}
+	// An empty list stays empty: the sheet shows no type checked. It filters nothing.
+	if (Array.isArray(src.property_types)) out.property_types = ALL_TYPES.filter((t) => (src.property_types as unknown[]).includes(t));
 	if (Array.isArray(src.area_ids)) {
 		out.area_ids = [...new Set(src.area_ids.filter((x): x is number => Number.isInteger(x) && (x as number) > 0))].slice(0, 20);
 	}
@@ -141,7 +163,21 @@ export function changedCount(f: ListingFilters): number {
 	if (ratingFilterOn(f)) n++;
 	const def = new Set(DEFAULT_STATUSES);
 	if (f.statuses.length !== def.size || f.statuses.some((s) => !def.has(s))) n++;
+	if (typeFilterOn(f)) n++;
 	return n;
+}
+
+/** True when the home type filter is on: some types are checked, but not all. */
+export function typeFilterOn(f: ListingFilters): boolean {
+	const n = new Set(f.property_types).size;
+	return n > 0 && n < ALL_TYPES.length;
+}
+
+/** True when the home type of a listing passes the filter. A listing with no type counts as "other". */
+export function passesType(type: unknown, flt: ListingFilters): boolean {
+	if (!typeFilterOn(flt)) return true;
+	const t = typeof type === 'string' && (ALL_TYPES as string[]).includes(type) ? (type as PropertyType) : 'other';
+	return flt.property_types.includes(t);
 }
 
 export interface FilterContext {
@@ -208,6 +244,7 @@ export function passes(f: Feature, flt: ListingFilters, ctx: FilterContext, firs
 	if (!flt.include_dismissed && !wantsDown && ctx.dismissed.has(id)) return false;
 	const status = typeof p.status === 'string' ? (p.status as Status) : 'unknown';
 	if (!flt.statuses.includes(status)) return false;
+	if (!passesType(p.property_type, flt)) return false;
 	if (!atLeast(p.list_price, flt.price_min) || !atMost(p.list_price, flt.price_max)) return false;
 	if (!atLeast(p.beds, flt.beds_min) || !atLeast(p.baths, flt.baths_min)) return false;
 	if (!atLeast(p.sqft, flt.sqft_min) || !atMost(p.sqft, flt.sqft_max)) return false;
