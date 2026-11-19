@@ -200,7 +200,11 @@
 
 	function ondown(e: PointerEvent): void {
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
-		frame?.setPointerCapture?.(e.pointerId);
+		try {
+			frame?.setPointerCapture(e.pointerId);
+		} catch {
+			// A pointer that is not active cannot be captured. The gesture works without the capture.
+		}
 		pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pts.size === 1) {
 			startX = e.clientX;

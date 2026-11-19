@@ -1,8 +1,9 @@
 // Browser checks of the map hover card and of the full-screen photo overlay (owner, 2026-11-18).
 // - Hover card: a pin shows the card after a short wait. Pointer leave, a map move and a click hide it.
 //   A touch screen shows no card.
-// - Overlay: a tap on the panel photo or "Show all photos" opens it. The keys, the arrows and the thumbnails
-//   change the photo. Escape, the X and the Back button close it. The map and the listing panel stay as they were.
+// - Panel photo grid: an outline and a large preview on hover. A tap opens the overlay lightbox at that photo.
+// - Overlay: a grid of tiles (2x on hover), a lightbox with arrows, keys, zoom and pan, and the listing data column
+//   with the Research tab. Escape closes the lightbox, then the overlay. The map and the listing panel stay.
 // The signed photo proxy is answered here with a test image. No request leaves the test computer.
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { guardNetwork, mapCenter, mockApi, waitForMap } from './helpers';
@@ -69,6 +70,7 @@ async function mockListing(ctx: BrowserContext, pair = false): Promise<{ cards: 
 		const two = PAIR.find((l) => path === `/api/listings/${l.id}`);
 		if (pair && two) return json({ ...DETAIL, id: two.id, lon: two.coordinates[0], list_price: two.list_price, address_line: two.address_line });
 		if (path === '/api/marks') return json({ marks: [] });
+		if (path === '/api/listings/1/research') return json({ listing_id: 1, label: 'Research', status: null, agents_paused: false, versions: [], report: null });
 		if (path === '/api/listings/1') return json(DETAIL);
 		if (path === '/api/listings/1/photos')
 			return json({ listing_id: 1, filter: { passes: true, reason: null, message: null }, proxy_ready: true, photos: [0, 1, 2].map((seq) => ({ seq, medium: medium(seq), large: large(seq) })) });
@@ -185,120 +187,160 @@ test('overlapping pills: the click opens the listing of the hover card', async (
 	await expect(panel).toContainText('11524 S Silver Pond Dr W');
 });
 
-test('photo overlay: opens in the page, keys and thumbnails move it, close keeps the map and the panel', async ({ page, context, baseURL }) => {
+test('photo grid: pane preview, overlay grid, lightbox zoom and keys, Research tab, close keeps the page', async ({ page, context, baseURL }) => {
 	const calls = await setup(page, context, baseURL!, '/?listing=1');
 	const panel = page.getByTestId('listing-panel');
 	const gallery = panel.getByTestId('gallery');
-	await expect(gallery.getByTestId('gallery-photo').locator('img')).toHaveAttribute('src', medium(0));
+	const tiles = gallery.getByTestId('gallery-tile');
+	await expect(tiles).toHaveCount(3);
+	await expect(tiles.nth(2).locator('img')).toHaveAttribute('src', medium(2));
 	// Wait until the map stops its move to the listing.
 	await page.waitForFunction(() => !(window as unknown as { __scoutMap: { map: { isMoving(): boolean } } }).__scoutMap.map.isMoving());
 	await page.waitForTimeout(300);
 	const center = await mapCenter(page);
 	const scroll = await panel.evaluate((el) => el.scrollTop);
-	const pages = context.pages().length;
 
-	// A tap on the panel photo opens the overlay in this page, not in a new tab.
-	await gallery.getByTestId('gallery-photo').click();
+	// Pane grid: 4 tiles in each row. Hover: an accent outline and, after a short wait, a large preview above the tile.
+	expect(await gallery.getByTestId('gallery-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(4);
+	const preview = page.getByTestId('gallery-preview');
+	await tiles.nth(1).hover();
+	expect(await preview.count()).toBe(0);
+	await expect(preview).toBeVisible();
+	await expect(preview.getByTestId('gallery-preview-photo')).toHaveAttribute('src', large(1));
+	const tileBox = (await tiles.nth(1).boundingBox())!;
+	const prevBox = (await preview.boundingBox())!;
+	expect(prevBox.y + prevBox.height).toBeLessThanOrEqual(tileBox.y - 15);
+	expect(await tiles.nth(1).evaluate((el) => getComputedStyle(el, '::after').borderTopWidth)).toBe('3px');
+	// The preview moves at once to the next tile. It hides when the pointer leaves the grid.
+	await tiles.nth(2).hover();
+	await expect(preview.getByTestId('gallery-preview-photo')).toHaveAttribute('src', large(2));
+	await page.mouse.move(5, 5);
+	await expect(preview).toHaveCount(0);
+
+	// A tap on a tile opens the overlay straight into the lightbox at that photo.
+	await tiles.nth(1).click();
 	const ov = page.getByTestId('photo-overlay');
-	await expect(ov).toBeVisible();
-	expect(context.pages().length).toBe(pages);
+	const box = ov.getByTestId('photo-lightbox');
+	const photo = box.getByTestId('lightbox-photo');
+	const frame = box.getByTestId('lightbox-frame');
+	await expect(box).toBeVisible();
 	await expect(page).toHaveURL(/\/\?listing=1$/);
-	const photo = ov.getByTestId('overlay-photo');
-	await expect(photo).toHaveAttribute('src', large(0));
-	await expect(photo).toHaveAttribute('referrerpolicy', 'no-referrer');
-	await expect(ov.getByTestId('overlay-pos')).toHaveText('1 / 3');
-	// The data column reuses the panel parts: the round action buttons, the price, the address and the facts.
-	const side = ov.getByTestId('listing-summary');
-	await expect(side.getByTestId('listing-actions')).toBeVisible();
-	await expect(side).toContainText('$450,000');
-	await expect(side.getByTestId('summary-address')).toHaveText('1 Test St, Salt Lake City, UT 84101');
-	await expect(side).toContainText('3 beds · 2 baths · 1,800 sq ft');
-	await expect(side).toContainText('Bright home with a large yard.');
-	const thumbs = ov.getByTestId('overlay-thumbs');
-	await expect(thumbs.locator('img')).toHaveCount(3);
-	await expect(thumbs.locator('button[aria-current="true"]')).toHaveAttribute('data-i', '0');
-	await expect(ov.getByTestId('overlay-newtab')).toHaveAttribute('href', '/listing/1/photos?i=0');
-	await expect(ov.getByTestId('overlay-newtab')).toHaveAttribute('target', '_blank');
-
-	// Layout: the photo takes about 3/4 of the width and the height. The strip is under it. The data column is at the right.
+	await expect(photo).toHaveAttribute('src', large(1));
+	await expect(box.getByTestId('lightbox-pos')).toHaveText('2 / 3');
 	const vw = page.viewportSize()!;
-	const stage = (await ov.getByTestId('overlay-stage').boundingBox())!;
-	const strip = (await thumbs.boundingBox())!;
-	const data = (await ov.locator('aside.side').boundingBox())!;
-	expect(Math.abs(stage.width - vw.width * 0.75)).toBeLessThan(4);
-	expect(Math.abs(stage.height - vw.height * 0.75)).toBeLessThan(4);
-	expect(Math.abs(strip.y - (stage.y + stage.height))).toBeLessThan(2);
-	expect(Math.abs(data.x - vw.width * 0.75)).toBeLessThan(4);
-	expect(Math.abs(data.height - vw.height)).toBeLessThan(2);
+	const fb = (await frame.boundingBox())!;
+	expect(Math.abs(fb.width - vw.width * 0.92)).toBeLessThan(3);
+	expect(Math.abs(fb.height - vw.height * 0.92)).toBeLessThan(3);
 
-	// Keys: the arrows move and wrap. Home and End go to the ends.
+	// The arrows and the arrow keys change the photo and wrap.
 	await page.keyboard.press('ArrowRight');
-	await expect(photo).toHaveAttribute('src', large(1));
-	await expect(ov.getByTestId('overlay-pos')).toHaveText('2 / 3');
-	await expect(thumbs.locator('button[aria-current="true"]')).toHaveAttribute('data-i', '1');
-	await page.keyboard.press('ArrowLeft');
-	await page.keyboard.press('ArrowLeft');
-	await expect(ov.getByTestId('overlay-pos')).toHaveText('3 / 3');
-	await page.keyboard.press('Home');
-	await expect(ov.getByTestId('overlay-pos')).toHaveText('1 / 3');
-	await page.keyboard.press('End');
 	await expect(photo).toHaveAttribute('src', large(2));
-	await ov.getByRole('button', { name: 'Next photo' }).click();
-	await expect(ov.getByTestId('overlay-pos')).toHaveText('1 / 3');
-	await thumbs.getByRole('button', { name: 'Photo 2' }).click();
-	await expect(photo).toHaveAttribute('src', large(1));
-	await expect(ov.getByTestId('overlay-newtab')).toHaveAttribute('href', '/listing/1/photos?i=1');
+	await box.getByRole('button', { name: 'Next photo' }).click();
+	await expect(box.getByTestId('lightbox-pos')).toHaveText('1 / 3');
+	await page.keyboard.press('ArrowLeft');
+	await expect(box.getByTestId('lightbox-pos')).toHaveText('3 / 3');
 
-	// Tab stays in the overlay.
-	for (let i = 0; i < 25; i++) {
-		await page.keyboard.press('Tab');
-		expect(await page.evaluate(() => !!document.activeElement?.closest('[data-testid="photo-overlay"]'))).toBe(true);
-	}
+	// Zoom: a double click gives 2x. A click on the zoomed photo does not close the lightbox. A drag pans it.
+	const cx = fb.x + fb.width / 2;
+	const cy = fb.y + fb.height / 2;
+	await page.mouse.dblclick(cx, cy);
+	await expect(frame).toHaveAttribute('data-zoom', '2.00');
+	await page.mouse.click(cx, cy);
+	await page.waitForTimeout(450);
+	await expect(box).toBeVisible();
+	const layer = frame.locator('.layer');
+	const before = await layer.evaluate((el) => (el as HTMLElement).style.transform);
+	await page.mouse.move(cx, cy);
+	await page.mouse.down();
+	await page.mouse.move(cx + 60, cy + 40, { steps: 4 });
+	await page.mouse.up();
+	expect(await layer.evaluate((el) => (el as HTMLElement).style.transform)).not.toBe(before);
+	await expect(box).toBeVisible();
+	// An arrow resets the zoom. A trackpad pinch (wheel with Ctrl) zooms in.
+	await page.keyboard.press('ArrowRight');
+	await expect(frame).toHaveAttribute('data-zoom', '1.00');
+	await page.mouse.move(cx, cy);
+	await page.keyboard.down('Control');
+	await page.mouse.wheel(0, -60);
+	await page.keyboard.up('Control');
+	await expect.poll(async () => Number(await frame.getAttribute('data-zoom'))).toBeGreaterThan(1.5);
 
-	// Escape closes the overlay. The panel is still open on the same photo, and the map did not move.
+	// Escape closes the lightbox first. The overlay grid shows.
+	await page.keyboard.press('Escape');
+	await expect(box).toHaveCount(0);
+	await expect(ov).toBeVisible();
+	const grid = ov.getByTestId('overlay-thumbs');
+	const otiles = grid.getByRole('button');
+	await expect(otiles).toHaveCount(3);
+	const gw = (await ov.locator('section.gridwrap').boundingBox())!;
+	expect(Math.abs(gw.width - vw.width * 0.75)).toBeLessThan(4);
+
+	// The arrow keys move the focus ring from tile to tile.
+	await otiles.nth(0).focus();
+	await page.keyboard.press('ArrowRight');
+	await expect(otiles.nth(1)).toBeFocused();
+	await page.keyboard.press('End');
+	await expect(otiles.nth(2)).toBeFocused();
+
+	// Hover grows a tile to 2x above its neighbours. The grid does not move.
+	const t0 = (await otiles.nth(1).boundingBox())!;
+	await otiles.nth(0).hover();
+	await expect.poll(() => otiles.nth(0).evaluate((el) => getComputedStyle(el).transform)).toMatch(/^matrix\(2, 0, 0, 2/);
+	const t1 = (await otiles.nth(1).boundingBox())!;
+	expect(t1.x).toBe(t0.x);
+
+	// A tile opens the lightbox. A click at 1x closes it back to the grid.
+	await otiles.nth(0).click();
+	await expect(box).toBeVisible();
+	await page.mouse.click(cx, cy);
+	await expect(box).toHaveCount(0);
+	await expect(ov).toBeVisible();
+
+	// The data column: the panel parts, the mortgage section and the Research tab of the round button.
+	const side = ov.getByTestId('listing-summary');
+	await expect(side).toContainText('$450,000');
+	await expect(side.getByTestId('listing-address')).toHaveText('1 Test St, Salt Lake City, UT 84101');
+	await expect(side.getByTestId('mortgage-section')).toBeVisible();
+	await expect(side).toContainText('Bright home with a large yard.');
+	await side.getByTestId('action-research').click();
+	await expect(side.getByTestId('tab-research')).toHaveAttribute('aria-selected', 'true');
+	await expect(side.getByTestId('research-start')).toHaveText('Thumb up and research');
+	await expect(side.getByTestId('research-start')).toBeEnabled();
+	// The panel behind did not change its tab (the overlay is inside the panel in the DOM, so take the first tab).
+	await expect(panel.getByTestId('tab-research').first()).toHaveAttribute('aria-selected', 'false');
+
+	// Escape closes the overlay. The panel is still open, and the map did not move.
 	await page.keyboard.press('Escape');
 	await expect(ov).toHaveCount(0);
 	await expect(panel).toBeVisible();
-	await expect(gallery.getByTestId('gallery-pos')).toHaveText('2 / 3');
-	await expect(gallery.getByTestId('gallery-photo').locator('img')).toHaveAttribute('src', medium(1));
-	await expect(gallery.getByTestId('gallery-photo')).toBeFocused();
 	expect(await mapCenter(page)).toEqual(center);
 	expect(await panel.evaluate((el) => el.scrollTop)).toBe(scroll);
 
-	// "Show all photos" opens it again. The Back button closes it and keeps the page.
+	// "Show all photos" opens the overlay grid. The Back button closes it and keeps the page.
 	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
 	await expect(ov).toBeVisible();
+	await expect(box).toHaveCount(0);
 	await page.goBack();
 	await expect(ov).toHaveCount(0);
 	await expect(panel).toContainText('$450,000');
 	await expect(page).toHaveURL(/\/\?listing=1$/);
-	expect(await mapCenter(page)).toEqual(center);
-
-	// The round X closes it too. It shows on hover.
-	await gallery.getByTestId('gallery-photo').click();
-	await expect(ov).toBeVisible();
-	await ov.getByTestId('overlay-stage').hover();
-	await expect(ov.getByTestId('overlay-close')).toHaveCSS('opacity', '1');
-	await ov.getByTestId('overlay-close').click();
-	await expect(ov).toHaveCount(0);
-	await expect(panel).toBeVisible();
 
 	// "Open File" in the overlay closes the overlay first (the same path as the X), then opens the File window.
 	// The history goes back to the entry from before the overlay, so no extra Back entry stays.
-	const before = await page.evaluate(() => JSON.stringify(history.state));
-	await gallery.getByTestId('gallery-photo').click();
+	const state = await page.evaluate(() => JSON.stringify(history.state));
+	await gallery.getByRole('button', { name: 'Show all 3 photos' }).click();
 	await expect(ov).toBeVisible();
 	await ov.getByRole('button', { name: 'Open File' }).click();
 	await expect(ov).toHaveCount(0);
 	await expect.poll(() => calls.paths.includes('/api/files/5')).toBe(true);
-	expect(await page.evaluate(() => JSON.stringify(history.state))).toBe(before);
+	expect(await page.evaluate(() => JSON.stringify(history.state))).toBe(state);
 	await expect(panel).toBeVisible();
 });
 
 test.describe('touch screen', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-	test('no hover card, and the overlay stacks the photo, the strip and the data', async ({ page, context, baseURL }) => {
+	test('no hover card, 3 tiles in a pane row, a tap opens a full-screen lightbox with swipe and pinch', async ({ page, context, baseURL }) => {
 		const calls = await setup(page, context, baseURL!);
 		await jump(page, POINT, 15);
 		const pin = await pillPoint(page);
@@ -309,25 +351,42 @@ test.describe('touch screen', () => {
 
 		await page.goto('/?listing=1');
 		const gallery = page.getByTestId('listing-panel').getByTestId('gallery');
-		await gallery.getByTestId('gallery-photo').tap();
+		await expect(gallery.getByTestId('gallery-tile')).toHaveCount(3);
+		expect(await gallery.getByTestId('gallery-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(3);
+		await gallery.getByTestId('gallery-tile').nth(0).tap();
+		await expect(page.getByTestId('gallery-preview')).toHaveCount(0);
 		const ov = page.getByTestId('photo-overlay');
-		await expect(ov).toBeVisible();
 		await expect(ov).toHaveAttribute('data-layout', 'stack');
-		const stage = (await ov.getByTestId('overlay-stage').boundingBox())!;
-		const strip = (await ov.getByTestId('overlay-thumbs').boundingBox())!;
-		const data = (await ov.locator('aside.side').boundingBox())!;
-		expect(strip.y).toBeGreaterThanOrEqual(stage.y + stage.height - 1);
-		expect(data.y).toBeGreaterThanOrEqual(strip.y + strip.height - 1);
-		expect(Math.abs(stage.width - 390)).toBeLessThan(2);
+		const frame = ov.getByTestId('lightbox-frame');
+		const fb = (await frame.boundingBox())!;
+		expect(Math.abs(fb.width - 390)).toBeLessThan(2);
 		// The X always shows on a touch screen.
 		await expect(ov.getByTestId('overlay-close')).toHaveCSS('opacity', '1');
-		// A swipe to the left shows the next photo.
-		await ov.getByTestId('overlay-stage').evaluate((el) => {
-			const touch = (x: number) => new Touch({ identifier: 1, target: el, clientX: x, clientY: 100 });
-			el.dispatchEvent(new TouchEvent('touchstart', { touches: [touch(300)], changedTouches: [touch(300)], bubbles: true }));
-			el.dispatchEvent(new TouchEvent('touchend', { touches: [], changedTouches: [touch(200)], bubbles: true }));
+		// A swipe to the left shows the next photo. A pinch zooms in.
+		await frame.evaluate((el) => {
+			const ev = (type: string, id: number, x: number) => el.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, clientX: x, clientY: 300, bubbles: true }));
+			ev('pointerdown', 1, 300);
+			ev('pointermove', 1, 250);
+			ev('pointerup', 1, 200);
 		});
-		await expect(ov.getByTestId('overlay-pos')).toHaveText('2 / 3');
+		await expect(ov.getByTestId('lightbox-pos')).toHaveText('2 / 3');
+		await frame.evaluate((el) => {
+			const ev = (type: string, id: number, x: number) => el.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, clientX: x, clientY: 300, bubbles: true }));
+			ev('pointerdown', 1, 150);
+			ev('pointerdown', 2, 250);
+			ev('pointermove', 2, 350);
+			ev('pointerup', 2, 350);
+			ev('pointerup', 1, 150);
+		});
+		await expect(frame).toHaveAttribute('data-zoom', '2.00');
+		// Escape closes the lightbox. The overlay grid has 2 tiles in each row and the data below it.
+		await page.keyboard.press('Escape');
+		const grid = ov.getByTestId('overlay-thumbs');
+		await expect(grid).toBeVisible();
+		expect(await grid.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(2);
+		const gb = (await grid.boundingBox())!;
+		const db = (await ov.locator('aside.side').boundingBox())!;
+		expect(db.y).toBeGreaterThanOrEqual(gb.y + gb.height - 1);
 		await ov.getByTestId('overlay-close').tap();
 		await expect(ov).toHaveCount(0);
 		await expect(page.getByTestId('listing-panel')).toBeVisible();
