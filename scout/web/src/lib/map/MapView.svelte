@@ -54,8 +54,9 @@
 	import { addAreaReportLayers, AREA_REPORT, readAreaReportColors, setAreaReportData } from './layers/areaReport';
 	import { addClusterLayers, AMENITY_CLUSTER_CLICK_LAYERS, AMENITY_CLUSTER_LAYERS, AMENITY_CLUSTERS, setClusterColor, setClusterData } from './layers/clusters';
 	import { addEventLayers, EVENT_CLICK_LAYERS, EVENT_LAYERS, EVENTS, readEventColors, setEventData } from './layers/events';
-	import { LISTING_CLICK_LAYERS, SELECTED_LAYERS, selectedFilter, stackIds } from './layers/listings';
+	import { SELECTED_LAYERS, selectedFilter, stackIds } from './layers/listings';
 	import { HoverDelay, type PeekData } from './listingHover';
+	import { CLICK_SLOP, HOVER_SLOP, PICK_LAYERS, inBox, markerBox, pickListing, type Box } from './pick';
 	import { addPlaceLayers, PLACE_CLICK_LAYERS, PLACES, readPlaceColors, setPlaceData } from './layers/places';
 	import { registerProtocols } from './protocols';
 	import type { CameraRequest, Selection } from './types';
@@ -234,7 +235,11 @@
 		// Owner, 2026-11-18: a hover card on the listing pins. A move, a press or a pointer leave hides it.
 		m.on('mousemove', onHover);
 		m.on('mouseout', () => hover.hide());
-		m.on('mousedown', () => hover.hide());
+		m.on('mousedown', () => {
+			// The safety net of a click: keep the hovered pill, because hide() clears the card.
+			pressed = peek && hoverAt?.id === peek.id ? hoverAt : null;
+			hover.hide();
+		});
 		m.on('movestart', () => hover.hide());
 		m.on('touchstart', () => hover.touch());
 		for (const id of TAP_LAYERS) {
@@ -353,6 +358,10 @@
 	let peekPhoto = $state<string | null>(null);
 	/** The first mortgage line of the pin (owner, 2026-11-18): one cached estimate request for each hovered listing. */
 	let peekMortgage = $state('');
+	/** The listing of the hover pick and the screen box of its marker. */
+	let hoverAt: { id: number; box: Box } | null = null;
+	/** hoverAt at the last press, when its card showed. */
+	let pressed: { id: number; box: Box } | null = null;
 	const hover = new HoverDelay((d) => {
 		const was = peek?.id ?? null;
 		peek = d;
@@ -390,27 +399,21 @@
 			hover.hide();
 			return;
 		}
-		const layers = LISTING_CLICK_LAYERS.filter((id) => m.getLayer(id));
-		const r = 3;
-		const hits = layers.length
-			? m.queryRenderedFeatures(
-					[
-						[e.point.x - r, e.point.y - r],
-						[e.point.x + r, e.point.y + r]
-					],
-					{ layers }
-				)
-			: [];
-		const hit = layers.map((id) => hits.find((h) => h.layer.id === id)).find((h) => h);
+		// The click uses the same pick, so the card and the click show the same listing.
+		const hit = pickListing(m, e.point.x, e.point.y, HOVER_SLOP);
 		// A stack of units opens a list on a click. It has no hover card.
 		if (!hit || Number(hit.properties.stack_n) > 1) {
+			hoverAt = null;
 			hover.hide();
 			return;
 		}
 		const p = hit.properties;
+		const id = Number(hit.id ?? p.id);
+		const box = markerBox(m, hit);
+		hoverAt = box ? { id, box } : null;
 		const text = (v: unknown) => (typeof v === 'string' ? v : '');
 		hover.move({
-			id: Number(hit.id ?? p.id),
+			id,
 			x: e.originalEvent.clientX,
 			y: e.originalEvent.clientY,
 			price: price(p.list_price),
@@ -421,10 +424,28 @@
 
 	async function onClick(e: MapLayerMouseEvent) {
 		const m = map;
+		const held = pressed;
+		pressed = null;
 		hover.hide();
 		if (!m || draw) return;
-		const layers = TAP_LAYERS.filter((id) => m.getLayer(id));
-		// A tap target of 44 pixels: query a box around the point, not only the point.
+		// Safety net: a click in the box of the pill of the hover card opens that listing.
+		if (held && inBox(held.box, e.point.x, e.point.y)) {
+			onselect({ kind: 'listing', id: held.id });
+			return;
+		}
+		// The listing on top under the pointer: the same pick as the hover card.
+		const pick = pickListing(m, e.point.x, e.point.y, CLICK_SLOP);
+		if (pick && Number(pick.properties.stack_n) > 1) {
+			const key = String(pick.properties.stack_key);
+			onselect({ kind: 'stack', key, ids: stackIds(listings, key) });
+			return;
+		}
+		if (pick) {
+			onselect({ kind: 'listing', id: Number(pick.id ?? pick.properties.id) });
+			return;
+		}
+		const layers = TAP_LAYERS.filter((id) => m.getLayer(id) && !PICK_LAYERS.includes(id as never));
+		// The other layers. A tap target of 20 pixels: query a box around the point, not only the point.
 		const r = 10;
 		const hits = m.queryRenderedFeatures(
 			[
@@ -437,16 +458,6 @@
 		const hit = layers.map((id) => hits.find((h) => h.layer.id === id)).find((h) => h);
 		if (!hit) {
 			onselect(null);
-			return;
-		}
-		const isListing = hit.layer.id === 'listings-stacks' || hit.layer.id === 'listings-dots' || hit.layer.id === 'listings-price';
-		if (isListing && Number(hit.properties.stack_n) > 1) {
-			const key = String(hit.properties.stack_key);
-			onselect({ kind: 'stack', key, ids: stackIds(listings, key) });
-			return;
-		}
-		if (isListing) {
-			onselect({ kind: 'listing', id: Number(hit.id ?? hit.properties.id) });
 			return;
 		}
 		if (hit.layer.id === 'places-clusters') {

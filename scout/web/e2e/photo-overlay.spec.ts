@@ -43,8 +43,21 @@ const DETAIL = {
 	events: []
 };
 
-async function mockListing(ctx: BrowserContext): Promise<{ cards: number; paths: string[] }> {
+/** Two listings with overlapping pills (owner, 2026-11-18). 719K has the higher rank, so it draws on top. */
+const NEAR: [number, number] = [POINT[0] + 0.0004, POINT[1]];
+const PAIR = [
+	{ id: 7, coordinates: POINT, list_price: 718700, address_line: '11554 S Dorian Dr' },
+	{ id: 8, coordinates: NEAR, list_price: 1088000, address_line: '11524 S Silver Pond Dr W' }
+];
+
+async function mockListing(ctx: BrowserContext, pair = false): Promise<{ cards: number; paths: string[] }> {
 	const calls = { cards: 0, paths: [] as string[] };
+	const listings = pair
+		? {
+				type: 'FeatureCollection',
+				features: PAIR.map(({ id, coordinates, ...p }) => ({ type: 'Feature', id, geometry: { type: 'Point', coordinates }, properties: { ...PROPS, ...p } }))
+			}
+		: LISTINGS;
 	await ctx.route(/\/api\//, async (route) => {
 		const url = new URL(route.request().url());
 		const path = url.pathname;
@@ -52,7 +65,9 @@ async function mockListing(ctx: BrowserContext): Promise<{ cards: number; paths:
 		const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
 		// Listing 1 has a File, so the action button is "Open File".
 		if (path === '/api/files' && url.searchParams.get('listing_id') === '1') return json({ files: [{ id: 5, title: '1 Test St', kind: 'house', version: 1, status: 'active' }] });
-		if (path === '/api/listings.geojson') return json(LISTINGS);
+		if (path === '/api/listings.geojson') return json(listings);
+		const two = PAIR.find((l) => path === `/api/listings/${l.id}`);
+		if (pair && two) return json({ ...DETAIL, id: two.id, lon: two.coordinates[0], list_price: two.list_price, address_line: two.address_line });
 		if (path === '/api/marks') return json({ marks: [] });
 		if (path === '/api/listings/1') return json(DETAIL);
 		if (path === '/api/listings/1/photos')
@@ -67,10 +82,10 @@ async function mockListing(ctx: BrowserContext): Promise<{ cards: number; paths:
 	return calls;
 }
 
-async function setup(page: Page, context: BrowserContext, baseURL: string, path = '/') {
+async function setup(page: Page, context: BrowserContext, baseURL: string, path = '/', pair = false) {
 	await mockApi(context);
 	await guardNetwork(context, baseURL, 'mock');
-	const calls = await mockListing(context);
+	const calls = await mockListing(context, pair);
 	await page.goto(path);
 	await waitForMap(page, 'openfreemap');
 	return calls;
@@ -84,13 +99,14 @@ async function jump(page: Page, center: [number, number], zoom: number) {
 }
 
 /** The window point of the price pill of listing 1. The pill sits above its point. */
-async function pillPoint(page: Page): Promise<{ x: number; y: number }> {
+async function pillPoint(page: Page, at: [number, number] = POINT): Promise<{ x: number; y: number }> {
 	const box = (await page.getByTestId('map').boundingBox())!;
-	const p = await page.evaluate((c) => (window as unknown as { __scoutMap: DebugMap }).__scoutMap.map.project(c), POINT);
+	const p = await page.evaluate((c) => (window as unknown as { __scoutMap: DebugMap }).__scoutMap.map.project(c), at);
 	return { x: box.x + p.x, y: box.y + p.y - 12 };
 }
 
 test('hover card on a listing pin: shows after a short wait, hides on leave, map move and click', async ({ page, context, baseURL }) => {
+	test.skip(test.info().project.name === 'phone-375', 'A phone has no hover card.');
 	const calls = await setup(page, context, baseURL!);
 	await jump(page, POINT, 15);
 	const card = page.getByTestId('listing-peek');
@@ -126,6 +142,47 @@ test('hover card on a listing pin: shows after a short wait, hides on leave, map
 	await page.mouse.click(again.x, again.y);
 	await expect(card).toHaveCount(0);
 	await expect(page.getByTestId('listing-panel')).toContainText('$450,000');
+});
+
+test('overlapping pills: the click opens the listing of the hover card', async ({ page, context, baseURL }) => {
+	test.skip(test.info().project.name === 'phone-375', 'A phone has no hover card.');
+	await setup(page, context, baseURL!, '/', true);
+	await jump(page, POINT, 15);
+	const card = page.getByTestId('listing-peek');
+	const panel = page.getByTestId('listing-panel');
+	const a0 = await pillPoint(page);
+	const b0 = await pillPoint(page, NEAR);
+	// The pills overlap: 719K is on top of the left part of 1.09M.
+	expect(b0.x - a0.x).toBeGreaterThan(10);
+	expect(b0.x - a0.x).toBeLessThan(30);
+
+	// Points in the overlap and at the edge of the 719K pill, near 1.09M.
+	for (const dx of [4, 10, -8]) {
+		await jump(page, POINT, 15);
+		const a = await pillPoint(page);
+		await page.mouse.move(a.x + dx - 1, a.y);
+		await page.mouse.move(a.x + dx, a.y);
+		await expect(card).toContainText('$718,700');
+		await page.mouse.click(a.x + dx, a.y);
+		await expect(panel).toContainText('11554 S Dorian Dr');
+		await panel.getByRole('button', { name: 'Close' }).click();
+		await expect(panel).toHaveCount(0);
+	}
+
+	await jump(page, POINT, 15);
+	const b = await pillPoint(page, NEAR);
+
+	// The part of 1.09M out of the overlap opens 1.09M. Then the selected pill (on top) opens itself.
+	await page.mouse.move(b.x + 14, b.y);
+	await expect(card).toContainText('$1,088,000');
+	await page.mouse.click(b.x + 14, b.y);
+	await expect(panel).toContainText('11524 S Silver Pond Dr W');
+	await jump(page, POINT, 15);
+	const sel = await pillPoint(page, NEAR);
+	await page.mouse.move(sel.x - 12, sel.y - 4);
+	await expect(card).toContainText('$1,088,000');
+	await page.mouse.click(sel.x - 12, sel.y - 4);
+	await expect(panel).toContainText('11524 S Silver Pond Dr W');
 });
 
 test('photo overlay: opens in the page, keys and thumbnails move it, close keeps the map and the panel', async ({ page, context, baseURL }) => {
