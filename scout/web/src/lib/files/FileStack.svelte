@@ -382,6 +382,7 @@
 		<!-- Outside the tiles: a moved tile would move a fixed card with it. -->
 		<PeekCard
 			testid="address-card"
+			listingId={peek.card.id}
 			x={peek.x}
 			mid={peek.mid}
 			photo={peek.card.thumb}

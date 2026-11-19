@@ -1,11 +1,13 @@
 <!--
 	A row of listing cards (round 4): a list of 3 or more listings in a File or an AiF reply.
 	Each card has the cover photo (lazy, from the photo proxy only), the price, the facts and the address.
+	A rated listing shows the rating badge (./RatingBadge.svelte) on its photo.
 	A click calls onpick. The text with the links stays as it is.
 -->
 <script lang="ts">
 	import { price as formatPrice } from '../format';
 	import { factsText, loadCards, type ListingCard } from './cards';
+	import RatingBadge from './RatingBadge.svelte';
 
 	interface Props {
 		ids: number[];
@@ -36,6 +38,7 @@
 	<div class="cards" data-testid="listing-cards">
 		{#each cards as c (c.id)}
 			<button type="button" class="card" data-testid="listing-card" data-listing={c.id} onclick={() => onpick(c.id)}>
+				<RatingBadge listingId={c.id} />
 				{#if c.thumb}
 					<img src={c.thumb} alt="" loading="lazy" referrerpolicy="no-referrer" />
 				{:else}
@@ -57,6 +60,8 @@
 		margin: 6px 0;
 	}
 	.card {
+		/* The rating badge sits in the upper left corner of the photo. */
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		align-items: stretch;

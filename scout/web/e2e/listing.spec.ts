@@ -384,6 +384,10 @@ test('listing panel: round icon buttons, ratings, photo arrows and thumbnails, t
 	const gallery = panel.getByTestId('gallery');
 	const tiles = gallery.getByTestId('gallery-tile');
 	await expect(tiles).toHaveCount(3);
+	// The first tile has the rating badge of the map pill: the persons first, and a tooltip with each rater.
+	const badge = tiles.first().getByTestId('rating-badge');
+	await expect(badge).toContainText('😍');
+	await expect(badge).toHaveAttribute('title', /Anna: 😍 love it/);
 	await expect(tiles.locator('img')).toHaveCount(3);
 	for (const src of await tiles.locator('img').evaluateAll((els) => els.map((e) => e.getAttribute('src') ?? ''))) {
 		expect(src.startsWith(`${PROXY}/r/m/photo/`)).toBe(true);

@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
 	import { peekPosition, PEEK_W } from './peek';
+	import RatingBadge from './RatingBadge.svelte';
 
 	interface Props {
 		/** The pointer x and the vertical middle of the target, in window px. */
@@ -19,8 +20,10 @@
 		title: string;
 		lines?: string[];
 		testid?: string;
+		/** A listing card: the rating badge of the listing shows on the photo (./RatingBadge.svelte). */
+		listingId?: number | null;
 	}
-	let { x, mid, photo, icon = '⌂', kind, title, lines = [], testid = 'peek-card' }: Props = $props();
+	let { x, mid, photo, icon = '⌂', kind, title, lines = [], testid = 'peek-card', listingId = null }: Props = $props();
 
 	let cardH = $state(170);
 	let winW = $state(1280);
@@ -31,10 +34,15 @@
 <svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
 
 <div class="card" data-testid={testid} style:left={`${pos.left}px`} style:top={`${pos.top}px`} style:width={`${PEEK_W}px`} bind:offsetHeight={cardH} role="tooltip" data-kind={kind}>
-	{#if photo}
-		<img src={photo} alt="" referrerpolicy="no-referrer" />
-	{:else if icon !== null}
-		<span class="noimg" aria-hidden="true">{icon}</span>
+	{#if photo || icon !== null}
+		<span class="ph">
+			{#if photo}
+				<img src={photo} alt="" referrerpolicy="no-referrer" />
+			{:else}
+				<span class="noimg" aria-hidden="true">{icon}</span>
+			{/if}
+			{#if listingId !== null}<RatingBadge {listingId} />{/if}
+		</span>
 	{/if}
 	<span class="c-title">{title}</span>
 	{#each lines.filter(Boolean) as line, i (i)}
@@ -58,8 +66,13 @@
 		pointer-events: none !important;
 		animation: card-in 0.18s ease-out;
 	}
+	.ph {
+		position: relative;
+		display: block;
+	}
 	img,
 	.noimg {
+		display: block;
 		width: 100%;
 		height: 118px;
 		object-fit: cover;

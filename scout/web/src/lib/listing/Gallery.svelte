@@ -24,6 +24,7 @@
 	import { proxyImage } from './links';
 	import { PREVIEW_GAP, previewPlace, previewRatio } from './peek';
 	import PhotoOverlay from './PhotoOverlay.svelte';
+	import RatingBadge from './RatingBadge.svelte';
 	import { gridMove, isPlainClick, paneColumns, type ListingPhoto } from './photoOverlay';
 	import { rollQuery } from './photoRoll';
 	import type { Listing, PhotoSummary } from './types';
@@ -288,6 +289,7 @@
 					onpointerdown={hidePreview}
 				>
 					{#if src}<img {src} alt={`Listing view ${i + 1}`} loading={i < 12 ? 'eager' : 'lazy'} referrerpolicy="no-referrer" draggable="false" />{/if}
+					{#if i === 0}<RatingBadge {listingId} />{/if}
 				</a>
 				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			{/each}

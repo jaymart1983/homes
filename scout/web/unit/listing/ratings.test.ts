@@ -10,6 +10,7 @@ import {
 	otherRatings,
 	pillRatings,
 	ratedBy,
+	ratingBadge,
 	ratingLabel,
 	ratingValue,
 	type RatingRow
@@ -113,5 +114,26 @@ describe('rating filter', () => {
 		assert.equal(changedCount(normalizeFilters({ rating: 'down' })), 1);
 		const server = serverFilters(normalizeFilters({ rated_by: ['air'], rating: 'up' }));
 		assert.equal('rated_by' in server || 'rating' in server, false);
+	});
+});
+
+describe('ratingBadge', () => {
+	const rows: RatingRow[] = [
+		{ entity_id: 9, user_id: 2, user_name: 'Anna', actor: 'user', rating: 4 },
+		{ entity_id: 9, user_id: 1, user_name: 'Jay', actor: 'user', rating: 5 },
+		{ entity_id: 9, user_id: null, user_name: 'AiF', actor: 'aif', rating: 2 },
+		{ entity_id: 10, user_id: null, user_name: 'AiR', actor: 'air', rating: -2 }
+	];
+	it('shows the persons first, at most 2, and names each rater in the tooltip', () => {
+		const b = ratingBadge(rows, 9, 1)!;
+		assert.deepEqual(b.emojis, [emojiOf(5), emojiOf(4)]);
+		assert.equal(b.ai, false);
+		assert.equal(b.title, `Jay: ${emojiOf(5)} must see · Anna: ${emojiOf(4)} love it · AiF: ${emojiOf(2)} like`);
+	});
+	it('marks an AI-only rating, and gives null with no rating', () => {
+		const b = ratingBadge(rows, 10, 1)!;
+		assert.deepEqual(b.emojis, [emojiOf(-2)]);
+		assert.equal(b.ai, true);
+		assert.equal(ratingBadge(rows, 11, 1), null);
 	});
 });
