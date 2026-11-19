@@ -52,6 +52,7 @@
 	import SavedAreas from '../lib/map/SavedAreas.svelte';
 	import AreaCard from '../lib/map/AreaCard.svelte';
 	import DrawBar from '../lib/map/DrawBar.svelte';
+	import type { DrawState } from '../lib/map/draw';
 	import { filterToArea } from '../lib/map/areaFilter';
 	import { cameraFor, loadAreas, outline, sameAreas, type Bounds, type PolygonGeometry, type SavedArea } from '../lib/map/savedAreas';
 	import type { CameraRequest, Selection } from '../lib/map/types';
@@ -162,6 +163,7 @@
 	let drawing = $state(false);
 	let drawPoints = $state(0);
 	let drawSnap = $state(true);
+	let drawState = $state<DrawState | null>(null);
 	// The map view after each move (250 ms debounce). The scope and "Save current view" use it.
 	let viewBounds = $state<Bounds | null>(null);
 	let viewZoom = $state<number | null>(null);
@@ -391,6 +393,7 @@
 	function startDraw() {
 		pendingArea = null;
 		drawPoints = 0;
+		drawState = null;
 		openPill = null;
 		drawing = true;
 	}
@@ -822,6 +825,7 @@
 		{drawing}
 		ondrawn={(g) => ((drawing = false), (pendingArea = g), (layersOpen = true))}
 		ondrawpoints={(n) => (drawPoints = n)}
+		ondrawstate={(s) => (drawState = s)}
 		{drawSnap}
 		{onview}
 		flavor={theme.effective}
@@ -891,7 +895,7 @@
 			</LayerPopover>
 		{/if}
 		{#if drawing}
-			<DrawBar points={drawPoints} snap={drawSnap} onsnap={(on) => (drawSnap = on)} onundo={() => mapView?.undoDraw()} onfinish={finishDraw} oncancel={() => (drawing = false)} />
+			<DrawBar points={drawPoints} snap={drawSnap} crossing={drawState?.crossing} nearFirst={drawState?.nearFirst} onstraighten={(i) => mapView?.straightenDraw(i)} onsnap={(on) => (drawSnap = on)} onundo={() => mapView?.undoDraw()} onfinish={finishDraw} oncancel={() => ((drawing = false), (drawState = null))} />
 		{/if}
 	</div>
 

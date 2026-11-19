@@ -388,7 +388,7 @@ test('a drawn segment snaps to the road between two clicks', async ({ page, cont
 	await menu.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect((await areasButton(page))).toHaveText(/Along the road/);
 	const ring = (rec.calls.find((c) => c.method === 'POST')!.body!.geometry as { coordinates: number[][][] }).coordinates[0];
-	expect(ring.length).toBeGreaterThan(5);
+	expect(ring.length).toBeGreaterThanOrEqual(5);
 	expect(ring.some((p) => Math.abs(p[0] - bend[0]) < 0.001 && Math.abs(p[1] - bend[1]) < 0.001)).toBe(true);
 	await expect(page.getByTestId('draw-straight')).toHaveCount(0);
 });
@@ -451,3 +451,97 @@ async function drawView(page: Page) {
 	if (test.info().project.name === 'phone-375') await jump(page, [-111.84, 40.8], 10);
 	else await jump(page, [-111.9, 40.76], 11);
 }
+
+// Owner, 2026-11-18 (North SLC): the cursor changed after three clicks, and Save failed with crossing edges.
+
+function cursor(page: Page): Promise<string> {
+	return page.evaluate(() => (window as unknown as { __scoutMap: { map: { getCanvas(): HTMLCanvasElement } } }).__scoutMap.map.getCanvas().style.cursor);
+}
+
+async function startDraw(page: Page) {
+	await (await areasButton(page)).click();
+	await page.getByTestId('saved-areas-menu').getByRole('button', { name: 'Draw area…' }).click();
+}
+
+test('the draw cursor stays a crosshair over other layers, and the first point shows the close hint', async ({ page, context, baseURL }) => {
+	test.skip(test.info().project.name === 'phone-375', 'A phone has no pointer.');
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	const rec = await mockAreas(context);
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await drawView(page);
+	await startDraw(page);
+	const bar = page.getByTestId('draw-bar');
+	await bar.getByRole('button', { name: 'Straight' }).click();
+	// Six clicks: a hexagon away from the road. No point limit stops it.
+	// A hexagon left of the map center, clear of the panels at the edges.
+	const frame = (await page.getByTestId('map').boundingBox())!;
+	const [cx, cy] = [frame.x + frame.width / 2 - 220, frame.y + frame.height / 2 + 20];
+	const pts = Array.from({ length: 6 }, (_, i) => [cx + 80 * Math.cos((i * Math.PI) / 3), cy + 80 * Math.sin((i * Math.PI) / 3)]);
+	for (const [x, y] of pts.slice(0, 3)) await page.mouse.click(x, y);
+	// The pointer over listing 1 (a tap layer) keeps the crosshair. No hover card shows.
+	const [lx, ly] = await pageXY(page, [-111.88, 40.76]);
+	await page.mouse.move(lx, ly);
+	await page.mouse.move(lx + 2, ly + 1);
+	expect(await cursor(page)).toBe('crosshair');
+	await expect(page.locator('[data-testid="map-peek"], [data-testid="listing-peek"]')).toHaveCount(0);
+	for (const [x, y] of pts.slice(3)) await page.mouse.click(x, y);
+	await expect(bar).toContainText('6 points');
+	expect(await cursor(page)).toBe('crosshair');
+	// Near the first point: a pointer and the close hint. A click closes the shape.
+	await page.mouse.move(pts[0][0] + 3, pts[0][1]);
+	await expect(bar.getByTestId('draw-close-hint')).toBeVisible();
+	expect(await cursor(page)).toBe('pointer');
+	await page.mouse.click(pts[0][0] + 3, pts[0][1]);
+	const menu = page.getByTestId('saved-areas-menu');
+	await menu.getByLabel('Name the drawn area').fill('Hexagon');
+	await menu.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(page.getByTestId('saved-areas')).toHaveText(/Hexagon/);
+	const ring = (rec.calls.find((c) => c.method === 'POST')!.body!.geometry as { coordinates: number[][][] }).coordinates[0];
+	expect(ring.length).toBe(7);
+});
+
+test('a crossing segment shows red with a fix, and Undo clears it', async ({ page, context, baseURL }) => {
+	test.skip(test.info().project.name === 'phone-375', 'The desktop view holds the test road.');
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await mockAreas(context);
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	await drawView(page);
+	const road = await highway(page);
+	const bend = road[1];
+	const [x1, y1] = await pageXY(page, lerp(road[0], bend, 0.75));
+	const [x2, y2] = await pageXY(page, lerp(bend, road[2], 0.2));
+	// P3 west of the road, P4 east of it: the segment P3 -> P4 crosses the snapped road segment.
+	const [x3, y3] = await pageXY(page, [bend[0] - 0.07, bend[1] + 0.04]);
+	const [x4, y4] = await pageXY(page, [bend[0] + 0.05, bend[1] - 0.02]);
+	await startDraw(page);
+	const bar = page.getByTestId('draw-bar');
+	await page.mouse.click(x1 + 3, y1);
+	await page.mouse.click(x2 + 3, y2);
+	await expect(page.getByTestId('draw-straight')).toHaveCount(1);
+	await page.mouse.click(x3, y3);
+	await expect(bar.getByTestId('draw-crossing')).toHaveCount(0);
+	await page.mouse.click(x4, y4);
+	await expect(bar.getByTestId('draw-crossing')).toBeVisible();
+	await expect(bar.getByTestId('draw-fix')).toHaveText('Make segment 1 straight');
+	const bad = await page.evaluate(() => {
+		const m = (window as unknown as { __scoutMap: { map: { getSource(id: string): { serialize(): { data: { features: { properties: { kind: string; bad?: boolean; seg?: number } }[] } } } } } }).__scoutMap.map;
+		return m
+			.getSource('draw-area')
+			.serialize()
+			.data.features.filter((f) => f.properties.kind === 'line' && f.properties.bad)
+			.map((f) => f.properties.seg);
+	});
+	expect(bad).toContain(0);
+	// The fix makes the road segment straight. The straight P1 -> P2 still crosses P3 -> P4, so no fix is left.
+	await bar.getByTestId('draw-fix').click();
+	await expect(page.getByTestId('draw-straight')).toHaveCount(0);
+	await expect(bar.getByTestId('draw-fix')).toHaveCount(0);
+	await expect(bar.getByTestId('draw-crossing')).toBeVisible();
+	await bar.getByRole('button', { name: 'Undo' }).click();
+	await expect(bar.getByTestId('draw-crossing')).toHaveCount(0);
+	await expect(bar).toContainText('3 points');
+});

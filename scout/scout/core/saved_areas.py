@@ -212,20 +212,28 @@ def _shape(bounds: Any, geometry: Any) -> tuple[dict[str, Any], str]:
 
 _CHECK_SQL = """
 SELECT ST_IsValid(g) AS valid, ST_GeometryType(f) AS kind, ST_Area(f::geography) AS area,
-       ST_AsGeoJSON(f, 7) AS fixed
+       ST_AsGeoJSON(f, 7) AS fixed, ST_AsGeoJSON(big.geom, 7) AS largest,
+       ST_Area(big.geom::geography) AS big_area,
+       ST_X((ST_IsValidDetail(g)).location) AS cross_lon, ST_Y((ST_IsValidDetail(g)).location) AS cross_lat
   FROM (SELECT g, CASE WHEN ST_NumGeometries(m) = 1 THEN ST_GeometryN(m, 1) ELSE m END AS f
           FROM (SELECT g, CASE WHEN ST_IsValid(g) THEN g
                                ELSE ST_CollectionExtract(ST_MakeValid(g), 3) END AS m
                   FROM (SELECT ST_SetSRID(ST_GeomFromGeoJSON(%(geojson)s::text), 4326) AS g) x) y) z
+  LEFT JOIN LATERAL (SELECT p.geom FROM ST_Dump(z.f) p
+                      ORDER BY ST_Area(p.geom::geography) DESC LIMIT 1) big ON true
 """
+#: A person draws one ring. A repair that splits it keeps the largest part when that part holds this share
+#: of the area or more (owner, 2026-11-18). The rest is snapped detail, for example a loop along a road.
+KEEP_LARGEST_SHARE = 0.95
 
 
 async def clean_geometry(conn: AsyncConnection, geometry: Any, *, allow_multi: bool = True) -> dict[str, Any]:
     """Check a GeoJSON shape and return a valid Polygon or MultiPolygon. Raise BadShape.
 
     PostGIS checks the shape (ST_IsValid). A shape that is not valid gets ST_MakeValid, for example a ring
-    that touches itself or has a spike. With allow_multi False, a repair that splits the shape into parts
-    (for example a bow tie) is refused, because the edges of the drawn ring cross.
+    that touches itself or has a spike. With allow_multi False (a person draws one ring), a repair that
+    splits the shape into parts keeps the largest part when it holds 95 percent of the area or more.
+    Else the error names the place where the edges cross.
     """
     shape = check_geometry(geometry, allow_multi=allow_multi, allow_holes=allow_multi)
     try:
@@ -239,11 +247,13 @@ async def clean_geometry(conn: AsyncConnection, geometry: Any, *, allow_multi: b
         raise BadShape("The polygon is not valid. It has no area.")
     if row[0]:
         return shape
-    allowed = ("ST_Polygon", "ST_MultiPolygon") if allow_multi else ("ST_Polygon",)
-    if row[1] not in allowed:
-        raise BadShape("The polygon is not valid. Its edges must not cross.")
-    fixed: dict[str, Any] = json.loads(row[3])
-    return check_geometry(fixed, allow_multi=allow_multi, allow_holes=True)
+    if row[1] == "ST_Polygon" or (allow_multi and row[1] == "ST_MultiPolygon"):
+        fixed: dict[str, Any] = json.loads(row[3])
+        return check_geometry(fixed, allow_multi=allow_multi, allow_holes=True)
+    if row[1] == "ST_MultiPolygon" and row[4] and row[5] and row[5] >= KEEP_LARGEST_SHARE * row[2]:
+        return check_geometry(json.loads(row[4]), allow_multi=False, allow_holes=True)
+    where = f" near {row[7]:.5f}, {row[6]:.5f}" if row[6] is not None and row[7] is not None else ""
+    raise BadShape(f"The edges of the shape cross{where}. Make the segment there straight or move a point.")
 
 
 async def ids_in_geometry(conn: AsyncConnection, geometry: dict[str, Any], limit: int = 5000) -> list[int]:

@@ -10,8 +10,13 @@
 		onundo: () => void;
 		onfinish: () => void;
 		oncancel: () => void;
+		/** Segments that cross another segment, and the snapped one that can become straight. */
+		crossing?: { segments: number[]; straighten: number | null } | null;
+		/** The pointer is near the first point: a click closes the shape. */
+		nearFirst?: boolean;
+		onstraighten?: (i: number) => void;
 	}
-	let { points, snap, onsnap, onundo, onfinish, oncancel }: Props = $props();
+	let { points, snap, onsnap, onundo, onfinish, oncancel, crossing = null, nearFirst = false, onstraighten }: Props = $props();
 
 	function onkeydown(e: KeyboardEvent) {
 		const t = e.target as HTMLElement | null;
@@ -33,6 +38,14 @@
 
 <div class="drawbar" role="group" aria-label="Draw area" data-testid="draw-bar">
 	<span title="Click to add points. Click the first point or double-click to finish. Esc cancels.">Draw area · {points} points</span>
+	{#if nearFirst}<span class="hint" data-testid="draw-close-hint">Click to close</span>{/if}
+	{#if crossing}
+		<span class="cross" role="alert" data-testid="draw-crossing" title="The red segment crosses another segment. The shape cannot cross itself.">Segments cross</span>
+		{#if crossing.straighten !== null}
+			{@const i = crossing.straighten}
+			<button onclick={() => onstraighten?.(i)} data-testid="draw-fix">Make segment {i + 1} straight</button>
+		{/if}
+	{/if}
 	<div class="seg" role="group" aria-label="Segments">
 		<button class:on={snap} aria-pressed={snap} onclick={() => onsnap(true)} title="New segments follow a nearby road, path or river">Snap</button>
 		<button class:on={!snap} aria-pressed={!snap} onclick={() => onsnap(false)} title="New segments are straight">Straight</button>
@@ -57,6 +70,14 @@
 	.drawbar span {
 		font-size: 0.9rem;
 		white-space: nowrap;
+	}
+	.drawbar .hint {
+		color: var(--accent);
+		font-weight: 600;
+	}
+	.drawbar .cross {
+		color: var(--danger);
+		font-weight: 600;
 	}
 	.primary {
 		background: var(--accent);

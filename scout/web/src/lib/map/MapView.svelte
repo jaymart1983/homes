@@ -31,7 +31,7 @@
 		OPENFREEMAP_HOST
 	} from './config';
 	import { DEFAULT_VIEW, freeCenter, MOVE_MS, moveEase, NO_INSETS, readSessionCamera, revealShift, sameInsets, writeSessionCamera, type Insets } from './camera';
-	import { DrawController } from './draw';
+	import { DrawController, type DrawState } from './draw';
 	import type { Bounds, PolygonGeometry } from './savedAreas';
 	import { addSavedAreaLayers, readSavedAreaColor, SAVED_AREA, setSavedAreaData } from './layers/savedArea';
 	import { emptyStyle, fallbackStyle } from './fallback-style';
@@ -81,6 +81,8 @@
 		drawing?: boolean;
 		ondrawn?: (g: PolygonGeometry) => void;
 		ondrawpoints?: (n: number) => void;
+		/** Owner, 2026-11-18: the live state of the draw: crossing segments and the pointer near the first point. */
+		ondrawstate?: (s: DrawState) => void;
 		/** Owner, 2026-11-18: new segments snap to roads, paths and natural lines. False: straight segments. */
 		drawSnap?: boolean;
 		/** S5: called after each move with the view bounds (west, south, east, north) and the zoom. */
@@ -123,6 +125,7 @@
 		drawing = false,
 		ondrawn,
 		ondrawpoints,
+		ondrawstate,
 		drawSnap = true,
 		onview,
 		flavor,
@@ -254,8 +257,13 @@
 		m.on('movestart', () => hover.hide());
 		m.on('touchstart', () => hover.touch());
 		for (const id of TAP_LAYERS) {
-			m.on('mouseenter', id, () => (m.getCanvas().style.cursor = 'pointer'));
-			m.on('mouseleave', id, () => (m.getCanvas().style.cursor = ''));
+			// The draw mode owns the cursor (crosshair). No layer takes a hover or a click then.
+			m.on('mouseenter', id, () => {
+				if (!draw) m.getCanvas().style.cursor = 'pointer';
+			});
+			m.on('mouseleave', id, () => {
+				if (!draw) m.getCanvas().style.cursor = '';
+			});
 		}
 		map = m;
 		draw?.stop();
@@ -608,7 +616,10 @@
 				ondrawn?.(g);
 			},
 			snap: untrack(() => drawSnap),
-			onchange: (s) => ondrawpoints?.(s.points),
+			onchange: (s) => {
+				ondrawpoints?.(s.points);
+				ondrawstate?.(s);
+			},
 			marker: (el, at) => new maplibregl.Marker({ element: el }).setLngLat(at).addTo(m)
 		});
 	}
@@ -634,6 +645,11 @@
 	/** Remove the last drawn point. */
 	export function undoDraw(): void {
 		draw?.undo();
+	}
+
+	/** Make one drawn segment straight. */
+	export function straightenDraw(i: number): void {
+		draw?.straighten(i);
 	}
 
 	// Layer chips.

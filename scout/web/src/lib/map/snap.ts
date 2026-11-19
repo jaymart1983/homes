@@ -35,9 +35,13 @@ export const SNAP_DEFAULTS: Omit<SnapOptions, 'deadline' | 'now'> = {
 };
 
 export interface SnapResult {
-	/** The route from a to b, both ends included. */
+	/** The route from a to b, both ends included. A snapped route runs from start to end (on the road). */
 	path: Pt[];
 	snapped: boolean;
+	/** The point on the road next to a. The clicked point moves there. */
+	start?: Pt;
+	/** The point on the road next to b. The clicked point moves there. */
+	end?: Pt;
 }
 
 /** The planar graph of the line features. */
@@ -317,8 +321,116 @@ export function snapSegment(a: Pt, b: Pt, lines: Pt[][], opts: SnapOptions): Sna
 		})
 	);
 	if (bend <= opts.minBend) return straight(a, b);
-	const path = simplify(raw, opts.simplify);
-	return path.length > 2 ? { path, snapped: true } : straight(a, b);
+	// Owner, 2026-11-18: the route starts and ends ON the road (the snapped points), not at the clicks. A jog
+	// from the road to a click and back left a spike, and the next segment could cross that jog. PostGIS then
+	// refused the ring ("edges must not cross"). The clicked points move onto the road.
+	const start: Pt = [g.xs[route[0]], g.ys[route[0]]];
+	const end: Pt = [g.xs[route[route.length - 1]], g.ys[route[route.length - 1]]];
+	const path = simplify(raw.slice(1, -1), opts.simplify);
+	return path.length > 2 ? { path, snapped: true, start, end } : straight(a, b);
+}
+
+/** True when the two pieces a-b and c-d cross or overlap. Shared ends do not count. */
+export function piecesCross(a: Pt, b: Pt, c: Pt, d: Pt, eps = 1e-9): boolean {
+	const o = (p: Pt, q: Pt, r: Pt) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+	const same = (p: Pt, q: Pt) => Math.abs(p[0] - q[0]) <= eps && Math.abs(p[1] - q[1]) <= eps;
+	const on = (p: Pt, q: Pt, r: Pt) =>
+		Math.min(p[0], q[0]) - eps <= r[0] && r[0] <= Math.max(p[0], q[0]) + eps && Math.min(p[1], q[1]) - eps <= r[1] && r[1] <= Math.max(p[1], q[1]) + eps;
+	const scale = Math.max(Math.hypot(b[0] - a[0], b[1] - a[1]), Math.hypot(d[0] - c[0], d[1] - c[1]), 1e-12);
+	const tol = eps * scale;
+	const o1 = o(a, b, c);
+	const o2 = o(a, b, d);
+	const o3 = o(c, d, a);
+	const o4 = o(c, d, b);
+	const z = (v: number) => Math.abs(v) <= tol;
+	// Collinear pieces: they overlap when one holds a point of the other that is not a shared end.
+	if (z(o1) && z(o2)) {
+		const inner = (p: Pt, q: Pt, r: Pt) => on(p, q, r) && !same(r, p) && !same(r, q);
+		return inner(a, b, c) || inner(a, b, d) || inner(c, d, a) || inner(c, d, b) || (same(a, c) && same(b, d)) || (same(a, d) && same(b, c));
+	}
+	if (same(a, c) || same(a, d) || same(b, c) || same(b, d)) return false;
+	if ((o1 > tol && o2 < -tol) || (o1 < -tol && o2 > tol)) {
+		if ((o3 > tol && o4 < -tol) || (o3 < -tol && o4 > tol)) return true;
+	}
+	// A point of one piece on the other piece (a touch) makes the ring not valid too.
+	return (z(o1) && on(a, b, c)) || (z(o2) && on(a, b, d)) || (z(o3) && on(c, d, a)) || (z(o4) && on(c, d, b));
+}
+
+/**
+ * Remove the spikes of a closed ring: a point where the ring turns back on itself (A -> B -> A, or a
+ * reversal on one line), and repeated points. The ring stays closed. tags[i] is the tag of the piece i -> i+1.
+ */
+export function cleanRing(ring: Pt[], tags?: number[]): { ring: Pt[]; tags: number[] } {
+	let pts = ring.slice(0, -1);
+	let tg = pts.map((_, i) => tags?.[i] ?? 0);
+	const same = (p: Pt, q: Pt) => Math.abs(p[0] - q[0]) < 1e-12 && Math.abs(p[1] - q[1]) < 1e-12;
+	let changed = true;
+	while (changed && pts.length > 3) {
+		changed = false;
+		for (let i = 0; i < pts.length && pts.length > 3; i++) {
+			const n = pts.length;
+			const p = pts[(i - 1 + n) % n];
+			const q = pts[i];
+			const r = pts[(i + 1) % n];
+			const ux = q[0] - p[0];
+			const uy = q[1] - p[1];
+			const vx = r[0] - q[0];
+			const vy = r[1] - q[1];
+			const lu = Math.hypot(ux, uy);
+			const lv = Math.hypot(vx, vy);
+			const repeat = same(p, q);
+			const back = lu > 0 && lv > 0 && Math.abs(ux * vy - uy * vx) <= 1e-6 * lu * lv && ux * vx + uy * vy < 0;
+			if (repeat || back) {
+				// The pieces p -> q and q -> r become one piece p -> r. A spike keeps the tag of p -> q.
+				// A repeated point removes the empty piece p -> q, so p -> r keeps the tag of q -> r.
+				if (repeat) tg[(i - 1 + n) % n] = tg[i];
+				pts = [...pts.slice(0, i), ...pts.slice(i + 1)];
+				tg = [...tg.slice(0, i), ...tg.slice(i + 1)];
+				changed = true;
+				break;
+			}
+		}
+	}
+	return { ring: [...pts, pts[0]], tags: tg };
+}
+
+/** The first pair of pieces of a closed ring that cross, as piece indexes, or null. At most max pieces are tested. */
+export function firstCrossing(ring: Pt[], max = 4000): [number, number] | null {
+	const n = ring.length - 1;
+	if (n < 3 || n > max) return null;
+	const order = Array.from({ length: n }, (_, i) => i).sort((i, j) => Math.min(ring[i][0], ring[i + 1][0]) - Math.min(ring[j][0], ring[j + 1][0]));
+	for (let x = 0; x < n; x++) {
+		const i = order[x];
+		const maxX = Math.max(ring[i][0], ring[i + 1][0]);
+		for (let y = x + 1; y < n; y++) {
+			const j = order[y];
+			if (Math.min(ring[j][0], ring[j + 1][0]) > maxX) break;
+			const lo = Math.min(i, j);
+			const hi = Math.max(i, j);
+			// Neighbor pieces share one end. The first and the last piece share the start point.
+			if (hi - lo === 1 || (lo === 0 && hi === n - 1)) {
+				// Neighbors cross only when they fold back on one line.
+				if (n > 3 && overlapNeighbors(ring, lo, hi, n)) return [lo, hi];
+				continue;
+			}
+			if (piecesCross(ring[i], ring[i + 1], ring[j], ring[j + 1])) return [lo, hi];
+		}
+	}
+	return null;
+}
+
+function overlapNeighbors(ring: Pt[], lo: number, hi: number, n: number): boolean {
+	const [i, j] = lo === 0 && hi === n - 1 ? [hi, lo] : [lo, hi];
+	const a = ring[i];
+	const b = ring[i + 1];
+	const c = ring[j + 1];
+	const ux = b[0] - a[0];
+	const uy = b[1] - a[1];
+	const vx = c[0] - b[0];
+	const vy = c[1] - b[1];
+	const lu = Math.hypot(ux, uy);
+	const lv = Math.hypot(vx, vy);
+	return lu > 0 && lv > 0 && Math.abs(ux * vy - uy * vx) <= 1e-9 * lu * lv && ux * vx + uy * vy < 0;
 }
 
 /** Simplify a closed ring of [lon, lat] points until it has max points or fewer. The ring stays closed. */
