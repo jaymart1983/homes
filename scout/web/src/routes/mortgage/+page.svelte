@@ -9,6 +9,7 @@
 	import NumberField from '../../lib/components/NumberField.svelte';
 	import { date } from '../../lib/format';
 	import { monthlyIncome, parseNumber, pct, ratio } from '../../lib/mortgage/calc';
+	import { clearEstimates } from '../../lib/mortgage/estimates';
 	import RatesTable from '../../lib/mortgage/RatesTable.svelte';
 	import { EMPTY_PROFILE, type Offer, type Profile, type ProfileView } from '../../lib/mortgage/types';
 	import { pageFrame } from '../../lib/shell/frame.svelte';
@@ -147,6 +148,7 @@
 	async function save() {
 		if (!loaded || loadError) throw new Error('The profile did not load. Nothing was saved.');
 		fill(await api<ProfileView>('/api/mortgage/profile', { method: 'PUT', body: body() }));
+		clearEstimates();
 	}
 
 	function addOffer() {
@@ -209,18 +211,18 @@
 		</section>
 
 		<section class="card" aria-labelledby="m-down">
-			<h2 id="m-down">Down payment</h2>
+			<h2 id="m-down">Cash</h2>
 			<div class="row">
 				<div>
-					<label for="m-cash">Cash available</label>
+					<label for="m-cash">Cash to close (all-in) <InfoTip text="All the cash you bring to closing: down payment, closing costs, prepaids and escrow, and points. Each listing gets the down payment that is left." /></label>
 					<NumberField id="m-cash" value={p.down_cash} onchange={(v) => (p.down_cash = v)} />
 				</div>
 				<div class="narrow">
-					<label for="m-down-pct">Percent</label>
+					<label for="m-down-pct">Down % cap <InfoTip text="Optional. The down payment stays at or below this percent of the price. Empty: all the cash that is left." /></label>
 					<input id="m-down-pct" inputmode="decimal" bind:value={t.downPct} />
 				</div>
 			</div>
-			<label for="m-reserve">Closing cash reserve</label>
+			<label for="m-reserve">Reserve kept after closing <InfoTip text="Cash you keep in the bank after closing. Not part of the cash to close." /></label>
 			<NumberField id="m-reserve" value={p.closing_reserve} onchange={(v) => (p.closing_reserve = v)} />
 		</section>
 

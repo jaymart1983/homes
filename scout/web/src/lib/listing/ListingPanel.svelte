@@ -15,6 +15,7 @@
 	import { api, errorText } from '../api';
 	import ResearchStatus from '../candidates/ResearchStatus.svelte';
 	import ListingClusters from '../cluster/ListingClusters.svelte';
+	import MortgageLines from '../mortgage/MortgageLines.svelte';
 	import MortgageSection from '../mortgage/MortgageSection.svelte';
 	import { taxRatePct } from '../mortgage/calc';
 	import { count, date, price } from '../format';
@@ -150,6 +151,8 @@
 		<ListingActions listing={l} title={[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city)].filter(Boolean).join(', ') || price(l.list_price)} onreport={openReport} onresearch={() => (tab = 'research')} />
 		<p class="kind">{STATUS_TEXT[text(l.status)] ?? text(l.status)}{l.status_detail ? ` (${text(l.status_detail)})` : ''} · {text(l.source)}</p>
 		<h2>{price(l.list_price)}</h2>
+		<!-- Owner, 2026-11-18: the mortgage lines right under the price, always visible. -->
+		<MortgageLines listingId={l.id} />
 		<p class="addr">{[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city), [text(l.state), text(l.postal_code)].filter(Boolean).join(' ')].filter(Boolean).join(', ')}</p>
 		<p>{facts(l).join(' · ')}</p>
 		{#if badge}<p class="badges"><span class="badge" data-testid="subtype-badge" data-subtype={badge.key} title={badge.title}>{badge.label}</span></p>{/if}

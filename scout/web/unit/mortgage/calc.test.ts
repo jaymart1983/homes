@@ -1,7 +1,7 @@
 // Unit tests of the web mortgage calculator. The numbers match scout/tests/core/test_mortgage_unit.py.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buydownYears, dollars, explainRelative, relativeYears, taxRatePct, insurancePct, lines, loanFor, monthlyIncome, monthlyPi, parseNumber, pct, ratio, type Basis } from '../../src/lib/mortgage/calc.ts';
+import { buydownYears, cashPlan, dollars, downFromCash, explainRelative, loanForDown, prepaids, relativeYears, taxRatePct, insurancePct, lines, loanFor, monthlyIncome, monthlyPi, parseNumber, pct, ratio, type Basis } from '../../src/lib/mortgage/calc.ts';
 
 const BASIS: Basis = {
 	price: 500_000,
@@ -113,5 +113,26 @@ describe('relative buydowns and tax rates', () => {
 		assert.equal(taxRatePct(0.0002), null);
 		assert.equal(taxRatePct(4), null);
 		assert.equal(taxRatePct(null), null);
+	});
+});
+
+describe('cash to close (all in)', () => {
+	const B = { ...BASIS, closing_cost_pct: 3, least_down_pct: 3 };
+
+	it('gives the down payment after the costs, the same as cash_plan() of the server', () => {
+		assert.equal(prepaids(2800, 1200), 1900);
+		assert.equal(cashPlan(60_000, B).down_payment, 43_100);
+		const plan = cashPlan(60_000, B, { points: 1, credits: 2000, fees: 0 });
+		assert.equal(plan.down_payment, Math.round((40_100 / 0.99) * 100) / 100);
+		const total = plan.down_payment + plan.closing_costs + plan.prepaids + plan.points_cost - plan.credits;
+		assert.ok(Math.abs(total - 60_000) < 0.02);
+	});
+
+	it('floors at the least down payment and says what is short', () => {
+		const plan = cashPlan(25_000, B);
+		assert.equal(plan.down_payment, 15_000);
+		assert.equal(plan.short_usd, 15_000 - (25_000 - 16_900));
+		assert.equal(downFromCash(150_000, { ...B, down_pct_cap: 20 }).down, 100_000);
+		assert.equal(loanForDown(B, 43_100).loan_amount, 456_900);
 	});
 });

@@ -16,6 +16,7 @@ const VIEW = {
 };
 
 const LINES = { principal_interest: 2528.27, tax: 233.33, insurance: 100, hoa: 50, pmi: 0, total: 2911.6 };
+const CASH = { down_payment: 100000, closing_costs: 15000, prepaids: 1900, points_cost: 0, credits: 0, total: 116900, short_usd: 0 };
 
 const ESTIMATE = {
 	label: 'Estimate',
@@ -43,10 +44,12 @@ const ESTIMATE = {
 	incentives: [
 		{ id: 9, kind: 'relative_buydown', schedule: '2-1', steps: [2, 1], points: null, fees_usd: null, temporary: true, explain: null, token: null, rate_pct: null, credit_usd: null, conditions: 'With the preferred lender', lender: '', expires_on: null, source: 'photo', source_ref: 'photo 4', label: '2-1 temporary buydown', years: [], effective_rate_pct: null, monthly: null }
 	],
-	cash_to_close: { down_payment: 100000, closing_costs: 15000, points_cost: 0, credits: 0, total: 115000 },
+	cash_to_close: CASH,
 	notes: [],
 	profile_set: true,
-	basis: { price: 500000, tax_annual: 2800, insurance_annual: 1200, hoa_monthly: 50, loan_type: 'conventional', term_years: 30, pmi_steps: [[95, 0.7], [90, 0.51], [85, 0.38], [80, 0.23]] },
+	basis: { price: 500000, tax_annual: 2800, insurance_annual: 1200, hoa_monthly: 50, loan_type: 'conventional', term_years: 30, pmi_steps: [[95, 0.7], [90, 0.51], [85, 0.38], [80, 0.23]], cash: 140000, down_pct_cap: 20, closing_cost_pct: 3, least_down_pct: 3 },
+	conventional: { rate_pct: 6.5, rate_note: '6.5%, Freddie Mac PMMS', monthly: LINES, down_payment: 100000, down_pct: 20, loan_amount: 400000, ltv_pct: 80, cash_to_close: CASH, cash_plan: null, plan_inputs: { points: 0, credits: 0, fees: 0 } },
+	incentive: { rate_pct: 4.5, rate_note: 'x', monthly: { ...LINES, principal_interest: 2026.74, total: 2410.07 }, down_payment: 100000, down_pct: 20, loan_amount: 400000, ltv_pct: 80, cash_to_close: CASH, cash_plan: null, plan_inputs: { points: 0, credits: 0, fees: 0 }, from: 'offer', kind: 'relative_buydown', label: 'Pennymac 2-1 buydown', source: 'lender offer, Pennymac', steps: [2, 1], years: [], explain: 'Temporary discounted rate: 2 points below the estimated market rate (6.5%) in year 1, 1 point below in year 2, then 6.5% from year 3. Source: lender offer, Pennymac.', temporary: true, long_rate_pct: 6.5, long_monthly: LINES, long_from: '3' },
 	ratios: { dti: 7.5, front_end: 24.3, back_end: 31.8 },
 	cash_available: 140000
 };
@@ -119,8 +122,8 @@ test('Mortgage opens from the Profile popup, shows the DTI and the rate, and OK 
 	await page.getByLabel('Monthly debts').blur();
 	// 1,500 of 15,000 a month.
 	await expect(page.getByTestId('mortgage-dti')).toContainText('10%');
-	await page.getByLabel('Cash available').fill('150000');
-	await page.getByLabel('Cash available').blur();
+	await page.getByLabel('Cash to close').fill('150000');
+	await page.getByLabel('Cash to close').blur();
 	await page.getByLabel('Type').selectOption('fha');
 	await page.getByTestId('mortgage-add-offer').click();
 	const offer = page.getByTestId('mortgage-offer');
@@ -158,50 +161,43 @@ test('a bad credit score keeps the page open with an error and saves nothing', a
 	expect(calls.puts).toHaveLength(0);
 });
 
-test('listing panel: the monthly cost section is collapsed, opens with the market rate, the offer and the buydown years, and a tweak changes nothing stored', async ({ page, context, baseURL }) => {
+test('listing panel: the mortgage lines under the price, and the Mortgage section with two columns and a cash tweak', async ({ page, context, baseURL }) => {
 	await recordCsp(page);
 	await mockApi(context);
 	await guardNetwork(context, baseURL!, 'mock');
 	const calls = await mockMortgage(context);
 	await page.goto('/?listing=1');
 	await waitForMap(page);
-	const section = page.getByTestId('listing-panel').getByTestId('mortgage-section');
-	await expect(section).toBeVisible();
+	const panel = page.getByTestId('listing-panel');
+	// The two lines under the price: always visible, one estimate request.
+	await expect(panel.getByTestId('mortgage-line')).toHaveText('Mortgage $2,912/mo');
+	const incLine = panel.getByTestId('incentive-line');
+	await expect(incLine).toContainText('With incentive');
+	await expect(incLine).toContainText('$2,410/mo yr 1');
+	await expect(incLine).toContainText('→ $2,912 from yr 3');
+	await incLine.getByTestId('temp-rate').focus();
+	await expect(incLine.getByTestId('temp-rate-tip')).toContainText('2 points below the estimated market rate (6.5%)');
+
+	// The section under the photos: collapsed, then two columns.
+	const section = panel.getByTestId('mortgage-section');
+	await expect(section.getByTestId('mortgage-toggle')).toContainText('Mortgage');
 	await expect(section.getByTestId('mortgage-table')).toHaveCount(0);
-	expect(calls.estimates).toHaveLength(0);
-
 	await section.getByTestId('mortgage-toggle').click();
-	await expect(section.getByTestId('mortgage-total-market')).toHaveText('$2,912');
-	await expect(section.getByTestId('mortgage-total-offer:3')).toHaveText('$2,846');
-	// The buydown column total is the year 3+ payment. The years show below with a temp marker and a tip.
-	await expect(section.getByTestId('mortgage-total-offer:4')).toHaveText('$2,912');
-	const years = section.getByTestId('mortgage-years-offer:4');
-	await expect(years).toContainText('Year 1 4.5%temp: $2,410');
-	await expect(years).toContainText('Year 3+ 6.5%: $2,912');
-	await years.getByTestId('temp-rate').first().focus();
-	await expect(years.getByTestId('temp-rate-tip')).toHaveText(
-		'Temporary discounted rate: 2 points below the estimated market rate (6.5%) in year 1, 1 point below in year 2, then 6.5% from year 3. Source: lender offer, Ivory Homes.'
-	);
+	await expect(section.getByTestId('mortgage-col-conventional')).toContainText('Conventional');
+	await expect(section.getByTestId('mortgage-col-incentive')).toContainText('+ incentive');
+	await expect(section.getByTestId('mortgage-total-conventional')).toContainText('$2,912');
+	await expect(section.getByTestId('mortgage-total-incentive')).toContainText('$2,410');
+	await expect(section.getByTestId('mortgage-long-incentive')).toContainText('→ $2,912 from yr 3');
+	await expect(section.getByTestId('mortgage-cash-conventional')).toContainText('$116,900');
 	await expect(section.getByTestId('mortgage-src-tax')).toHaveText('(county typical)');
-	await expect(section.getByTestId('mortgage-src-insurance')).toHaveText('(listing estimate)');
-	await expect(section.getByTestId('mortgage-toggle')).toContainText('$2,912/mo');
-	const inc = section.getByTestId('mortgage-incentive');
-	await expect(inc).toContainText('2-1 temporary buydown');
-	await expect(inc).toContainText('Year 1 4.5%');
-	await expect(inc).toContainText('Year 3+ 6.5%: $2,912');
-	await expect(section.getByTestId('mortgage-cash')).toContainText('$115,000');
-	await expect(section.getByTestId('mortgage-dti')).toHaveText('24.3% / 31.8%');
-	await expect(section.getByTestId('mortgage-source')).toContainText('Freddie Mac PMMS');
+	await expect(section.getByTestId('mortgage-years')).toContainText('Yr 3+ 6.5%: $2,912');
 
-	// 10 % down adds PMI. A rate of 7 % adds the column "Your rate".
-	await section.getByTestId('mortgage-down').fill('10');
-	await expect(section.getByTestId('mortgage-loan')).toContainText('$450,000 loan');
-	await section.getByTestId('mortgage-rate').fill('7');
-	await expect(section.getByTestId('mortgage-total-custom')).toBeVisible();
-	await expect(inc).toContainText('Year 1 5%');
+	// The cash to close is all in: less cash gives a smaller down payment and PMI.
+	await section.getByTestId('mortgage-cash-input').fill('60000');
+	await expect(section.getByTestId('mortgage-cash-conventional')).toContainText('$60,000');
+	await expect(section.getByTestId('mortgage-total-conventional')).not.toContainText('$2,912');
 	await section.getByRole('button', { name: 'Reset' }).click();
-	await expect(section.getByTestId('mortgage-total-custom')).toHaveCount(0);
-	// The tweaks run on the page: one load, no save.
+	await expect(section.getByTestId('mortgage-total-conventional')).toContainText('$2,912');
 	expect(calls.estimates).toEqual(['']);
 	expect(calls.puts).toHaveLength(0);
 	expect(await cspViolations(page)).toEqual([]);

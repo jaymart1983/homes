@@ -159,7 +159,7 @@ def test_profile_save_and_listing_estimate(client: TestClient, db: psycopg.Conne
     assert [s["key"] for s in est["scenarios"]][:2] == ["market", f"offer:{body['offers'][0]['id']}"]
     total = est["scenarios"][0]["monthly"]["total"]
     assert est["ratios"]["front_end"] == round(total / (171717 / 12) * 100, 1)
-    assert est["cash_available"] == 105_000 and est["tax"]["source"] == "your default"
+    assert est["cash_available"] == 90_000 and est["tax"]["source"] == "your default"
     tweak = client.get("/api/mortgage/listings/1", params={"down_pct": 10, "rate_pct": 5.5}).json()
     assert tweak["loan_amount"] == 279_000 and tweak["scenarios"][0]["key"] == "custom"
     assert tweak["scenarios"][0]["monthly"]["pmi"] > 0

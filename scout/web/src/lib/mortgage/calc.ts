@@ -14,6 +14,69 @@ export interface Basis {
 	term_years: number;
 	/** [[ltv_above, annual_pct], ...] high to low. The first step below the LTV applies. */
 	pmi_steps: [number, number][];
+	/** The cash to close of the profile, all in. Null: the profile gives none. */
+	cash?: number | null;
+	/** The down percent of the profile caps the down payment of the cash plan. */
+	down_pct_cap?: number | null;
+	closing_cost_pct?: number;
+	least_down_pct?: number;
+}
+
+/** The points, the credits (lender and seller) and the fees of a column. */
+export interface PlanInputs {
+	points: number;
+	credits: number;
+	fees: number;
+}
+
+export interface CashPlan {
+	cash: number;
+	closing_costs: number;
+	prepaids: number;
+	points_cost: number;
+	credits: number;
+	down_payment: number;
+	least_down: number;
+	short_usd: number;
+}
+
+/** Months of property tax that the escrow gets at closing. The first year of insurance is paid at closing too. */
+export const ESCROW_TAX_MONTHS = 3;
+
+/** The prepaids and the escrow funding at closing. The same rule as prepaids() of the server. */
+export function prepaids(taxAnnual: number, insuranceAnnual: number): number {
+	return insuranceAnnual + (taxAnnual * ESCROW_TAX_MONTHS) / 12;
+}
+
+/**
+ * The down payment that the cash to close (all in) pays for. The same rule as cash_plan() of the server:
+ * down x (1 - p) = cash - closing - prepaids - p x price + credits, at least the least down payment.
+ */
+export function cashPlan(cash: number, b: Basis, inputs: PlanInputs = { points: 0, credits: 0, fees: 0 }): CashPlan {
+	const closing = (b.price * (b.closing_cost_pct ?? 3)) / 100 + inputs.fees;
+	const pre = prepaids(b.tax_annual, b.insurance_annual);
+	const p = inputs.points / 100;
+	const raw = p < 1 ? (cash - closing - pre - p * b.price + inputs.credits) / (1 - p) : 0;
+	const least = (b.price * (b.least_down_pct ?? 3)) / 100;
+	const down = Math.max(Math.min(Math.max(raw, 0), b.price), least);
+	return {
+		cash: round2(cash),
+		closing_costs: round2(closing),
+		prepaids: round2(pre),
+		points_cost: round2(p * (b.price - down)),
+		credits: round2(inputs.credits),
+		down_payment: round2(down),
+		least_down: round2(least),
+		short_usd: round2(Math.max(least - raw, 0))
+	};
+}
+
+/** The down payment of a cash to close, with the down cap of the profile. */
+export function downFromCash(cash: number, b: Basis, inputs?: PlanInputs): { down: number; plan: CashPlan } {
+	const plan = cashPlan(cash, b, inputs);
+	let down = plan.down_payment;
+	if (b.down_pct_cap !== null && b.down_pct_cap !== undefined) down = Math.min(down, (b.price * b.down_pct_cap) / 100);
+	return { down, plan };
 }
 
 export interface Lines {
@@ -67,6 +130,11 @@ export function loanFor(basis: Basis, downPct: number): Loan {
 		loan_amount: round2(base + upfront),
 		ltv_pct: basis.price > 0 ? round2((base / basis.price) * 100) : 0
 	};
+}
+
+/** The loan of a down payment in USD. */
+export function loanForDown(basis: Basis, downUsd: number): Loan {
+	return loanFor(basis, basis.price > 0 ? (downUsd / basis.price) * 100 : 0);
 }
 
 /** The annual mortgage insurance in percent of the loan at an LTV. */

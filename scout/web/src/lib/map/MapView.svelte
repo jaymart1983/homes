@@ -20,6 +20,8 @@
 	import { price } from '../format';
 	import { factsText, loadCards } from '../listing/cards';
 	import PeekCard from '../listing/PeekCard.svelte';
+	import { dollars } from '../mortgage/calc';
+	import { getEstimate } from '../mortgage/estimates';
 	import type { BasemapPref } from '../prefs';
 	import { chooseBasemap, localBasemap, type Basemap, type BasemapKind } from './basemap';
 	import {
@@ -349,11 +351,21 @@
 	/** The listing hover card (owner, 2026-11-18): the data of the pin, then the photo of its card. */
 	let peek = $state<PeekData | null>(null);
 	let peekPhoto = $state<string | null>(null);
+	/** The first mortgage line of the pin (owner, 2026-11-18): one cached estimate request for each hovered listing. */
+	let peekMortgage = $state('');
 	const hover = new HoverDelay((d) => {
 		const was = peek?.id ?? null;
 		peek = d;
 		if (!d || d.id === was) return;
 		peekPhoto = null;
+		peekMortgage = '';
+		getEstimate(d.id)
+			.then((e) => {
+				if (peek?.id === d.id && e.conventional) peekMortgage = `Mortgage ${dollars(e.conventional.monthly.total)}/mo`;
+			})
+			.catch(() => {
+				// The card shows no mortgage line when the estimate fails.
+			});
 		loadCards([d.id])
 			.then((c) => {
 				if (peek?.id === d.id) peekPhoto = c[0]?.thumb ?? null;
@@ -709,7 +721,7 @@
 
 <div class="map" bind:this={container} data-testid="map"></div>
 {#if peek}
-	<PeekCard testid="listing-peek" x={peek.x} mid={peek.y} photo={peekPhoto} title={peek.price} lines={[peek.address, peek.facts]} />
+	<PeekCard testid="listing-peek" x={peek.x} mid={peek.y} photo={peekPhoto} title={peek.price} lines={[peek.address, peek.facts, peekMortgage]} />
 {/if}
 
 <style>

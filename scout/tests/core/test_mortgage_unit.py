@@ -175,9 +175,11 @@ def test_estimate_lines_at_the_market_rate_and_offers() -> None:
     assert offer["cash_to_close"] == {
         "down_payment": 100_000.0,
         "closing_costs": 16_500.0,
+        "prepaids": 1_900.0,
         "points_cost": 2_000.0,
         "credits": 1_000.0,
-        "total": 117_500.0,
+        "total": 119_400.0,
+        "short_usd": 0.0,
     }
     assert est["tax"]["source"] == "county typical" and est["insurance"]["source"] == "listing (Scout model)"
 
@@ -191,14 +193,15 @@ def test_estimate_overrides_pmi_jumbo_and_counties() -> None:
     utah = m.estimate(terms, {**FACTS, "county": "Utah"}, MARKET)
     assert utah["tax"] == {"annual": 3000.0, "rate_pct": 0.6, "source": "your default"}
     jumbo = m.estimate(terms, {**FACTS, "list_price": 1_200_000}, MARKET)
-    # The cash of 150,000 caps the 20 % down payment of 240,000.
-    assert jumbo["rate_type"] == "jumbo" and jumbo["base_loan"] == 1_050_000
+    # The cash to close of 150,000 pays 36,000 of costs and 2,880 of prepaids: 111,120 down, below 20 %.
+    assert jumbo["rate_type"] == "jumbo" and jumbo["base_loan"] == 1_088_880
     no_jumbo = m.estimate({**terms, "jumbo_aware": False}, {**FACTS, "list_price": 1_200_000}, MARKET)
     assert no_jumbo["rate_type"] == "conventional"
     cash_only = m.estimate({**terms, "down_pct": None, "down_cash": 60_000}, FACTS, MARKET)
-    assert cash_only["down_payment"] == 60_000
+    # The cash to close (all in) pays 15,000 of closing costs and 1,900 of prepaids first.
+    assert cash_only["down_payment"] == 43_100
     capped = m.estimate({**terms, "down_cash": 60_000}, FACTS, MARKET)
-    assert capped["down_payment"] == 60_000 and capped["notes"]
+    assert capped["down_payment"] == 43_100 and capped["cash_to_close"]["total"] == 60_000
     with pytest.raises(ValueError):
         m.estimate(terms, {**FACTS, "list_price": None}, MARKET)
 
@@ -381,3 +384,61 @@ def test_tax_and_insurance_come_from_the_listing_first() -> None:
     assert m.listing_tax_rate_pct(0.56) == 0.56 and m.listing_tax_rate_pct(0.0056) is None
     assert m.listing_tax_rate_pct(0.0002) is None and m.listing_tax_rate_pct(7) is None
     assert m.latest_tax_bill([{"year": 2023, "taxes_due": 10}, {"taxes_due": 5}, "x"]) == (10, 2023)
+
+
+def test_cash_to_close_gives_the_down_payment() -> None:
+    plan = m.cash_plan(60_000, 500_000, closing_pct=3, tax_annual=2_800, insurance_annual=1_200)
+    # 60,000 - 15,000 closing - 1,900 prepaids.
+    assert plan["down_payment"] == 43_100 and plan["short_usd"] == 0 and plan["prepaids"] == 1_900
+    # 1 point on the loan, 2,000 of credits: down x 0.99 = 60,000 - 15,000 - 1,900 - 5,000 + 2,000.
+    plan = m.cash_plan(
+        60_000, 500_000, closing_pct=3, tax_annual=2_800, insurance_annual=1_200, points=1, credits=2_000
+    )
+    assert plan["down_payment"] == round(40_100 / 0.99, 2)
+    assert plan["points_cost"] == round((500_000 - 40_100 / 0.99) / 100, 2)
+    total = (
+        plan["down_payment"]
+        + plan["closing_costs"]
+        + plan["prepaids"]
+        + plan["points_cost"]
+        - plan["credits"]
+    )
+    assert abs(total - 60_000) < 0.02
+    # Too little cash: the least down payment of 3 % applies and the plan says what is short.
+    plan = m.cash_plan(25_000, 500_000, closing_pct=3, tax_annual=2_800, insurance_annual=1_200)
+    assert plan["down_payment"] == 15_000 and plan["short_usd"] == 15_000 - (25_000 - 16_900)
+    assert (
+        m.cash_plan(10_000, 500_000, closing_pct=3, tax_annual=0, insurance_annual=0, loan_type="va")[
+            "down_payment"
+        ]
+        == 0
+    )
+
+
+def test_basis_uses_the_cash_plan_and_flags_short_cash() -> None:
+    terms = m.derive_terms({**PROFILE, "down_pct": None, "down_cash": 25_000}, [])
+    est = m.estimate(terms, FACTS, MARKET)
+    assert est["down_payment"] == 15_000 and est["ltv_pct"] == 97
+    assert est["cash_to_close"]["short_usd"] == 6_900 and "short $6,900" in est["notes"][0]
+    assert est["conventional"]["monthly"]["pmi"] > 0 and est["conventional"]["cash_plan"]["cash"] == 25_000
+
+
+def test_incentive_column_prefers_the_listing_then_the_buydown_offer() -> None:
+    offers = [
+        {"id": 4, "kind": "relative_buydown", "lender": "Pennymac", "steps": [2, 1], "points": 0, "fees": 0},
+        {"id": 5, "lender": "Wasatch", "rate_pct": 6.0},
+    ]
+    terms = m.derive_terms(PROFILE, offers)
+    est = m.estimate(terms, FACTS, MARKET)
+    inc = est["incentive"]
+    assert inc["from"] == "offer" and inc["kind"] == "relative_buydown" and inc["rate_pct"] == 4.5
+    assert inc["monthly"]["principal_interest"] == 2026.74 and inc["long_monthly"]["total"] == 2911.6
+    assert inc["long_from"] == "3" and inc["explain"].startswith("Temporary discounted rate: 2 points")
+    assert est["conventional"]["monthly"]["total"] == 2911.6
+    listing = m.estimate(
+        terms, FACTS, MARKET, [{"kind": "seller_credit", "credit_usd": 8_000, "source": "research"}]
+    )
+    assert listing["incentive"]["from"] == "listing" and listing["incentive"]["rate_pct"] == 6.0
+    only_fixed = m.estimate(m.derive_terms(PROFILE, offers[1:]), FACTS, MARKET)
+    assert only_fixed["incentive"]["kind"] == "fixed" and only_fixed["incentive"]["rate_pct"] == 6.0
+    assert m.estimate(m.derive_terms(PROFILE, []), FACTS, MARKET)["incentive"] is None

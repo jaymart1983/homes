@@ -55,6 +55,10 @@ PMI_TABLE: dict[int, tuple[float, float, float, float]] = {
     620: (1.97, 1.43, 1.10, 0.69),
 }
 FHA_UPFRONT_PCT = 1.75
+#: The least down payment of each loan type in percent of the price (owner, 2026-11-18).
+MIN_DOWN_PCT = {"conventional": 3.0, "fha": 3.5, "va": 0.0}
+#: Escrow funding at closing: months of property tax. The first year of insurance is paid at closing too.
+ESCROW_TAX_MONTHS = 3
 FHA_MIN_DOWN_PCT = 3.5
 CONVENTIONAL_MIN_DOWN_PCT = 3.0
 SCHEDULE_RE = re.compile(r"^[0-9](\.[0-9]{1,2})?(-[0-9](\.[0-9]{1,2})?){1,3}$")
@@ -491,6 +495,51 @@ class Basis:
     hoa_known: bool
     upfront_fee: float
     notes: tuple[str, ...]
+    #: The cash plan of cash_plan() when the profile gives the cash to close. Else None.
+    cash: dict[str, float] | None = None
+
+
+def prepaids(tax_annual: float, insurance_annual: float) -> float:
+    """Return the prepaids and the escrow funding at closing: one year of insurance and 3 months of tax."""
+    return insurance_annual + tax_annual * ESCROW_TAX_MONTHS / 12
+
+
+def cash_plan(
+    cash: float,
+    price: float,
+    *,
+    closing_pct: float,
+    tax_annual: float,
+    insurance_annual: float,
+    loan_type: str = "conventional",
+    points: float = 0.0,
+    credits: float = 0.0,
+    fees: float = 0.0,
+) -> dict[str, float]:
+    """Return the down payment that the cash to close (all in) pays for (owner, 2026-11-18).
+
+    down = cash - closing costs - prepaids and escrow - points + lender and seller credits.
+    Points are a percent of the loan, so: down x (1 - p) = cash - closing - prepaids - p x price + credits.
+    The down payment is at least the least down payment of the loan type. short_usd is the missing cash.
+    """
+    closing = price * closing_pct / 100 + fees
+    pre = prepaids(tax_annual, insurance_annual)
+    p = points / 100
+    raw = (cash - closing - pre - p * price + credits) / (1 - p) if p < 1 else 0.0
+    least = price * MIN_DOWN_PCT.get(loan_type, 3.0) / 100
+    down = min(max(raw, 0.0), price)
+    short = max(least - raw, 0.0)
+    down = max(down, least)
+    return {
+        "cash": round(cash, 2),
+        "closing_costs": round(closing, 2),
+        "prepaids": round(pre, 2),
+        "points_cost": round(p * (price - down), 2),
+        "credits": round(credits, 2),
+        "down_payment": round(down, 2),
+        "least_down": round(least, 2),
+        "short_usd": round(short, 2),
+    }
 
 
 def basis(
@@ -499,9 +548,16 @@ def basis(
     overrides: Mapping[str, Any] | None = None,
     *,
     conforming_limit: int = CONFORMING_LIMIT,
+    points: float = 0.0,
+    credits: float = 0.0,
+    fees: float = 0.0,
 ) -> Basis:
-    """Return the loan basis of a listing. facts: list_price, county, hoa_fee_monthly, insurance_estimate.
+    """Return the loan basis of a listing. facts: list_price, county, HOA, insurance and tax values.
 
+    The down payment (owner, 2026-11-18): the profile cash (down_cash) is the cash to close, all in. The down
+    payment is what is left after the closing costs, the prepaids, the points and the credits (cash_plan()).
+    A down percent of the profile caps it. With no cash, the down percent applies. With neither, 20 %.
+    points, credits and fees are those of an incentive or an offer.
     overrides (temporary, never stored): down_pct, down_payment (USD), term_years.
     """
     o = overrides or {}
@@ -510,6 +566,13 @@ def basis(
         raise ValueError("The listing has no price.")
     notes: list[str] = []
     term = int(o["term_years"]) if o.get("term_years") in TERMS else int(terms.get("term_years") or 30)
+    loan_type = str(terms.get("loan_type") or "conventional")
+    tax_annual, rate_pct, tax_source = choose_tax(terms, facts, price)
+    if o.get("tax_rate_pct") is not None and _num(o.get("tax_rate_pct"), 0, 5) is not None:
+        rate_pct, tax_source = float(o["tax_rate_pct"]), "override"
+        tax_annual = price * rate_pct / 100
+    insurance, ins_source = choose_insurance(terms, facts, price)
+    plan: dict[str, float] | None = None
     if _num(o.get("down_payment"), 0, price) is not None:
         down = float(o["down_payment"])
     elif _num(o.get("down_pct"), 0, 100) is not None:
@@ -517,16 +580,27 @@ def basis(
     else:
         pct = terms.get("down_pct")
         cash = terms.get("down_cash")
-        if pct is not None:
-            down = price * float(pct) / 100
-            if cash is not None and float(cash) < down:
-                down = float(cash)
-                notes.append("Down payment limited by the cash available.")
+        if cash is not None:
+            plan = cash_plan(
+                float(cash),
+                price,
+                closing_pct=float(terms.get("closing_cost_pct") or DEFAULT_CLOSING_PCT),
+                tax_annual=tax_annual,
+                insurance_annual=insurance,
+                loan_type=loan_type,
+                points=points,
+                credits=credits,
+                fees=fees,
+            )
+            down = plan["down_payment"]
+            if pct is not None and price * float(pct) / 100 < down:
+                down = price * float(pct) / 100
+            if plan["short_usd"] > 0:
+                notes.append(f"Cash to close is short ${plan['short_usd']:,.0f} for the least down payment.")
         else:
-            down = min(float(cash or 0), price)
+            down = price * float(pct if pct is not None else DEFAULT_DOWN_PCT) / 100
     down = min(max(down, 0.0), price)
     down_pct = down / price * 100
-    loan_type = str(terms.get("loan_type") or "conventional")
     base_loan = price - down
     if loan_type == "fha" and down_pct < FHA_MIN_DOWN_PCT:
         notes.append("FHA needs 3.5 % down or more.")
@@ -543,11 +617,6 @@ def basis(
     elif loan_type == "va":
         upfront = base_loan * va_funding_fee_pct(down_pct) / 100
     loan_amount = base_loan + upfront
-    tax_annual, rate_pct, tax_source = choose_tax(terms, facts, price)
-    if o.get("tax_rate_pct") is not None and _num(o.get("tax_rate_pct"), 0, 5) is not None:
-        rate_pct, tax_source = float(o["tax_rate_pct"]), "override"
-        tax_annual = price * rate_pct / 100
-    insurance, ins_source = choose_insurance(terms, facts, price)
     hoa = facts.get("hoa_fee_monthly")
     return Basis(
         price=price,
@@ -568,6 +637,7 @@ def basis(
         hoa_known=hoa is not None,
         upfront_fee=round(upfront, 2),
         notes=tuple(notes),
+        cash=plan,
     )
 
 
@@ -618,17 +688,20 @@ def cash_to_close(
     fees: float = 0.0,
     seller_credit: float = 0.0,
 ) -> dict[str, float]:
-    """Return the cash to close: down payment, closing costs, points, minus credits. An estimate."""
+    """Return the cash to close: down payment, closing costs, prepaids and escrow, points, minus credits."""
     closing = b.price * float(terms.get("closing_cost_pct") or DEFAULT_CLOSING_PCT) / 100 + fees
+    pre = prepaids(b.tax_annual, b.insurance_annual)
     points_cost = b.base_loan * points / 100
-    credits = lender_credits + min(seller_credit, closing + points_cost)
-    total = b.down_payment + closing + points_cost - credits
+    credits = lender_credits + min(seller_credit, closing + pre + points_cost)
+    total = b.down_payment + closing + pre + points_cost - credits
     return {
         "down_payment": round(b.down_payment, 2),
         "closing_costs": round(closing, 2),
+        "prepaids": round(pre, 2),
         "points_cost": round(points_cost, 2),
         "credits": round(credits, 2),
         "total": round(max(total, b.down_payment), 2),
+        "short_usd": round(b.cash["short_usd"], 2) if b.cash else 0.0,
     }
 
 
@@ -834,7 +907,18 @@ def estimate(
             scenarios.append(_scenario(key, label, float(offer["rate_pct"]), b, terms, kind="fixed", **extra))
     views = [incentive_view(i, note_rate, b, terms) for i in incentives]
     seller = sum(v["credit_usd"] or 0 for v in views if v["kind"] == "seller_credit")
+    conventional = None
+    if note_rate is not None:
+        source = (
+            "Your rate"
+            if "custom" in {s["key"] for s in scenarios}
+            else (market or {}).get("label") or "offer"
+        )
+        conventional = _column(b, terms, note_rate, f"{note_rate:g}%, {source}")
+    chosen = choose_incentive(terms, facts, o, incentives, note_rate, conforming_limit)
     return {
+        "conventional": conventional,
+        "incentive": chosen,
         "label": LABEL,
         "listing_id": facts.get("id"),
         "price": b.price,
@@ -863,9 +947,190 @@ def estimate(
     }
 
 
+def _column(b: Basis, terms: Mapping[str, Any], rate: float, rate_note: str, **cash: float) -> dict[str, Any]:
+    """Return one column of the listing view: the rate, the monthly lines, the loan and the cash to close."""
+    return {
+        "rate_pct": round(rate, 3),
+        "rate_note": rate_note,
+        "monthly": lines(b, rate, terms),
+        "down_payment": b.down_payment,
+        "down_pct": b.down_pct,
+        "loan_amount": b.loan_amount,
+        "ltv_pct": b.ltv_pct,
+        "cash_to_close": cash_to_close(b, terms, **cash),
+        "cash_plan": dict(b.cash) if b.cash else None,
+        # The inputs of the web calculator (cashPlan() of lib/mortgage/calc.ts) for a cash tweak.
+        "plan_inputs": {
+            "points": float(cash.get("points") or 0),
+            "credits": float(cash.get("lender_credits") or 0) + float(cash.get("seller_credit") or 0),
+            "fees": float(cash.get("fees") or 0),
+        },
+    }
+
+
+INCENTIVE_ORDER = ("relative_buydown", "permanent_buydown", "seller_credit", "advertised_rate")
+
+
+def choose_incentive(
+    terms: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    overrides: Mapping[str, Any],
+    incentives: Sequence[Mapping[str, Any]],
+    note_rate: float | None,
+    conforming_limit: int = CONFORMING_LIMIT,
+) -> dict[str, Any] | None:
+    """Return the "with incentive" column (owner, 2026-11-18): the detected incentive of the listing first,
+    else our best lender offer (a temporary buydown offer first, else the lowest fixed rate below the market
+    estimate).
+
+    monthly is the payment of the headline: year 1 of a temporary buydown, the effective rate otherwise.
+    long_monthly is the real cost: year 3+ of a buydown, the market rate after a teaser rate.
+    The column has its own loan: the points and the credits change the cash plan and so the down payment.
+    """
+    ranked = sorted(
+        (i for i in incentives if (i.get("kind") or "") in (*INCENTIVE_ORDER, "temporary_buydown")),
+        key=lambda i: INCENTIVE_ORDER.index(
+            "relative_buydown" if i["kind"] == "temporary_buydown" else i["kind"]
+        ),
+    )
+    for inc in ranked:
+        credit = float(inc.get("credit_usd") or 0) if inc.get("kind") == "seller_credit" else 0.0
+        bi = basis(
+            terms,
+            facts,
+            overrides,
+            conforming_limit=conforming_limit,
+            points=float(inc.get("points") or 0),
+            credits=credit,
+            fees=float(inc.get("fees_usd") or 0),
+        )
+        view = incentive_view(inc, note_rate, bi, terms)
+        cash = {
+            "points": float(inc.get("points") or 0),
+            "seller_credit": credit,
+            "fees": float(inc.get("fees_usd") or 0),
+        }
+        source = _source_text(inc)
+        if view["kind"] == "relative_buydown" and view["years"]:
+            first, last = view["years"][0], view["years"][-1]
+            col = _column(bi, terms, first["rate"], view["explain"], **cash)
+            return {
+                **col,
+                "from": "listing",
+                "kind": "relative_buydown",
+                "label": view["label"],
+                "source": source,
+                "steps": view["steps"],
+                "years": view["years"],
+                "explain": view["explain"],
+                "temporary": True,
+                "long_rate_pct": last["rate"],
+                "long_monthly": last["monthly"],
+                "long_from": last["year"].rstrip("+"),
+            }
+        if view["kind"] == "advertised_rate" and view.get("teaser_monthly"):
+            col = _column(bi, terms, float(view["rate_pct"]), view["explain"], **cash)
+            long_rate = note_rate if note_rate is not None else float(view["rate_pct"])
+            return {
+                **col,
+                "from": "listing",
+                "kind": "advertised_rate",
+                "label": view["label"],
+                "source": source,
+                "steps": [],
+                "years": [],
+                "explain": view["explain"],
+                "temporary": True,
+                "long_rate_pct": long_rate,
+                "long_monthly": lines(bi, long_rate, terms),
+                "long_from": None,
+            }
+        if view.get("effective_rate_pct") is not None:
+            rate = float(view["effective_rate_pct"])
+            note = f"{rate:g}%, {view['label']}, source: {source}"
+            col = _column(bi, terms, rate, note, **cash)
+            return {
+                **col,
+                "from": "listing",
+                "kind": view["kind"],
+                "label": view["label"],
+                "source": source,
+                "steps": [],
+                "years": [],
+                "explain": None,
+                "temporary": False,
+                "long_rate_pct": rate,
+                "long_monthly": col["monthly"],
+                "long_from": None,
+            }
+    offers = list(terms.get("offers") or [])
+    relative = [o for o in offers if o.get("kind") == "relative_buydown" and steps_of(o.get("steps"))]
+    fixed = sorted(
+        (o for o in offers if o.get("kind") != "relative_buydown" and o.get("rate_pct")),
+        key=lambda o: float(o["rate_pct"]),
+    )
+    pick = relative[0] if relative and note_rate is not None else None
+    if pick is None and fixed and (note_rate is None or float(fixed[0]["rate_pct"]) < note_rate):
+        pick = fixed[0]
+    if pick is None:
+        return None
+    label = str(pick.get("lender") or "Lender offer")
+    cash = {
+        "points": float(pick.get("points") or 0),
+        "lender_credits": float(pick.get("lender_credits") or 0),
+        "fees": float(pick.get("fees") or 0),
+    }
+    bo = basis(
+        terms,
+        facts,
+        overrides,
+        conforming_limit=conforming_limit,
+        points=cash["points"],
+        credits=cash["lender_credits"],
+        fees=cash["fees"],
+    )
+    if pick in relative and note_rate is not None:
+        steps = steps_of(pick.get("steps"))
+        temp = temporary_view(note_rate, steps, bo, terms, f"lender offer, {label}")
+        first, last = temp["years"][0], temp["years"][-1]
+        col = _column(bo, terms, first["rate"], temp["explain"], **cash)
+        return {
+            **col,
+            "from": "offer",
+            "kind": "relative_buydown",
+            "label": f"{label} {schedule_text(steps)} buydown",
+            "source": f"lender offer, {label}",
+            "steps": steps,
+            "years": temp["years"],
+            "explain": temp["explain"],
+            "temporary": True,
+            "long_rate_pct": last["rate"],
+            "long_monthly": last["monthly"],
+            "long_from": last["year"].rstrip("+"),
+        }
+    rate = float(pick["rate_pct"])
+    col = _column(bo, terms, rate, f"{rate:g}%, lender offer, {label}", **cash)
+    return {
+        **col,
+        "from": "offer",
+        "kind": "fixed",
+        "label": label,
+        "source": f"lender offer, {label}",
+        "steps": [],
+        "years": [],
+        "explain": None,
+        "temporary": False,
+        "long_rate_pct": rate,
+        "long_monthly": col["monthly"],
+        "long_from": None,
+    }
+
+
 #: Keys of an estimate that an AI tool can get. Each one is a computed output.
 AI_KEYS = (
     "label",
+    "conventional",
+    "incentive",
     "listing_id",
     "price",
     "down_payment",

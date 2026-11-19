@@ -1,5 +1,5 @@
 // Answers of /api/mortgage (scout/scout/api/mortgage.py). Each number is an estimate.
-import type { Basis, Lines, LoanType } from './calc';
+import type { Basis, CashPlan, Lines, LoanType, PlanInputs } from './calc';
 
 export interface Market {
 	rate_pct: number;
@@ -12,6 +12,8 @@ export interface Market {
 export interface CashToClose {
 	down_payment: number;
 	closing_costs: number;
+	prepaids: number;
+	short_usd: number;
 	points_cost: number;
 	credits: number;
 	total: number;
@@ -71,7 +73,37 @@ export interface Incentive {
 	monthly: Lines | null;
 }
 
+/** One column of the listing view (owner, 2026-11-18): conventional, or conventional with the incentive. */
+export interface Column {
+	rate_pct: number;
+	rate_note: string;
+	monthly: Lines;
+	down_payment: number;
+	down_pct: number;
+	loan_amount: number;
+	ltv_pct: number;
+	cash_to_close: CashToClose;
+	cash_plan: CashPlan | null;
+	plan_inputs: PlanInputs;
+}
+
+export interface IncentiveColumn extends Column {
+	from: 'listing' | 'offer';
+	kind: 'relative_buydown' | 'permanent_buydown' | 'seller_credit' | 'advertised_rate' | 'fixed';
+	label: string;
+	source: string;
+	steps: number[];
+	years: YearRow[];
+	explain: string | null;
+	temporary: boolean;
+	long_rate_pct: number;
+	long_monthly: Lines;
+	long_from: string | null;
+}
+
 export interface ListingEstimate {
+	conventional: Column | null;
+	incentive: IncentiveColumn | null;
 	label: string;
 	listing_id: number;
 	price: number;

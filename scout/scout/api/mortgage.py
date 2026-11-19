@@ -177,13 +177,17 @@ async def get_listing_estimate(
         "loan_type": est["loan_type"],
         "term_years": est["term_years"],
         "pmi_steps": m.pmi_steps(terms, est["loan_type"], est["term_years"]),
+        # The cash to close (all in) and the down cap of the profile, for the cash tweak of the web.
+        "cash": terms.get("down_cash"),
+        "down_pct_cap": terms.get("down_pct") if terms.get("down_cash") is not None else None,
+        "closing_cost_pct": float(terms.get("closing_cost_pct") or m.DEFAULT_CLOSING_PCT),
+        "least_down_pct": m.MIN_DOWN_PCT.get(est["loan_type"], 3.0),
     }
     income = m.income_monthly(profile.get("income_amount"), str(profile.get("income_period") or "annual"))
     first = est["scenarios"][0]["monthly"]["total"] if est["scenarios"] else None
     est["ratios"] = m.dti(income, profile.get("monthly_debts"), first)
-    available = None
-    if profile.get("down_cash") is not None or profile.get("closing_reserve") is not None:
-        available = float(profile.get("down_cash") or 0) + float(profile.get("closing_reserve") or 0)
+    # The cash to close of the profile is all in (owner, 2026-11-18). The reserve stays in the bank.
+    available = float(profile["down_cash"]) if profile.get("down_cash") is not None else None
     est["cash_available"] = available
     est["overrides"] = overrides
     return est

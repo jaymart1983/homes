@@ -9,6 +9,7 @@
 	import { api, errorText } from '../api';
 	import { date } from '../format';
 	import { pct } from './calc';
+	import { clearEstimates } from './estimates';
 	import type { QuotesView } from './types';
 
 	let { onchange }: { onchange?: () => void } = $props();
@@ -60,6 +61,7 @@
 	async function pin(id: number | null) {
 		try {
 			view = await api<QuotesView>('/api/mortgage/rates/pin', { method: 'PUT', body: { quote_id: id } });
+			clearEstimates();
 			onchange?.();
 		} catch (err) {
 			error = errorText(err);
