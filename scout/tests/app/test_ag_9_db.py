@@ -667,12 +667,24 @@ def test_research_again_queues_one_job(owner: Person, su: psycopg.Connection) ->
     assert owner.post("/api/listings/7/research").status_code == 404
 
 
-def test_start_research_needs_a_favorite_or_a_report(owner: Person, su: psycopg.Connection) -> None:
-    # Listing 4 has no report and no favorite. A tap must not start a cloud session.
+def test_start_research_needs_no_favorite_but_keeps_the_ai_cap(owner: Person, su: psycopg.Connection) -> None:
+    # Owner, 2026-11-18: a tap is an explicit request. Listing 4 has no report and no favorite.
     assert _note(su, 4, owner.id) is None
+    # A reached AI monthly cap queues no job.
+    old = su.execute("SELECT value FROM ops.setting WHERE key = 'ai.monthly_cap_usd'").fetchone()
+    su.execute("UPDATE ops.setting SET value = '0'::jsonb WHERE key = 'ai.monthly_cap_usd'")
+    try:
+        r = owner.post("/api/listings/4/research")
+        assert r.status_code == 409, r.text
+        assert "monthly limit" in r.json()["detail"]
+        assert _jobs(su, 4) == []
+    finally:
+        su.execute("UPDATE ops.setting SET value = %s WHERE key = 'ai.monthly_cap_usd'", (Jsonb(old[0]),))
     r = owner.post("/api/listings/4/research")
-    assert r.status_code == 409, r.text
-    assert _jobs(su, 4) == []
+    assert r.status_code == 200, r.text
+    assert _jobs(su, 4) == [("button", "queued", f"user:{owner.id}", timedelta(0))]
+    # The tap writes no mark.
+    assert _note(su, 4, owner.id) is None
 
 
 # Settings > AI agents -------------------------------------------------------------------------------

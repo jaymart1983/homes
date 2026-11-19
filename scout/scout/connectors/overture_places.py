@@ -372,6 +372,42 @@ def collection_regions() -> dict[str, Region]:
     return regions
 
 
+#: Owner, 2026-11-18: each Saved Area that added a collection area (scout.core.area_coverage, kind custom)
+#: is a load region too. Its key is saved-<core.area id>. The weekly load reads it with the fixed regions.
+SAVED_REGION_PREFIX = "saved-"
+#: The most Saved Area regions of one run. The run byte limit (MAX_RUN_BYTES) still holds.
+MAX_SAVED_REGIONS = 12
+
+_SAVED_REGIONS_SQL = """
+SELECT a.id, ST_AsGeoJSON(a.geom::geometry, 6)
+  FROM core.area a
+ WHERE a.kind = 'custom' AND a.collect AND NOT a.is_rule_area AND a.hidden_at IS NULL
+ ORDER BY a.id
+"""
+
+
+def saved_regions(rows: Iterable[Sequence[Any]]) -> dict[str, Region]:
+    """Return the load regions of the Saved Area collection areas: rows of (core.area id, GeoJSON)."""
+    out: dict[str, Region] = {}
+    for area_id, geojson in rows:
+        polys = _polygons(json.loads(geojson) if isinstance(geojson, str) else geojson)
+        xs = [x for poly in polys for ring in poly for x, _ in ring]
+        ys = [y for poly in polys for ring in poly for _, y in ring]
+        if not xs:
+            continue
+        box = (
+            min(xs) - BOX_MARGIN_DEG,
+            min(ys) - BOX_MARGIN_DEG,
+            max(xs) + BOX_MARGIN_DEG,
+            max(ys) + BOX_MARGIN_DEG,
+        )
+        key = f"{SAVED_REGION_PREFIX}{int(area_id)}"
+        out[key] = Region(key=key, box=box, polygons=tuple(polys))
+        if len(out) >= MAX_SAVED_REGIONS:
+            break
+    return out
+
+
 def _box(value: Any) -> Box:
     if (
         not isinstance(value, list | tuple)
@@ -875,12 +911,13 @@ class LoadRequest:
     today: date | None = None
 
     @classmethod
-    def parse(cls, params: Mapping[str, Any]) -> LoadRequest:
+    def parse(cls, params: Mapping[str, Any], saved: Mapping[str, Region] | None = None) -> LoadRequest:
+        """Parse the parameters. saved: the Saved Area regions (saved_regions()). No regions: all of them."""
         known = {"regions", "release", "force", "min_age_days", "today", "boxes"}
         unknown = set(params) - known
         if unknown:
             raise ValueError(f"The Overture load has the unknown parameters {sorted(unknown)}.")
-        all_regions = collection_regions()
+        all_regions = {**collection_regions(), **(saved or {})}
         names = params.get("regions")
         regions: list[Region] = []
         if names is None and not params.get("boxes"):
@@ -948,8 +985,15 @@ class OverturePlacesConnector(Connector):
     run_kind: ClassVar[str] = "pull"
     max_duration_s: ClassVar[float] = 3 * 3600.0
 
+    #: The Saved Area regions of this run (prepare()).
+    _saved: Mapping[str, Region] = {}
+
+    async def prepare(self, conn: Any, ctx: RunContext) -> None:
+        cur = await conn.execute(_SAVED_REGIONS_SQL)
+        self._saved = saved_regions(await cur.fetchall())
+
     def plan(self, area: Any, params: Mapping[str, Any]) -> Sequence[Any]:
-        LoadRequest.parse(params)  # Refuse bad parameters before the first request.
+        LoadRequest.parse(params, self._saved)  # Refuse bad parameters before the first request.
         return [dict(params)]
 
     def normalize(self, raw: RawItem) -> Sequence[Candidate]:
@@ -958,7 +1002,7 @@ class OverturePlacesConnector(Connector):
         return normalize_payload(raw.payload, category_config())
 
     async def fetch(self, ctx: RunContext, request: Any) -> Iterable[RawItem]:
-        req = LoadRequest.parse(request if isinstance(request, Mapping) else {})
+        req = LoadRequest.parse(request if isinstance(request, Mapping) else {}, self._saved)
         config = category_config()
         today = req.today or datetime.now(UTC).date()
         release = req.release or await self._newest_release(ctx, today, req.min_age_days)

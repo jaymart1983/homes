@@ -285,6 +285,32 @@ def test_a_drawn_polygon_with_a_spike_is_repaired(one: TestClient) -> None:
     assert max(p[0] for p in area["geometry"]["coordinates"][0]) == pytest.approx(e)
 
 
+def test_a_drawn_loop_keeps_the_largest_part_and_a_bow_tie_names_the_crossing(one: TestClient) -> None:
+    """Owner, 2026-11-18: a small loop of a snapped road (a figure eight at a corner) must not block Save.
+
+    The repair splits the ring. The main part holds 99 percent of the area, so the area keeps it. A bow tie
+    has two equal halves. Its error names the place where the edges cross.
+    """
+    w, s, e, _ = BOX
+    k = (e - w) / 10
+
+    def at(x: float, y: float) -> list[float]:
+        return [w + x * k, s + y * k]
+
+    loop = [at(0, 0), at(10, 0), at(10, 10), at(2, 10), at(0, 12), at(2, 12), at(0, 10), at(0, 0)]
+    area = _create(one, name=_name("Loop"), geometry={"type": "Polygon", "coordinates": [loop]})
+    assert area["geometry"]["type"] == "Polygon"
+    assert max(p[1] for p in area["geometry"]["coordinates"][0]) == pytest.approx(s + 11 * k)
+    tie = [at(0, 0), at(10, 10), at(10, 0), at(0, 10), at(0, 0)]
+    r = one.post(
+        "/api/saved-areas",
+        json={"name": _name("Tie"), "geometry": {"type": "Polygon", "coordinates": [tie]}},
+        headers=_csrf(one),
+    )
+    assert r.status_code == 422, r.text
+    assert "cross near 43.60" in r.json()["detail"]
+
+
 def test_the_worker_saves_complex_areas(database: dict) -> None:
     """AiR and AiF save a MultiPolygon, a repaired bow tie and a boundary with many points (cap 2000)."""
     part_a = _box_ring(-116.19995, 43.60005, -116.19945, 43.60055)  # listings 1 to 5

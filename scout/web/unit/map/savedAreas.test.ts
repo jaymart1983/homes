@@ -133,7 +133,7 @@ describe('draw', () => {
 			).features.map((f) => f.properties?.kind);
 		assert.deepEqual(kinds(1), ['point']);
 		assert.deepEqual(kinds(2), ['point', 'point', 'line']);
-		assert.deepEqual(kinds(3), ['point', 'point', 'point', 'line', 'fill']);
+		assert.deepEqual(kinds(3), ['point', 'point', 'point', 'line', 'line', 'line', 'fill']);
 	});
 });
 

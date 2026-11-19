@@ -20,6 +20,7 @@
 	import DetailPanel from '../lib/components/DetailPanel.svelte';
 	import DriveMode from '../lib/drive/DriveMode.svelte';
 	import { driveMode } from '../lib/drive/driving.svelte';
+	import { COLUMN_SHARE, driveInsets, driveWide, type DriveView } from '../lib/drive/layout';
 	import AirBubble from '../lib/air/AirBubble.svelte';
 	import { airBubble } from '../lib/air/bubble.svelte';
 	import FileStack from '../lib/files/FileStack.svelte';
@@ -42,6 +43,8 @@
 	import { parseFocus, readSessionCamera } from '../lib/map/camera';
 	import { EMPTY, listingCounts, type FeatureCollection } from '../lib/map/layers';
 	import { prepareListings } from '../lib/map/layers/listings';
+	import { cardIds, pinIds, pinnedFeatures } from '../lib/map/pinned';
+	import { loadCards, type ListingCard } from '../lib/listing/cards';
 	import MapView from '../lib/map/MapView.svelte';
 	import HeatLegendView from '../lib/map/HeatLegend.svelte';
 	import { HEAT_OFF, loadHeatConfig, type HeatConfig, type HeatLegend, type HeatMeasure } from '../lib/map/heat';
@@ -50,6 +53,7 @@
 	import SavedAreas from '../lib/map/SavedAreas.svelte';
 	import AreaCard from '../lib/map/AreaCard.svelte';
 	import DrawBar from '../lib/map/DrawBar.svelte';
+	import type { DrawState } from '../lib/map/draw';
 	import { filterToArea } from '../lib/map/areaFilter';
 	import { cameraFor, loadAreas, outline, sameAreas, type Bounds, type PolygonGeometry, type SavedArea } from '../lib/map/savedAreas';
 	import type { CameraRequest, Selection } from '../lib/map/types';
@@ -105,15 +109,32 @@
 
 	let clusterDistances = $state<ListingDistances | null>(null);
 	// Owner, 2026-11-18: a selected Saved Area hides the listings outside its shape (lib/map/areaFilter.ts).
+	// Drive with me shows the listings near the car, also outside the selected Saved Area.
 	let shown = $derived.by(() =>
 		filterToArea(
 			applyFilters(listings, filters, { areaIds: null, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) }),
-			savedArea?.geometry
+			driveMode.on ? null : savedArea?.geometry
 		)
 	);
 	// The Files of each listing: a File tab on its pill, and a half-pulled tile while it is selected.
 	let byListing = $derived(filesByListing(filesStore.tiles));
 	let mapData = $derived(prepareListings(shown, listingMarks.favorites, viewedListings.ids, new Date(), listingMarks.aiOnly, tabHues(byListing)));
+	// Owner, 2026-11-18: the selected listing and the listings of the open File always show (lib/map/pinned.ts).
+	let selectedId = $derived(selection?.kind === 'listing' ? selection.id : null);
+	let openFileListings = $derived(filesStore.openId === null ? [] : (filesStore.tiles.find((t) => t.id === filesStore.openId)?.listing_ids ?? []));
+	let pins = $derived(pinIds(selectedId, openFileListings));
+	let shownIds = $derived(new Set(mapData.features.map((f) => Number(f.id))));
+	let pinCards = $state<ListingCard[]>([]);
+	$effect(() => {
+		const want = cardIds(pins, shownIds, listings.features);
+		if (!want.length || want.every((id) => pinCards.some((c) => c.id === id))) return;
+		loadCards(want)
+			.then((c) => (pinCards = c))
+			.catch(() => {
+				// No card: the listing gets no pinned pill.
+			});
+	});
+	let pinned = $derived(pinnedFeatures(pins, selectedId, shownIds, listings.features, pinCards));
 	$effect(() => {
 		const s = selection;
 		const ids = s?.kind === 'listing' ? (byListing.get(s.id) ?? []) : [];
@@ -133,6 +154,8 @@
 	let driving = $derived(driveMode.on);
 	// The height of the Drive overlay. An open panel stays above the overlay (CSS variable --drive-h).
 	let driveHeight = $state(0);
+	// Owner, 2026-11-18: the car, the heading and the side listings for the map (lib/drive/mapDrive.ts).
+	let driveView = $state<DriveView | null>(null);
 
 	// S5: Saved Areas. The selection is in localStorage. The outline of the selected area draws on the map.
 	let savedAreas = $state<SavedArea[]>([]);
@@ -144,6 +167,7 @@
 	let drawing = $state(false);
 	let drawPoints = $state(0);
 	let drawSnap = $state(true);
+	let drawState = $state<DrawState | null>(null);
 	// The map view after each move (250 ms debounce). The scope and "Save current view" use it.
 	let viewBounds = $state<Bounds | null>(null);
 	let viewZoom = $state<number | null>(null);
@@ -298,9 +322,20 @@
 		untrack(() => widths.load());
 	});
 	/** The map edges that the floating panels cover. A change eases the map and keeps its center point. */
+	// Owner, 2026-11-18: with no open panel the drive mode sets the insets: the side columns and the look-ahead.
 	let insets = $derived(
-		mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open, pull, wants })
+		driving && selection === null
+			? driveInsets(winW, winH, driveHeight + 8)
+			: mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open, pull, wants })
 	);
+
+	/**
+	 * Owner bug, 2026-11-18: the map controls (zoom) sit in the free part of the map, CTRL_MARGIN px from its right
+	 * edge. The edge comes from the insets of the camera padding, so the controls never go under the listing pane,
+	 * the File window or the half-pulled tiles. In the wide drive mode they stay left of the right drive column.
+	 */
+	const CTRL_MARGIN = 12;
+	let ctrlRight = $derived(Math.max(insets.right, driving && driveWide(winW) ? Math.round(winW * COLUMN_SHARE) : 0) + CTRL_MARGIN);
 
 	function mapZoom(): number {
 		return viewZoom ?? 0;
@@ -373,6 +408,7 @@
 	function startDraw() {
 		pendingArea = null;
 		drawPoints = 0;
+		drawState = null;
 		openPill = null;
 		drawing = true;
 	}
@@ -780,6 +816,10 @@
 <div
 	class="wrap"
 	data-basemap={basemapKind ?? ''}
+	data-pane={selection?.kind === 'listing' ? 'listing' : undefined}
+	data-drive={driving ? (driveWide(winW) ? 'wide' : 'phone') : undefined}
+	data-resizing={widths.dragging ? 'true' : undefined}
+	style:--ctrl-right={`${ctrlRight}px`}
 	style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}
 	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown, pull, widths.file)}px` : '0px'}
 	style:--file-w={`${fileWidth(winW, widths.file)}px`}
@@ -799,9 +839,11 @@
 		{clusterColor}
 		{visible}
 		{areaOutline}
+		peekText={{ category: categoryLabel, rule: clusterRuleName }}
 		{drawing}
 		ondrawn={(g) => ((drawing = false), (pendingArea = g), (layersOpen = true))}
 		ondrawpoints={(n) => (drawPoints = n)}
+		ondrawstate={(s) => (drawState = s)}
 		{drawSnap}
 		{onview}
 		flavor={theme.effective}
@@ -815,8 +857,10 @@
 		optionalOn={optOn}
 		onoptional={(info) => (optInfo = info)}
 		selectedListing={selection?.kind === 'listing' ? selection.id : null}
+		{pinned}
 		{insets}
 		instantInsets={widths.dragging}
+		drive={driving ? driveView : null}
 	/>
 
 	<div class="bar">
@@ -870,7 +914,7 @@
 			</LayerPopover>
 		{/if}
 		{#if drawing}
-			<DrawBar points={drawPoints} snap={drawSnap} onsnap={(on) => (drawSnap = on)} onundo={() => mapView?.undoDraw()} onfinish={finishDraw} oncancel={() => (drawing = false)} />
+			<DrawBar points={drawPoints} snap={drawSnap} crossing={drawState?.crossing} nearFirst={drawState?.nearFirst} onstraighten={(i) => mapView?.straightenDraw(i)} onsnap={(on) => (drawSnap = on)} onundo={() => mapView?.undoDraw()} onfinish={finishDraw} oncancel={() => ((drawing = false), (drawState = null))} />
 		{/if}
 	</div>
 
@@ -889,7 +933,7 @@
 	{#if driving}
 		<DriveMode
 			listings={shown}
-			oncamera={(c) => (camera = { center: c, zoom: 16, nonce: Date.now() })}
+			ondrive={(v) => (driveView = v)}
 			onselect={(id) => (selection = { kind: 'listing', id })}
 			onstop={() => (driveMode.on = false)}
 			compact={selection !== null}
@@ -1013,6 +1057,13 @@
 		/* clip, not hidden: a focused tile at the edge must not scroll the map sideways. */
 		overflow: clip;
 	}
+	/* Owner, 2026-11-18: Drive on a phone opens the listing panel full screen, above the bar. The Drive status row
+	   with Stop stays under it (lib/drive/DriveMode.svelte). */
+	.wrap[data-drive='phone'] :global(aside[data-testid='listing-panel']) {
+		z-index: 18;
+		top: calc(8px + var(--safe-top));
+		max-height: none;
+	}
 	/* The bar and its drop-down lists stay above the floating panels (the listing panel is 15). */
 	.bar {
 		position: absolute;
@@ -1090,9 +1141,24 @@
 		line-height: 18px;
 		text-align: center;
 	}
-	/* The zoom buttons stay left of the tile stack. */
+	/*
+	 * The map controls stay in the free part of the map (--ctrl-right: the right inset of the camera padding plus a
+	 * margin). They slide with the panels: the same 700 ms ease-out curve (lib/map/camera.ts, MOVE_MS and moveEase).
+	 */
 	.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
-		right: calc(var(--peek) + 4px);
+		right: var(--ctrl-right, 12px);
+		transition: right 700ms cubic-bezier(0.33, 1, 0.68, 1);
+	}
+	.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right .maplibregl-ctrl) {
+		margin-right: 0;
+	}
+	.wrap[data-resizing] :global(.maplibregl-map .maplibregl-ctrl-top-right) {
+		transition: none;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
+			transition: none;
+		}
 	}
 	/* Phone: the same one row. The Filter button shows its icon only. */
 	@media (max-width: 799px) {
@@ -1111,7 +1177,6 @@
 		}
 		.wrap :global(.maplibregl-map .maplibregl-ctrl-top-right) {
 			top: calc(var(--safe-top) + 64px);
-			right: 0;
 		}
 	}
 	.chip {

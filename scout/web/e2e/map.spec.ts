@@ -438,3 +438,53 @@ test('the AiR map scope updates on pan', async ({ page, context, baseURL }) => {
 	const cam = await page.evaluate(() => JSON.parse(sessionStorage.getItem('scout.camera') ?? 'null'));
 	expect(cam.zoom).toBe(15);
 });
+
+test('a control that shows only a symbol gets a quick styled tooltip, with no second native one', async ({ page, context, baseURL }) => {
+	test.skip(test.info().project.name === 'phone-375', 'A phone has no hover. A long press shows the tooltip.');
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	const zoom = page.getByRole('button', { name: 'Zoom in' });
+	await zoom.hover();
+	const tip = page.getByTestId('app-tip');
+	await expect(tip).toHaveText('Zoom in', { timeout: 1000 });
+	// The native title waits while the tooltip shows. The accessible name stays.
+	await expect(zoom).not.toHaveAttribute('title');
+	await expect(zoom).toHaveAttribute('aria-label', 'Zoom in');
+	const t = (await tip.boundingBox())!;
+	const z = (await zoom.boundingBox())!;
+	expect(t.y + t.height).toBeLessThanOrEqual(z.y);
+	await page.keyboard.press('Escape');
+	await expect(tip).toHaveCount(0);
+	// A text button gets no tooltip. Leaving gives the title back.
+	await page.getByTestId('layers-chip').hover();
+	await page.waitForTimeout(400);
+	await expect(tip).toHaveCount(0);
+	await expect(zoom).toHaveAttribute('title', 'Zoom in');
+	// Keyboard focus shows it at once.
+	await page.keyboard.press('Shift');
+	await zoom.focus();
+	await expect(tip).toHaveText('Zoom in');
+});
+
+test('the zoom buttons stay in the free part of the map: the listing pane never covers them', async ({ page, context, baseURL }) => {
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await page.goto('/?listing=1');
+	await waitForMap(page);
+	const pane = page.getByTestId('listing-panel');
+	await expect(pane).toBeVisible();
+	const zoomIn = page.locator('.maplibregl-ctrl-zoom-in');
+	await expect(zoomIn).toBeVisible();
+	// Wait for the 700 ms slide, then check that the button is on top at its middle and left of the pane.
+	await expect
+		.poll(async () => {
+			const b = (await zoomIn.boundingBox())!;
+			const p = (await pane.boundingBox())!;
+			const top = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.maplibregl-ctrl-zoom-in'), [b.x + b.width / 2, b.y + b.height / 2]);
+			const mobile = (page.viewportSize()?.width ?? 0) < 800;
+			return top && (mobile || b.x + b.width + 12 <= p.x + 1);
+		})
+		.toBe(true);
+});

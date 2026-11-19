@@ -2,7 +2,7 @@
 // the 409 notice, flag for review with the badge of the other person, comments and the ?file= deep link.
 // The tests answer /api/files, /api/users and /api/notifications with an in-memory mock.
 import { expect, test, type BrowserContext, type Locator, type Page, type Route } from '@playwright/test';
-import { guardNetwork, mapCenter, mapPadding, mockApi, samplePadding, USER, waitForMap } from './helpers';
+import { guardNetwork, mapCenter, mapPadding, mockApi, rendered, samplePadding, USER, waitForMap } from './helpers';
 
 /** True in the phone project. Below 800 px the File is one panel at a time, and its parts are tabs (FileView.svelte). */
 const isPhone = () => test.info().project.name === 'phone-375';
@@ -731,6 +731,35 @@ test('a click on an address of an open tile folds the tile, closes the card and 
 		})
 		.toBe(true);
 	// Nothing covers the close button of the panel.
+	const close = (await pane.getByRole('button', { name: 'Close' }).first().boundingBox())!;
+	const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-testid="listing-panel"]') !== null, [close.x + close.width / 2, close.y + close.height / 2]);
+	expect(hit).toBe(true);
+});
+
+test('a listing that the filters hide still shows when it opens from a tile, and its half tile never covers the pane', async ({ page, context, baseURL }) => {
+	test.skip(isPhone(), 'A phone has no hover.');
+	const panel = await openTilePanel(page, context, baseURL!);
+	// Listing 2 is out of the price band: the filters hide it on the map.
+	expect(await rendered(page, ['listings-pinned'])).toBe(0);
+	const addr = panel.getByTestId('tile-address').nth(1);
+	await hoverAddress(page, addr);
+	await addr.click();
+	const pane = page.getByTestId('listing-panel');
+	await expect(pane).toBeVisible();
+	// The selected listing always shows: a pinned pill with the filtered-out look.
+	await expect.poll(() => rendered(page, ['listings-pinned'])).toBe(1);
+	const half = page.locator('li[data-pulled="half"]');
+	await expect(half).toHaveCount(1);
+	// The pointer goes over the tile, leaves it, and rests on it again. The tile stays half out, right of the pane.
+	await page.waitForTimeout(600);
+	const t0 = (await half.boundingBox())!;
+	await page.mouse.move(t0.x + 30, t0.y + 30);
+	await page.mouse.move(200, 300);
+	await page.mouse.move(t0.x + 30, t0.y + 30);
+	await page.waitForTimeout(600);
+	const p = (await pane.boundingBox())!;
+	const t = (await half.boundingBox())!;
+	expect(p.x + p.width).toBeLessThanOrEqual(t.x + 1);
 	const close = (await pane.getByRole('button', { name: 'Close' }).first().boundingBox())!;
 	const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-testid="listing-panel"]') !== null, [close.x + close.width / 2, close.y + close.height / 2]);
 	expect(hit).toBe(true);

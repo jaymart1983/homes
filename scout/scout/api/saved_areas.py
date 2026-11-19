@@ -8,6 +8,8 @@ Routes:
 - PATCH  /api/saved-areas/{id}               {name?, bounds? | geometry?}. The changed area.
 - DELETE /api/saved-areas/{id}               204. The area gets deleted_at (soft delete).
 - GET    /api/saved-areas/{id}/listing-ids   {ids:[...]}: the visible listings inside the area.
+- POST   /api/saved-areas/coverage          {bounds} or {geometry}: what a new area adds to the data pulls
+                                             (state, searches_per_day). It saves nothing.
 
 Rules:
 - Each route needs a full session. A POST, PATCH or DELETE needs the CSRF token and the app origin.
@@ -135,3 +137,22 @@ async def saved_area_listing_ids(area_id: AreaId, pools: PoolsDep) -> dict[str, 
         if await sa.get_area(conn, area_id) is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "The saved area does not exist.")
         return {"ids": await sa.listing_ids(conn, area_id)}
+
+
+class ShapeIn(BaseModel):
+    """Body of a coverage preview: the shape of a new area."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bounds: Bounds | None = None
+    geometry: Polygon | None = None
+
+
+@router.post("/saved-areas/coverage")
+async def saved_area_coverage(body: ShapeIn, pools: PoolsDep) -> dict[str, Any]:
+    """Return what a new area adds to the data pulls: the state and the searches a day. It saves nothing."""
+    async with pools.app.connection() as conn:
+        try:
+            return await sa.coverage_preview(conn, bounds=body.bounds, geometry=_geometry(body.geometry))
+        except sa.SavedAreaError as exc:
+            raise _fail(exc) from None

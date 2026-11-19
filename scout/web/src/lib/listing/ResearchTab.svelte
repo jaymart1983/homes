@@ -13,7 +13,8 @@
 	import { date } from '../format';
 	import { loadEvidence, type ProxyPhoto } from '../gallery/evidence';
 	import { proxyImage } from './links';
-	import { listingMarks } from './marks.svelte';
+	import { session } from '../session.svelte';
+	import { actorOf, listingMarks } from './marks.svelte';
 
 	interface Props {
 		listingId: number;
@@ -28,8 +29,19 @@
 	let error = $state('');
 	let busy = $state(false);
 	let nonce = $state(0);
-	// "Start research" shows only for a favorite. Each job starts a cloud session and uses a weekly slot.
-	let favorite = $derived(listingMarks.of(listingId).some((m) => m.is_favorite));
+	// Owner, 2026-11-18: "Start research" is an explicit request. The server needs no favorite for it.
+	// Each job starts a cloud session and uses a weekly slot. The AI monthly cap applies on the server.
+	let me = $derived(session.user?.id ?? null);
+	/** The rating of the person who is logged in, or null. */
+	let mine = $derived(listingMarks.of(listingId).find((m) => actorOf(m) === 'user' && m.user_id === me)?.rating ?? null);
+	/** True while a research job waits or runs. */
+	let running = $derived(!!view?.status && view.status.code !== 'failed' && view.status.code !== 'ready');
+
+	/** Start research. After an own thumb down, ask first. The button sets no rating. */
+	async function start() {
+		if (mine !== null && mine < 0 && !confirm('You marked this not for us. Research anyway?')) return;
+		await again();
+	}
 
 	$effect(() => {
 		const id = listingId;
@@ -100,8 +112,7 @@
 		{#if view.agents_paused && view.status && view.status.code !== 'ready'}<p class="muted small" title="The owner paused the cloud agents. Queued jobs wait.">Agents paused</p>{/if}
 		{#if !view.report}
 			<p class="muted" data-testid="research-none">No report yet.</p>
-			<!-- The server refuses research for a listing with no report and no favorite (design 3.2). -->
-			{#if favorite}<button data-testid="research-start" disabled={busy || (view.status !== null && view.status.code !== 'failed' && view.status.code !== 'ready')} onclick={again}>Start research</button>{/if}
+			<button class="primary" data-testid="research-start" title="Queue a research job" disabled={busy || running} onclick={start}>Start research</button>
 		{:else}
 			{@const rep = view.report}
 			<header class="head">

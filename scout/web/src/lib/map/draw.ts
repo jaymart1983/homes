@@ -1,21 +1,25 @@
 // Draw an area polygon on the map (stream S5, Saved Areas). No new dependency.
 // A click adds a point. A double-click, a click on the first point or the Finish button closes the polygon.
 // Owner, 2026-11-18: each new segment snaps to a nearby road, path, river or shoreline of the basemap
-// (snap.ts). It follows that line between the two clicks. With no line near both clicks, the segment is
-// straight. The Snap / Straight switch applies to the next segments. A snapped segment has a small button
-// that makes it straight. Undo removes the last point.
+// (snap.ts). It follows that line between the two clicks, and the new point moves onto the line. With no line
+// near both clicks, the segment is straight. The Snap / Straight switch applies to the next segments. A snapped
+// segment has a small button that makes it straight. Undo removes the last point.
+// The ring is checked on each change: a segment that crosses another one draws red, and the bar offers to make
+// it straight. There is no point limit other than MAX_AREA_POINTS for the whole ring.
+// While the draw mode is on, the cursor is a crosshair and no other layer takes a hover or a click. Near the
+// first point (from three points) the cursor is a pointer: a click there closes the shape.
 // The draft draws from a GeoJSON source. The controller removes its layers and buttons when it stops.
 import type { GeoJSONSource, Map as MapLibreMap, MapGeoJSONFeature, MapMouseEvent } from 'maplibre-gl';
 import type { FeatureCollection, SourceData } from './layers/listings';
 import type { PolygonGeometry } from './savedAreas';
-import { capRing, snapSegment, SNAP_DEFAULTS, type Pt } from './snap';
+import { capRing, cleanRing, firstCrossing, snapSegment, SNAP_DEFAULTS, type Pt } from './snap';
 
 export const DRAW_SOURCE = 'draw-area';
 export const DRAW_LAYERS = ['draw-area-fill', 'draw-area-line', 'draw-area-points'];
 /** Two clicks closer than this (pixels) are one point. A double-click sends two clicks at one place. */
 const SAME_POINT_PX = 6;
 /** A click closer than this (pixels) to the first point closes the polygon. */
-const CLOSE_PX = 10;
+export const CLOSE_PX = 10;
 /** The time for the path search of one snap (ms). A slower search gives a straight segment. */
 const SNAP_BUDGET_MS = 40;
 /** The line features of one snap, at most. */
@@ -24,6 +28,8 @@ const MAX_FEATURES = 400;
 export const MAX_AREA_POINTS = 2000;
 /** The class of the straight buttons. A click on one does not add a point. */
 export const STRAIGHT_CLASS = 'draw-straight';
+/** The line color of a segment that crosses another one. */
+const BAD_COLOR = '#d93025';
 
 export type LngLat = [number, number];
 
@@ -50,28 +56,70 @@ export function lineOf(points: LngLat[], segments: Segment[] = []): LngLat[] {
 	return out;
 }
 
+/**
+ * The closed ring of the points and the segment of each piece (tags[k]: the segment of piece k -> k + 1).
+ * The closing segment (last point to the first point) has the index points.length - 1.
+ */
+export function ringOf(points: LngLat[], segments: Segment[] = [], closing: LngLat[] = []): { ring: LngLat[]; tags: number[] } {
+	const ring: LngLat[] = [];
+	const tags: number[] = [];
+	points.forEach((p, i) => {
+		const inner = i < points.length - 1 ? (segments[i]?.path ?? []) : closing;
+		for (const q of [p, ...inner]) {
+			ring.push(q);
+			tags.push(i);
+		}
+	});
+	if (points.length) ring.push(points[0]);
+	return { ring, tags };
+}
+
+/** The ring in flat units: degrees with the longitude scaled to the latitude. Good for the cross test. */
+function flat(ring: LngLat[]): Pt[] {
+	const lat = ring.length ? ring[0][1] : 0;
+	const k = Math.cos((lat * Math.PI) / 180);
+	return ring.map((p): Pt => [p[0] * k, p[1]]);
+}
+
+/** The segments (by index) of the first two pieces that cross, or null. The ring is cleaned first. */
+export function crossingSegments(points: LngLat[], segments: Segment[] = [], closing: LngLat[] = []): number[] | null {
+	if (points.length < 3) return null;
+	const { ring, tags } = ringOf(points, segments, closing);
+	const clean = cleanRing(flat(ring), tags);
+	const hit = firstCrossing(clean.ring);
+	if (!hit) return null;
+	return [...new Set([clean.tags[hit[0]], clean.tags[hit[1]]])].sort((a, b) => a - b);
+}
+
 /** The closed polygon of the points, or null for fewer than three points. closing: the inner points of the last edge. */
 export function polygonOf(points: [number, number][], segments: Segment[] = [], closing: LngLat[] = []): PolygonGeometry | null {
 	if (points.length < 3) return null;
-	const ring = [...lineOf(points, segments), ...closing].map((p) => [p[0], p[1]]);
-	ring.push([points[0][0], points[0][1]]);
-	return { type: 'Polygon', coordinates: [ring] };
+	const { ring, tags } = ringOf(points, segments, closing);
+	// Spikes (the ring turns back on itself) go away. They make the ring not valid.
+	const lat = ring[0][1];
+	const k = Math.cos((lat * Math.PI) / 180);
+	const clean = cleanRing(ring.map((p): Pt => [p[0] * k, p[1]]), tags).ring.map((p) => [p[0] / k, p[1]]);
+	return { type: 'Polygon', coordinates: [clean] };
 }
 
-/** The draft as features: the points, the line (closed from three points) and the polygon. */
-export function draftFeatures(points: [number, number][], segments: Segment[] = []): FeatureCollection {
+/** The draft as features: the points, one line for each segment (red when it crosses) and the polygon. */
+export function draftFeatures(points: [number, number][], segments: Segment[] = [], bad: readonly number[] = []): FeatureCollection {
 	const features: FeatureCollection['features'] = points.map((p, i) => ({
 		type: 'Feature',
 		id: i,
 		geometry: { type: 'Point', coordinates: p },
 		properties: { kind: 'point', first: i === 0 && points.length >= 3 }
 	}));
-	if (points.length >= 2) {
-		const line = lineOf(points, segments);
-		features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: points.length >= 3 ? [...line, points[0]] : line }, properties: { kind: 'line' } });
+	const n = points.length;
+	for (let i = 0; i < n - 1 || (n >= 3 && i === n - 1); i++) {
+		const to = points[(i + 1) % n];
+		const inner = i < n - 1 ? (segments[i]?.path ?? []) : [];
+		features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [points[i], ...inner, to] }, properties: { kind: 'line', seg: i, bad: bad.includes(i) } });
 	}
-	const poly = polygonOf(points, segments);
-	if (poly) features.push({ type: 'Feature', geometry: poly, properties: { kind: 'fill' } });
+	if (n >= 3) {
+		const { ring } = ringOf(points, segments);
+		features.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [ring] }, properties: { kind: 'fill' } });
+	}
 	return { type: 'FeatureCollection', features };
 }
 
@@ -108,6 +156,10 @@ export function featureLines(features: Pick<MapGeoJSONFeature, 'geometry' | 'lay
 export interface DrawState {
 	points: number;
 	snap: boolean;
+	/** The segments that cross another segment (indexes), and the first snapped one of them, or null. */
+	crossing: { segments: number[]; straighten: number | null } | null;
+	/** True when the pointer is near the first point and a click closes the shape. */
+	nearFirst: boolean;
 }
 
 export interface DrawOptions {
@@ -124,6 +176,8 @@ export class DrawController {
 	private segments: Segment[] = [];
 	private buttons: { remove(): void }[] = [];
 	private snap: boolean;
+	private crossing: DrawState['crossing'] = null;
+	private nearFirst = false;
 	private readonly map: MapLibreMap;
 	private readonly opts: DrawOptions;
 	private hadDoubleClickZoom = false;
@@ -138,6 +192,7 @@ export class DrawController {
 		this.addLayers();
 		map.on('click', this.onClick);
 		map.on('dblclick', this.onDblClick);
+		map.on('mousemove', this.onMove);
 	}
 
 	private addLayers(): void {
@@ -151,7 +206,11 @@ export class DrawController {
 				type: 'line',
 				source: DRAW_SOURCE,
 				filter: ['==', ['get', 'kind'], 'line'],
-				paint: { 'line-color': color, 'line-width': 2, 'line-dasharray': [2, 1] }
+				paint: {
+					'line-color': ['case', ['get', 'bad'], BAD_COLOR, color],
+					'line-width': ['case', ['get', 'bad'], 4, 2],
+					'line-dasharray': [2, 1]
+				}
 			});
 			m.addLayer({
 				id: 'draw-area-points',
@@ -164,13 +223,20 @@ export class DrawController {
 		}
 	}
 
-	/** Draw the draft again, put the straight buttons on the snapped segments and send the state. */
+	private state(): DrawState {
+		return { points: this.points.length, snap: this.snap, crossing: this.crossing, nearFirst: this.nearFirst };
+	}
+
+	/** Check the ring, draw the draft again, put the straight buttons on the snapped segments and send the state. */
 	private update(): void {
-		(this.map.getSource(DRAW_SOURCE) as GeoJSONSource | undefined)?.setData(draftFeatures(this.points, this.segments) as SourceData);
+		const segs = crossingSegments(this.points, this.segments);
+		this.crossing = segs ? { segments: segs, straighten: segs.find((i) => this.segments[i]?.snapped) ?? null } : null;
+		(this.map.getSource(DRAW_SOURCE) as GeoJSONSource | undefined)?.setData(draftFeatures(this.points, this.segments, segs ?? []) as SourceData);
 		for (const b of this.buttons) b.remove();
 		this.buttons = [];
 		this.segments.forEach((s, i) => {
 			if (!s.snapped || !s.path.length) return;
+			const bad = segs?.includes(i) ?? false;
 			const el = document.createElement('button');
 			el.type = 'button';
 			el.className = STRAIGHT_CLASS;
@@ -178,14 +244,15 @@ export class DrawController {
 			el.title = 'Make this segment straight';
 			el.setAttribute('aria-label', `Make segment ${i + 1} straight`);
 			el.dataset.testid = 'draw-straight';
-			el.style.cssText = `width:22px;height:22px;min-height:0;min-width:0;padding:0;border-radius:999px;font-size:12px;line-height:1;cursor:pointer;background:var(--surface,#fff);color:${this.opts.color};border:1.5px solid ${this.opts.color};box-shadow:var(--shadow,none)`;
+			const tint = bad ? BAD_COLOR : this.opts.color;
+			el.style.cssText = `width:22px;height:22px;min-height:0;min-width:0;padding:0;border-radius:999px;font-size:12px;line-height:1;cursor:pointer;background:var(--surface,#fff);color:${tint};border:1.5px solid ${tint};box-shadow:var(--shadow,none)`;
 			el.addEventListener('click', (e) => {
 				e.stopPropagation();
 				this.straighten(i);
 			});
 			this.buttons.push(this.opts.marker(el, s.path[Math.floor(s.path.length / 2)]));
 		});
-		this.opts.onchange({ points: this.points.length, snap: this.snap });
+		this.opts.onchange(this.state());
 	}
 
 	private px(p: LngLat): Pt {
@@ -199,9 +266,17 @@ export class DrawController {
 		return Math.hypot(pa[0] - pb[0], pa[1] - pb[1]) < SAME_POINT_PX;
 	};
 
-	/** The segment from a to b: snapped to the lines of the basemap, else straight. */
-	private route(a: LngLat, b: LngLat): Segment {
-		if (!this.snap) return { path: [], snapped: false };
+	private nearStart(p: LngLat): boolean {
+		if (this.points.length < 3) return false;
+		const a = this.px(this.points[0]);
+		const b = this.px(p);
+		return Math.hypot(a[0] - b[0], a[1] - b[1]) < CLOSE_PX;
+	}
+
+	/** The segment from a to b: snapped to the lines of the basemap, else straight. start, end: a and b on the line. */
+	private route(a: LngLat, b: LngLat): { segment: Segment; start: LngLat | null; end: LngLat | null } {
+		const none = { segment: { path: [], snapped: false }, start: null, end: null };
+		if (!this.snap) return none;
 		try {
 			const pa = this.px(a);
 			const pb = this.px(b);
@@ -221,33 +296,48 @@ export class DrawController {
 			// slow query must not turn each segment straight.
 			const start = performance.now();
 			const res = snapSegment(pa, pb, lines, { ...SNAP_DEFAULTS, deadline: start + SNAP_BUDGET_MS, now: () => performance.now() });
-			if (!res.snapped) return { path: [], snapped: false };
-			const inner = res.path.slice(1, -1).map((p): LngLat => {
+			if (!res.snapped || !res.start || !res.end) return none;
+			const ll = (p: Pt): LngLat => {
 				const q = this.map.unproject(p);
 				return [q.lng, q.lat];
-			});
-			return { path: inner, snapped: inner.length > 0 };
+			};
+			const inner = res.path.slice(1, -1).map(ll);
+			if (!inner.length) return none;
+			return { segment: { path: inner, snapped: true }, start: ll(res.start), end: ll(res.end) };
 		} catch {
 			// A failed snap must not stop the draw. The segment is straight.
-			return { path: [], snapped: false };
+			return none;
 		}
 	}
+
+	private onMove = (e: MapMouseEvent): void => {
+		const near = this.nearStart([e.lngLat.lng, e.lngLat.lat]);
+		// The draw mode owns the cursor. Other layers do not change it.
+		this.map.getCanvas().style.cursor = near ? 'pointer' : 'crosshair';
+		if (near !== this.nearFirst) {
+			this.nearFirst = near;
+			this.opts.onchange(this.state());
+		}
+	};
 
 	private onClick = (e: MapMouseEvent): void => {
 		const target = e.originalEvent?.target as Element | null;
 		if (target?.closest?.(`.${STRAIGHT_CLASS}`)) return;
-		const p: LngLat = [e.lngLat.lng, e.lngLat.lat];
+		let p: LngLat = [e.lngLat.lng, e.lngLat.lat];
 		const n = this.points.length;
-		if (n >= 3) {
-			const a = this.px(this.points[0]);
-			const b = this.px(p);
-			if (Math.hypot(a[0] - b[0], a[1] - b[1]) < CLOSE_PX) {
-				this.finish();
-				return;
-			}
+		if (this.nearStart(p)) {
+			this.finish();
+			return;
 		}
 		if (n && this.same(this.points[n - 1], p)) return;
-		if (n) this.segments.push(this.route(this.points[n - 1], p));
+		if (n) {
+			const r = this.route(this.points[n - 1], p);
+			this.segments.push(r.segment);
+			// Both points move onto the line. The ring then has no jog from the line to a click and back.
+			// The point before keeps its place when a snapped segment already ends there.
+			if (r.start && !this.segments[n - 2]?.snapped) this.points[n - 1] = r.start;
+			if (r.end) p = r.end;
+		}
 		this.points.push(p);
 		this.update();
 	};
@@ -260,7 +350,7 @@ export class DrawController {
 	/** Turn snapping on or off for the next segments. */
 	setSnap(on: boolean): void {
 		this.snap = on;
-		this.opts.onchange({ points: this.points.length, snap: on });
+		this.opts.onchange(this.state());
 	}
 
 	/** Remove the last point and its segment. */
@@ -282,8 +372,15 @@ export class DrawController {
 	finish(): boolean {
 		if (this.points.length < 3) return false;
 		const last = this.points[this.points.length - 1];
-		const closing = this.route(last, this.points[0]);
-		const poly = polygonOf(this.points, this.segments, closing.path);
+		const first = this.points[0];
+		// The closing segment joins the two clicked points. Its snapped start and end stay as inner points.
+		const r = this.route(last, first);
+		const closing = r.start && r.end ? [r.start, ...r.segment.path, r.end] : [];
+		let poly = polygonOf(this.points, this.segments, closing);
+		// A snapped closing segment that crosses the shape is dropped. The closing segment is then straight.
+		if (closing.length && crossingSegments(this.points, this.segments, closing) && !crossingSegments(this.points, this.segments)) {
+			poly = polygonOf(this.points, this.segments);
+		}
 		if (!poly) return false;
 		const ring = capRing(poly.coordinates[0] as Pt[], MAX_AREA_POINTS);
 		this.stop();
@@ -296,6 +393,7 @@ export class DrawController {
 		const m = this.map;
 		m.off('click', this.onClick);
 		m.off('dblclick', this.onDblClick);
+		m.off('mousemove', this.onMove);
 		if (this.hadDoubleClickZoom) m.doubleClickZoom.enable();
 		m.getCanvas().style.cursor = '';
 		for (const b of this.buttons) b.remove();

@@ -158,8 +158,9 @@ TOOLS = (
         "the end of the File. items: 25 or fewer {listing_id, state done|skipped|failed, result object}. "
         "progress {done, total}: only for a run with no listings. executive_summary_md: optional, 4,000 "
         "characters or fewer: the new executive summary of the File (its listings and what the research "
-        "found so far). Returns: stop (true when a person stopped the run), file_id, version, progress and "
-        "items. "
+        "found so far). incentives: optional, 25 or fewer financing incentives {listing_id, kind, schedule, "
+        "rate_pct, credit_usd, conditions, lender, expires_on, source, source_ref, quote} (prompts/air.md). "
+        "Returns: stop (true when a person stopped the run), file_id, version, progress, items, incentives. "
         "Renews the lease. " + _ERRORS,
     ),
     (

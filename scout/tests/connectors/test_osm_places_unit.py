@@ -475,3 +475,22 @@ def test_a_connector_sink_wins_over_the_sink_of_the_type() -> None:
             sinks._SINKS.pop("place", None)
         else:
             sinks._SINKS["place"] = old
+
+
+def test_saved_area_boxes_add_one_query() -> None:
+    """Owner, 2026-11-18: a Saved Area that added a collection area joins the OSM pull (one extra query)."""
+    near = [(40.0, -111.7, 40.1, -111.5), (40.05, -111.6, 40.2, -111.45)]
+    inside = [(40.5, -112.0, 40.6, -111.9)]  # In the fixed Utah box. It needs no query.
+    huge = [(38.0, -113.0, 40.0, -111.0)]
+    boxes = osm.saved_boxes(near + inside + huge)
+    assert boxes == [(40.0, -111.7, 40.2, -111.45)]
+    queries = osm.plan_queries(boxes)
+    assert [q.key for q in queries] == [
+        "utah_places",
+        "ada_places_campgrounds",
+        "saved_places_1",
+        "utah_campgrounds",
+    ]
+    assert queries[-1].last and not queries[2].last
+    assert "40.00,-111.70,40.20,-111.45" in queries[2].text
+    assert osm.saved_boxes([]) == [] and len(osm.plan_queries()) == 3

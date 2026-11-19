@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import calendar
 import logging
+import math
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -93,6 +94,52 @@ REGIONS: tuple[QueryRegion, ...] = (
     QueryRegion("utah", 40.62, -111.92, 30, "America/Denver", ("ut-salt-lake-county", "ut-lehi")),
     QueryRegion("boise", 43.45, -116.24, 35, "America/Boise", ("id-ada-county",)),
 )
+
+# Owner, 2026-11-18: a Saved Area that added a collection area (scout.core.area_coverage, kind custom) gets a
+# query circle too: the centre and the radius of its box. A circle inside a fixed circle needs no query.
+# Each circle adds one query for each month window (DEFAULT_MONTHS a day). MAX_SAVED_CIRCLES keeps the run
+# far below DAILY_LIMIT, with room for the pages and the splits of the fixed circles.
+MAX_SAVED_CIRCLES = 6
+MAX_SAVED_RADIUS_MILES = 50
+_MILES_PER_DEG_LAT = 69.05
+
+_SAVED_AREAS_SQL = """
+SELECT a.slug, a.region, ST_XMin(b), ST_YMin(b), ST_XMax(b), ST_YMax(b)
+  FROM core.area a CROSS JOIN LATERAL (SELECT ST_Envelope(a.geom::geometry) AS b) x
+ WHERE a.kind = 'custom' AND a.collect AND NOT a.is_rule_area AND a.hidden_at IS NULL
+ ORDER BY a.id
+"""
+
+
+def _miles(lat0: float, lon0: float, lat1: float, lon1: float) -> float:
+    k = math.cos(math.radians((lat0 + lat1) / 2))
+    return math.hypot((lat1 - lat0) * _MILES_PER_DEG_LAT, (lon1 - lon0) * _MILES_PER_DEG_LAT * k)
+
+
+def saved_regions(rows: Iterable[Sequence[Any]]) -> tuple[QueryRegion, ...]:
+    """Return the query circles of the Saved Area areas. rows: (slug, region, west, south, east, north)."""
+    out: list[QueryRegion] = []
+    for slug, region, w, s, e, n in rows:
+        lat, lon = (float(s) + float(n)) / 2, (float(w) + float(e)) / 2
+        radius = math.ceil(_miles(lat, lon, float(n), float(e)) + 0.5)
+        if radius > MAX_SAVED_RADIUS_MILES:
+            continue
+        if any(_miles(lat, lon, r.lat, r.lon) + radius <= r.radius_miles for r in REGIONS):
+            continue
+        boise = region == "boise"
+        out.append(
+            QueryRegion(
+                f"saved-{'boise' if boise else 'utah'}-{len(out) + 1}",
+                round(lat, 5),
+                round(lon, 5),
+                radius,
+                "America/Boise" if boise else "America/Denver",
+                (str(slug),),
+            )
+        )
+        if len(out) >= MAX_SAVED_CIRCLES:
+            break
+    return tuple(out)
 
 
 # ------------------------------------------------------------------ key
@@ -212,13 +259,15 @@ class TmQuery:
         return self.depth < MAX_SPLIT_DEPTH and self.end - self.start > timedelta(days=2)
 
 
-def plan_queries(now: datetime, months: int = DEFAULT_MONTHS) -> list[TmQuery]:
-    """Return one query for each region and each month window, from now to the end of the horizon."""
+def plan_queries(
+    now: datetime, months: int = DEFAULT_MONTHS, extra: Sequence[QueryRegion] = ()
+) -> list[TmQuery]:
+    """Return one query for each region (extra: the Saved Area circles) and each month window."""
     months = max(1, min(MAX_MONTHS, int(months)))
     start = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
     first = start.date().replace(day=1)
     queries: list[TmQuery] = []
-    for region in REGIONS:
+    for region in (*REGIONS, *extra):
         for k in range(months):
             lo = datetime.combine(_add_months(first, k), time(0), UTC)
             hi = datetime.combine(_add_months(first, k + 1), time(0), UTC)
@@ -458,8 +507,15 @@ class TicketmasterConnector(Connector):
         self._stopped = False
         self._incomplete = False
 
+    #: The query circles of the Saved Areas of this run (prepare()).
+    _saved: tuple[QueryRegion, ...] = ()
+
+    async def prepare(self, conn: Any, ctx: RunContext) -> None:
+        cur = await conn.execute(_SAVED_AREAS_SQL)
+        self._saved = saved_regions(await cur.fetchall())
+
     def plan(self, area: Any, params: Mapping[str, Any]) -> Sequence[Any]:
-        return plan_queries(datetime.now(UTC), int(params.get("months", DEFAULT_MONTHS)))
+        return plan_queries(datetime.now(UTC), int(params.get("months", DEFAULT_MONTHS)), self._saved)
 
     async def _page(self, ctx: RunContext, query: TmQuery, page: int) -> Mapping[str, Any]:
         if self._key is None:
@@ -562,7 +618,9 @@ class TicketmasterConnector(Connector):
 
     def normalize(self, raw: RawItem) -> Sequence[Candidate]:
         region = raw.payload.get("region") if isinstance(raw.payload, Mapping) else None
-        tz = next((r.tz for r in REGIONS if r.key == region), "America/Denver")
+        tz = next((r.tz for r in REGIONS if r.key == region), None)
+        if tz is None:
+            tz = "America/Boise" if str(region).startswith("saved-boise") else "America/Denver"
         return normalize_event(raw, tz)
 
 

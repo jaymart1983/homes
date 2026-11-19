@@ -30,8 +30,8 @@ import java.util.Locale;
  *       app origin. The script runs after the DOM is ready, as the iPhone shell does at document end.
  *   <li>Event "appLink": a link to the app origin from a sub-frame opens the view in the main frame.
  *   <li>info(): the build number and the version.
- *   <li>setBadge(count): the count of unread Inbox threads (M8b). The count 0 removes the mail
- *       notifications (MailPush).
+ *   <li>setBadge(count): the count of unread notifications. The count 0 removes the File and AiR
+ *       notifications (BadgePush).
  * </ul>
  */
 @CapacitorPlugin(name = "ScoutShell")
@@ -109,15 +109,15 @@ public class ScoutShellPlugin extends Plugin {
         call.resolve(ret);
     }
 
-    /** The shell script (scout/mobile/src/push.ts) calls this with the count of unread Inbox threads. */
+    /** The shell script (scout/mobile/src/push.ts) calls this with the count of unread notifications. */
     @PluginMethod
     public void setBadge(PluginCall call) {
-        int count = MailPush.clampCount(call.getInt("count"));
+        int count = BadgePush.clampCount(call.getInt("count"));
         if (count < 0) {
             call.reject("The count must be a whole number from 0.");
             return;
         }
-        int removed = MailPush.apply(getContext(), count);
+        int removed = BadgePush.apply(getContext(), count);
         JSObject ret = new JSObject();
         ret.put("count", count);
         ret.put("removed", removed);

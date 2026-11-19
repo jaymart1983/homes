@@ -19,6 +19,7 @@ TASK_MODULES: tuple[str, ...] = (
     "scout.air.jobs",
     "scout.jobs.place_photos",
     "scout.jobs.place_lookups",
+    "scout.jobs.mortgage_rates",
 )
 
 

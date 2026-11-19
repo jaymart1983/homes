@@ -35,6 +35,41 @@ export interface SavedArea {
 	note?: string | null;
 	listing_count: number;
 	created_by: number | null;
+	/** Owner, 2026-11-18: what the area added to the data pulls. Old servers send none. */
+	coverage?: AreaCoverage;
+}
+
+/** The data pull state of an area (scout.core.area_coverage). */
+export interface AreaCoverage {
+	/** covered: other areas cover it. added: it added a pull. too_large, over_budget, off: no pull added. */
+	state: 'covered' | 'added' | 'too_large' | 'over_budget' | 'off';
+	searches_per_day: number;
+	note: string | null;
+	/** ready: the data is up to date. loading: the first pull has not finished. none: no pull. */
+	data?: 'ready' | 'loading' | 'none';
+	/** False when no parcel source covers the area (outside Salt Lake, Utah and Ada counties). */
+	parcels?: boolean;
+}
+
+/** What a new area of this shape adds to the data pulls. It saves nothing. */
+export function previewCoverage(shape: { bounds: Bounds } | { geometry: PolygonGeometry }, signal?: AbortSignal): Promise<AreaCoverage> {
+	return api<AreaCoverage>('/api/saved-areas/coverage', { method: 'POST', body: shape, signal });
+}
+
+/** The short text of a coverage preview for the save form. */
+export function coverageText(c: AreaCoverage): string {
+	if (c.state === 'added') return `Adds about ${c.searches_per_day} ${c.searches_per_day === 1 ? 'search' : 'searches'} a day`;
+	if (c.state === 'covered') return 'Data already pulled here';
+	return c.note ?? 'No data pull added';
+}
+
+/** The status text of an area row: the first pull, then up to date. */
+export function coverageStatus(a: Pick<SavedArea, 'coverage'>): string | null {
+	const d = a.coverage?.data;
+	if (d === 'loading') return 'Loading data…';
+	if (d === 'ready') return 'Up to date';
+	if (d === 'none') return 'No data pull';
+	return null;
 }
 
 /** Return the list of areas. A server with no Saved Areas API (404) gives an empty list. */
@@ -72,7 +107,13 @@ export function sameAreas(a: SavedArea[], b: SavedArea[]): boolean {
 	if (a.length !== b.length) return false;
 	return a.every((x, i) => {
 		const y = b[i];
-		return x.id === y.id && x.name === y.name && x.listing_count === y.listing_count && x.bounds.join() === y.bounds.join();
+		return (
+			x.id === y.id &&
+			x.name === y.name &&
+			x.listing_count === y.listing_count &&
+			x.bounds.join() === y.bounds.join() &&
+			x.coverage?.data === y.coverage?.data
+		);
 	});
 }
 
@@ -131,7 +172,7 @@ export function outline(area: SavedArea | null): FeatureCollection {
 	if (!area) return { type: 'FeatureCollection', features: [] };
 	return {
 		type: 'FeatureCollection',
-		features: [{ type: 'Feature', id: area.id, geometry: area.geometry, properties: { id: area.id, name: area.name } }]
+		features: [{ type: 'Feature', id: area.id, geometry: area.geometry, properties: { id: area.id, name: area.name, listing_count: area.listing_count } }]
 	};
 }
 

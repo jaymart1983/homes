@@ -36,6 +36,7 @@
 	];
 	const PAGES = [
 		{ href: '/profile' as const, label: 'Profile' },
+		{ href: '/mortgage' as const, label: 'Mortgage' },
 		{ href: '/feed' as const, label: 'Feed' },
 		{ href: '/admin/settings' as const, label: 'Admin' }
 	];

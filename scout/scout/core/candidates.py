@@ -32,6 +32,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from scout.air import spend
 from scout.core import agent_rules as rules
 from scout.core import criteria, favorites
 from scout.core import marks as marks_core
@@ -1129,27 +1130,26 @@ async def research_view(
 async def request_research(
     conn: AsyncConnection, *, user_id: int, listing_id: int, now: datetime | None = None
 ) -> dict[str, Any]:
-    """Queue one research job for "Research again". The weekly limit applies at fire time.
+    """Queue one research job for "Start research" or "Research again". The weekly limit applies at fire time.
 
-    The listing must have a report or a live favorite. Each job starts a cloud session and uses a weekly slot.
+    Owner, 2026-11-18: a tap on the button is an explicit request of a person.
+    It needs no favorite and no report. The automatic triggers (the favorite hook) keep the favorite rule.
+    The AI monthly cap applies: a reached cap queues no job.
+    Each job starts a cloud session and uses a weekly slot.
     """
     now = now or agents_fire.utcnow()
     async with conn.transaction():
         cur = await conn.execute(
-            """
-            SELECT EXISTS (SELECT 1 FROM core.research_report r WHERE r.listing_id = l.id)
-                OR EXISTS (SELECT 1 FROM core.note n
-                            WHERE n.entity_type = 'listing' AND n.entity_id = l.id
-                              AND n.is_favorite AND n.deleted_at IS NULL)
-              FROM core.listing l WHERE l.id = %s AND l.hidden_at IS NULL
-            """,
+            "SELECT 1 FROM core.listing WHERE id = %s AND hidden_at IS NULL",
             (listing_id,),
         )
-        found = await cur.fetchone()
-        if found is None:
+        if await cur.fetchone() is None:
             raise CandidateNotFound(f"The listing {listing_id} does not exist.")
-        if not found[0]:
-            raise CandidateRefused("Research needs a favorite. Mark the listing as a favorite first.")
+        cap = await spend.cap_state(conn, now)
+        if cap.paused:
+            raise CandidateRefused(
+                f"The AI monthly limit is reached. Research starts again on {spend.day_text(cap.resets_on)}."
+            )
         queued = await agents_fire.queue_agent_job(
             conn,
             agents_fire.KIND_FAVORITE,

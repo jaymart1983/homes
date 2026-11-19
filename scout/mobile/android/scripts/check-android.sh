@@ -20,12 +20,14 @@ log() { printf '[check-android] %s\n' "$*"; }
 fail() { printf '[check-android] ERROR: %s\n' "$*" >&2; exit 1; }
 
 if [[ -z "${JAVA_HOME:-}" ]]; then
-  for candidate in /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home /usr/lib/jvm/java-21-openjdk-amd64; do
+  for candidate in /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home /usr/lib/jvm/java-21-openjdk-amd64 "$HOME/jdk/jdk-21.0.13+9"; do
     if [[ -x "$candidate/bin/java" ]]; then export JAVA_HOME="$candidate"; break; fi
   done
 fi
 [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]] || fail "JDK 21 is missing. Set JAVA_HOME."
-if [[ -z "${ANDROID_HOME:-}" && -d "$HOME/Library/Android/sdk" ]]; then export ANDROID_HOME="$HOME/Library/Android/sdk"; fi
+for candidate in "$HOME/Library/Android/sdk" "$HOME/android-sdk"; do
+  if [[ -z "${ANDROID_HOME:-}" && -d "$candidate" ]]; then export ANDROID_HOME="$candidate"; fi
+done
 [[ -n "${ANDROID_HOME:-}" && -d "$ANDROID_HOME" ]] || fail "The Android SDK is missing. Set ANDROID_HOME."
 
 log "Sync the web assets and the plugins into the Android project."

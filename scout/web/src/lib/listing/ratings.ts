@@ -128,3 +128,30 @@ export function otherRatings(rows: RatingRow[], id: number, meId: number | null)
 		.filter((m) => m.entity_id === id && isRating(m.rating) && !(actorOf(m) === 'user' && m.user_id === meId))
 		.map((m) => ({ name: m.user_name, rating: m.rating as number, ai: actorOf(m) !== 'user' }));
 }
+
+/** The rating badge of a listing thumbnail (owner, 2026-11-18): the emojis of the map pill and a tooltip. */
+export interface RatingBadge {
+	/** One or two emojis, by the rule of the map pill (pillRatings). */
+	emojis: string[];
+	/** True when only AiR or AiF rated. The badge gets a small sparkle. */
+	ai: boolean;
+	/** Who rated and the level, for example "Jay: 😍 love it · AiF: 🙂 like". The persons come first. */
+	title: string;
+}
+
+/** Return the rating badge of one listing, or null when nobody rated it. */
+export function ratingBadge(rows: RatingRow[], id: number, meId: number | null): RatingBadge | null {
+	const mine = rows.filter((m) => m.entity_id === id && isRating(m.rating));
+	if (!mine.length) return null;
+	const pill = pillRatings(mine, meId).get(id);
+	if (!pill) return null;
+	const order: Record<Rater, number> = { me: 0, other: 1, air: 2, aif: 3 };
+	const title = [...mine]
+		.sort((a, b) => order[raterOf(a, meId)] - order[raterOf(b, meId)])
+		.map((m) => {
+			const r = m.rating as number;
+			return `${m.user_name}: ${emojiOf(r)} ${LEVEL_TEXT[thumbOf(r)][Math.abs(r) - 1].toLowerCase()}`;
+		})
+		.join(' · ');
+	return { emojis: pill.emojis, ai: pill.ai, title };
+}

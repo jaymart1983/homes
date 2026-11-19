@@ -191,6 +191,19 @@ export class OptionalLayers {
 		this.install();
 	}
 
+	/** The point layer ids of the layers that are on. The hover card picks from them. */
+	pointLayers(): string[] {
+		return this.layers.filter((l) => this.on.has(l.key)).map((l) => `${sourceId(l.key)}-points`);
+	}
+
+	/** The hover card text of one point of a point layer, or null for another layer. */
+	peek(layerId: string, props: Record<string, unknown>): { title: string; lines: string[] } | null {
+		const layer = this.layers.find((l) => `${sourceId(l.key)}-points` === layerId);
+		if (!layer) return null;
+		const info = describeFeature(layer, props);
+		return { title: info.title, lines: info.lines.slice(0, 3).map((l) => `${l.label}: ${l.value}`) };
+	}
+
 	destroy(): void {
 		this.destroyed = true;
 		if (this.timer) clearInterval(this.timer);

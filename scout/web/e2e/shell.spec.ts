@@ -59,7 +59,7 @@ test('the Profile popup holds Profile, Feed, Admin, the theme, the notifications
 	await guardNetwork(context, baseURL!, 'mock');
 	await page.goto('/');
 	const popup = await openPopup(page);
-	await expect(popup.getByRole('navigation', { name: 'Pages' }).getByRole('link')).toHaveText(['Profile', 'Feed', 'Admin']);
+	await expect(popup.getByRole('navigation', { name: 'Pages' }).getByRole('link')).toHaveText(['Profile', 'Mortgage', 'Feed', 'Admin']);
 	await expect(popup.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio')).toHaveText(['Light', 'Dark', 'System']);
 	await expect(popup.getByRole('region', { name: 'Notifications' })).toBeVisible();
 	await expect(popup.getByRole('button', { name: 'Log out' })).toBeVisible();

@@ -15,13 +15,16 @@
 	import { api, errorText } from '../api';
 	import ResearchStatus from '../candidates/ResearchStatus.svelte';
 	import ListingClusters from '../cluster/ListingClusters.svelte';
-	import { count, date, price } from '../format';
+	import MortgageSection from '../mortgage/MortgageSection.svelte';
+	import { date, price } from '../format';
 	import AreaReport from './AreaReport.svelte';
 	import Gallery from './Gallery.svelte';
-	import ListingActions from './ListingActions.svelte';
-	import { subtypeBadge } from './links';
+	import ListingFacts from './ListingFacts.svelte';
+	import ListingHead from './ListingHead.svelte';
+	import ListingTabBar from './ListingTabBar.svelte';
 	import PropertyContext from './PropertyContext.svelte';
 	import Provenance from './Provenance.svelte';
+	import { watchRefresh } from './refresh';
 	import ResearchTab from './ResearchTab.svelte';
 	import type { Listing, ListingEvent } from './types';
 
@@ -36,6 +39,14 @@
 	let tab = $state<'details' | 'research'>('details');
 	let root = $state<HTMLElement | null>(null);
 	let areaReport = $state<{ ask: () => void } | null>(null);
+	let tabBar = $state<{ reveal: () => void } | null>(null);
+
+	/** The round Research button: show the Research tab and scroll the tabs into view. */
+	async function showResearch() {
+		tab = 'research';
+		await tick();
+		tabBar?.reveal();
+	}
 
 	/** The report button of the action bar: show the Details tab, then ask the area report section. */
 	async function openReport() {
@@ -61,28 +72,31 @@
 
 	let listing = $state<Listing | null>(null);
 	let error = $state('');
+	// Detail refresh: true while a refresh waits. version reloads the photo grid after the refresh.
+	let refreshing = $state(false);
+	let version = $state(0);
 
 	$effect(() => {
 		const id = listingId;
 		listing = null;
 		error = '';
+		refreshing = false;
 		const ctrl = new AbortController();
 		api<Listing>(`/api/listings/${id}`, { signal: ctrl.signal })
-			.then((r) => (listing = r))
+			.then((r) => {
+				listing = r;
+				void watchRefresh(id, ctrl.signal, (b) => (refreshing = b)).then(async (done) => {
+					if (!done || ctrl.signal.aborted) return;
+					listing = await api<Listing>(`/api/listings/${id}`, { signal: ctrl.signal }).catch(() => listing);
+					version += 1;
+				});
+			})
 			.catch((err) => {
 				if (!ctrl.signal.aborted) error = errorText(err);
 			});
 		return () => ctrl.abort();
 	});
 
-	const STATUS_TEXT: Record<string, string> = {
-		active: 'Active',
-		coming_soon: 'Coming soon',
-		pending: 'Pending',
-		off_market: 'Off market',
-		sold: 'Sold',
-		unknown: 'Status unknown'
-	};
 	const EVENT_TEXT: Record<string, string> = {
 		listed: 'Listed',
 		price_change: 'Price change',
@@ -92,28 +106,6 @@
 		sold: 'Sold',
 		alert: 'Alert'
 	};
-
-	function text(v: unknown): string {
-		return v === null || v === undefined || v === '' ? '' : String(v);
-	}
-
-	function facts(l: Listing): string[] {
-		return [
-			count(l.beds, 'beds'),
-			count(l.baths, 'baths'),
-			count(l.sqft, 'sq ft'),
-			count(l.lot_sqft, 'sq ft lot'),
-			l.year_built ? `Built ${l.year_built}` : null,
-			text(l.property_type).replace('_', ' ') || null
-		].filter((x): x is string => !!x);
-	}
-
-	function daysOnMarket(l: Listing): number | null {
-		if (typeof l.list_date !== 'string') return null;
-		const d = new Date(`${l.list_date.slice(0, 10)}T00:00:00`);
-		if (Number.isNaN(d.getTime())) return null;
-		return Math.max(0, Math.floor((Date.now() - d.getTime()) / 86_400_000));
-	}
 
 	function when(v: string): string {
 		const d = new Date(v);
@@ -142,25 +134,13 @@
 		<p class="muted">Loading the listing…</p>
 	{:else}
 		{@const l = listing}
-		{@const dom = daysOnMarket(l)}
 		{@const opens = openHouses(l)}
-		{@const badge = subtypeBadge(l)}
-		<ListingActions listing={l} title={[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city)].filter(Boolean).join(', ') || price(l.list_price)} onreport={openReport} onresearch={() => (tab = 'research')} />
-		<p class="kind">{STATUS_TEXT[text(l.status)] ?? text(l.status)}{l.status_detail ? ` (${text(l.status_detail)})` : ''} · {text(l.source)}</p>
-		<h2>{price(l.list_price)}</h2>
-		<p class="addr">{[text(l.address_line), l.unit ? `Unit ${text(l.unit)}` : '', text(l.city), [text(l.state), text(l.postal_code)].filter(Boolean).join(' ')].filter(Boolean).join(', ')}</p>
-		<p>{facts(l).join(' · ')}</p>
-		{#if badge}<p class="badges"><span class="badge" data-testid="subtype-badge" data-subtype={badge.key} title={badge.title}>{badge.label}</span></p>{/if}
-		{#if l.is_builder_plan}<p class="note">Builder plan: not a built home.</p>{/if}
-		{#if l.in_band === false}<p class="note">Outside the price band (225,000 to 1,200,000 USD).</p>{/if}
-		{#if l.data_note}<p class="note" data-testid="legacy-note">{text(l.data_note)}</p>{/if}
+		<!-- The round buttons, the price, the mortgage lines, the address and the facts line (shared with the photo overlay). -->
+		<ListingHead listing={l} onreport={openReport} onresearch={showResearch} />
 
-		<ResearchStatus listingId={l.id} onopen={() => (tab = 'research')} />
+		<ResearchStatus listingId={l.id} onopen={showResearch} />
 
-		<div class="ptabs" role="tablist" aria-label="Listing">
-			<button role="tab" aria-selected={tab === 'details'} class:on={tab === 'details'} onclick={() => (tab = 'details')}>Details</button>
-			<button role="tab" aria-selected={tab === 'research'} class:on={tab === 'research'} data-testid="tab-research" onclick={() => (tab = 'research')}>Research</button>
-		</div>
+		<ListingTabBar bind:tab bind:this={tabBar} />
 		{#if tab === 'research'}
 			<ResearchTab listingId={l.id} onref={openPanel} />
 		{:else}
@@ -168,7 +148,13 @@
 		<!-- AI-11b: "Inside cluster X" or the distance, for each saved cluster rule. -->
 		<ListingClusters listingId={l.id} />
 
-		<Gallery listingId={l.id} summary={l.photos} />
+		{#if refreshing}<p class="muted" title="Getting new photos and facts">Refreshing…</p>{/if}
+		{#key version}
+			<Gallery listingId={l.id} summary={l.photos} listing={l} onreport={openReport} onref={openPanel} />
+		{/key}
+
+		<!-- Owner, 2026-11-18: the monthly cost with the household mortgage defaults, right under the photos. -->
+		<MortgageSection listingId={l.id} />
 
 		{#if opens.length}
 			<h3>Open houses</h3>
@@ -177,19 +163,8 @@
 			</ul>
 		{/if}
 
-		<h3 data-panel="facts" tabindex="-1">Facts</h3>
-		<dl class="facts">
-			{#if l.list_date}<dt>Listed</dt><dd>{date(l.list_date)}{dom !== null ? ` (${dom} days on market)` : ''}</dd>{/if}
-			{#if l.hoa_fee_monthly}<dt>HOA</dt><dd>{price(l.hoa_fee_monthly)} each month</dd>{/if}
-			{#if l.mls_number}<dt>MLS</dt><dd>{text(l.mls_name)} {text(l.mls_number)}</dd>{/if}
-			{#if l.listing_office || l.listing_agent}<dt>Listed by</dt><dd>{[text(l.listing_agent), text(l.listing_office)].filter(Boolean).join(', ')}</dd>{/if}
-			{#if l.detail?.property_tax_rate}<dt>Tax rate</dt><dd>{l.detail.property_tax_rate}%</dd>{/if}
-			{#if l.detail?.parcel_apn}<dt>Parcel</dt><dd class="mono">{l.detail.parcel_apn}</dd>{/if}
-		</dl>
-		{#if l.detail?.description}
-			<h3>Description</h3>
-			<p class="desc">{l.detail.description}</p>
-		{/if}
+		<!-- The facts list and the description (shared with the photo overlay). -->
+		<ListingFacts listing={l} />
 
 		{#if history(l).length}
 			<h3>History</h3>
@@ -263,73 +238,14 @@
 		background: none;
 		font-size: 1.6rem;
 	}
-	.ptabs {
-		display: flex;
-		gap: 4px;
-		border-bottom: 1px solid var(--border);
-		margin: 8px 0;
-	}
-	.ptabs button {
-		border: none;
-		background: none;
-		border-radius: 0;
-		border-bottom: 3px solid transparent;
-		padding: 0 12px;
-	}
-	.ptabs button.on {
-		border-bottom-color: var(--accent);
-		color: var(--accent);
-		font-weight: 600;
-	}
-	.kind {
-		color: var(--text-2);
-		font-size: 0.85rem;
-		margin: 0 0 4px;
-	}
-	h2 {
-		padding-right: 40px;
-		margin-bottom: 4px;
-	}
 	h3 {
 		font-size: 1rem;
 		margin: 16px 0 6px;
-	}
-	.addr {
-		margin: 0 0 4px;
-	}
-	.badges {
-		margin: 6px 0;
-	}
-	.badge {
-		display: inline-block;
-		padding: 2px 8px;
-		border: 1px solid var(--accent);
-		border-radius: 999px;
-		color: var(--accent);
-		font-size: 0.8rem;
-		font-weight: 600;
 	}
 	.list {
 		padding-left: 18px;
 		font-size: 0.9rem;
 		margin: 0;
-	}
-	.facts {
-		display: grid;
-		grid-template-columns: max-content 1fr;
-		gap: 4px 12px;
-		font-size: 0.9rem;
-		margin: 0;
-	}
-	.facts dt {
-		color: var(--text-2);
-	}
-	.facts dd {
-		margin: 0;
-	}
-	.desc {
-		white-space: pre-line;
-		font-size: 0.9rem;
 	}
 	.fine {
 		font-size: 0.75rem;

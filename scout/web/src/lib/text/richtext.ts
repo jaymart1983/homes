@@ -6,6 +6,8 @@
 // - A URL becomes a link only when links.ts accepts it. Each other URL shows as plain text.
 // - A Markdown link shows as its plain text, unless links.ts accepts its URL.
 // - [[listing:12]] is a chip token. The view shows a chip only when the server put the record in the refs.
+// - [[temp:4.5% year 1|explanation]] is a temporary or teaser rate (mortgage, owner 2026-11-18). The view shows
+//   the text with a marker and the explanation on hover, focus or tap. Both parts stay plain text.
 import { linkTarget, type EntityKind } from './links';
 
 export type Inline =
@@ -13,7 +15,8 @@ export type Inline =
 	| { t: 'code'; text: string }
 	| { t: 'bold'; children: Inline[] }
 	| { t: 'chip'; type: EntityKind; id: number; raw: string }
-	| { t: 'link'; href: string; text: string; internal: boolean };
+	| { t: 'link'; href: string; text: string; internal: boolean }
+	| { t: 'temp'; text: string; tip: string };
 
 export type Block =
 	| { t: 'p'; inline: Inline[] }
@@ -21,9 +24,9 @@ export type Block =
 	| { t: 'list'; ordered: boolean; items: Inline[][] }
 	| { t: 'pre'; text: string };
 
-// One pass over the text. Order of the alternatives: image, Markdown link, chip, code, bold, URL.
+// One pass over the text. Order of the alternatives: image, Markdown link, chip, code, bold, URL, temp rate.
 const TOKEN_RE =
-	/(!\[[^\]\n]*\]\([^)\n]*\))|(\[([^\]\n]+)\]\(([^)\s]+)\))|(\[\[(listing|place|event|area):(\d{1,15})\]\])|(`[^`\n]+`)|(\*\*([^*\n]+)\*\*)|(https?:\/\/[^\s<>"'`]+)/g;
+	/(!\[[^\]\n]*\]\([^)\n]*\))|(\[([^\]\n]+)\]\(([^)\s]+)\))|(\[\[(listing|place|event|area):(\d{1,15})\]\])|(`[^`\n]+`)|(\*\*([^*\n]+)\*\*)|(https?:\/\/[^\s<>"'`]+)|(\[\[temp:([^|\]\n]{1,40})\|([^\]\n]{1,400})\]\])/g;
 const TRAILING = /[.,;:!?)\]}*]+$/;
 
 function pushText(out: Inline[], text: string): void {
@@ -55,6 +58,8 @@ export function parseInline(text: string, origin: string, inBold = false): Inlin
 		} else if (m[9]) {
 			if (inBold) pushText(out, m[0]);
 			else out.push({ t: 'bold', children: parseInline(m[10], origin, true) });
+		} else if (m[12]) {
+			out.push({ t: 'temp', text: m[13], tip: m[14] });
 		} else if (m[11]) {
 			const tail = TRAILING.exec(m[11])?.[0] ?? '';
 			const raw = tail ? m[11].slice(0, -tail.length) : m[11];

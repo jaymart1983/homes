@@ -14,7 +14,7 @@
 //   window.scoutShell.pushState()      'granted', 'denied', 'prompt' or 'unavailable' (no prompt)
 //   window.scoutShell.disablePush()    remove the push target of this phone (call it before a logout)
 //   window.scoutShell.build            the native build number
-//   window.scoutShell.setBadge(count)  set the number on the app icon (M8b: unread Inbox threads)
+//   window.scoutShell.setBadge(count)  set the number on the app icon (the unread notification count)
 import type { AppPlugin, URLOpenListenerEvent } from '@capacitor/app';
 import { APP_ORIGIN, appPathFromUrl } from './links.ts';
 import { browserNavigateHost, navigateInApp } from './navigate.ts';
@@ -62,7 +62,7 @@ export interface ScoutShellApi {
 	 * The web app calls it before POST /api/auth/logout, because the server call needs the session.
 	 */
 	disablePush(): Promise<DisableResult>;
-	/** Set the number on the app icon. The count 0 also removes the delivered mail notifications. */
+	/** Set the number on the app icon. The count 0 also removes the delivered File and AiR notifications. */
 	setBadge(count: number): Promise<boolean>;
 }
 
@@ -194,7 +194,7 @@ export async function startShell(win: ShellWindow): Promise<void> {
 		log
 	};
 
-	// Badge (M8b): the count of unread Inbox threads on the app icon.
+	// Badge: the count of unread notifications on the app icon. The Profile button shows the same count.
 	const badgeDeps: BadgeDeps = {
 		badge: typeof shellPlugin?.setBadge === 'function' ? { setBadge: (o) => shellPlugin.setBadge!(o) } : undefined,
 		get: async (path) => {
@@ -286,7 +286,7 @@ export async function startShell(win: ShellWindow): Promise<void> {
 			// First send a token that had no session. Then register again, because a logout stops the registration.
 			// The registration gives the token again. uploadToken skips it when nothing changed.
 			void (listeners?.retry() ?? Promise.resolve()).catch(() => {}).then(() => refreshPush(deps));
-			// The person can have read mail on an other device. Read the count again.
+			// The person can have read the notifications on an other device. Read the count again.
 			void refreshBadge(badgeDeps);
 			remind();
 		});

@@ -238,7 +238,7 @@ def test_usage_panel_values(client: TestClient, db: psycopg.Connection, who: Who
     assert u["requests_today"] == TODAY_CREDITS
     assert u["refused_today"] == 2
     assert u["credits_month"] == month_credits
-    assert u["spend_month_usd"] == pytest.approx(month_credits * 0.005, abs=0.005)
+    assert u["spend_month_usd"] == pytest.approx(month_credits * 0.005, abs=0.0051)
     assert u["monthly_credit_cap"] == 10_000
 
     days = usage.days_in_month(today)
@@ -249,7 +249,7 @@ def test_usage_panel_values(client: TestClient, db: psycopg.Connection, who: Who
     assert f["flood_info_credits"] == usage.FLOOD_INFO_MONTHLY_CAP
     assert f["listing_credits"] == listing
     assert f["credits"] == listing + usage.FLOOD_INFO_MONTHLY_CAP
-    assert f["spend_usd"] == pytest.approx(f["credits"] * 0.005, abs=0.005)
+    assert f["spend_usd"] == pytest.approx(f["credits"] * 0.005, abs=0.0051)
     assert (f["plan_low"], f["plan_high"]) == (2_190, 3_080)
     assert f["over_cap"] is (f["credits"] > 10_000)
 

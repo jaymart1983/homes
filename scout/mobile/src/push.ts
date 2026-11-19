@@ -1,4 +1,4 @@
-// Native push registration for the phone shells (MOB-02 for APNs, MOB-03 for FCM, M8b for mail and badge).
+// Native push registration for the phone shells (MOB-02 for APNs, MOB-03 for FCM, M8b for the badge).
 //
 // Flow:
 // 1. The web app calls window.scoutShell.enablePush() from a tap on its "Enable notifications" button.
@@ -12,10 +12,11 @@
 //    The shell also sends the token again when the session or the device label changes. Thus the token moves
 //    to the person who is logged in, and the server sees a new build at once.
 // 4. A tap on a notification opens the app path in data.link (ops.notification.link). The shell checks the path.
-// 5. Badge (M8b): the number on the app icon is the count of unread Inbox threads. Each mail push sets it
+// 5. Badge: the number on the app icon is the count of unread notifications. The web app shows the same
+//    count on the Profile button (GET /api/notifications, unread_count). A push with a badge value sets it
 //    (aps.badge on the iPhone, notification_count on Android). The shell also sets it at each start and
-//    resume from GET /api/mail/mailboxes, and when the web app calls window.scoutShell.setBadge(count).
-//    The count 0 also removes the delivered mail notifications.
+//    resume from GET /api/notifications?unread=1, and when the web app calls window.scoutShell.setBadge(count).
+//    The count 0 also removes the delivered File and AiR notifications.
 //
 // API contract (the push hub package implements the route):
 //   POST /api/push/subscriptions
@@ -360,9 +361,10 @@ export async function attachPushListeners(deps: PushDeps): Promise<PushListeners
 	};
 }
 
-// Badge (M8b) -----------------------------------------------------------------------------------------
+// Badge -----------------------------------------------------------------------------------------------
 
-export const MAILBOXES_PATH = '/api/mail/mailboxes';
+/** The unread notifications of the person. The answer holds unread_count (scout/scout/api/notifications.py). */
+export const NOTIFICATIONS_PATH = '/api/notifications?unread=1';
 export const MAX_BADGE = 9999;
 
 /** The badge method of the local plugin ScoutShell (ScoutShellPlugin.swift, ScoutShellPlugin.java). */
@@ -383,15 +385,10 @@ export function badgeCount(value: unknown): number | null {
 	return Math.min(value, MAX_BADGE);
 }
 
-/** Return the count of unread threads of the own Inbox from the answer of GET /api/mail/mailboxes. */
-export function inboxUnread(body: unknown): number | null {
-	const own = (body as { own?: { mailboxes?: unknown } } | null)?.own;
-	const boxes: unknown = own?.mailboxes;
-	if (!Array.isArray(boxes)) return null;
-	for (const box of boxes as { role?: unknown; unread_threads?: unknown }[]) {
-		if (box && box.role === 'inbox') return badgeCount(box.unread_threads);
-	}
-	return null;
+/** Return the count of unread notifications from the answer of GET /api/notifications. */
+export function unreadCount(body: unknown): number | null {
+	if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+	return badgeCount((body as { unread_count?: unknown }).unread_count);
 }
 
 /** Set the number on the app icon. Return true when the native plugin accepted the count. */
@@ -409,18 +406,18 @@ export async function setBadge(deps: BadgeDeps, value: unknown): Promise<boolean
 
 export type BadgeRefresh = 'set' | 'no-session' | 'failed' | 'unavailable';
 
-/** Read the count of unread Inbox threads from the server and set the badge. Without a session, keep the badge. */
+/** Read the count of unread notifications from the server and set the badge. Without a session, keep the badge. */
 export async function refreshBadge(deps: BadgeDeps): Promise<BadgeRefresh> {
 	if (!deps.badge) return 'unavailable';
 	let res: { status: number; body: unknown };
 	try {
-		res = await deps.get(MAILBOXES_PATH);
+		res = await deps.get(NOTIFICATIONS_PATH);
 	} catch {
 		return 'failed';
 	}
 	if (res.status === 401 || res.status === 403) return 'no-session';
 	if (res.status !== 200) return 'failed';
-	const count = inboxUnread(res.body);
+	const count = unreadCount(res.body);
 	if (count === null) return 'failed';
 	return (await setBadge(deps, count)) ? 'set' : 'failed';
 }

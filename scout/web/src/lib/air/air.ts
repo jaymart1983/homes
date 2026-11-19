@@ -1,6 +1,6 @@
 // AiR API calls and the live event connection (AIR-PLAN section 3.5). Owner: stream S3 (AiR).
 // The connection uses EventSource. After repeated errors, or with no EventSource, it polls the messages.
-import { api, ApiError } from '../api';
+import { api, ApiError, checkRestart, RestartError } from '../api';
 import type { MapScope } from '../scope/scope.svelte';
 import { backoffMs } from './stream';
 import type { Msg, Run, Spend, ThreadView } from './types';
@@ -22,13 +22,18 @@ export interface SendCap {
 	message: Msg | null;
 }
 
-/** Send one message. A 402 answer gives { ok: false } with the spend. Other errors throw. */
+/**
+ * Send one message. A 402 answer gives { ok: false } with the spend. Other errors throw.
+ * A send never tries again (a second try can post the message two times). A server restart throws RestartError.
+ */
 export async function sendMessage(threadId: number, text: string, scope: MapScope, clientId: string): Promise<SendOk | SendCap> {
 	const res = await fetch(`/api/air/threads/${threadId}/messages`, {
 		method: 'POST',
 		credentials: 'same-origin',
 		headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() },
 		body: JSON.stringify({ text, scope, client_id: clientId })
+	}).catch(() => {
+		throw new RestartError(0);
 	});
 	let body: Record<string, unknown> | null;
 	try {
@@ -36,6 +41,7 @@ export async function sendMessage(threadId: number, text: string, scope: MapScop
 	} catch {
 		body = null;
 	}
+	checkRestart(res, body);
 	if (res.status === 402) {
 		return { ok: false, spend: (body?.spend as Spend) ?? null, message: (body?.message as Msg) ?? null };
 	}
@@ -134,10 +140,18 @@ export function connect(threadId: number, h: Handlers): () => void {
 		if (closed) return;
 		polling = true;
 		messagesAfter(threadId, h.lastId())
-			.then((list) => list.forEach((m) => h.message(m)))
+			.then((list) => {
+				list.forEach((m) => h.message(m));
+				// The server answers again (for example after a restart): go back to the live events.
+				if (typeof EventSource !== 'undefined' && !closed) {
+					polling = false;
+					errors = 0;
+					open();
+				}
+			})
 			.catch(() => undefined)
 			.finally(() => {
-				if (!closed) timer = setTimeout(poll, POLL_MS);
+				if (!closed && polling) timer = setTimeout(poll, POLL_MS);
 			});
 	}
 
