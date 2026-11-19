@@ -1,5 +1,5 @@
 // Files API (AIR-PLAN 3.4). Types and calls of /api/files, /api/users and /api/notifications.
-import { api, ApiError, csrfToken } from '../api';
+import { api, ApiError, checkRestart, csrfToken, RestartError } from '../api';
 
 export type FileKind = 'house' | 'neighborhood' | 'research' | 'note';
 export const FILE_KINDS: FileKind[] = ['house', 'neighborhood', 'research', 'note'];
@@ -175,8 +175,12 @@ export async function patchFile(
 		headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken() },
 		body: JSON.stringify(body),
 		credentials: 'same-origin'
+	}).catch(() => {
+		throw new RestartError(0);
 	});
 	const data = await res.json().catch(() => null);
+	// A save never tries again. The editor keeps the text.
+	checkRestart(res, data);
 	if (res.status === 409 && data) throw new ConflictError(data as Conflict);
 	if (!res.ok) {
 		const detail = data && typeof data.detail === 'string' ? data.detail : `The request failed with status ${res.status}.`;

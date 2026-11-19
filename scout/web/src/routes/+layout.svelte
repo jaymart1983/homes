@@ -10,6 +10,7 @@
 	import { onNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import Login from '../lib/components/Login.svelte';
+	import ReconnectToast from '../lib/components/ReconnectToast.svelte';
 	import { installTooltips } from '../lib/components/tooltip';
 	import PageFrame from '../lib/shell/PageFrame.svelte';
 	import ProfileMenu from '../lib/shell/ProfileMenu.svelte';
@@ -57,6 +58,7 @@
 		{@render children()}
 	</PageFrame>
 {/if}
+<ReconnectToast />
 
 <style>
 	.center {
