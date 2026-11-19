@@ -3,6 +3,7 @@
 	The button shows the initials and the unread count. The popup holds the pages Profile, Feed and Admin,
 	the theme picker, the notifications and Log out. On the map it also has "Drive with me" (owner, 2026-11-18).
 	The notifications come from GET /api/notifications (AIR-PLAN 3.4). A tap marks one read and opens its link.
+	"Install app" (owner, 2026-11-19) shows while the browser can install the app (lib/pwa/install.svelte.ts).
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
@@ -14,6 +15,7 @@
 	import { date } from '../format';
 	import { notify } from '../notify/notify.svelte';
 	import { disableShellPush } from '../push/push';
+	import { install } from '../pwa/install.svelte';
 	import { appPath } from '../push/payload';
 	import { session } from '../session.svelte';
 	import { theme } from '../theme.svelte';
@@ -47,6 +49,21 @@
 	// The unread count of the last list answer. The notify store of S4 polls the live count.
 	let listUnread = $state(0);
 	let notesFailed = $state(false);
+	// iPhone: a tap on "Install app" shows the Home Screen hint.
+	let installHint = $state(false);
+
+	async function installTap() {
+		if (install.kind === 'ios') {
+			installHint = !installHint;
+			return;
+		}
+		open = false;
+		try {
+			await install.prompt();
+		} catch {
+			// The browser refused the dialog. Nothing changes.
+		}
+	}
 
 	interface Usage {
 		spend: { cap_usd: number; spent_usd: number; resets_on: string };
@@ -172,6 +189,15 @@
 					<span>Drive with me</span>
 					<span class="state">{driveMode.on ? 'On' : 'Off'}</span>
 				</button>
+			{/if}
+
+			{#if install.kind !== 'none'}
+				<button type="button" class="drive" aria-expanded={install.kind === 'ios' ? installHint : undefined} onclick={installTap} data-testid="install-item">
+					<span>Install app</span>
+				</button>
+				{#if installHint && install.kind === 'ios'}
+					<p class="install-hint" role="status" data-testid="install-item-hint">Tap Share, then Add to Home Screen</p>
+				{/if}
 			{/if}
 
 			<nav class="pages" aria-label="Pages">
@@ -313,6 +339,15 @@
 	.drive .state {
 		font-size: 0.82rem;
 		color: var(--text-2);
+	}
+	/* A tooltip-style label under "Install app". */
+	.install-hint {
+		margin: 0 4px;
+		padding: 6px 10px;
+		border-radius: 8px;
+		background: var(--text);
+		color: var(--bg);
+		font-size: 0.8rem;
 	}
 	.drive.on {
 		border-color: var(--accent);
