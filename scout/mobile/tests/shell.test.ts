@@ -217,7 +217,7 @@ test('a build of day 60 shows the reminder bar', async () => {
 	assert.equal(fresh.bodyChildren.length, 0);
 });
 
-test('the shell sets the badge at the start, at a resume and for the web app (M8b)', async () => {
+test('the shell sets the badge at the start, at a resume and for the web app', async () => {
 	const x = fakeWindow();
 	const counts: number[] = [];
 	const gets: string[] = [];
@@ -230,13 +230,13 @@ test('the shell sets the badge at the start, at a resume and for the web app (M8
 	x.win.fetch = async (url: string, init: RequestInit) => {
 		if (init.method !== 'GET') return new Response(null, { status: 201 });
 		gets.push(url);
-		return new Response(JSON.stringify({ own: { mailboxes: [{ role: 'inbox', unread_threads: unread }] }, alerts: null }), { status: 200 });
+		return new Response(JSON.stringify({ items: [], unread_count: unread }), { status: 200 });
 	};
 	await startShell(x.win as never);
 	await flush();
-	assert.deepEqual(gets, ['/api/mail/mailboxes']);
+	assert.deepEqual(gets, ['/api/notifications?unread=1']);
 	assert.deepEqual(counts, [2]);
-	// The person read the mail on an other device. The resume reads the count again.
+	// The person read the notifications on an other device. The resume reads the count again.
 	unread = 0;
 	x.pluginListeners.get('App:resume')?.(undefined);
 	await flush();
@@ -247,7 +247,7 @@ test('the shell sets the badge at the start, at a resume and for the web app (M8
 	assert.deepEqual(counts, [2, 0, 7]);
 });
 
-test('without the native badge method the shell sends no mailbox request', async () => {
+test('without the native badge method the shell sends no notifications request', async () => {
 	const x = fakeWindow();
 	await startShell(x.win as never);
 	await flush();

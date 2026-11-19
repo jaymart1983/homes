@@ -1,6 +1,6 @@
 """Static checks of the Scout Android shell (MOB-03, scout/mobile/android).
 
-The CI Python job runs these checks. The Gradle unit tests, lint and builds run on the owner's Mac
+The CI Python job runs these checks. The Gradle unit tests, lint and builds run in WSL or on the Mac
 with scout/mobile/android/scripts/check-android.sh, because CI has no Android SDK.
 """
 
@@ -126,7 +126,8 @@ def test_fcm_defaults_point_to_existing_channel() -> None:
     assert meta["firebase_messaging_auto_init_enabled"].get(f"{A}value") == "false"
     strings = _text(MAIN / "res/values/strings.xml")
     assert '<string name="scout_channel_alerts_id" translatable="false">scout_alerts</string>' in strings
-    assert '<string name="scout_channel_mail_id" translatable="false">scout_mail</string>' in strings
+    assert '<string name="scout_channel_files_id" translatable="false">scout_files</string>' in strings
+    assert "scout_mail" not in strings
 
 
 def test_signing_key_stays_outside_the_repository() -> None:
@@ -221,3 +222,59 @@ def test_assetlinks_template() -> None:
     assert entry["target"]["namespace"] == "android_app"
     assert entry["target"]["package_name"] == "net.scoutguide.app"
     assert len(entry["target"]["sha256_cert_fingerprints"]) == 2
+
+
+def test_push_channels_have_no_mail_channel() -> None:
+    """The Mail feature is removed. The shell makes scout_alerts and scout_files and deletes scout_mail."""
+    channels = _text(JAVA / "PushChannels.java")
+    assert "R.string.scout_channel_alerts_id" in channels
+    assert "R.string.scout_channel_files_id" in channels
+    assert 'REMOVED_MAIL_CHANNEL_ID = "scout_mail"' in channels
+    assert "deleteNotificationChannel(REMOVED_MAIL_CHANNEL_ID)" in channels
+    assert not (JAVA / "MailPush.java").exists()
+    push_ts = _text(MOBILE / "src/push.ts")
+    assert "/api/mail/" not in push_ts
+    assert "export const NOTIFICATIONS_PATH = '/api/notifications?unread=1';" in push_ts
+
+
+RELEASE = ANDROID / "scripts/release-wsl.sh"
+
+
+def test_release_script_takes_the_password_only_from_the_environment() -> None:
+    script = _text(RELEASE)
+    assert "SCOUT_ANDROID_KEYSTORE_PASSWORD" in script
+    assert "PLAY_MAX_VERSION_CODE=2100000000" in script
+    assert ":app:bundleRelease :app:assembleRelease" in script
+    # The script never writes or prints a password.
+    assert "storePassword" not in script and "keyPassword" not in script
+    assert not re.search(r"(echo|printf)[^\n]*PASSWORD", script)
+    gradle = _text(APP / "build.gradle")
+    assert "System.getenv('SCOUT_ANDROID_KEYSTORE_PASSWORD')" in gradle
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_release_script_refuses_a_password_argument_and_a_missing_password(tmp_path: Path) -> None:
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    secret = "pw-should-not-echo-1234"
+    bad = subprocess.run(
+        ["bash", str(RELEASE), "--password", secret], capture_output=True, text=True, env=env, check=False
+    )
+    assert bad.returncode != 0
+    assert secret not in bad.stdout + bad.stderr
+    missing = subprocess.run(
+        ["bash", str(RELEASE), "--keystore", "/x.jks", "--google-services", "/x.json"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert missing.returncode != 0
+    assert "Set SCOUT_ANDROID_KEYSTORE_PASSWORD" in missing.stderr
+
+
+def test_wsl_toolchain_script_pins_versions_and_checksums() -> None:
+    script = _text(ANDROID / "scripts/setup-wsl-toolchain.sh")
+    assert re.search(r'^TEMURIN_SHA256="[0-9a-f]{64}"$', script, re.M)
+    assert re.search(r'^CMDLINE_TOOLS_SHA256="[0-9a-f]{64}"$', script, re.M)
+    assert 'PLATFORM="platforms;android-36"' in script
+    assert re.search(r'^BUILD_TOOLS="build-tools;36\.\d+\.\d+"$', script, re.M)

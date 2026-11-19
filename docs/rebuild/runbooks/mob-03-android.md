@@ -93,6 +93,22 @@ export ANDROID_HOME=~/Library/Android/sdk
 
 The bundle is `scout/mobile/android/app/build/outputs/bundle/release/app-release.aab`.
 
+### Step 3 on the Windows workstation (WSL Ubuntu 24.04)
+
+1. One time: run `scout/mobile/android/scripts/setup-wsl-toolchain.sh`. It installs JDK 21, the command-line tools and the SDK packages at pinned versions (`scout/mobile/android/README.md`).
+2. Copy the repository to a WSL folder, for example with `rsync` to `~/build/scout-android`. A build on `/mnt/c` is slow.
+3. Put the keystore password from the password manager in the variable `SCOUT_ANDROID_KEYSTORE_PASSWORD`. Do not give it as an argument.
+4. Run:
+
+   ```sh
+   scout/mobile/android/scripts/release-wsl.sh --keystore <path>/upload.jks --google-services <path>/google-services.json
+   ```
+
+   The default version code is the UTC time as `YYMMDDHH`. The default version name is `2.<YYYY.MMDD>`. Add `-PscoutVersionCode=<n>` or `-PscoutVersionName=<name>` to set them.
+5. The script prints the paths of the signed `.aab` (Play) and the signed universal `.apk` (direct install), their SHA-256 values and the SHA-256 of the upload certificate.
+
+A phone cannot update an app from the direct `.apk` (upload key) with a Play build (app signing key), or the reverse. Uninstall the app before you change the source.
+
 ## Step 4. Play Console: internal testing
 
 1. In Play Console, select "Create app". Name: Scout Guide. Type: App. Free.
@@ -198,7 +214,7 @@ The push hub (MOB-01, M8b) sends this FCM HTTP v1 message to an Android token (`
 ```
 
 - `data.link` is an app path, not a full URL. The shell script checks it (`scout/mobile/src/links.ts`, `safeAppPath`).
-- `channel_id` is `scout_alerts` (alerts) or `scout_mail` (mail, M8b). The app makes both channels.
+- `channel_id` is `scout_alerts` (alerts) or `scout_files` (File and AiR updates, kinds `file.*` and `air.*`). The app makes both channels. It deletes the old `scout_mail` channel.
 - Do not send `notification.image`. The phone would load the image directly. A portal image must never show (CLAUDE.md section 8).
 - A response `UNREGISTERED` or `404` means that the token is not valid. Delete the row.
 
