@@ -1,12 +1,11 @@
-// "Drive with me" (MOB-01, proposal-data-first.md section 10.5): the nearest listings to the phone.
+// "Drive with me" (MOB-01, proposal-data-first.md section 10.5): the card data of the listings near the car.
 //
-// The listing GeoJSON is already in the browser. These functions find the nearest listings in it.
-// They send no request. The map filters apply before: the caller gives the filtered collection.
-import type { Feature, FeatureCollection } from '../map/layers';
-import { relate, type Side } from './sides';
+// The listing GeoJSON is already in the browser. These functions read it. They send no request.
+// The map filters apply before: the caller gives the filtered collection. ./sides.ts picks the listings.
+// Owner, 2026-11-18: the drive mode has no voice. It speaks no alert.
+import type { Feature } from '../map/layers';
+import type { Side } from './sides';
 
-export const NEAREST_COUNT = 4;
-const EARTH_M = 6_371_008.8;
 const M_PER_MILE = 1609.344;
 const FT_PER_M = 3.28084;
 
@@ -35,18 +34,6 @@ export interface DriveCard {
 
 export const NO_MARKS: DriveMarks = { new: new Set(), priceChange: new Set() };
 
-function rad(d: number): number {
-	return (d * Math.PI) / 180;
-}
-
-/** Great-circle distance in meters between two points [lon, lat]. */
-export function distanceM(a: [number, number], b: [number, number]): number {
-	const dLat = rad(b[1] - a[1]);
-	const dLon = rad(b[0] - a[0]);
-	const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[1])) * Math.cos(rad(b[1])) * Math.sin(dLon / 2) ** 2;
-	return 2 * EARTH_M * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
 function num(v: unknown): number | null {
 	return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
@@ -62,29 +49,6 @@ export function markOf(id: number, marks: DriveMarks): DriveMark {
 	if (marks.new.has(id)) return 'new';
 	if (marks.priceChange.has(id)) return 'price_change';
 	return null;
-}
-
-/** Return the n nearest listings to the position [lon, lat], nearest first. Ties go by id. */
-export function nearest(
-	fc: FeatureCollection,
-	pos: [number, number],
-	marks: DriveMarks = NO_MARKS,
-	today: string = new Date().toISOString().slice(0, 10),
-	n: number = NEAREST_COUNT
-): DriveCard[] {
-	const best: { d: number; i: number; id: number }[] = [];
-	fc.features.forEach((f, i) => {
-		if (f.geometry?.type !== 'Point') return;
-		const c = f.geometry.coordinates as [number, number];
-		const id = Number(f.id ?? f.properties?.id);
-		if (!Array.isArray(c) || !Number.isFinite(c[0]) || !Number.isFinite(c[1]) || !Number.isInteger(id)) return;
-		const d = distanceM(pos, c);
-		if (best.length === n && (d > best[n - 1].d || (d === best[n - 1].d && id > best[n - 1].id))) return;
-		best.push({ d, i, id });
-		best.sort((x, y) => x.d - y.d || x.id - y.id);
-		if (best.length > n) best.pop();
-	});
-	return best.map(({ d, i, id }) => cardOf(fc.features[i], id, d, marks, today));
 }
 
 /** The card data of one point listing at the distance d (meters). */
@@ -108,29 +72,14 @@ export function cardOf(f: Feature, id: number, d: number, marks: DriveMarks = NO
 	};
 }
 
-/** Add the side of the road to each card. heading: the direction of travel in degrees. */
-export function withSides(cards: DriveCard[], pos: [number, number], heading: number): DriveCard[] {
-	return cards.map((c) => ({ ...c, side: relate(pos, heading, [c.lon, c.lat]).side }));
-}
-
 /** Distance text in US units: feet below 0.1 mile, else miles with one decimal. */
 export function distanceText(m: number): string {
 	if (m < 0.1 * M_PER_MILE) return `${Math.round((m * FT_PER_M) / 10) * 10} ft`;
 	return `${(m / M_PER_MILE).toFixed(1)} mi`;
 }
 
-/** Return the cards with a "new" mark that were not announced before. Add their ids to the announced set. */
-export function toAnnounce(cards: DriveCard[], announced: Set<number>): DriveCard[] {
-	const out = cards.filter((c) => c.mark === 'new' && !announced.has(c.id));
-	for (const c of out) announced.add(c.id);
-	return out;
-}
-
-/** Short spoken text for one new listing. */
-export function spokenText(card: DriveCard): string {
-	const parts = [card.side ? `New listing on the ${card.side}` : 'New listing nearby'];
-	if (card.price !== null) parts.push(`${Math.round(card.price / 1000)} thousand dollars`);
-	if (card.beds !== null) parts.push(`${card.beds} bedrooms`);
-	parts.push(`${distanceText(card.distanceM).replace(' mi', ' miles').replace(' ft', ' feet')} away`);
-	return parts.join(', ') + '.';
+/** Short facts for a narrow card, for example "3 bd · 2 ba · 1.8k sf". */
+export function shortFacts(c: Pick<DriveCard, 'beds' | 'baths' | 'sqft'>): string {
+	const sqft = c.sqft === null ? null : c.sqft >= 1000 ? `${(c.sqft / 1000).toFixed(1).replace(/\.0$/, '')}k sf` : `${c.sqft} sf`;
+	return [c.beds !== null ? `${c.beds} bd` : null, c.baths !== null ? `${c.baths} ba` : null, sqft].filter(Boolean).join(' · ');
 }

@@ -109,10 +109,11 @@
 
 	let clusterDistances = $state<ListingDistances | null>(null);
 	// Owner, 2026-11-18: a selected Saved Area hides the listings outside its shape (lib/map/areaFilter.ts).
+	// Drive with me shows the listings near the car, also outside the selected Saved Area.
 	let shown = $derived.by(() =>
 		filterToArea(
 			applyFilters(listings, filters, { areaIds: null, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) }),
-			savedArea?.geometry
+			driveMode.on ? null : savedArea?.geometry
 		)
 	);
 	// The Files of each listing: a File tab on its pill, and a half-pulled tile while it is selected.

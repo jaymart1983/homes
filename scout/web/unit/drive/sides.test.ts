@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { driveInsets } from '../../src/lib/drive/layout.ts';
-import { cardOf, spokenText, withSides } from '../../src/lib/drive/nearest.ts';
+import { cardOf, shortFacts } from '../../src/lib/drive/nearest.ts';
 import {
 	bearingDeg,
 	columnIds,
@@ -167,33 +167,35 @@ describe('left and right', () => {
 		assert.equal(relate(at(15, 0), c.heading!, at(30, 20)).side, 'left');
 	});
 
-	it('adds the side to the nearest cards and to the voice alert', () => {
+	it('gives the card data and short facts for a narrow card', () => {
 		const fc = listings([{ id: 1, east: 20, north: 15 }]);
 		const card = cardOf(fc.features[0], 1, 25, { new: new Set([1]), priceChange: new Set() });
-		const [withSide] = withSides([card], O, 90);
-		assert.equal(withSide.side, 'left');
-		assert.match(spokenText(withSide), /^New listing on the left, 500 thousand dollars/);
+		assert.equal(card.mark, 'new');
+		assert.equal(card.address, '1 Main St');
+		assert.equal(shortFacts(card), '3 bd · 2 ba · 1.8k sf');
+		assert.equal(shortFacts({ beds: 4, baths: null, sqft: 950 }), '4 bd · 950 sf');
 	});
 });
 
-describe('the 1-block selection', () => {
+describe('the 2-block selection', () => {
 	const fc = listings([
-		{ id: 1, east: 40, north: 15 }, // ahead left
+		{ id: 1, east: 50, north: 15 }, // ahead left
 		{ id: 2, east: 5, north: 20 }, // abeam left
-		{ id: 3, east: 100, north: 18 }, // ahead left, the fifth on the left: out
+		{ id: 3, east: 100, north: 18 }, // ahead left
 		{ id: 4, east: 60, north: -18 }, // ahead right
 		{ id: 5, east: -25, north: -18 }, // a little behind, right
 		{ id: 6, east: -45, north: 15 }, // 45 m behind: out
-		{ id: 7, east: 130, north: 15 }, // over 120 m: out
+		{ id: 7, east: 260, north: 15 }, // over 250 m: out
+		{ id: 11, east: 200, north: 20 }, // 200 m ahead left: in
 		{ id: 8, east: 70, north: 15 }, // ahead left
 		{ id: 9, east: 90, north: 15 }, // ahead left
-		{ id: 10, east: 0, north: -200 } // far: out
+		{ id: 10, east: 0, north: -300 } // far: out
 	]);
 
-	it('keeps 4 for each side within about 120 m and not more than 30 m behind, nearest along the road first', () => {
+	it('keeps each listing within about 250 m and not more than 40 m behind, nearest along the road first', () => {
 		const hits = relateAll(fc, O, 90);
 		const cols = pickSides(hits.values());
-		assert.deepEqual(columnIds(cols), { left: [2, 1, 8, 9], right: [4, 5] });
+		assert.deepEqual(columnIds(cols), { left: [2, 1, 8, 9, 3, 11], right: [4, 5] });
 		assert.equal(cols.left[0].place, 'abeam');
 		assert.equal(cols.left[1].place, 'ahead');
 		assert.equal(cols.right[1].place, 'abeam');
@@ -219,21 +221,28 @@ describe('the 1-block selection', () => {
 		const back = columnIds(pickSides(relateAll(fc, O, 270).values()));
 		assert.ok(back.right.includes(2));
 		assert.ok(back.left.includes(5));
-		assert.ok(!back.left.includes(1), 'listing 1 is 40 m behind after the turn');
+		assert.ok(!back.left.includes(1), 'listing 1 is 50 m behind after the turn');
 	});
 });
 
 describe('column hysteresis', () => {
 	it('keeps a card for 2 updates before a new card takes its place', () => {
-		let c = stabilize(NO_COLUMNS, { left: [1, 2, 3, 4], right: [] });
+		// A full stack of 4: a new card waits for a free place.
+		let c = stabilize(NO_COLUMNS, { left: [1, 2, 3, 4], right: [] }, 2, 4);
 		assert.deepEqual(columnIds(c).left, [1, 2, 3, 4]);
 		// Listing 5 replaces 1. Listing 1 stays for 2 updates.
-		c = stabilize(c, { left: [2, 3, 4, 5], right: [] });
+		c = stabilize(c, { left: [2, 3, 4, 5], right: [] }, 2, 4);
 		assert.deepEqual(columnIds(c).left, [2, 3, 4, 1]);
-		c = stabilize(c, { left: [2, 3, 4, 5], right: [] });
+		c = stabilize(c, { left: [2, 3, 4, 5], right: [] }, 2, 4);
 		assert.deepEqual(columnIds(c).left, [2, 3, 4, 1]);
-		c = stabilize(c, { left: [2, 3, 4, 5], right: [] });
+		c = stabilize(c, { left: [2, 3, 4, 5], right: [] }, 2, 4);
 		assert.deepEqual(columnIds(c).left, [2, 3, 4, 5]);
+	});
+
+	it('adds a new card at once when the stack has room, and keeps the old one for 2 updates', () => {
+		let c = stabilize(NO_COLUMNS, { left: [1, 2, 3, 4], right: [] });
+		c = stabilize(c, { left: [2, 3, 4, 5], right: [] });
+		assert.deepEqual(columnIds(c).left, [2, 3, 4, 5, 1]);
 	});
 
 	it('keeps a card that comes back within 2 updates', () => {

@@ -55,13 +55,16 @@ const LINE = collection(
 	].map((o) => ({ id: o.id, at: [START[0] + o.dLon, START[1]] as [number, number], price: o.price }))
 );
 
-// An east-west street through START. North of it (the left side when the car drives east): 11, 12, 13, 14.
+// An east-west street through START. North of it (the left side when the car drives east): 11 to 17.
 // South of it (the right side): 21, 22, 23.
 const STREET = collection([
 	{ id: 11, at: at(30, 25), price: 450000 },
 	{ id: 12, at: at(70, 25), price: 520000 },
 	{ id: 13, at: at(110, 25), price: 610000 },
-	{ id: 14, at: at(300, 25), price: 700000 },
+	{ id: 14, at: at(320, 25), price: 700000 },
+	{ id: 15, at: at(130, 25), price: 710000 },
+	{ id: 16, at: at(170, 25), price: 720000 },
+	{ id: 17, at: at(210, 25), price: 730000 },
 	{ id: 21, at: at(50, -25), price: 800000 },
 	{ id: 22, at: at(90, -25), price: 900000 },
 	{ id: 23, at: at(-60, -25), price: 950000 }
@@ -131,6 +134,19 @@ async function sideIds(page: Page, side: 'left' | 'right'): Promise<number[]> {
 		.evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-id'))));
 }
 
+/** The ids of the cards that the stack of a side shows now (not scrolled out of the stack). */
+async function shownInStack(page: Page, side: 'left' | 'right'): Promise<number[]> {
+	return page.getByTestId(`drive-stack-${side}`).evaluate((stack) => {
+		const box = stack.getBoundingClientRect();
+		return [...stack.querySelectorAll('[data-testid="drive-card"]')]
+			.filter((c) => {
+				const r = c.getBoundingClientRect();
+				return r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+			})
+			.map((c) => Number(c.getAttribute('data-id')));
+	});
+}
+
 /** Send one GPS fix and wait until the mode has it. */
 async function fixAt(page: Page, context: BrowserContext, p: [number, number]) {
 	const mode = page.getByTestId('drive-mode');
@@ -145,7 +161,7 @@ function bearing(page: Page): Promise<number> {
 	return page.evaluate(() => (window as unknown as { __scoutMap: { map: { getBearing(): number } } }).__scoutMap.map.getBearing());
 }
 
-test('driving along a street fills the left and right columns and turns the map heading-up', async ({ page, context, baseURL }) => {
+test('driving along a street fills the left and right stacks and turns the map heading-up', async ({ page, context, baseURL }) => {
 	await setup(page, context, baseURL!, STREET);
 	await context.setGeolocation({ longitude: at(-80, 0)[0], latitude: at(-80, 0)[1], accuracy: 8 });
 	await page.goto('/');
@@ -153,12 +169,13 @@ test('driving along a street fills the left and right columns and turns the map 
 	await startDrive(page);
 	await expect(page.getByTestId('drive-mode')).toHaveAttribute('data-layout', 'columns');
 	await expect(page.getByTestId('drive-mode')).toHaveAttribute('data-fixes', /[1-9]/);
+	await expect(page.getByTestId('drive-finding')).toHaveCount(0);
 	// Drive east in steps of 20 m.
-	for (const east of [-60, -40, -20, 0, 20]) await fixAt(page, context, at(east, 0));
+	for (const east of [-60, -40, -20, 0, 20, 40]) await fixAt(page, context, at(east, 0));
 
-	// North of the street is on the left, south is on the right. Abeam first, then ahead. 14 is too far.
-	// 23 is more than 30 m behind.
-	await expect.poll(() => sideIds(page, 'left')).toEqual([11, 12, 13]);
+	// North of the street is on the left, south is on the right. Abeam first, then ahead. 14 is over 250 m away.
+	// 23 is more than 40 m behind.
+	await expect.poll(() => sideIds(page, 'left')).toEqual([11, 12, 13, 15, 16, 17]);
 	await expect.poll(() => sideIds(page, 'right')).toEqual([21, 22]);
 	const left = page.getByTestId('drive-left').getByTestId('drive-card');
 	await expect(left.nth(0)).toContainText('$450,000');
@@ -167,8 +184,18 @@ test('driving along a street fills the left and right columns and turns the map 
 	await expect(left.nth(0)).toContainText(/\d+ ft · abeam/);
 	await expect(left.nth(0)).toContainText('New');
 	const right = page.getByTestId('drive-right').getByTestId('drive-card');
-	await expect(right.nth(0)).toContainText(/\d+ ft · ahead/);
+	await expect(right.nth(0)).toContainText(/\d+ ft · abeam/);
 	await expect(right.nth(0)).toContainText('Price change');
+	await expect(right.nth(1)).toContainText(/\d+ ft · ahead/);
+	// Each stack shows 4 cards. The left stack has 2 more. A scroll shows them.
+	await expect.poll(() => shownInStack(page, 'left')).toEqual([11, 12, 13, 15]);
+	await expect(page.getByTestId('drive-more-left')).toHaveText('+2 more');
+	await expect(page.getByTestId('drive-more-right')).toHaveCount(0);
+	await page.getByTestId('drive-stack-left').hover();
+	await page.mouse.wheel(0, 600);
+	await expect.poll(() => shownInStack(page, 'left')).toContain(17);
+	await expect(page.getByTestId('drive-more-left')).toHaveCount(0);
+	await page.mouse.wheel(0, -600);
 
 	// The map turns heading-up: the car drives east, so the bearing is about 90 degrees.
 	await expect.poll(async () => Math.abs((await bearing(page)) - 90), { timeout: 5000 }).toBeLessThan(3);
@@ -177,7 +204,7 @@ test('driving along a street fills the left and right columns and turns the map 
 	// The location marker shows the heading chevron. The map marks the side of each column listing.
 	await expect(page.getByTestId('drive-location')).toHaveAttribute('data-heading', /^(89|90|91)$/);
 	await expect(page.getByTestId('drive-heading')).toBeVisible();
-	await expect(page.locator('[data-testid="drive-side-tag"][data-side="left"]')).toHaveCount(3);
+	await expect(page.locator('[data-testid="drive-side-tag"][data-side="left"]')).toHaveCount(6);
 	await expect(page.locator('[data-testid="drive-side-tag"][data-side="right"]')).toHaveCount(2);
 	// The car is in the middle of the map width and low on the map (look-ahead).
 	const box = (await page.getByTestId('drive-location').boundingBox())!;
@@ -209,7 +236,7 @@ test('the drive mode keeps the screen on and sends no request per position', asy
 	const before = api.length;
 	await startDrive(page);
 	// No heading yet: the map is north-up, so the listings east of the car are on the right.
-	await expect.poll(() => sideIds(page, 'right')).toEqual([1]);
+	await expect.poll(() => sideIds(page, 'right')).toEqual([1, 2]);
 	await expect(page.getByTestId('drive-left')).toContainText('No listings on this side');
 	await expect(page.getByTestId('drive-status')).toContainText('stays on');
 	expect(await page.evaluate(() => (window as unknown as { __wake: string[] }).__wake)).toEqual(['screen']);
@@ -241,7 +268,7 @@ test('a tap on a drive card opens the listing panel', async ({ page, context, ba
 	await page.goto('/');
 	await waitForMap(page);
 	await startDrive(page);
-	await expect.poll(() => sideIds(page, 'right')).toEqual([1]);
+	await expect.poll(() => sideIds(page, 'right')).toEqual([1, 2]);
 	await page.getByTestId('drive-card').first().click();
 	await expect(page.getByText('1 Test St').first()).toBeVisible();
 	// The drive mode stays on under the panel.
@@ -255,7 +282,7 @@ test('on a 375 px phone the strips sit under the map and the listing panel opens
 	await waitForMap(page);
 	await startDrive(page);
 	await expect(page.getByTestId('drive-mode')).toHaveAttribute('data-layout', 'strips');
-	await expect.poll(() => sideIds(page, 'right')).toEqual([1]);
+	await expect.poll(() => sideIds(page, 'right')).toEqual([1, 2]);
 	// The left strip is in the left half, the right strip in the right half, both in the lower part of the screen.
 	const l = (await page.getByTestId('drive-left').boundingBox())!;
 	const r = (await page.getByTestId('drive-right').boundingBox())!;
@@ -298,5 +325,17 @@ test('on a 375 px phone the strips sit under the map and the listing panel opens
 	await noHorizontalScroll(page);
 	// The strips come back when the panel closes.
 	await panel.getByRole('button', { name: 'Close' }).click();
-	await expect.poll(() => sideIds(page, 'right')).toEqual([1]);
+	await expect.poll(() => sideIds(page, 'right')).toEqual([1, 2]);
+});
+
+test('a blocked location shows a clear message and no cards', async ({ page, context, baseURL }) => {
+	await setup(page, context, baseURL!);
+	await context.clearPermissions();
+	await page.goto('/');
+	await waitForMap(page);
+	await startDrive(page);
+	await expect(page.getByTestId('drive-finding')).toContainText('Location is blocked');
+	await expect(page.getByTestId('drive-card')).toHaveCount(0);
+	await expect(page.getByTestId('drive-location')).toHaveCount(0);
+	await expect(page.getByTestId('drive-stop')).toBeVisible();
 });

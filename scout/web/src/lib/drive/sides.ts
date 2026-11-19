@@ -2,7 +2,7 @@
 // and the listings of the two side columns.
 //
 // - Positions are [lon, lat]. A local flat projection (meters east, meters north) around the car is exact
-//   enough for one block.
+//   enough for a few blocks.
 // - Heading: degrees clockwise from north, 0 to 360.
 // - Side: the sign of the cross product of the heading unit vector and the vector from the car to the listing.
 //   A positive sign is the left side. A listing dead ahead (within SIDE_EPS_M of the line) goes to the right side.
@@ -21,15 +21,17 @@ export const COURSE_FIXES = 3;
 export const COURSE_M = 20;
 /** A shorter chord than this (meters) gives no course. */
 export const COURSE_MIN_M = 4;
-/** About one block: the radius of the side columns (meters). */
-export const BLOCK_M = 120;
-/** A listing more than this far behind the car (meters) leaves the columns. */
-export const BEHIND_M = 30;
+/** About two blocks: the radius of the side stacks (meters). Owner, 2026-11-18: 120 m was too tight for wide lots. */
+export const RADIUS_M = 250;
+/** A listing more than this far behind the car (meters) leaves the stacks. */
+export const BEHIND_M = 40;
 /** A listing within this distance along the road (meters) is "abeam". Further ahead is "ahead". */
-// A card more than BEHIND_M behind shows only while the hysteresis keeps it. It is "behind".
 export const ABEAM_M = 20;
-/** The most cards in one column. */
-export const SIDE_MAX = 4;
+// A card more than BEHIND_M behind shows only while the hysteresis keeps it. It is "behind".
+/** The cards that one side stack shows at a time. A swipe or a scroll shows the others. */
+export const SIDE_VISIBLE = 4;
+/** The most cards in one side stack. */
+export const STACK_MAX = 12;
 /** A listing closer than this (meters) to the line of travel is dead ahead or behind. It goes to the right side. */
 export const SIDE_EPS_M = 0.5;
 /** A card that drops out stays for this many more updates before a new card takes its place. */
@@ -170,7 +172,7 @@ export interface SideHit extends Relation {
 }
 
 /** Relate each point listing within maxM of the car. The map is keyed by listing id. */
-export function relateAll(fc: FeatureCollection, pos: [number, number], heading: number, maxM = BLOCK_M * 2): Map<number, SideHit> {
+export function relateAll(fc: FeatureCollection, pos: [number, number], heading: number, maxM = RADIUS_M * 2): Map<number, SideHit> {
 	const out = new Map<number, SideHit>();
 	fc.features.forEach((f, index) => {
 		if (f.geometry?.type !== 'Point') return;
@@ -192,11 +194,11 @@ export interface Columns<T> {
 }
 
 /**
- * The listings of each column: within BLOCK_M, not more than BEHIND_M behind.
+ * The listings of each column: within RADIUS_M, not more than BEHIND_M behind.
  * Ahead and abeam come before behind. Then the distance along the road, then the distance across it.
  */
-export function pickSides(hits: Iterable<SideHit>, max = SIDE_MAX): Columns<SideHit> {
-	const all = [...hits].filter((h) => h.distanceM <= BLOCK_M && h.along >= -BEHIND_M);
+export function pickSides(hits: Iterable<SideHit>, max = STACK_MAX): Columns<SideHit> {
+	const all = [...hits].filter((h) => h.distanceM <= RADIUS_M && h.along >= -BEHIND_M);
 	const behind = (h: SideHit) => (h.along < -ABEAM_M ? 1 : 0);
 	all.sort((a, b) => behind(a) - behind(b) || Math.abs(a.along) - Math.abs(b.along) || Math.abs(a.cross) - Math.abs(b.cross) || a.id - b.id);
 	return {
@@ -218,7 +220,7 @@ export const NO_COLUMNS: Columns<Slot> = { left: [], right: [] };
  * A new card takes a free place only. A listing shows in one column at a time.
  * The cards keep the order of the wanted list. Kept cards that are not wanted come last.
  */
-export function stabilize(prev: Columns<Slot>, want: Columns<number>, keep = KEEP_UPDATES, max = SIDE_MAX): Columns<Slot> {
+export function stabilize(prev: Columns<Slot>, want: Columns<number>, keep = KEEP_UPDATES, max = STACK_MAX): Columns<Slot> {
 	const kept: Columns<Slot> = { left: [], right: [] };
 	for (const s of ['left', 'right'] as const) {
 		kept[s] = prev[s]
