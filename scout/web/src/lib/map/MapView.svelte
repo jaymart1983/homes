@@ -760,6 +760,7 @@
 	{@const listing = peek.kind === 'listing'}
 	<PeekCard
 		testid={listing ? 'listing-peek' : 'map-peek'}
+		listingId={listing ? (peek.listingId ?? null) : null}
 		kind={peek.kind}
 		x={peek.x}
 		mid={peek.y}
