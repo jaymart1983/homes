@@ -35,6 +35,7 @@ from scout.api import (
     extensions,
     heat,
     jobs,
+    listing_refresh,
     listing_ui,
     listings,
     map_layers,
@@ -188,6 +189,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # PC-9: the property context of the listing panel (insurance, tax, hazards). Stored rows only.
     app.include_router(property_context.router)
     app.include_router(listing_ui.router)
+    app.include_router(listing_refresh.router)
     app.include_router(pwa.router)
     app.include_router(jobs.router)
     app.include_router(news.router)

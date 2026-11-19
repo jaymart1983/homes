@@ -24,6 +24,7 @@
 	import ListingTabBar from './ListingTabBar.svelte';
 	import PropertyContext from './PropertyContext.svelte';
 	import Provenance from './Provenance.svelte';
+	import { watchRefresh } from './refresh';
 	import ResearchTab from './ResearchTab.svelte';
 	import type { Listing, ListingEvent } from './types';
 
@@ -71,14 +72,25 @@
 
 	let listing = $state<Listing | null>(null);
 	let error = $state('');
+	// Detail refresh: true while a refresh waits. version reloads the photo grid after the refresh.
+	let refreshing = $state(false);
+	let version = $state(0);
 
 	$effect(() => {
 		const id = listingId;
 		listing = null;
 		error = '';
+		refreshing = false;
 		const ctrl = new AbortController();
 		api<Listing>(`/api/listings/${id}`, { signal: ctrl.signal })
-			.then((r) => (listing = r))
+			.then((r) => {
+				listing = r;
+				void watchRefresh(id, ctrl.signal, (b) => (refreshing = b)).then(async (done) => {
+					if (!done || ctrl.signal.aborted) return;
+					listing = await api<Listing>(`/api/listings/${id}`, { signal: ctrl.signal }).catch(() => listing);
+					version += 1;
+				});
+			})
 			.catch((err) => {
 				if (!ctrl.signal.aborted) error = errorText(err);
 			});
@@ -136,7 +148,10 @@
 		<!-- AI-11b: "Inside cluster X" or the distance, for each saved cluster rule. -->
 		<ListingClusters listingId={l.id} />
 
-		<Gallery listingId={l.id} summary={l.photos} listing={l} onreport={openReport} onref={openPanel} />
+		{#if refreshing}<p class="muted" title="Getting new photos and facts">Refreshing…</p>{/if}
+		{#key version}
+			<Gallery listingId={l.id} summary={l.photos} listing={l} onreport={openReport} onref={openPanel} />
+		{/key}
 
 		<!-- Owner, 2026-11-18: the monthly cost with the household mortgage defaults, right under the photos. -->
 		<MortgageSection listingId={l.id} />

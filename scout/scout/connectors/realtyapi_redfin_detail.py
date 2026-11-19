@@ -97,7 +97,7 @@ from psycopg.types.json import Jsonb
 
 from scout.api import photos
 from scout.connectors import realtyapi_normalize_records as normalize_records
-from scout.connectors.models_redfin import RedfinDetails, RedfinSchemaError, parse_detail
+from scout.connectors.models_redfin import DISPLAY_HIDDEN, RedfinDetails, RedfinSchemaError, parse_detail
 from scout.connectors.realtyapi_redfin_client import (
     CREDITS_PER_REQUEST,
     PROVIDER_KEY,
@@ -110,6 +110,7 @@ from scout.connectors.realtyapi_redfin_client import (
     RealtyApiResponseError,
 )
 from scout.egress import budget
+from scout.ingest import photos as photo_rows
 from scout.ingest.connector import Candidate, Connector, RawItem, RejectRecord, SkipRecord
 from scout.ingest.errors import RunStopped, is_network_error
 from scout.ingest.provider_state import SendRefused
@@ -558,6 +559,34 @@ def new_history(
         out.append(row)
         known.append((row.kind, row.at, row.price))
     return out
+
+
+def detail_photo_pairs(payload: Any) -> tuple[tuple[str, str | None], ...]:
+    """Return the (medium, large) photo URL pairs of a stored detail payload. The function is pure.
+
+    The list is aboveTheFold.mediaBrowserInfo.photos[]. Each item has photoUrls with nonFullScreenPhotoUrl
+    (medium) and fullScreenPhotoUrl (large). A hidden photo (displayLevel 5) gives no pair.
+    No stored response has shown this list yet. A payload without the list gives an empty tuple.
+    The caller checks the host and the path of each URL (scout.ingest.photos.accept_photos()).
+    """
+    above = payload.get("aboveTheFold") if isinstance(payload, Mapping) else None
+    media = above.get("mediaBrowserInfo") if isinstance(above, Mapping) else None
+    items = media.get("photos") if isinstance(media, Mapping) else None
+    if not isinstance(items, list):
+        return ()
+    pairs: list[tuple[str, str | None]] = []
+    for item in items:
+        if not isinstance(item, Mapping) or item.get("displayLevel") == DISPLAY_HIDDEN:
+            continue
+        urls = item.get("photoUrls")
+        if not isinstance(urls, Mapping):
+            continue
+        large = urls.get("fullScreenPhotoUrl")
+        medium = urls.get("nonFullScreenPhotoUrl") or urls.get("lightboxListUrl") or large
+        if not isinstance(medium, str):
+            continue
+        pairs.append((medium, large if isinstance(large, str) else None))
+    return tuple(pairs)
 
 
 def detail_data(details: RedfinDetails) -> DetailData:
@@ -1186,6 +1215,56 @@ async def apply_detail(
     return ApplyResult(listing_id, created, events, tuple(filled), tuple(warnings))
 
 
+async def apply_detail_photos(
+    conn: AsyncConnection,
+    *,
+    listing_id: int,
+    payload: Any,
+    source_id: int,
+    run_id: int | None,
+    actor: str,
+    seen_at: datetime,
+) -> int:
+    """Add the photos of a detail response to the listing. Return the count of live photos after the step.
+
+    The step writes only when the detail has more accepted photos than the listing has now
+    (a builder adds photos after the first sighting). It never marks a photo gone (complete=False).
+    The daily search stays the main photo source. A hidden listing gets no photo.
+    """
+    cur = await conn.execute(
+        """
+        SELECT l.hidden_at IS NULL, 'photo_count' = ANY(coalesce(l.locked_fields, '{}')),
+               (SELECT count(*) FROM core.listing_photo p WHERE p.listing_id = l.id AND p.gone_at IS NULL)
+          FROM core.listing l WHERE l.id = %s
+        """,
+        (listing_id,),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return 0
+    visible, locked, live = bool(row[0]), bool(row[1]), int(row[2])
+    pairs = detail_photo_pairs(payload)
+    accepted = len(photo_rows.accept_photos(pairs).photos)
+    if not visible or accepted <= live:
+        return live
+    await photo_rows.upsert_photos(
+        conn,
+        listing_id=listing_id,
+        pairs=pairs,
+        source_id=source_id,
+        run_id=run_id,
+        actor=actor,
+        seen_at=seen_at,
+        complete=False,
+    )
+    if not locked:
+        await conn.execute(
+            "UPDATE core.listing SET photo_count = %s WHERE id = %s AND coalesce(photo_count, 0) < %s",
+            (min(accepted, 32_767), listing_id, accepted),
+        )
+    return accepted
+
+
 def parse_payload(payload: Any) -> RedfinDetails:
     """Return the parsed detail of a stored payload (the sections of design 4.5). Raise RejectRecord."""
     if not isinstance(payload, Mapping):
@@ -1312,6 +1391,27 @@ async def write_stored_detail(
     )
     if records.status != normalize_records.STATUS_WRITTEN:
         stats.errors["records"] += 1
+    # Detail refresh (2026-11-18): photos that the detail has and the listing does not have yet.
+    # A failure here keeps the detail. The daily search still writes its photos.
+    try:
+        async with conn.transaction():
+            await apply_detail_photos(
+                conn,
+                listing_id=listing_id,
+                payload=payload,
+                source_id=ctx.source_id,
+                run_id=ctx.run_id,
+                actor=actor,
+                seen_at=fetched_at,
+            )
+    except _WRITE_ERRORS as exc:
+        stats.errors["photos"] += 1
+        log.warning(
+            "Run %s: the detail photos of listing %s were not written (%s).",
+            ctx.run_id,
+            listing_id,
+            type(exc).__name__,
+        )
     for warning in records.warnings:
         stats.warnings[warning.split(":", 1)[0]] += 1
     stats.written += 1

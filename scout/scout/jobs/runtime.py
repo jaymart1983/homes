@@ -74,6 +74,8 @@ KEEP_STOP_GRACE_S = 5.0
 CONNECTOR_MODULES: tuple[str, ...] = (
     # Work package L9b: the listing jobs (search refresh, details, OpenAPI watch).
     "scout.jobs.listings",
+    # Listing detail refresh (2026-11-18): on demand, daily, weekly and the one-off backfill.
+    "scout.jobs.listing_refresh",
     # OPT-HEAT: Census ACS demographics for areas. The provider row stays disabled after install.
     "scout.connectors.census_acs",
     # OPT-LAYERS: crime, air quality, weather, Google place IDs and Utah DABS.
