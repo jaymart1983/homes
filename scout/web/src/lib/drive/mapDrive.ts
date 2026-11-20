@@ -2,8 +2,10 @@
 // - The location marker is a blue dot with a white ring and a soft accuracy halo. A chevron shows the direction of
 //   travel while the car moves. The marker is an HTML marker, so it shows above each map layer at each zoom.
 // - Each listing of a side column gets a small tag "L" or "R" under its pill, in the color of its column.
-// - The camera follows the car. The map bearing is the heading (heading-up) or 0 (north-up). The map padding
+// - The camera follows the car. The map bearing is the heading (heading-up). The map padding
 //   (lib/drive/layout.ts) puts the car in the middle of the free width, low in the free height.
+// - Owner, 2026-11-19: a paused Drive (view.follow false) moves the marker only. The camera stays and the side tags go.
+//   The next follow goes back to street zoom.
 // - stop() removes the markers and turns the map back to north-up.
 import * as maplibregl from 'maplibre-gl';
 import { freeCenter, type Insets } from '../map/camera';
@@ -72,17 +74,30 @@ export class DriveMapLayer {
 	private readonly onZoom = () => this.sizeHalo();
 	private retries = 0;
 	/**
+	 * True while a finger or a mouse button is down on the map. A press stops the follow move. The camera then does
+	 * not move, so that the press can become a drag of the person (a drag pauses Drive).
+	 */
+	private pressed = false;
+	private readonly onPress = () => {
+		this.pressed = true;
+		if (this.retry) clearTimeout(this.retry);
+		this.retry = null;
+	};
+	private readonly onRelease = () => {
+		this.pressed = false;
+	};
+	/**
 	 * A move of the page (for example a padding ease after a panel change) can stop the follow move. It keeps the
 	 * center point of that moment. When the map is still and the car is not at its place, follow again.
 	 * A move of a person is left alone. The next GPS fix follows again.
 	 */
 	private readonly onMoveEnd = (e: { originalEvent?: unknown }) => {
 		if (this.wantZoom && this.map.getZoom() >= DRIVE_ZOOM - 0.05) this.wantZoom = false;
-		if (e.originalEvent || !this.view || this.onTarget() || this.retries >= MAX_RETRIES) return;
+		if (e.originalEvent || this.pressed || !this.view?.follow || this.onTarget() || this.retries >= MAX_RETRIES) return;
 		if (this.retry) clearTimeout(this.retry);
 		this.retry = setTimeout(() => {
 			this.retry = null;
-			if (!this.view || this.map.isMoving() || this.onTarget()) return;
+			if (this.pressed || !this.view?.follow || this.map.isMoving() || this.onTarget()) return;
 			this.retries++;
 			this.follow();
 		}, 60);
@@ -106,6 +121,11 @@ export class DriveMapLayer {
 		this.marker = new maplibregl.Marker({ element: this.root, rotationAlignment: 'map', pitchAlignment: 'map' });
 		map.on('zoom', this.onZoom);
 		map.on('moveend', this.onMoveEnd);
+		map.on('mousedown', this.onPress);
+		map.on('touchstart', this.onPress);
+		// The release can be outside the map. So listen on the window.
+		window.addEventListener('pointerup', this.onRelease, true);
+		window.addEventListener('pointercancel', this.onRelease, true);
 	}
 
 	update(v: DriveView): void {
@@ -116,9 +136,18 @@ export class DriveMapLayer {
 		this.chevron.style.display = v.heading === null ? 'none' : 'block';
 		this.root.dataset.heading = v.heading === null ? '' : String(Math.round(v.heading));
 		this.sizeHalo();
-		this.setTags(v.sides);
 		this.retries = 0;
-		this.follow();
+		if (!v.follow) {
+			// Paused: the person moves the map. The camera stays. The next follow goes back to street zoom.
+			if (this.retry) clearTimeout(this.retry);
+			this.retry = null;
+			this.setTags([]);
+			this.wantZoom = true;
+			this.first = true;
+			return;
+		}
+		this.setTags(v.sides);
+		if (!this.pressed) this.follow();
 	}
 
 	/** Move the map to the car with the bearing of the view. */
@@ -161,6 +190,10 @@ export class DriveMapLayer {
 	stop(): void {
 		this.map.off('zoom', this.onZoom);
 		this.map.off('moveend', this.onMoveEnd);
+		this.map.off('mousedown', this.onPress);
+		this.map.off('touchstart', this.onPress);
+		window.removeEventListener('pointerup', this.onRelease, true);
+		window.removeEventListener('pointercancel', this.onRelease, true);
 		if (this.retry) clearTimeout(this.retry);
 		this.marker.remove();
 		for (const t of this.tags.values()) t.marker.remove();

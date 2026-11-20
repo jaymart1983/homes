@@ -1,9 +1,13 @@
 <!--
 	"Drive with me" (MOB-01, proposal-data-first.md section 10.5). A passenger operates the phone.
+	- Owner, 2026-11-19: the "Locate me" button of the map starts, pauses and stops Drive (lib/map/locate.ts,
+	  ./driving.svelte.ts). This overlay has no Stop button, no status row and no compass.
 	- The mode starts watchPosition and a screen wake lock. Stop ends both.
 	- Start-up: "Finding your location…", then the location dot on the map, then the side cards.
 	- Owner, 2026-11-18: the map turns with the direction of travel (heading-up) and shows the car low in the middle
-	  of the map. The compass button changes between heading-up and north-up. The map shows a location marker.
+	  of the map. The map shows a location marker.
+	- Paused (a map move of the person): the side cards and the side tags hide, the camera stays, the marker moves.
+	  A pause of 1 hour or more stops Drive (./driving.svelte.ts).
 	- Owner, 2026-11-18: floating listing cards at each side. The left stack shows the listings on the left side of the
 	  road within about two blocks, the right stack the ones on the right side (./sides.ts). Each stack shows 4 cards.
 	  A swipe or a scroll shows the others ("+N more"). From 700 px the stacks float in the left and right quarters.
@@ -39,23 +43,24 @@
 		type SideHit,
 		type Slot
 	} from './sides';
-	import { ScreenWake, type WakeState } from './wake';
+	import { driveMode } from './driving.svelte';
+	import { ScreenWake } from './wake';
 
 	interface Props {
 		listings: FeatureCollection;
 		/** The car, the heading, the map bearing and the side listings for the map. Null at the start and at the end. */
 		ondrive: (view: DriveView | null) => void;
 		onselect: (id: number) => void;
-		onstop: () => void;
-		/** True while a panel is open. The mode then shows the status row only, so the panel has room. */
+		/** True while Drive is paused. The side cards hide and the camera does not follow. */
+		paused?: boolean;
+		/** True while a panel is open. The side cards then hide, so the panel has room. */
 		compact?: boolean;
 		/** The height of the drive part at the bottom in CSS pixels. The map page puts the open panel above it. */
 		height?: number;
 	}
 
-	let { listings, ondrive, onselect, onstop, compact = false, height = $bindable(0) }: Props = $props();
+	let { listings, ondrive, onselect, paused = false, compact = false, height = $bindable(0) }: Props = $props();
 
-	const NORTH_KEY = 'scout.drive.north';
 	const SIDES: Side[] = ['left', 'right'];
 
 	let pos = $state<[number, number] | null>(null);
@@ -64,14 +69,11 @@
 	let accuracy = $state<number | null>(null);
 	let course = $state<Course>({ heading: null, moving: false, speed: null });
 	let geoError = $state('');
-	let wake = $state<WakeState>('off');
 	let marks = $state<DriveMarks>(NO_MARKS);
-	let headingUp = $state(!readFlag(NORTH_KEY));
 	let cols = $state<Columns<Slot>>(NO_COLUMNS);
 	let thumbs = $state<Record<number, string | null>>({});
 	let winW = $state(1280);
 	let rootH = $state(0);
-	let statusH = $state(0);
 	let stacks = $state<Record<Side, HTMLElement | undefined>>({ left: undefined, right: undefined });
 	/** The cards under the visible part of each stack ("+N more"). */
 	let below = $state<Record<Side, number>>({ left: 0, right: 0 });
@@ -81,7 +83,7 @@
 	let sideHeading = $derived(course.heading ?? 0);
 	let hits = $derived<ReadonlyMap<number, SideHit>>(pos ? relateAll(listings, pos, sideHeading) : NO_HITS);
 	let columns = $derived({ left: columnCards(cols.left), right: columnCards(cols.right) });
-	let bearing = $derived(headingUp ? (course.heading ?? 0) : 0);
+	let bearing = $derived(course.heading ?? 0);
 
 	type SideCard = DriveCard & { place: Place };
 
@@ -114,28 +116,12 @@
 	/** The ids with a card request sent. A plain object: the view does not depend on it. */
 	const asked: Record<number, true> = {};
 	const tracker = new HeadingTracker();
-	const screen = new ScreenWake((s) => (wake = s));
+	const screen = new ScreenWake(() => {});
 	let watchId: number | null = null;
 	const ctrl = new AbortController();
 
-	function readFlag(key: string): boolean {
-		try {
-			return localStorage.getItem(key) === '1';
-		} catch {
-			return false;
-		}
-	}
-
-	function toggleHeadingUp() {
-		headingUp = !headingUp;
-		try {
-			localStorage.setItem(NORTH_KEY, headingUp ? '0' : '1');
-		} catch {
-			// The choice then lasts for this drive only.
-		}
-	}
-
 	function onPosition(p: GeolocationPosition) {
+		if (driveMode.expire()) return;
 		geoError = '';
 		const here: [number, number] = [p.coords.longitude, p.coords.latitude];
 		accuracy = Number.isFinite(p.coords.accuracy) ? p.coords.accuracy : null;
@@ -154,8 +140,8 @@
 	}
 
 	function onGeoError(e: GeolocationPositionError) {
-		if (e.code === e.PERMISSION_DENIED) geoError = 'Location is blocked. Allow it for Scout in the phone or browser settings.';
-		else if (!pos) geoError = 'No location yet. The mode tries again.';
+		if (e.code === e.PERMISSION_DENIED) geoError = 'Location access is off';
+		else if (!pos) geoError = 'No location yet';
 	}
 
 	/** The cards under the visible part of a stack. */
@@ -173,14 +159,16 @@
 	$effect(() => {
 		const p = pos;
 		if (!p) return;
+		const follow = !paused;
 		const sides: DriveView['sides'] = [];
-		for (const side of SIDES)
-			for (const s of cols[side]) {
-				const h = hits.get(s.id);
-				const c = h ? (listings.features[h.index]?.geometry?.coordinates as [number, number] | undefined) : undefined;
-				if (c) sides.push({ id: s.id, lon: c[0], lat: c[1], side });
-			}
-		const view: DriveView = { pos: p, accuracy, heading: course.moving ? course.heading : null, bearing, sides };
+		if (follow)
+			for (const side of SIDES)
+				for (const s of cols[side]) {
+					const h = hits.get(s.id);
+					const c = h ? (listings.features[h.index]?.geometry?.coordinates as [number, number] | undefined) : undefined;
+					if (c) sides.push({ id: s.id, lon: c[0], lat: c[1], side });
+				}
+		const view: DriveView = { pos: p, accuracy, heading: course.moving ? course.heading : null, bearing, sides, follow };
 		untrack(() => ondrive(view));
 	});
 
@@ -217,9 +205,9 @@
 			});
 	});
 
-	// The map page keeps an open panel above the drive part at the bottom.
+	// The map page keeps an open panel above the drive part at the bottom. A wide screen has no drive part there.
 	$effect(() => {
-		const next = wide ? statusH : rootH;
+		const next = wide ? 0 : rootH;
 		if (height !== next) height = next;
 	});
 
@@ -235,6 +223,14 @@
 			});
 		}
 		void screen.acquire();
+		// A paused Drive stops after 1 hour, also with no new GPS fix. A phone can stop the timers of a hidden page.
+		const expire = () => driveMode.expire();
+		const timer = setInterval(expire, 60_000);
+		document.addEventListener('visibilitychange', expire);
+		ctrl.signal.addEventListener('abort', () => {
+			clearInterval(timer);
+			document.removeEventListener('visibilitychange', expire);
+		});
 		api<{ new: number[]; price_change: number[] }>('/api/drive/marks', { signal: ctrl.signal })
 			.then((r) => (marks = { new: new Set(r.new), priceChange: new Set(r.price_change) }))
 			.catch(() => {
@@ -258,7 +254,7 @@
 			{#if geoError}{geoError}{:else}<span class="pulse" aria-hidden="true"></span>Finding your location…{/if}
 		</p>
 	{/if}
-	{#if pos && !compact}
+	{#if pos && !compact && !paused}
 		<div class="sides">
 			{#each SIDES as side (side)}
 				<section class="side {side}" style:--side={SIDE_COLOR[side]} data-testid={`drive-${side}`} aria-label={side === 'left' ? 'Listings on the left' : 'Listings on the right'}>
@@ -292,33 +288,10 @@
 			{/each}
 		</div>
 	{/if}
-	<div class="status" bind:offsetHeight={statusH}>
-		<strong class="title">Drive with me</strong>
-		<span class="muted small" data-testid="drive-status">
-			{#if geoError}No location{:else if !pos}Finding your location…{:else}±{Math.round(accuracy ?? 0)} m{/if}
-			· Screen {wake === 'on' ? 'stays on' : wake === 'unsupported' ? 'can turn off (no wake lock)' : wake === 'refused' ? 'can turn off' : 'off'}
-		</span>
-		<button
-			class="compass"
-			class:on={headingUp}
-			aria-pressed={headingUp}
-			aria-label={headingUp ? 'Heading up' : 'North up'}
-			title={headingUp ? 'Heading up. Tap for north up.' : 'North up. Tap for heading up.'}
-			onclick={toggleHeadingUp}
-			data-testid="drive-compass"
-		>
-			<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" style:transform={`rotate(${-bearing}deg)`}>
-				<path d="M12 2l4 10h-8z" fill="#d93025" />
-				<path d="M12 22l-4-10h8z" fill="currentColor" opacity="0.55" />
-			</svg>
-			<span class="nlabel">{headingUp ? 'Up' : 'N'}</span>
-		</button>
-		<button class="stop" onclick={onstop} data-testid="drive-stop">Stop</button>
-	</div>
 </div>
 
 <style>
-	/* Phone: the drive part floats at the bottom. The two half-width stacks, then the status row. */
+	/* Phone: the drive part floats at the bottom: the two half-width stacks. */
 	.drive {
 		--card-h: 72px;
 		--gap: 6px;
@@ -336,44 +309,6 @@
 	}
 	.drive > * {
 		pointer-events: auto;
-	}
-	.status {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 4px 10px;
-		padding: 6px 8px;
-		background: var(--surface);
-		border-radius: 14px;
-		box-shadow: var(--shadow);
-	}
-	.status .small {
-		flex: 1 1 120px;
-		font-size: 0.8rem;
-	}
-	.compass {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		min-width: var(--touch);
-		padding: 0 8px;
-	}
-	.compass svg {
-		transition: transform 0.9s linear;
-	}
-	.compass.on {
-		border-color: var(--accent);
-	}
-	.nlabel {
-		font-size: 0.75rem;
-		font-weight: 700;
-	}
-	.stop {
-		min-width: 72px;
-		background: var(--danger);
-		color: #fff;
-		border-color: var(--danger);
-		font-weight: 600;
 	}
 	.finding {
 		position: fixed;
@@ -574,25 +509,14 @@
 	.side.right .none {
 		align-self: flex-end;
 	}
-	@media (max-width: 699px) {
-		.title {
-			display: none;
-		}
-	}
 
-	/* From 700 px: the stacks float in the left and right quarters, the status row under the middle half. */
+	/* From 700 px: the stacks float in the left and right quarters. */
 	.drive.wide {
 		--card-h: 108px;
 		--gap: 8px;
 		inset: 0;
 		max-width: none;
 		margin: 0;
-	}
-	.wide .status {
-		position: absolute;
-		left: calc(25% + 8px);
-		right: calc(25% + 8px);
-		bottom: calc(8px + var(--safe-bottom));
 	}
 	.wide .sides {
 		display: contents;

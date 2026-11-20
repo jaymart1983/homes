@@ -1,9 +1,9 @@
 <!--
 	Map (start view). AiR rebuild, stream S5 (AIR-PLAN section 4, "S5 Map"), floating layout of the owner (2026-11-18).
 	The map is the background of each part. Each part floats over it:
-	- Top bar: the Profile button (layout), the Layers pill and one pill for each layer that is on, then Drive,
+	- Top bar: the Profile button (layout), the Layers pill and one pill for each layer that is on,
 	  the Saved Areas dropdown and the master search (addresses, areas, places and Files).
-	  A phone shows two rows: Drive, Saved Areas and the search, then the pills.
+	  A phone shows two rows: Saved Areas and the search, then the pills. A long press on "Locate me" starts Drive.
 	- The File tiles at the right edge (a strip at the bottom on a phone) and the File window next to them.
 	- The AiR bubble in the lower left corner. The listing panel and the other cards.
 	A panel that opens or closes keeps the map point at the center of the free part of the map (lib/shell/layout.ts).
@@ -150,8 +150,10 @@
 	/** The badge of the Filter button: the listing filters and the Files filter choices that are not the default. */
 	let filterCount = $derived(changed + filesStore.filterCount);
 	// MOB-01: "Drive with me". The mode uses the filtered listings that the map shows.
-	// MOB-01: the Profile popup turns Drive on and off (lib/drive/driving.svelte.ts).
+	// Owner, 2026-11-19: the "Locate me" button starts, pauses and stops Drive (lib/map/locate.ts, lib/drive/driving.svelte.ts).
 	let driving = $derived(driveMode.on);
+	// True while the map follows the car. A paused Drive is a normal map with the location dot.
+	let following = $derived(driveMode.following);
 	// The height of the Drive overlay. An open panel stays above the overlay (CSS variable --drive-h).
 	let driveHeight = $state(0);
 	// Owner, 2026-11-18: the car, the heading and the side listings for the map (lib/drive/mapDrive.ts).
@@ -324,7 +326,7 @@
 	/** The map edges that the floating panels cover. A change eases the map and keeps its center point. */
 	// Owner, 2026-11-18: with no open panel the drive mode sets the insets: the side columns and the look-ahead.
 	let insets = $derived(
-		driving && selection === null
+		following && selection === null
 			? driveInsets(winW, winH, driveHeight + 8)
 			: mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open, pull, wants })
 	);
@@ -335,7 +337,7 @@
 	 * the File window or the half-pulled tiles. In the wide drive mode they stay left of the right drive column.
 	 */
 	const CTRL_MARGIN = 12;
-	let ctrlRight = $derived(Math.max(insets.right, driving && driveWide(winW) ? Math.round(winW * COLUMN_SHARE) : 0) + CTRL_MARGIN);
+	let ctrlRight = $derived(Math.max(insets.right, following && driveWide(winW) ? Math.round(winW * COLUMN_SHARE) : 0) + CTRL_MARGIN);
 
 	function mapZoom(): number {
 		return viewZoom ?? 0;
@@ -817,10 +819,10 @@
 	class="wrap"
 	data-basemap={basemapKind ?? ''}
 	data-pane={selection?.kind === 'listing' ? 'listing' : undefined}
-	data-drive={driving ? (driveWide(winW) ? 'wide' : 'phone') : undefined}
+	data-drive={following ? (driveWide(winW) ? 'wide' : 'phone') : undefined}
 	data-resizing={widths.dragging ? 'true' : undefined}
 	style:--ctrl-right={`${ctrlRight}px`}
-	style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}
+	style:--drive-h={following ? `${driveHeight + 8}px` : '0px'}
 	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown, pull, widths.file)}px` : '0px'}
 	style:--file-w={`${fileWidth(winW, widths.file)}px`}
 	style:--listing-w={`${listingWidth(widths.listing)}px`}
@@ -861,11 +863,13 @@
 		{insets}
 		instantInsets={widths.dragging}
 		drive={driving ? driveView : null}
+		driveState={driveMode.state}
+		ondriveaction={(a) => driveMode[a]()}
 	/>
 
 	<div class="bar">
 		<!-- Owner, 2026-11-18: Profile (layout) and Layers at the left, the Filter button and the search at the right.
-		     The Areas, the layers that are on and their options are in the Layers popover. Drive is in the Profile popup. -->
+		     The Areas, the layers that are on and their options are in the Layers popover. "Locate me" starts Drive. -->
 		<div class="top">
 			<div class="left">
 				<button class="chip layers" aria-expanded={layersOpen} onclick={() => ((layersOpen = !layersOpen), (openPill = null))} data-testid="layers-chip" title="Layers and Areas">
@@ -935,7 +939,7 @@
 			listings={shown}
 			ondrive={(v) => (driveView = v)}
 			onselect={(id) => (selection = { kind: 'listing', id })}
-			onstop={() => (driveMode.on = false)}
+			paused={!following}
 			compact={selection !== null}
 			bind:height={driveHeight}
 		/>
@@ -1057,8 +1061,8 @@
 		/* clip, not hidden: a focused tile at the edge must not scroll the map sideways. */
 		overflow: clip;
 	}
-	/* Owner, 2026-11-18: Drive on a phone opens the listing panel full screen, above the bar. The Drive status row
-	   with Stop stays under it (lib/drive/DriveMode.svelte). */
+	/* Owner, 2026-11-18: Drive on a phone opens the listing panel full screen, above the bar. The side strips hide
+	   under it (lib/drive/DriveMode.svelte). */
 	.wrap[data-drive='phone'] :global(aside[data-testid='listing-panel']) {
 		z-index: 18;
 		top: calc(8px + var(--safe-top));

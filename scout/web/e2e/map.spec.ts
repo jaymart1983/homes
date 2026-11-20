@@ -361,11 +361,12 @@ test('the bar has Profile and Layers at the left, and Filter just left of the se
 	await expect(page.getByTestId('pill-bar')).toHaveCount(0);
 	// The Layers badge counts the layers that are on, apart from Listings: Campgrounds.
 	await expect(page.getByTestId('layers-count')).toHaveText('1');
-	// The Layers popover holds the Saved Areas (All by default) and the pills. Drive is in the Profile popup.
+	// The Layers popover holds the Saved Areas (All by default) and the pills. A long press on Locate starts Drive.
 	await expect(await areasButton(page)).toContainText('All');
 	await expect((await pillBar(page)).locator('[data-pill]')).toHaveText(['Listings (2)', 'Campgrounds (1)']);
 	await page.getByTestId('profile-button').click();
-	await expect(page.getByTestId('drive-chip')).toBeVisible();
+	await expect(page.getByTestId('profile-popup')).toBeVisible();
+	await expect(page.getByTestId('drive-chip')).toHaveCount(0);
 	await expect(page.getByRole('group', { name: 'Region' })).toHaveCount(0);
 });
 
@@ -495,7 +496,8 @@ test('Locate me: a tap moves the map to the location at street zoom with a blue 
 	await page.goto('/');
 	await waitForMap(page);
 	const locate = page.getByTestId('locate-me');
-	await expect(locate).toHaveAttribute('aria-label', 'Zoom to my location');
+	await expect(locate).toHaveAttribute('aria-label', 'Zoom to my location. Hold to drive.');
+	await expect(locate).toHaveAttribute('data-drive', 'off');
 	// No permission: a short note shows and the map does not move.
 	await locate.click();
 	await expect(page.getByTestId('locate-error')).toHaveText('Location access is off');
@@ -505,6 +507,15 @@ test('Locate me: a tap moves the map to the location at street zoom with a blue 
 	const l = (await locate.boundingBox())!;
 	expect(l.y).toBeGreaterThan(z.y + z.height);
 	expect(Math.abs(l.x + l.width - (z.x + z.width))).toBeLessThan(2);
+	// Owner bug, 2026-11-19: on a phone too, the zoom buttons and Locate are in the window and no other part covers them.
+	const vw = page.viewportSize()!.width;
+	for (const sel of ['.maplibregl-ctrl-zoom-in', '.maplibregl-ctrl-zoom-out', '[data-testid="locate-me"]']) {
+		const b = (await page.locator(sel).boundingBox())!;
+		expect(b.x).toBeGreaterThanOrEqual(0);
+		expect(b.x + b.width).toBeLessThanOrEqual(vw);
+		const top = await page.evaluate(([s, x, y]) => !!document.elementFromPoint(x as number, y as number)?.closest(s as string), [sel, b.x + b.width / 2, b.y + b.height / 2]);
+		expect(top, sel).toBe(true);
+	}
 	await context.grantPermissions(['geolocation']);
 	await context.setGeolocation({ longitude: SLC[0], latitude: SLC[1], accuracy: 20 });
 	await locate.click();
