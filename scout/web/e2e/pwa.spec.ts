@@ -64,7 +64,8 @@ test('the service worker installs under the policy, precaches the app and shows 
 		if (!shell) return [];
 		return (await (await caches.open(shell)).keys()).map((r) => new URL(r.url).pathname);
 	});
-	expect(cached).toContain('/manifest.webmanifest');
+	// The manifest stays out of the cache. The server sets its app name.
+	expect(cached).not.toContain('/manifest.webmanifest');
 	expect(cached).toContain('/icons/icon-192.png');
 	expect(cached.some((p) => p.startsWith('/_app/immutable/'))).toBe(true);
 	expect(cached.some((p) => p.startsWith('/api/') || p.startsWith('/map/'))).toBe(false);
