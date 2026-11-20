@@ -6,6 +6,7 @@ start (uvicorn exits). Each API router has its own auth dependency. No setting t
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import AsyncIterator
@@ -73,6 +74,35 @@ SHELL_ORIGINS = frozenset({"https://localhost", "capacitor://localhost"})
 IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
 
 
+# Owner, 2026-11-19: app-test installs on a phone next to prod with its own name.
+# SCOUT_APP_NAME and SCOUT_APP_SHORT_NAME change the name in the manifest and the iPhone home screen title.
+# Empty values keep the names of the build.
+APP_NAME_ENV = "SCOUT_APP_NAME"
+APP_SHORT_NAME_ENV = "SCOUT_APP_SHORT_NAME"
+_BUILD_NAME = '"name": "Scout Guide"'
+_BUILD_SHORT_NAME = '"short_name": "Scout"'
+_BUILD_IOS_TITLE = '<meta name="apple-mobile-web-app-title" content="Scout" />'
+
+
+def app_label_response(file: Path, status_code: int) -> Response | None:
+    """Return the manifest or index.html with the names of the environment. Return None with no name."""
+    name = (os.environ.get(APP_NAME_ENV) or "").strip()
+    short = (os.environ.get(APP_SHORT_NAME_ENV) or "").strip() or name
+    if not name or file.name not in ("manifest.webmanifest", "index.html"):
+        return None
+    text = file.read_text(encoding="utf-8")
+    if file.name == "index.html":
+        title = short.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+        body = text.replace(_BUILD_IOS_TITLE, f'<meta name="apple-mobile-web-app-title" content="{title}" />')
+        media = "text/html; charset=utf-8"
+    else:
+        body = text.replace(_BUILD_NAME, f'"name": {json.dumps(name)}').replace(
+            _BUILD_SHORT_NAME, f'"short_name": {json.dumps(short)}'
+        )
+        media = "application/manifest+json"
+    return Response(body, status_code=status_code, media_type=media, headers={"Cache-Control": INDEX_CACHE})
+
+
 class SpaStaticFiles(StaticFiles):
     """Serve the static web app. A path with no file gets index.html (client-side routes).
 
@@ -108,9 +138,12 @@ class SpaStaticFiles(StaticFiles):
         scope: Scope,
         status_code: int = 200,
     ) -> Response:
+        file = Path(full_path)
+        named = app_label_response(file, status_code)
+        if named is not None:
+            return named
         # Set the header here, so that a 304 response gets it too.
         response = super().file_response(full_path, stat_result, scope, status_code)
-        file = Path(full_path)
         if file.suffix == ".html":
             response.headers["Cache-Control"] = INDEX_CACHE
         elif "_app/immutable" in "/".join(file.parts):
