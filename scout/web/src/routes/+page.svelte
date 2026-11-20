@@ -23,6 +23,7 @@
 	import { COLUMN_SHARE, driveInsets, driveWide, type DriveView } from '../lib/drive/layout';
 	import AirBubble from '../lib/air/AirBubble.svelte';
 	import { airBubble } from '../lib/air/bubble.svelte';
+	import { aiMapFilter, boundsOf, chipText, onlyIds, type AiMapFilter } from '../lib/air/mapFilter.svelte';
 	import FileStack from '../lib/files/FileStack.svelte';
 	import FilesFilter from '../lib/files/FilesFilter.svelte';
 	import FileView from '../lib/files/FileView.svelte';
@@ -110,12 +111,29 @@
 	let clusterDistances = $state<ListingDistances | null>(null);
 	// Owner, 2026-11-18: a selected Saved Area hides the listings outside its shape (lib/map/areaFilter.ts).
 	// Drive with me shows the listings near the car, also outside the selected Saved Area.
+	// Owner, 2026-11-19: the map filter of AiR or AiF (lib/air/mapFilter.svelte.ts) replaces the listing filters
+	// and the Saved Area limit while it is on. The map shows exactly the listings that the AI found.
+	let aiFilter = $derived(aiMapFilter.current);
+	let aiIds = $derived(aiFilter ? new Set(aiFilter.ids) : null);
 	let shown = $derived.by(() =>
-		filterToArea(
-			applyFilters(listings, filters, { areaIds: null, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) }),
-			driveMode.on ? null : savedArea?.geometry
-		)
+		aiIds
+			? onlyIds(listings, aiIds)
+			: filterToArea(
+					applyFilters(listings, filters, { areaIds: null, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) }),
+					driveMode.on ? null : savedArea?.geometry
+				)
 	);
+	// A new AI map filter fits the map to its listings, with the insets of the open panels.
+	let fitNonce = 0;
+	$effect(() => {
+		const f = aiFilter;
+		if (!f || f.nonce === fitNonce || !listings.features.length) return;
+		fitNonce = f.nonce;
+		const box = boundsOf(untrack(() => shown));
+		if (!box) return;
+		const [[w, s], [e, n]] = box;
+		untrack(() => (camera = w === e && s === n ? { center: [w, s], zoom: Math.max(15, mapZoom()), nonce: Date.now() } : { bounds: box, nonce: Date.now() }));
+	});
 	// The Files of each listing: a File tab on its pill, and a half-pulled tile while it is selected.
 	let byListing = $derived(filesByListing(filesStore.tiles));
 	let mapData = $derived(prepareListings(shown, listingMarks.favorites, viewedListings.ids, new Date(), listingMarks.aiOnly, tabHues(byListing)));
@@ -351,6 +369,8 @@
 	function setFilters(f: ListingFilters) {
 		// A saved search from before can hold area ids. The Saved Areas of the map replace them.
 		f = { ...f, area_ids: [] };
+		// A filter choice of the person ends the AI map filter. The map then shows the filters of the person.
+		aiMapFilter.clear();
 		filters = f;
 		saveFilters(f);
 	}
@@ -867,6 +887,15 @@
 		ondriveaction={(a) => driveMode[a]()}
 	/>
 
+	<!-- The map filter of AiR or AiF. The × shows the filters and the Area of the person again.
+	     A desktop shows it next to the Filter button. A phone shows it under the bar, clear of the zoom buttons. -->
+	{#snippet aiChip(f: AiMapFilter)}
+		<div class="chip ai-chip" data-testid="ai-map-chip" title={`${f.persona} filters the map: ${f.label}`}>
+			<span class="ai-text">{chipText(f)}</span>
+			<button class="ai-x" data-testid="ai-map-clear" onclick={() => aiMapFilter.clear()} title="Show all listings again" aria-label="Show all listings again">×</button>
+		</div>
+	{/snippet}
+
 	<div class="bar">
 		<!-- Owner, 2026-11-18: Profile (layout) and Layers at the left, the Filter button and the search at the right.
 		     The Areas, the layers that are on and their options are in the Layers popover. "Locate me" starts Drive. -->
@@ -878,6 +907,7 @@
 				</button>
 			</div>
 			<div class="row">
+				{#if aiFilter && desk}{@render aiChip(aiFilter)}{/if}
 				<button
 					class="chip filter"
 					class:on={filterCount > 0}
@@ -893,6 +923,9 @@
 				<SearchBox {index} {onpick} />
 			</div>
 		</div>
+		{#if aiFilter && !desk}
+			<div class="ai-under">{@render aiChip(aiFilter)}</div>
+		{/if}
 		{#if openInfo && openInfo.key !== 'listings' && openInfo.key !== 'clusters'}
 			{@const key = openInfo.key}
 			<LayerPopover title={openInfo.count !== null ? `${openInfo.label} (${openInfo.count})` : openInfo.label} {key} onhide={() => hideLayer(key)} onclose={() => (openPill = null)}>
@@ -961,7 +994,7 @@
 				{viewBounds}
 				pending={pendingArea}
 				onareas={(list) => (savedAreas = list)}
-				onselect={(a) => selectArea(a)}
+				onselect={(a) => (aiMapFilter.clear(), selectArea(a))}
 				ondraw={() => ((layersOpen = false), startDraw())}
 				oncancelpending={() => (pendingArea = null)}
 			/>
@@ -1195,6 +1228,50 @@
 		border-color: var(--accent);
 		color: var(--accent);
 		font-weight: 600;
+	}
+	/* The AI map filter chip: next to the Filter button. On a phone under the bar at the left, clear of the zoom buttons. */
+	.ai-chip {
+		flex: 0 1 auto;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		min-width: 0;
+		max-width: 320px;
+		min-height: var(--touch);
+		padding: 0 4px 0 12px;
+		border: 1px solid var(--accent);
+		background: var(--surface);
+		color: var(--accent);
+		font-weight: 600;
+	}
+	.ai-text {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.ai-x {
+		flex: none;
+		min-width: 28px;
+		min-height: 28px;
+		padding: 0;
+		border: none;
+		border-radius: 50%;
+		background: transparent;
+		color: inherit;
+		font-size: 1.1rem;
+		line-height: 1;
+	}
+	.ai-x:hover,
+	.ai-x:focus-visible {
+		background: var(--surface-2);
+	}
+	.ai-under {
+		display: flex;
+		max-width: calc(100% - 56px);
+	}
+	.ai-under .ai-chip {
+		max-width: 100%;
+		min-height: 34px;
 	}
 	.seg {
 		display: inline-flex;

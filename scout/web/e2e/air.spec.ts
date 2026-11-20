@@ -2,7 +2,7 @@
 // The tests answer each /api/air/ request. A test EventSource replaces the live event stream.
 // AiR is a mascot bubble on the map (owner, 2026-11-18). Each test opens its chat panel first.
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
-import { guardNetwork, mapCenter, mapPadding, mockApi, samplePadding, waitForMap } from './helpers';
+import { guardNetwork, mapCenter, mapPadding, mockApi, noHorizontalScroll, samplePadding, waitForMap } from './helpers';
 
 const SPEND = { cap_usd: 100, spent_usd: 12.3, reserved_usd: 0, period_start: '2026-11-01', resets_on: '2026-12-01', paused: false };
 const TID = 7;
@@ -204,4 +204,54 @@ test('the map keeps its center point while the AiR chat opens and closes, with a
 	await page.mouse.click(700, 500);
 	await expect(page.getByTestId('air-panel')).toBeHidden();
 	await expect.poll(() => mapPadding(page)).toMatchObject({ left: 0 });
+});
+
+/** The ids of the listing dots that the map draws, and the listing ids of the AiR scope in view. */
+async function dotIds(page: Page): Promise<number[]> {
+	return page.evaluate(() => {
+		const m = (window as unknown as { __scoutMap: { map: { queryRenderedFeatures(o: unknown): { properties: { id: number } }[] } } }).__scoutMap.map;
+		return [...new Set(m.queryRenderedFeatures({ layers: ['listings-dots'] }).map((f) => Number(f.properties.id)))].sort();
+	});
+}
+
+async function scopeIds(page: Page): Promise<number[]> {
+	return page.evaluate(() => {
+		const s = (window as unknown as { __scoutScope: { snapshot(): { visible_listing_ids: number[] } } }).__scoutScope.snapshot();
+		return [...s.visible_listing_ids].sort();
+	});
+}
+
+async function jumpTo(page: Page, center: [number, number], zoom: number) {
+	await page.evaluate(([c, z]) => (window as unknown as { __scoutMap: { map: { jumpTo(o: unknown): void } } }).__scoutMap.map.jumpTo({ center: c, zoom: z }), [center, zoom] as const);
+	await waitForMap(page);
+}
+
+test('a reply with a map filter shows only its listings and a chip, and × clears it', async ({ page, context, baseURL }) => {
+	await open(page, context, baseURL!);
+	await waitForMap(page);
+	// The filter of the person: listing 2 is out of band and hidden.
+	await jumpTo(page, [-111.82, 40.68], 9);
+	await expect.poll(() => dotIds(page)).toEqual([1, 3]);
+	// Move the map away. AiR filters the map to listings 2 and 3 (list_listings with show_on_map).
+	await jumpTo(page, [-104.99, 39.74], 9);
+	const actions = [{ kind: 'map', label: 'Big lots', ids: [2, 3], total: 2 }];
+	await emit(page, 'message', { message: msg(3, { body: 'Two homes are on the map.', actions }) });
+	const chip = page.getByTestId('ai-map-chip');
+	await expect(chip).toContainText('AiR: Big lots · 2');
+	// The map entry is no quick-reply button.
+	await expect(page.getByTestId('air-action')).toHaveCount(0);
+	// The map fits to the two listings. Listing 1 stays hidden.
+	await expect.poll(() => scopeIds(page)).toEqual([2, 3]);
+	await jumpTo(page, [-111.82, 40.68], 9);
+	await expect.poll(() => dotIds(page)).toEqual([2, 3]);
+	// × shows the listings of the person again. The map does not move.
+	await expect(page.getByTestId('ai-map-clear')).toHaveAttribute('title', 'Show all listings again');
+	await page.getByTestId('ai-map-clear').click();
+	await expect(chip).toHaveCount(0);
+	await expect.poll(() => dotIds(page)).toEqual([1, 3]);
+	// "Show on map" on the reply applies the filter again.
+	await page.getByTestId('air-map-show').click();
+	await expect(chip).toContainText('AiR: Big lots · 2');
+	await expect.poll(() => scopeIds(page)).toEqual([2, 3]);
+	await noHorizontalScroll(page);
 });

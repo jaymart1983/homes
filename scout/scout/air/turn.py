@@ -175,6 +175,17 @@ def reply_actions(ctx: tools.ToolCtx | None) -> list[dict[str, str]]:
     return []
 
 
+def map_action(ctx: tools.ToolCtx | None) -> list[dict[str, Any]]:
+    """Return the map filter entry of a reply: [{kind "map", label, ids, total}] or [].
+
+    The entry goes into core.air_message.actions next to the buttons. It has no reply text, so the web app
+    shows no quick-reply button for it. The web app filters the map to the ids.
+    """
+    if ctx is None or ctx.map_filter is None:
+        return []
+    return [{"kind": tools.MAP_ACTION_KIND, **ctx.map_filter}]
+
+
 def join_text(parts: Sequence[str]) -> str:
     return "\n\n".join(p.strip() for p in parts if p and p.strip())
 
@@ -411,7 +422,7 @@ async def _finish(
                 refs.append({"type": "file", "id": file_id, "label": title})
         for run_id in ctx.runs_started:
             refs.append({"type": "run", "id": run_id, "label": allowed.get(("run", run_id), f"Run {run_id}")})
-    actions = reply_actions(ctx) if state == "done" else []
+    actions: list[dict[str, Any]] = [*reply_actions(ctx), *map_action(ctx)] if state == "done" else []
     async with pool.connection() as conn, conn.transaction():
         # A stopped reply keeps its state and text. It gets no new message event.
         cur = await conn.execute(

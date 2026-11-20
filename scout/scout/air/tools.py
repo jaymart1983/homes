@@ -159,6 +159,8 @@ class ToolCtx:
     user_text: str = ""
     #: start_file handed a File to AiF: (file id, title). The turn then ends with one short line.
     handoff: tuple[int, str] | None = None
+    #: The map filter of the reply (list_listings with show_on_map): {ids, label, total}. The last call wins.
+    map_filter: dict[str, Any] | None = None
 
     def ref(self, kind: str, rid: Any, label: Any) -> None:
         if isinstance(rid, int) and not isinstance(rid, bool) and rid > 0 and len(self.refs) < 400:
@@ -421,9 +423,87 @@ def _cut_note(total: int, shown: int, noun: str) -> str:
     )
 
 
+#: The most listing ids of one map filter (list_listings with show_on_map).
+MAP_MAX_IDS = 5000
+MAP_LABEL_MAX = 60
+#: The kind of the map filter entry in core.air_message.actions. The web app shows it on the map.
+MAP_ACTION_KIND = "map"
+_MAP_IDS_SQL = """
+SELECT l.id
+  FROM core.listing l
+ WHERE {where}
+ ORDER BY l.id
+ LIMIT %(map_limit)s
+"""
+
+
+def _money_text(usd: float) -> str:
+    if usd >= 1_000_000:
+        return f"${usd / 1_000_000:.2f}".rstrip("0").rstrip(".") + "M"
+    return f"${round(usd / 1000)}k"
+
+
+def _day_text(value: str) -> str:
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return value
+    return f"{day:%a} {day.month}/{day.day}"
+
+
+def map_label(a: Mapping[str, Any]) -> str:
+    """Return the short chip text of a map filter. The text of the model wins. Else the filters give it."""
+    given = " ".join(str(a.get("map_label") or "").split())
+    if given:
+        return given[:MAP_LABEL_MAX]
+    parts: list[str] = []
+    if (a.get("min_beds") or 0) > 0:
+        parts.append(f"{a['min_beds']}+ bd")
+    if (a.get("min_baths") or 0) > 0:
+        parts.append(f"{a['min_baths']:g}+ ba")
+    low, high = a.get("min_price") or 0, a.get("max_price") or 0
+    if low > 0 and high > 0:
+        parts.append(f"{_money_text(low)}-{_money_text(high)}")
+    elif high > 0:
+        parts.append(f"under {_money_text(high)}")
+    elif low > 0:
+        parts.append(f"over {_money_text(low)}")
+    if (a.get("min_sqft") or 0) > 0:
+        parts.append(f"{a['min_sqft']:,}+ sqft")
+    if (a.get("min_garage") or 0) > 0:
+        parts.append(f"{a['min_garage']}+ garage")
+    if a.get("status"):
+        parts.append(str(a["status"]).replace("_", " "))
+    start, end = a.get("open_house_from") or "", a.get("open_house_to") or ""
+    if start or end:
+        days = "-".join(_day_text(d) for d in (start, end) if d)
+        parts.append(f"open house {days}")
+    if a.get("place"):
+        parts.append(place.clean_place(str(a["place"])))
+    return (", ".join(parts) or "Listings")[:MAP_LABEL_MAX]
+
+
+async def _show_on_map(
+    ctx: ToolCtx, conn: AsyncConnection, where: list[str], params: dict[str, Any], a: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Find all ids of the filter (not only the page) and keep them as the map filter of the reply."""
+    sql = _MAP_IDS_SQL.format(where=" AND ".join(where))
+    rows = await events.fetch(conn, sql, {**params, "map_limit": MAP_MAX_IDS + 1})
+    ids = [int(r["id"]) for r in rows]
+    if len(ids) > MAP_MAX_IDS:
+        return {
+            "map": "not_shown",
+            "count": f"more than {MAP_MAX_IDS}",
+            "map_note": f"The map takes {MAP_MAX_IDS} listings or fewer. Narrow the filters and call again.",
+        }
+    ctx.map_filter = {"ids": ids, "label": map_label(a), "total": len(ids)}
+    return {"map": "shown", "count": len(ids)}
+
+
 async def list_listings(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
     resolved = await resolve_scope(ctx, conn, a)
     where, params, info = await listing_filter(conn, resolved, a)
+    shown = await _show_on_map(ctx, conn, where, params, a) if a.get("show_on_map") is True else {}
     asked = int(a.get("limit") or 0)
     offset = max(0, int(a.get("offset") or 0))
     params.update(limit=_limit(asked), offset=offset)
@@ -433,6 +513,7 @@ async def list_listings(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) 
     rows = await events.fetch(conn, _LISTING_SQL.format(where=" AND ".join(where)), params)
     total = int(rows[0]["total"]) if rows else 0
     out: dict[str, Any] = {
+        **shown,
         "scope_used": resolved.describe(),
         "total": total,
         "truncated": total > offset + len(rows),
@@ -441,7 +522,8 @@ async def list_listings(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) 
     if out["truncated"]:
         out["note"] = _cut_note(total, len(rows), "listings")
         # Only the row cap of the tool cuts the set. A small limit that AiR asks for is a choice.
-        if asked <= 0 or asked >= MAX_ROWS:
+        # The map shows the full set, so a shown map needs no "Quick summary, or a File?" question.
+        if (asked <= 0 or asked >= MAX_ROWS) and shown.get("map") != "shown":
             ctx.truncated = max(ctx.truncated, total)
     return _with_place(out, info, total)
 
@@ -1606,7 +1688,8 @@ TOOLS: tuple[AirTool, ...] = (
         "address, price, beds, baths, sqft, status, point, photo_count, url and open_house_at (the next open "
         "house start in the open house days, if any). truncated is true when total "
         'is more than the rows. place or bbox narrow the scope with no map move. Send 0, "" or [] for no '
-        "filter.",
+        "filter. show_on_map true also filters the user's map to ALL matching listings (not only the rows) "
+        'and fits the map to them. The result then has "map" and "count".',
         _obj(
             {
                 "scope": SCOPE,
@@ -1627,6 +1710,15 @@ TOOLS: tuple[AirTool, ...] = (
                 ),
                 "limit": _int("Rows to return, 50 or fewer. 0: 50."),
                 "offset": _int("Rows to skip for the next page. 0: none."),
+                "show_on_map": {
+                    "type": "boolean",
+                    "description": "true: show only the matching listings on the user's map. false: no map "
+                    "change.",
+                },
+                "map_label": _text(
+                    'Short chip text of the map filter, 60 characters or fewer, for example "4+ bd, under '
+                    '$600k, open house Sat-Sun". "": built from the filters.'
+                ),
             }
         ),
         list_listings,

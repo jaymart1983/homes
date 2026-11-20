@@ -37,6 +37,7 @@
 		type StreamBuf
 	} from './stream';
 	import Mascot from './Mascot.svelte';
+	import { aiMapFilter, mapFilterOf } from './mapFilter.svelte';
 	import type { AirRef, AirState, Msg, Run, Spend, Thread } from './types';
 
 	interface Props {
@@ -52,7 +53,7 @@
 	}
 	let { fileId, compact = false, onfile, onstate, lead, tail }: Props = $props();
 	/** The persona: AiF in a File thread, AiR in the main thread. */
-	let persona = $derived(fileId ? 'AiF' : 'AiR');
+	let persona = $derived<'AiR' | 'AiF'>(fileId ? 'AiF' : 'AiR');
 
 	const MAX_TEXT = 4000;
 
@@ -110,6 +111,18 @@
 		now = lastEventAt;
 	}
 
+	/** The replies with a map filter that this thread saw. A new one filters the map once. Old ones do not. */
+	// A plain object: the view does not depend on it.
+	const mapSeen: Record<number, true> = {};
+
+	/** A new reply with a map filter (list_listings with show_on_map) filters the map at once. */
+	function takeMapFilter(m: Msg, apply: boolean): void {
+		const f = mapFilterOf(m);
+		if (!f || mapSeen[m.id]) return;
+		mapSeen[m.id] = true;
+		if (apply) aiMapFilter.apply(persona, m.id, f);
+	}
+
 	function putMessage(m: Msg): void {
 		messages = upsert(messages, m);
 		if (m.state !== 'streaming' && streams[m.id]) {
@@ -129,7 +142,10 @@
 			thread = view.thread;
 			messages = [];
 			streams = {};
-			for (const m of view.messages) messages = upsert(messages, m);
+			for (const m of view.messages) {
+				messages = upsert(messages, m);
+				takeMapFilter(m, false);
+			}
 			runs = view.runs;
 			spend = view.spend;
 			error = '';
@@ -144,6 +160,7 @@
 				message(m) {
 					touch();
 					putMessage(m);
+					takeMapFilter(m, true);
 				},
 				run(r) {
 					touch();
@@ -404,6 +421,16 @@ ${r.error}` : r.task}>
 					{/if}
 					{#if isLast && canRetry}
 						<button class="retry" data-testid="air-retry" onclick={retry} disabled={working}>Retry</button>
+					{/if}
+					{@const mf = mapFilterOf(m)}
+					{#if mf}
+						<button
+							class="retry"
+							data-testid="air-map-show"
+							aria-pressed={aiMapFilter.current?.msgId === m.id}
+							onclick={() => aiMapFilter.apply(persona, m.id, mf)}
+							title={`Show these listings on the map: ${mf.label} · ${mf.total}`}>Show on map</button
+						>
 					{/if}
 				{/if}
 				{#if chipRefs(m.refs).length}

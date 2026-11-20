@@ -464,3 +464,54 @@ def test_a_big_loop_request_is_counted_not_guessed(adb: dict[str, Any]) -> None:
     out = run_turn(adb, client, thread_id, reply_id)
     assert out["state"] == "done", _reply(adb, reply_id)["body"]
     assert len(client.counts) >= 1
+
+
+def test_show_on_map_keeps_the_full_id_set_on_the_reply(adb: dict[str, Any], monkeypatch: Any) -> None:
+    """list_listings with show_on_map: all matching ids (not only the page) go into the reply actions.
+
+    The last show_on_map call of the turn wins. A call with no show_on_map does not clear it.
+    """
+    from scout.air import tools
+
+    thread_id, reply_id = dbutil.make_thread(adb["dsn"], adb["users"]["jason"], text="Show them on the map")
+    under = {"scope": "view", "max_price": 600000, "limit": 1, "show_on_map": True}
+    under["map_label"] = " Under  $600k"
+    calls = [
+        dbutil.tool_use("list_listings", {"scope": "view", "min_price": 600000, "show_on_map": True}, "t1"),
+        dbutil.tool_use("list_listings", under, "t2"),
+    ]
+    client = dbutil.FakeClient(
+        [
+            dbutil.message("tool_use", calls),
+            dbutil.message("tool_use", [dbutil.tool_use("list_listings", {"scope": "view"}, "t3")]),
+            dbutil.message("end_turn", [dbutil.text("One home is on the map.")]),
+        ]
+    )
+    assert run_turn(adb, client, thread_id, reply_id)["state"] == "done"
+    blocks = client.requests[1]["messages"][-1]["content"]
+    first, second = (json.loads(b["content"]) for b in blocks if b.get("type") == "tool_result")
+    assert first["map"] == "shown" and first["count"] == 2 and len(first["rows"]) == 2
+    assert second["map"] == "shown" and second["count"] == 1
+    plain = json.loads(client.requests[2]["messages"][-1]["content"][0]["content"])
+    assert "map" not in plain
+    with psycopg.connect(adb["dsn"]) as conn:
+        row = conn.execute("SELECT actions FROM core.air_message WHERE id = %s", (reply_id,)).fetchone()
+    assert row[0] == [{"kind": "map", "label": "Under $600k", "ids": [1], "total": 1}]
+
+    # The chip text from the filters, when the model gives none.
+    label = tools.map_label(
+        {"min_beds": 4, "max_price": 600000, "open_house_from": "2026-11-21", "open_house_to": "2026-11-22"}
+    )
+    assert label == "4+ bd, under $600k, open house Sat 11/21-Sun 11/22"
+
+    # Above the id cap, the map does not change and the model gets a note.
+    monkeypatch.setattr(tools, "MAP_MAX_IDS", 1)
+
+    async def over_cap() -> tuple[Any, Any]:
+        async with await psycopg.AsyncConnection.connect(adb["worker"], autocommit=True) as conn:
+            ctx = tools.ToolCtx(pool=None, thread_id=thread_id, user_id=None, snapshot={}, mode="chat")  # type: ignore[arg-type]
+            out = await tools.list_listings(ctx, conn, {"scope": "all", "show_on_map": True})
+            return out, ctx.map_filter
+
+    out, kept = asyncio.run(over_cap())
+    assert out["map"] == "not_shown" and "Narrow" in out["map_note"] and kept is None
