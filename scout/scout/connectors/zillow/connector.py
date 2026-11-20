@@ -42,12 +42,14 @@ from scout.connectors.zillow.rows import normalize, raw_item
 from scout.connectors.zillow.sink import SOURCE_SLUG, install_listing_sink
 from scout.connectors.zillow.slices import (
     BAND,
+    FIRST_PULL_BAND,
     Page,
     PriceSlice,
     SliceResult,
     covers_band,
     expected_requests,
     plan_slices,
+    planned_rows,
     sweep,
 )
 from scout.egress.budget import BudgetedClient, search_run_credit_limit
@@ -67,13 +69,29 @@ SCHEDULE_KIND = "listings.zillow_sweep"
 LOCATIONS: Mapping[str, str] = {
     "ut-salt-lake-county": "Salt Lake County, UT",
     "ut-lehi": "Lehi, UT",
-    "id-ada-county": "Ada County, ID",
 }
 # File name prefix of the first pull for each collection area.
-FILE_AREAS: Mapping[str, str] = {"slco": "ut-salt-lake-county", "lehi": "ut-lehi", "ada": "id-ada-county"}
+FILE_AREAS: Mapping[str, str] = {"slco": "ut-salt-lake-county", "lehi": "ut-lehi"}
 FILE_RE = re.compile(r"^(?P<area>[a-z]+)_(?P<low>[0-9]+)_(?P<high>[0-9]+)_p(?P<page>[0-9]+)\.json$")
-# Credit limit of a first sweep with no stored slices (no search_part rows).
-FIRST_SWEEP_CREDITS = 60
+# Credit limit of a sweep that has a slice with no row count: a first sweep of the band (no stored slices,
+# or stored slices with a gap) or a sweep with a new edge slice. Such a slice can split many times.
+# The band 0 to 100,000,000 USD (2026-11-20) needs about 15 more requests than the old band for its
+# splits and its small slices. The limit is below MAX_REQUESTS_PER_AREA (slices.py).
+FIRST_SWEEP_CREDITS = 90
+
+
+def sweep_credit_limit(planned: Sequence[tuple[PriceSlice, int | None]]) -> int:
+    """Return the credit limit of a sweep from its planned slices and their expected row counts.
+
+    1. Each slice has a row count: the search run limit of the expected requests (L2).
+    2. A slice has no row count (the full band or a new edge slice): at least FIRST_SWEEP_CREDITS.
+       The split count of such a slice is not known. A limit that is too low stops each run with an error
+       before the run stores its slices.
+    """
+    limit = search_run_credit_limit(expected_requests(planned))
+    if any(rows is None for _, rows in planned):
+        return max(limit, FIRST_SWEEP_CREDITS)
+    return limit
 
 
 class RedfinNotLoaded(RuntimeError):
@@ -216,13 +234,8 @@ class ZillowSweep(Connector):
             stored = await load_slices(conn, area_id)
         slices = plan_slices(stored)
         if stored and slices != [s for s, _ in stored]:
-            log.info("The Zillow sweep merged small slices: %s slices to %s.", len(stored), len(slices))
-        rows_by_slice = {s: r for s, r in stored}
-        credits = (
-            search_run_credit_limit(expected_requests([(s, rows_by_slice.get(s)) for s in slices]))
-            if stored
-            else FIRST_SWEEP_CREDITS
-        )
+            log.info("The Zillow sweep changed the stored slices: %s slices to %s.", len(stored), len(slices))
+        credits = sweep_credit_limit(planned_rows(slices, stored))
         install_budget(ctx, credits)
         client = ZillowClient(ctx.http, key=read_key())
         location = request["location"]
@@ -348,9 +361,10 @@ async def run_file_import(
             cur = await conn.execute("SELECT id FROM core.area WHERE slug = %s", (slug,))
             area = await cur.fetchone()
             ordered = sorted(e.slice for e in entries)
-            if area is None or not full or not covers_band(ordered):
+            if area is None or not full or not covers_band(ordered, FIRST_PULL_BAND):
                 log.warning(
-                    "The Zillow files of %s do not cover the band in full. The import stores no slices.", slug
+                    "The Zillow files of %s do not cover the first-pull band. The import stores no slices.",
+                    slug,
                 )
                 continue
             async with conn.transaction():

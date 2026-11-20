@@ -28,7 +28,7 @@ Rules for each collection area of the run (design section 6.5):
    the area polygon, with a status other than off_market or sold.
 6. A listing is seen when the listing sink saw it in this run (last_run_id), when a raw record of one of
    its ids was seen in this run, or when its id is a reject id of the run. A row that normalize() skipped
-   (for example out_of_band or outside_area) or rejected is thus seen and counts no miss.
+   (for example outside_area) or rejected is thus seen and counts no miss.
    Each sighting resets miss_count to 0 (design 4.3), also when the listing sink did not see the row.
    The reconcile does this reset for each run, before it counts a miss. Thus the miss limit counts
    only misses in sequence (design 6.5, rule 5).

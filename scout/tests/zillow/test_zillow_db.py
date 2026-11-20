@@ -40,6 +40,7 @@ from scout.connectors.zillow.client import SharedBalanceGuard
 from scout.connectors.zillow.connector import RedfinNotLoaded
 from scout.connectors.zillow.reconcile import reconcile_zillow_only
 from scout.connectors.zillow.sink import ListingSinkRouter
+from scout.connectors.zillow.slices import BAND
 from scout.egress.http import EgressHttpClient
 from scout.ingest.connector import Candidate
 from scout.ingest.runner import RunError, RunResult, execute_run
@@ -128,7 +129,8 @@ def market(*, fsbo: bool = True, auction_marketing: str = "active") -> list[dict
 def handler_for(
     rows: list[dict[str, Any]], seen: list[httpx.Request], *, phantom: int = 1100, extra: int = 0
 ) -> Callable:
-    """Return a MockTransport handler. The full band reports phantom extra rows, so the sweep splits once.
+    """Return a MockTransport handler. The full band (0 to 100,000,000 USD) reports phantom extra rows,
+    so the sweep splits once.
 
     extra adds rows to each total that no page returns (an incomplete answer).
     """
@@ -143,7 +145,7 @@ def handler_for(
         low, high = (int(x.split(":")[1]) for x in q["listPriceRange"].split(", "))
         page = int(q["page"])
         inside = [r for r in rows if low <= r["price"]["value"] <= high]
-        total = len(inside) + extra + (phantom if (low, high) == (225_000, 1_200_000) else 0)
+        total = len(inside) + extra + (phantom if (low, high) == (BAND.low, BAND.high) else 0)
         body = make_page(inside[(page - 1) * 200 : page * 200], total=total, page=page)
         # The shared account balance falls by 1,000 between requests (Redfin requests of the same account).
         balance["value"] -= 1000
@@ -286,7 +288,8 @@ async def test_sweep_matches_creates_and_keeps_both_prices(db: dict[str, str], k
         "SELECT query ->> 'priceMin', query ->> 'priceMax', last_rows FROM jobs.search_part "
         "WHERE provider_key = 'realtyapi-zillow' ORDER BY 1::int",
     )
-    assert [(int(a), int(b)) for a, b, _ in parts] == [(225_000, 712_500), (712_501, 1_200_000)]
+    # A first sweep reads the full band (no price band since 2026-11-20).
+    assert [(int(a), int(b)) for a, b, _ in parts] == [(0, 50_000_000), (50_000_001, 100_000_000)]
     assert all(n <= 1000 for _, _, n in parts)
 
     z = {
@@ -674,7 +677,7 @@ async def test_the_run_credit_limit_applies_in_the_worker_egress_client(
     seed_redfin(db["dsn"])
     enable(db["dsn"])
     run_budget.clear_run_limits()
-    monkeypatch.setattr(zconnector, "FIRST_SWEEP_CREDITS", 2)
+    monkeypatch.setattr(zconnector, "sweep_credit_limit", lambda planned: 2)
     seen: list[httpx.Request] = []
     async with worker_pool(db["worker"]) as pool:
         plain = EgressHttpClient(pool, transport=httpx.MockTransport(handler_for(market(), seen)))
@@ -869,7 +872,11 @@ async def test_import_of_the_first_pull_sends_zero_requests(db: dict[str, str], 
         assert result.areas_with_slices == ("ut-salt-lake-county",)
         assert q(db["dsn"], "SELECT count(*) FROM jobs.request_log") == [(0,)]
         z = dict(q(db["dsn"], "SELECT zpid, coalesce(skip_reason, match_method) FROM core.listing_zillow"))
-        assert z["900000101"] == "address" and z["900000111"] == "out_of_band" and z["900000104"] == "created"
+        # The row at 1,300,000 USD becomes a listing (no price band since 2026-11-20).
+        assert z["900000101"] == "address" and z["900000111"] == "created" and z["900000104"] == "created"
+        assert q(db["dsn"], "SELECT count(*) FROM core.listing_zillow WHERE skip_reason = 'out_of_band'") == [
+            (0,)
+        ]
         assert q(db["dsn"], "SELECT list_price FROM core.listing WHERE id = %s", ids["8000001"]) == [
             (490_000,)
         ]

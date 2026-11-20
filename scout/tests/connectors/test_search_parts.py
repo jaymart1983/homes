@@ -64,7 +64,9 @@ def test_seed_file_is_up_to_date():
 
 
 def test_plan_has_parts_for_each_collection_area():
-    assert set(sp.COLLECTION_AREAS) == {"ut-salt-lake-county", "ut-lehi", "id-ada-county"}
+    # Owner, 2026-11-20: Salt Lake County and Lehi only. No Ada County part.
+    assert set(sp.COLLECTION_AREAS) == {"ut-salt-lake-county", "ut-lehi"}
+    assert not [p for p in PLAN.parts if p.area == "id-ada-county"]
     for area in sp.COLLECTION_AREAS:
         assert PLAN.polygon_parts(area), area
         locations = [p for p in PLAN.parts if p.area == area and p.kind == "location"]

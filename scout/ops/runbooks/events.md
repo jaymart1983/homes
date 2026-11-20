@@ -12,7 +12,7 @@ Two more daily jobs support them:
 - `events.purge`: it deletes Ticketmaster content 30 days after the event end. It sends no request.
   It is **on** after install, also when the global pause is on.
 
-Only events with a venue point inside a collection polygon (Salt Lake County, Lehi, Ada County) get a row.
+Only events with a venue point inside a collection polygon (Salt Lake County and Lehi, Ada County until 2026-11-20) get a row.
 
 | Provider | Host | Limit | After install |
 |---|---|---|---|

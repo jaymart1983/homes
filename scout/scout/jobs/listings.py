@@ -11,8 +11,6 @@ The worker imports this module at start (scout.jobs.runtime.CONNECTOR_MODULES). 
    - listings.openapi_watch: the OpenAPI watch "realtyapi-openapi-watch", each week.
    The migration 0170_l9b_listing_jobs.sql adds one jobs.schedule row for each job. Each row is off
    (enabled = false) after install. The owner turns them on with scout/ops/runbooks/listing-jobs.md.
-3. listings.sold_ada has no kind and no row. Test T5 (subsystem-listings.md section 5.6) decides if the job
-   exists. T5 has no result yet.
 
 A disabled provider starts no job. The scheduler checks the provider before it queues a job
 (scout.jobs.scheduler, rule 2). The run checks it again before the first request
@@ -86,8 +84,6 @@ log = logging.getLogger(__name__)
 JOB_REFRESH = "listings.refresh"
 JOB_DETAILS = "listings.details"
 JOB_OPENAPI_WATCH = "listings.openapi_watch"
-#: Not registered. Test T5 decides if this job exists (subsystem-listings.md sections 5.2 and 5.6).
-JOB_SOLD_ADA = "listings.sold_ada"
 
 OPENAPI_CONNECTOR_KEY = "realtyapi-openapi-watch"
 #: The free provider of the OpenAPI watch (migration 0170). It is not realtyapi-redfin. Its key must not start

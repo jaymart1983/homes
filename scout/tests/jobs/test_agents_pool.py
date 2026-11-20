@@ -4,7 +4,7 @@
 Acceptance checks (subsystem-ai-agents.md section 12 row AG-3, PLAN.md section 13.7 row AG-3):
 - Builder plans, favorites and "not for us" listings are excluded.
 - A listing with the same photo set and criteria version is excluded.
-- A price change into the band gives reason price_band.
+- A price change into the price filter of the search gives reason price_band.
 - A description that arrives after a screen without text gives reason new_text.
 - Keyword hits and tag matches are in code_signals.
 - An off-market listing's pool item becomes expired, and an old on-market item does not.
@@ -133,7 +133,8 @@ def listing(
     lat: float = ZONE_POINT[1],
 ) -> int:
     key = "ag3-" + secrets.token_hex(6)
-    in_band = price is None or 225_000 <= price <= 1_200_000
+    # No price band since 2026-11-20: each listing has in_band true.
+    in_band = True
     return int(
         one(
             su,
@@ -275,7 +276,7 @@ def test_builder_plans_favorites_and_not_for_us_listings_are_excluded(
     candidate(su, cand_fav, "favorite")
     cand_nfu = listing(su)
     candidate(su, cand_nfu, "not_for_us")
-    out_of_band = listing(su, price=1_300_000)
+    above_old_band = listing(su, price=1_300_000)  # in_band true, but above the search maximum.
     above_search = listing(su, price=950_000)
     off = listing(su, status="pending")
     hidden = listing(su, hidden=True)
@@ -290,7 +291,7 @@ def test_builder_plans_favorites_and_not_for_us_listings_are_excluded(
     assert report.outcome == "ok"
     assert [i["reason"] for i in items(su, keep)] == ["new"]
     assert [i["reason"] for i in items(su, removed_mark)] == ["new"]
-    for lid in (builder, fav, nfu, cand_fav, cand_nfu, out_of_band, above_search, off, hidden):
+    for lid in (builder, fav, nfu, cand_fav, cand_nfu, above_old_band, above_search, off, hidden):
         assert items(su, lid) == [], lid
     # A favorite of one search is not a mark of the other search, but a person's mark covers each search.
     other = ap.PoolSearch(OTHER_SEARCH_ID, "Other", 1, {})
@@ -364,7 +365,7 @@ def test_a_price_change_into_the_band_gives_price_band(db: dict[str, str], su: p
     long_ago = NOW - timedelta(days=60)
     # Listed above the search maximum of 900,000 USD. The price drops to 850,000 USD after the last build.
     drop = listing(su, price=850_000, first_seen=long_ago, list_date=long_ago.date())
-    # Listed above the owner band (1,250,000 USD). The price drops into the band.
+    # Listed at 1,250,000 USD, above the search maximum. The price drops into the search filter.
     band = listing(su, price=880_000, first_seen=long_ago, list_date=long_ago.date())
     # An old listing with no price change gets no item.
     old = listing(su, price=600_000, first_seen=long_ago, list_date=long_ago.date())

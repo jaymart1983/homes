@@ -35,8 +35,6 @@ from functools import cmp_to_key
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-BAND_LOW = 225_000
-BAND_HIGH = 1_200_000
 STALE_AFTER = timedelta(days=7)
 ACTIVE_STATUSES = frozenset({"active", "coming_soon", "pending"})
 
@@ -60,8 +58,12 @@ class SourcePrice:
 
 
 def in_band(price: int | None) -> bool:
-    """Return True for a price in the owner band or an unknown price."""
-    return price is None or BAND_LOW <= price <= BAND_HIGH
+    """Return the value of core.listing.in_band for a price.
+
+    The owner has no price band (OWNER-DECISIONS.md, 2026-11-20). Each price is in the band.
+    """
+    del price
+    return True
 
 
 def _day(value: datetime | None) -> date | None:

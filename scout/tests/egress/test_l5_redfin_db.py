@@ -9,8 +9,8 @@ Work package L6 owns the listing sink. This file uses a small test sink that wri
 columns to core.listing. It proves that each candidate fits the columns and the checks of core.listing.
 
 Checks (PLAN.md section 13.3, row L5, and subsystem-listings.md section 11, row L5):
-- A 1,250,000 USD new row is skipped as out_of_band (raw.record parse_status 'skipped').
-- A stored listing that rises to 1,300,000 USD stays with in_band = false.
+- No price band (owner, 2026-11-20): a 1,250,000 USD new row becomes a listing with in_band = true.
+- A stored listing that rises to 1,300,000 USD has in_band = true.
 - A null price row is stored with price_known = false.
 - A duplicate propertyId gives one raw row and one listing.
 - A Saratoga Springs point is skipped (outside_area).
@@ -73,7 +73,8 @@ DELETE FROM jobs.search_part WHERE label LIKE 'l5-test-%';
 def _seed_areas(conn: psycopg.Connection) -> None:
     """Load the area seed once for the session database. The seed is idempotent."""
     row = conn.execute("SELECT count(*) FROM core.area WHERE collect").fetchone()
-    if row is None or row[0] < 3:
+    # Two collection areas since 2026-11-20: Salt Lake County and Lehi.
+    if row is None or row[0] < 2:
         conn.execute(AREA_SEED.read_text(encoding="utf-8"))  # type: ignore[arg-type]
 
 
@@ -255,7 +256,7 @@ def pages() -> list[dict[str, Any]]:
     return [part_a, part_b]
 
 
-async def test_a_run_applies_the_band_the_area_filter_and_dedupe(l5: dict[str, Any]) -> None:
+async def test_a_run_applies_the_area_filter_and_dedupe_and_keeps_each_price(l5: dict[str, Any]) -> None:
     insert_stored_listing(l5["dsn"], l5["source_id"], "990001300", 1_000_000)
     mock = Mock(pages())
     connector = r.RealtyApiRedfinConnector(api_key=ApiKey(FAKE_KEY))
@@ -268,17 +269,27 @@ async def test_a_run_applies_the_band_the_area_filter_and_dedupe(l5: dict[str, A
     raw = raw_rows(l5["dsn"])
     # The duplicate propertyId gives one raw row. Each other row gives one raw row.
     assert len(raw) == 9
-    assert raw["redfin:990001250"][:2] == ("skipped", "out_of_band")
     assert raw["redfin:990000101"][:2] == ("skipped", "outside_area")
-    for pid in ("990001300", "990000007", "990000104", "990000205", "990000610", "990000103", "990000204"):
+    for pid in (
+        "990001250",
+        "990001300",
+        "990000007",
+        "990000104",
+        "990000205",
+        "990000610",
+        "990000103",
+        "990000204",
+    ):
         assert raw[f"redfin:{pid}"][0] == "ok" and raw[f"redfin:{pid}"][2] is not None
 
-    assert listing(l5["dsn"], "990001250") is None
     assert listing(l5["dsn"], "990000101") is None
+    high = listing(l5["dsn"], "990001250")
+    assert high is not None
+    assert (high["list_price"], high["in_band"], high["price_known"]) == (1_250_000, True, True)
 
     stored = listing(l5["dsn"], "990001300")
     assert stored is not None
-    assert (stored["list_price"], stored["in_band"], stored["price_known"]) == (1_300_000, False, True)
+    assert (stored["list_price"], stored["in_band"], stored["price_known"]) == (1_300_000, True, True)
 
     no_price = listing(l5["dsn"], "990000007")
     assert no_price is not None
@@ -296,7 +307,7 @@ async def test_a_run_applies_the_band_the_area_filter_and_dedupe(l5: dict[str, A
     assert other is not None and other["listing_kind"] == "other" and other["is_builder_plan"] is False
 
     assert connector.stats.duplicates == 1 and connector.stats.unique_rows == 9
-    assert connector.stats.skipped == {"out_of_band": 1, "outside_area": 1}
+    assert connector.stats.skipped == {"outside_area": 1}
     assert connector.stats.warnings["listing_type_other"] == 1
 
 
@@ -310,7 +321,7 @@ async def test_reprocess_sends_no_request_and_gives_the_same_result(l5: dict[str
     assert again.outcome == "ok" and again.requests_made == 0 and len(mock.requests) == 2
     after = raw_rows(l5["dsn"])
     assert {k: v[:2] for k, v in after.items()} == {k: v[:2] for k, v in before.items()}
-    assert after["redfin:990001250"][:2] == ("skipped", "out_of_band")
+    assert after["redfin:990001250"][:2] == ("ok", None)
 
 
 async def test_a_run_area_reads_only_its_parts(l5: dict[str, Any]) -> None:

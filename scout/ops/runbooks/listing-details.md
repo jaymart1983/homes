@@ -37,7 +37,7 @@ Code: `scout/scout/connectors/realtyapi_redfin_search_import.py`.
 
 Rules of the import:
 
-- It uses the rules of a search run: page check, duplicate rule, area filter, price band, raw store, merge.
+- It uses the rules of a search run: page check, duplicate rule, area filter, raw store, merge.
 - It reads only files `<name>_p<N>.json` or `<name>_p<N>.json.gz`. It does not read `ids_*.json` or `detail/`.
 - It does not reconcile. No listing gets a miss and no listing becomes `off_market`.
 - It works with the global pause on and with `realtyapi-redfin` disabled. It sends no request.
@@ -155,3 +155,109 @@ The next refresh queues it, and the next detail run pays 1 credit for it.
   `SELECT mode, state, count(*) FROM jobs.listing_refresh GROUP BY 1, 2 ORDER BY 1, 2;`
   `SELECT avg(photos_after - photos_before) FROM jobs.listing_refresh WHERE state = 'done';`
 - After the backfill ends, set the daily limit back with the Jobs page if the owner wants it lower.
+
+## Change of 2026-11-20: Salt Lake County and Lehi only, no price band
+
+Owner decision (OWNER-DECISIONS.md, 2026-11-20): collect listings only in Salt Lake County and Lehi.
+Stop the Ada County (Boise) collection and archive the Boise listings. Collect each for-sale listing at each
+price, with detail data. The lead runs these steps. Use `./dc.sh exec -T db psql -X -U scout -d scoutguide`.
+
+What the release changes:
+
+- The area seed sets `collect = false` for `id-ada-county`. The Redfin plan file and its seed have no Ada tiles.
+  The Zillow sweep has no Ada location. A Zillow sweep of Ada now stops with an error, so turn off its row.
+- The Redfin search keeps each row at each price. Each new listing gets `in_band = true`.
+- The Zillow band is 0 to 100,000,000 USD. The next sweep keeps the stored slices (225,000 to 1,200,000 USD)
+  and adds the slices 0 to 224,999 and 1,200,001 to 100,000,000 USD. A sweep with such a new slice gets a
+  credit limit of at least 90 (`FIRST_SWEEP_CREDITS`).
+
+### Step 1. Stop the Ada collection (before or after the deploy)
+
+```sql
+BEGIN;
+-- Redfin and Zillow search parts of Ada.
+UPDATE jobs.search_part SET enabled = false
+ WHERE enabled AND area_id = (SELECT id FROM core.area WHERE slug = 'id-ada-county');
+-- The Zillow sweep row of Ada and the Ada parcel point import.
+UPDATE jobs.schedule SET enabled = false, updated_at = now()
+ WHERE enabled AND (kind = 'parcel_points.ada'
+       OR (kind = 'listings.zillow_sweep' AND area_id = (SELECT id FROM core.area WHERE slug = 'id-ada-county')));
+UPDATE jobs.provider SET enabled = false, updated_at = now() WHERE key = 'ada-res-units';
+-- Ada is no collection area. The lock keeps the value when an old seed runs again.
+UPDATE core.area SET collect = false,
+       locked_fields = CASE WHEN 'collect' = ANY (locked_fields) THEN locked_fields
+                            ELSE array_append(locked_fields, 'collect') END,
+       updated_at = now(), updated_by = 'owner'
+ WHERE slug = 'id-ada-county';
+COMMIT;
+```
+
+Check that no Saved Area added a collection area in Ada County. Each row of this query is a Boise pull.
+Turn off its tiles and its `collect` flag if the owner agrees:
+
+```sql
+SELECT c.id, c.slug, c.name FROM core.area c, core.area ada
+ WHERE ada.slug = 'id-ada-county' AND c.kind = 'custom' AND c.collect
+   AND ST_Intersects(c.geom, ada.geom);
+```
+
+Note: with `collect = false`, the event sinks also keep no new event in Ada County (scout.ingest.event_match).
+
+### Step 2. Archive the Boise listings
+
+```sql
+UPDATE core.listing l
+   SET hidden_at = now(), hidden_by = 'archive:boise-2026-11-20', updated_at = now(), updated_by = 'owner'
+  FROM core.area ada
+ WHERE ada.slug = 'id-ada-county' AND l.hidden_at IS NULL
+   AND (l.state = 'ID' OR ST_Intersects(l.geom, ada.geom));
+```
+
+Undo:
+
+```sql
+UPDATE core.listing SET hidden_at = NULL, hidden_by = NULL, updated_at = now(), updated_by = 'owner'
+ WHERE hidden_by = 'archive:boise-2026-11-20';
+```
+
+### Step 3. After the deploy: no price band
+
+```sql
+UPDATE core.listing SET in_band = true WHERE NOT in_band;
+```
+
+The next refresh then queues the details of the listings that were out of the band. The next search run also
+keeps the rows that the old code skipped (`out_of_band`), because each run normalizes each row again.
+Check the setting `listings.detail_filter`. A minimum of square feet, beds or baths keeps land and small homes
+out of the detail queue:
+
+```sql
+SELECT value FROM ops.setting WHERE key = 'listings.detail_filter';
+```
+
+### Step 4. Checks after the next runs
+
+1. The Zillow slices of each area start at 0 and end at 100,000,000:
+
+   ```sql
+   SELECT a.slug, min((p.query ->> 'priceMin')::bigint) AS low, max((p.query ->> 'priceMax')::bigint) AS high,
+          count(*) AS slices, sum(p.last_rows) AS rows
+     FROM jobs.search_part p JOIN core.area a ON a.id = p.area_id
+    WHERE p.provider_key = 'realtyapi-zillow' AND p.enabled
+    GROUP BY a.slug ORDER BY a.slug;
+   ```
+
+   Expect `ut-lehi` and `ut-salt-lake-county`, each with low 0 and high 100000000.
+   Also read the runs (`scout/ops/runbooks/zillow.md`, step 4): outcome `ok` and `complete_pull` true.
+2. The detail queue. Each queued listing costs 1 credit:
+
+   ```sql
+   SELECT detail_state, count(*) FROM core.listing WHERE hidden_at IS NULL GROUP BY 1 ORDER BY 1;
+   ```
+
+3. No new skip with the reason `out_of_band`:
+
+   ```sql
+   SELECT count(*) FROM raw.record WHERE parse_error = 'out_of_band' AND last_seen_at > now() - interval '1 day';
+   SELECT count(*) FROM core.listing_zillow WHERE skip_reason = 'out_of_band' AND last_seen_at > now() - interval '1 day';
+   ```

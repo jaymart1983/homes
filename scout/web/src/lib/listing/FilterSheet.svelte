@@ -218,7 +218,6 @@
 	<fieldset>
 		<legend>Also show</legend>
 		<label class="check"><input type="checkbox" checked={filters.include_builder_plans} onchange={(e) => set('include_builder_plans', e.currentTarget.checked)} />Builder plans</label>
-		<label class="check"><input type="checkbox" checked={filters.include_out_of_band} onchange={(e) => set('include_out_of_band', e.currentTarget.checked)} />Outside the price band</label>
 		<label class="check"><input type="checkbox" checked={filters.include_dismissed} onchange={(e) => set('include_dismissed', e.currentTarget.checked)} />Rated 👎 by a person</label>
 	</fieldset>
 

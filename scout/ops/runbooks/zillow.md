@@ -8,13 +8,14 @@ The owner runs each step on Unraid, in the folder of the deployed repository. An
 
 ## What the code does
 
-- The daily sweep reads `zillow.realtyapi.io/search/byaddress` (For Sale, 225,000 to 1,200,000 USD) for
-  Salt Lake County, Lehi and Ada County. It splits the price band until each search has 1,000 rows or fewer.
+- The daily sweep reads `zillow.realtyapi.io/search/byaddress` (For Sale, 0 to 100,000,000 USD) for
+  Salt Lake County and Lehi. Owner, 2026-11-20: no price band, and no Ada County collection.
+  It splits the price range until each search has 1,000 rows or fewer.
   It keeps the slices in `jobs.search_part` (provider `realtyapi-zillow`). Expected cost: about 40 to 50 credits each day.
 - Each Zillow row gets a listing by the address and ZIP code, then by a point less than 40 m away,
   then by the house number and ZIP code. The zpid goes to `core.listing_external_id` (scheme `zillow`).
 - A Zillow row with no match becomes a Zillow-only listing only when it is active, a built home, inside a
-  collection area and in the price band. A row with marketing status `offMarket` never becomes an active listing.
+  collection area. Each price counts. A row with marketing status `offMarket` never becomes an active listing.
 - `core.listing_source_price` keeps the price of each source. `core.listing.list_price` shows the newer price.
 - `core.listing_zillow` keeps the state of each zpid, with the reason when a row has no listing.
 - A Redfin row of a listing with a Zillow price goes through the same price rule (the sink router in
@@ -41,7 +42,7 @@ The owner runs each step on Unraid, in the folder of the deployed repository. An
      worker python -m scout.connectors.zillow import --folder /import/zillow-2026-11-14
    ```
 
-3. Check the output line. Expect `outcome ok` and `0 requests`. Expect slices for the three areas.
+3. Check the output line. Expect `outcome ok` and `0 requests`. Expect slices for Salt Lake County and Lehi.
 4. Check that the import sent no request:
 
    ```sql
@@ -119,8 +120,9 @@ The owner runs each step on Unraid, in the folder of the deployed repository. An
     ORDER BY r.id DESC LIMIT 3;
    ```
 
-   Expect outcome `ok`, `complete_pull` true and about 31 requests for Salt Lake County with Lehi,
-   about 16 for Ada County.
+   Expect outcome `ok`, `complete_pull` true and about 31 requests for Salt Lake County with Lehi
+   (225,000 to 1,200,000 USD). The first sweep after the change of 2026-11-20 adds the slices below
+   225,000 and above 1,200,000 USD (see `scout/ops/runbooks/listing-details.md`, "Change of 2026-11-20").
 2. Compare the RealtyAPI dashboard with the sum of `jobs.provider_usage.credits` for `realtyapi-redfin` and
    `realtyapi-zillow`. See "Known limits" for the shared balance.
 

@@ -83,7 +83,6 @@ ENDPOINTS: Mapping[str, str] = {
 COLLECTION_AREAS: Mapping[str, str] = {
     "ut-salt-lake-county": "Salt Lake County, UT",
     "ut-lehi": "Lehi, UT",
-    "id-ada-county": "Ada County, ID",
 }
 
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,79}$")

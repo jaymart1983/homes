@@ -249,8 +249,6 @@ test('filters: builder plans and out-of-band rows hidden by default, each filter
 	await sheet.getByLabel('Listed').selectOption('');
 	await sheet.getByLabel('Price to (USD)').fill('');
 	await sheet.getByLabel('Price to (USD)').blur();
-	await sheet.getByLabel('Outside the price band').check();
-	await expect(page.getByTestId('filter-shown')).toHaveText('7 listings');
 	// Owner, 2026-11-18: no Area choice in the filter. The Saved Areas of the Layers popover replace it.
 	await expect(sheet.getByLabel('Test Area')).toHaveCount(0);
 	await sheet.getByRole('button', { name: 'Reset' }).click();

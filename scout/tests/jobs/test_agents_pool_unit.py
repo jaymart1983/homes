@@ -209,10 +209,11 @@ def test_price_entered_needs_a_prior_price_outside_the_filter() -> None:
     assert not ap.price_entered(events, 650_000, SINCE, flt)
 
 
-def test_price_entered_uses_the_owner_price_band() -> None:
-    # 1,250,000 USD is outside the band of 225,000 to 1,200,000 USD.
+def test_price_entered_has_no_owner_price_band() -> None:
+    # Owner, 2026-11-20: no price band. Only the price filter of the search counts.
     events = [ev(20, "listed", 1_250_000), ev(0.2, "price_change", 1_150_000)]
-    assert ap.price_entered(events, 1_150_000, SINCE, ap.PoolFilter())
+    assert not ap.price_entered(events, 1_150_000, SINCE, ap.PoolFilter())
+    assert ap.price_entered(events, 1_150_000, SINCE, ap.PoolFilter(price_max=1_200_000))
 
 
 def test_price_entered_is_false_with_no_known_prior_price() -> None:
@@ -325,14 +326,16 @@ def test_pool_filter_refuses_a_bad_range() -> None:
         ap.PoolFilter.model_validate({"price_min": 800000, "price_max": 700000})
 
 
-def test_price_ok_applies_the_band_and_the_filter() -> None:
+def test_price_ok_applies_the_filter_only() -> None:
     flt = ap.PoolFilter(price_min=400_000, price_max=900_000)
     assert ap.price_ok(500_000, flt)
     assert not ap.price_ok(300_000, flt)
     assert not ap.price_ok(950_000, flt)
     assert not ap.price_ok(None, flt)
-    assert not ap.price_ok(1_250_000, ap.PoolFilter())
-    assert ap.price_ok(225_000, ap.PoolFilter())
+    # Owner, 2026-11-20: no price band.
+    assert not hasattr(ap, "PRICE_BAND_USD")
+    assert ap.price_ok(1_250_000, ap.PoolFilter())
+    assert ap.price_ok(40_000, ap.PoolFilter())
 
 
 @pytest.mark.parametrize(

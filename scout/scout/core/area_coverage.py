@@ -4,8 +4,8 @@
 
 Coverage today (before this module):
 - Listings: the RealtyAPI Redfin search reads the enabled search tiles (jobs.search_part) of each collection
-  area (core.area with collect true): Salt Lake County, Lehi and Ada County. One search for each tile each day
-  (a full tile also gets page 2). The daily job listings.refresh reads all enabled tiles.
+  area (core.area with collect true): Salt Lake County and Lehi (owner, 2026-11-20). One search for each
+  tile each day (a full tile also gets page 2). The daily job listings.refresh reads all enabled tiles.
 - Events: the event sinks keep the events inside each collection area (scout.ingest.event_match). A new
   collection area thus gets the events of the feeds that reach it.
 - Parcels: the parcel sources cover Salt Lake County, Utah County and Ada County as a whole. An area

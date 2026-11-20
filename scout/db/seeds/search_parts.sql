@@ -19,7 +19,7 @@ SET LOCAL ROLE scout_owner;
 DO $seed$
 DECLARE
   v_provider constant text := 'realtyapi-redfin';
-  v_count    constant int  := 20;
+  v_count    constant int  := 12;
   v_plan     jsonb;
   v_new_plan boolean;
   v_off      int;
@@ -46,15 +46,7 @@ BEGIN
       ('ut-salt-lake-county-t09', 'ut-salt-lake-county', 'polygon', -112.041328, 40.413675, -111.941465, 40.556075, NULL, 663, true),
       ('ut-salt-lake-county-location', 'ut-salt-lake-county', 'location', NULL, NULL, NULL, NULL, 'Salt Lake County, UT', NULL, false),
       ('ut-lehi-t01', 'ut-lehi', 'polygon', -111.945451, 40.354834, -111.814779, 40.472627, NULL, 674, true),
-      ('ut-lehi-location', 'ut-lehi', 'location', NULL, NULL, NULL, NULL, 'Lehi, UT', NULL, false),
-      ('id-ada-county-t01', 'id-ada-county', 'polygon', -116.514183, 43.701871, -116.422837, 43.807923, NULL, 661, true),
-      ('id-ada-county-t02', 'id-ada-county', 'polygon', -116.422837, 43.616005, -116.318198, 43.807923, NULL, 656, true),
-      ('id-ada-county-t03', 'id-ada-county', 'polygon', -116.318198, 43.616005, -115.974345, 43.807923, NULL, 655, true),
-      ('id-ada-county-t04', 'id-ada-county', 'polygon', -116.514183, 43.616005, -116.422837, 43.701871, NULL, 651, true),
-      ('id-ada-county-t05', 'id-ada-county', 'polygon', -116.514183, 43.516726, -116.353266, 43.616005, NULL, 656, true),
-      ('id-ada-county-t06', 'id-ada-county', 'polygon', -116.353266, 43.516726, -115.974345, 43.616005, NULL, 656, true),
-      ('id-ada-county-t07', 'id-ada-county', 'polygon', -116.514183, 43.111754, -115.974345, 43.516726, NULL, 656, true),
-      ('id-ada-county-location', 'id-ada-county', 'location', NULL, NULL, NULL, NULL, 'Ada County, ID', NULL, false)
+      ('ut-lehi-location', 'ut-lehi', 'location', NULL, NULL, NULL, NULL, 'Lehi, UT', NULL, false)
     ) AS v(label, area, kind, west, south, east, north, location_name, test_rows, enabled)
     JOIN core.area a ON a.slug = v.area AND a.collect;
   IF jsonb_array_length(v_plan) <> v_count THEN

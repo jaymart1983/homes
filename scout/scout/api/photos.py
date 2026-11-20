@@ -7,7 +7,8 @@ Rules:
 - The signature is an HMAC-SHA256 of the purpose, the size, the path and the expiry, cut to 16 bytes.
   The contract with the Worker is in scout/contracts/img-proxy-signing.json.
 - The server signs photo URLs only for a listing that passes the setting listings.detail_filter.
-  The filter is the price band (always), plus an optional minimum of square feet, beds and baths.
+  The filter is core.listing.in_band (always), plus an optional minimum of square feet, beds and baths.
+  The owner has no price band since 2026-11-20, so each new listing has in_band true.
 - R2 copy (row L10b): the server signs "keep" URLs only for a listing that passes the detail filter and
   that the app keeps. The app keeps a favorite of a person (core.note), a core.candidate row that a person
   did not mark "not for us", and a listing in the photo filter set of the setting photos.keep
@@ -78,8 +79,6 @@ MAX_PATH_LENGTH = 300
 URL_TTL = timedelta(days=7)
 MAX_PHOTOS = 200
 
-# Price band of the owner (OWNER-DECISIONS.md, Listings). The normalize step writes core.listing.in_band.
-PRICE_BAND_USD = (225_000, 1_200_000)
 SETTING_KEY = "listings.detail_filter"
 FILTER_MESSAGE = "Photos outside your filter"
 
@@ -272,7 +271,11 @@ def admin_url(key: bytes, action: str, now: float, origin: str = DEFAULT_PROXY_O
 
 
 class DetailFilter(BaseModel):
-    """Value of the setting listings.detail_filter. The price band always applies and is not a field."""
+    """Value of the setting listings.detail_filter.
+
+    core.listing.in_band always applies and is not a field. The owner has no price band since 2026-11-20,
+    so each new listing has in_band true.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

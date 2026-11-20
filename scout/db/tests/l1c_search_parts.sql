@@ -43,8 +43,8 @@ BEGIN
         r.slug, r.polygons_on, r.locations, r.locations_on;
     END IF;
   END LOOP;
-  IF (SELECT count(DISTINCT a.slug) FROM core.area a WHERE a.collect) <> 3 THEN
-    RAISE EXCEPTION 'Check failed: there must be exactly 3 collection areas.';
+  IF (SELECT count(DISTINCT a.slug) FROM core.area a WHERE a.collect) <> 2 THEN
+    RAISE EXCEPTION 'Check failed: there must be exactly 2 collection areas (Salt Lake County and Lehi).';
   END IF;
   IF EXISTS (SELECT 1 FROM jobs.search_part s JOIN core.area a ON a.id = s.area_id
               WHERE s.provider_key = 'realtyapi-redfin' AND NOT a.collect) THEN

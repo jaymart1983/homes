@@ -8,8 +8,8 @@ Rule A: only new listings get a detail request. A price change or a status chang
 Queue (queue_details()):
 1. A listing is "new" when it has no core.listing_detail row and detail_state is 'none'.
 2. The queue takes a new listing only when each condition is true:
-   - It passes the setting listings.detail_filter (scout.api.photos): the price band (in_band), not hidden,
-     and the optional minimum square feet, beds and baths.
+   - It passes the setting listings.detail_filter (scout.api.photos): in_band (true for each new listing),
+     not hidden, and the optional minimum square feet, beds and baths.
    - It is not a builder plan. A builder plan gets detail_state 'skipped' and never a detail request.
    - Its status is not off_market or sold.
    - It has a Redfin id and a Redfin listingId (core.listing_external_id, scheme redfin).

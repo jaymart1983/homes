@@ -1,4 +1,4 @@
-"""Tests of the RealtyAPI Redfin normalizer, area filter, dedupe and price band (work package L5).
+"""Tests of the RealtyAPI Redfin normalizer, area filter and dedupe (work package L5).
 
 Acceptance checks (subsystem-listings.md section 11, row L5, and PLAN.md section 13.3, row L5):
 - A fixture with a duplicate propertyId gives one row.
@@ -6,8 +6,8 @@ Acceptance checks (subsystem-listings.md section 11, row L5, and PLAN.md section
 - Builder plan rows (sash or type 5) get is_builder_plan = true.
 - Type 4 gives "other" and a warning count.
 - City comes from the polygon.
-- A 1,250,000 USD new row is skipped as out_of_band.
-- A stored listing that rises to 1,300,000 USD stays with in_band = false.
+- No price band (owner, 2026-11-20): a new row at 1,250,000 USD and a row at 40,000 USD get in_band = true.
+- The collection areas are Salt Lake County and Lehi (owner, 2026-11-20). A Meridian point is outside_area.
 - A null price row is stored with price_known = false.
 
 The rows are synthetic. They are copies of the L4 fixture rows with changed values.
@@ -145,43 +145,32 @@ def area_id(areas: r.AreaIndex, slug: str) -> int:
     return areas.by_slug(slug).id
 
 
-# ---------------------------------------------------------------- price band (PLAN.md section 5, rule 1)
+# ---------------------------------------------------------------- price (owner, 2026-11-20: no price band)
 
 
-def test_band_limits_are_the_owner_values() -> None:
-    assert (r.PRICE_BAND_MIN, r.PRICE_BAND_MAX) == (225_000, 1_200_000)
-    assert r.price_in_band(225_000) and r.price_in_band(1_200_000) and r.price_in_band(None)
-    assert not r.price_in_band(224_999) and not r.price_in_band(1_200_001)
+def test_the_module_has_no_price_band() -> None:
+    for name in ("PRICE_BAND_MIN", "PRICE_BAND_MAX", "SKIP_OUT_OF_BAND", "price_in_band", "band_decision"):
+        assert not hasattr(r, name), name
 
 
-def test_a_new_row_at_1_250_000_is_skipped_as_out_of_band(areas: r.AreaIndex) -> None:
-    with pytest.raises(SkipRecord) as info:
-        connector(areas).normalize(item(make_home("990001250", price="1250000")))
-    assert info.value.reason == r.SKIP_OUT_OF_BAND == "out_of_band"
+def test_a_new_row_at_1_250_000_is_kept_with_in_band_true(areas: r.AreaIndex) -> None:
+    data = one(connector(areas), make_home("990001250", price="1250000"))
+    assert data["list_price"] == 1_250_000
+    assert data["in_band"] is True and data["price_known"] is True
 
 
-def test_a_new_row_below_the_band_is_skipped(areas: r.AreaIndex) -> None:
-    with pytest.raises(SkipRecord) as info:
-        connector(areas).normalize(item(make_home("990000224", price="224999")))
-    assert info.value.reason == "out_of_band"
+def test_a_new_row_below_225_000_is_kept(areas: r.AreaIndex) -> None:
+    data = one(connector(areas), make_home("990000224", price="224999"))
+    assert data["list_price"] == 224_999 and data["in_band"] is True
+    land = one(connector(areas), make_home("990000040", price="40000"))
+    assert land["list_price"] == 40_000 and land["in_band"] is True
 
 
-def test_a_stored_listing_that_rises_to_1_300_000_stays_with_in_band_false(areas: r.AreaIndex) -> None:
+def test_a_stored_listing_at_1_300_000_has_in_band_true(areas: r.AreaIndex) -> None:
     data = one(connector(areas, stored={"990001300"}), make_home("990001300", price="1300000"))
     assert data["list_price"] == 1_300_000
-    assert data["in_band"] is False and data["price_known"] is True
+    assert data["in_band"] is True and data["price_known"] is True
     assert data["external_id"] == "redfin:990001300" and data["redfin_property_id"] == "990001300"
-
-
-def test_a_stored_listing_that_comes_back_into_the_band_gets_in_band_true(areas: r.AreaIndex) -> None:
-    data = one(connector(areas, stored={"990001300"}), make_home("990001300", price="1150000"))
-    assert data["in_band"] is True
-
-
-def test_band_edges_are_in_the_band(areas: r.AreaIndex) -> None:
-    conn = connector(areas)
-    assert one(conn, make_home("990000225", price="225000"))["in_band"] is True
-    assert one(conn, make_home("990001200", price="1200000"))["in_band"] is True
 
 
 def test_a_null_price_row_is_kept_with_price_known_false(areas: r.AreaIndex) -> None:
@@ -199,13 +188,6 @@ def test_a_zero_price_is_not_known_and_gives_a_warning(areas: r.AreaIndex) -> No
     data = one(conn, make_home("990000009", price="0"))
     assert data["list_price"] is None and data["price_known"] is False and data["in_band"] is True
     assert r.WARN_PRICE_ZERO in data["warnings"]
-
-
-def test_band_decision_function() -> None:
-    assert r.band_decision(500_000, stored=False) == (True, None)
-    assert r.band_decision(None, stored=False) == (True, None)
-    assert r.band_decision(1_250_000, stored=False) == (False, "out_of_band")
-    assert r.band_decision(1_300_000, stored=True) == (False, None)
 
 
 # ---------------------------------------------------------------- area filter and city from the polygon
@@ -250,14 +232,16 @@ def test_an_unincorporated_slco_point_has_no_city_area(areas: r.AreaIndex) -> No
     assert data["city_area_id"] is None and data["zip_area_id"] is None
 
 
-def test_a_meridian_point_is_in_ada_county_and_meridian(areas: r.AreaIndex) -> None:
-    data = one(connector(areas), make_home("990000107", at=MERIDIAN, zip_code="83642"))
-    assert data["collect_area_id"] == area_id(areas, "id-ada-county")
-    assert data["city_area_id"] == area_id(areas, "id-meridian") and data["county"] == "Ada"
+def test_a_meridian_point_is_outside_each_collection_area(areas: r.AreaIndex) -> None:
+    # Owner, 2026-11-20: no Ada County collection.
+    with pytest.raises(SkipRecord) as info:
+        connector(areas).normalize(item(make_home("990000107", at=MERIDIAN, zip_code="83642")))
+    assert info.value.reason == "outside_area"
+    assert areas.by_slug("id-meridian").contains(*MERIDIAN)
 
 
 def test_a_point_in_a_hole_of_a_city_is_not_in_the_city(areas: r.AreaIndex) -> None:
-    """Meridian has holes (unincorporated islands). A point in a hole is in Ada County only."""
+    """Meridian has holes (unincorporated islands). A point in a hole is not in Meridian."""
     _, all_areas = areas_seed.load()
     meridian = next(a for a in all_areas if a.slug == "id-meridian").geometry
     hole_point = None
@@ -275,13 +259,14 @@ def test_a_point_in_a_hole_of_a_city_is_not_in_the_city(areas: r.AreaIndex) -> N
             break
     assert hole_point is not None
     assert areas.by_slug("id-meridian").contains(*hole_point) is False
-    data = one(connector(areas), make_home("990000108", at=hole_point))
-    assert data["city_area_id"] != area_id(areas, "id-meridian")
-    assert data["collect_area_id"] == area_id(areas, "id-ada-county")
+    city = areas.city_area(*hole_point)
+    assert city is None or city.slug != "id-meridian"
 
 
-def test_area_index_from_seed_has_the_three_collection_areas(areas: r.AreaIndex) -> None:
-    assert sorted(a.slug for a in areas.collect_areas) == ["id-ada-county", "ut-lehi", "ut-salt-lake-county"]
+def test_area_index_from_seed_has_the_two_collection_areas(areas: r.AreaIndex) -> None:
+    # Owner, 2026-11-20: Salt Lake County and Lehi only.
+    assert sorted(a.slug for a in areas.collect_areas) == ["ut-lehi", "ut-salt-lake-county"]
+    assert r.COUNTY_BY_COLLECT_AREA == {"ut-salt-lake-county": "Salt Lake", "ut-lehi": "Utah"}
 
 
 def test_normalize_needs_the_areas() -> None:
