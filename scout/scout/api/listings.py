@@ -14,12 +14,15 @@ Rules:
   link. Redfin: https://www.redfin.com + the stored Redfin path. Zillow:
   https://www.zillow.com/homedetails/<zpid>_zpid/, built from the zpid. The field zillow_subtype holds the
   Zillow subtype of the listing for the badge of the listing panel.
+  A listing with no zpid gets the Zillow address link (2026-11-20, zillow_address_url):
+  https://www.zillow.com/homes/<address slug>_rb/. The zpid link wins when the listing has a zpid.
 - The GeoJSON route sends an ETag. A request with a matching If-None-Match gets 304.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -99,6 +102,17 @@ _PORTAL_PATH_RE = re.compile(r"^/(?!/)[A-Za-z0-9._~!$&'()*+,;=:@%/-]{1,400}$")
 # Z-02: the Zillow link form. The link comes from the zpid, not from the stored path.
 ZILLOW_LINK = ("Zillow", "https://www.zillow.com/homedetails/{zpid}_zpid/")
 _ZPID_RE = re.compile(r"[0-9]{1,12}")
+# The Zillow address link of a listing with no zpid (2026-11-20). Example:
+# https://www.zillow.com/homes/11289-S-Aqua-St,-South-Jordan,-UT-84009_rb/
+# The slug has only ASCII letters, ASCII digits, "-" and ",". It starts with the house number.
+# It has no "/", no ".", no "%", no "?" and no "#", so it has no other path, no query and no fragment.
+# The web app checks the same form (scout/web/src/lib/listing/links.ts, zillowUrl).
+ZILLOW_ADDRESS_LINK = "https://www.zillow.com/homes/{slug}_rb/"
+ZILLOW_SLUG_MAX = 200
+_SLUG_WORD_RE = re.compile(r"[A-Za-z0-9]+")
+_SLUG_PART = r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*"
+ZILLOW_SLUG_RE = re.compile(rf"[0-9][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*(?:,-{_SLUG_PART}){{1,3}}")
+_ZIP5_RE = re.compile(r"[0-9]{5}")
 # The subtypes of core.listing_zillow.subtype.
 ZILLOW_SUBTYPES = frozenset({"agent", "fsbo", "auction", "bank_owned", "new_construction", "builder_plan"})
 
@@ -134,11 +148,45 @@ def _first_zillow_row(rows: list[dict]) -> dict | None:
     return None
 
 
-def portal_links(rows: list[dict]) -> list[dict]:
+def _slug_words(value: Any) -> str:
+    """Return the ASCII letters and digits of a text, with "-" between the words. Each other character
+    separates two words. A value that is not a text gives an empty text."""
+    return "-".join(_SLUG_WORD_RE.findall(value)) if isinstance(value, str) else ""
+
+
+def zillow_address_url(address: Mapping[str, Any] | None) -> str | None:
+    """Return the Zillow address link of a listing, or None.
+
+    The slug is the street (with the unit), the city, and the state with the ZIP code, joined by ",-".
+    Each space becomes "-". Each character that is not an ASCII letter or digit is dropped.
+    Rules:
+    1. The street must start with a house number (a digit). No house number gives no link.
+    2. The street needs a second part: the city, or the state and ZIP code.
+    3. Only the first 5 digits of the ZIP code count.
+    4. A slug longer than ZILLOW_SLUG_MAX or with another form gives no link.
+    """
+    if not address:
+        return None
+    street = _slug_words(address.get("address_line"))
+    unit = _slug_words(address.get("unit"))
+    if street and unit and not street.lower().endswith("-" + unit.lower()):
+        street = f"{street}-Unit-{unit}"
+    postal = address.get("postal_code")
+    zip5 = _ZIP5_RE.match(postal) if isinstance(postal, str) else None
+    state_zip = "-".join(p for p in (_slug_words(address.get("state")), zip5.group(0) if zip5 else "") if p)
+    parts = [p for p in (street, _slug_words(address.get("city")), state_zip) if p]
+    slug = ",-".join(parts)
+    if not street or len(parts) < 2 or len(slug) > ZILLOW_SLUG_MAX or not ZILLOW_SLUG_RE.fullmatch(slug):
+        return None
+    return ZILLOW_ADDRESS_LINK.format(slug=slug)
+
+
+def portal_links(rows: list[dict], address: Mapping[str, Any] | None = None) -> list[dict]:
     """Return the portal page links of a listing.
 
     A path that is not a plain path gives no link. The Zillow link comes from the zpid (external_id).
-    Only the first Zillow row with a valid zpid gives a link.
+    Only the first Zillow row with a valid zpid gives a link. With no such row, the Zillow link is the
+    address link of the listing (zillow_address_url). The server never opens a link.
     """
     links = []
     for row in rows:
@@ -149,9 +197,13 @@ def portal_links(rows: list[dict]) -> list[dict]:
         label, base = origin
         links.append({"scheme": row["scheme"], "label": label, "url": base + path})
     zillow = _first_zillow_row(rows)
+    label, form = ZILLOW_LINK
     if zillow is not None:
-        label, form = ZILLOW_LINK
         links.append({"scheme": "zillow", "label": label, "url": form.format(zpid=zillow["external_id"])})
+    else:
+        url = zillow_address_url(address)
+        if url is not None:
+            links.append({"scheme": "zillow", "label": label, "url": url})
     return links
 
 
@@ -357,7 +409,7 @@ async def listing_detail(listing_id: int, request: Request) -> dict:
         "lon": row["lon"],
         **row["properties"],
         "detail": row["detail"],
-        "portal_links": portal_links(ids),
+        "portal_links": portal_links(ids, row["properties"]),
         "zillow_subtype": zillow_subtype(ids),
         "photos": summary,
         "events": events,

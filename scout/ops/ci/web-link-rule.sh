@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Self-test of the portal link rule (work package Z-02, CLAUDE.md section 8, scout/web/eslint.config.js).
-# The rule permits a portal URL only in src/lib/listing/links.ts, and only in two forms:
-# the Redfin origin and the Zillow homedetails prefix.
+# The rule permits a portal URL only in src/lib/listing/links.ts, and only in three forms:
+# the Redfin origin, the Zillow homedetails prefix and the Zillow address prefix (/homes/, 2026-11-20).
 # Run after "npm ci" in scout/web.
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -44,12 +44,12 @@ must_fail portal-href.svelte src/lib/place/Fixture.svelte "$PORTAL" 2
 must_fail blank-link-no-rel.svelte src/lib/place/Fixture.svelte "must have rel=" 4
 must_fail link-prefetch.svelte src/lib/place/Fixture.svelte "Do not use a prefetch" 1
 
-# The two link forms pass only in the link module.
+# The three link forms pass only in the link module.
 must_pass portal-link-forms-ok.ts "$LINK_MODULE"
-must_fail portal-link-forms-ok.ts src/lib/listing/other.ts "$PORTAL" 2
-must_fail portal-link-forms-ok.ts src/routes/+page.ts "$PORTAL" 2
+must_fail portal-link-forms-ok.ts src/lib/listing/other.ts "$PORTAL" 3
+must_fail portal-link-forms-ok.ts src/routes/+page.ts "$PORTAL" 3
 # Each other form fails in the link module too. The image host rule applies there too.
-must_fail portal-link-forms-bad.ts "$LINK_MODULE" "$PORTAL" 6
+must_fail portal-link-forms-bad.ts "$LINK_MODULE" "$PORTAL" 7
 must_fail portal-image-host.ts "$LINK_MODULE" "$PORTAL" 2
 # The real link module passes.
 npx --no-install eslint "$LINK_MODULE" || fail "eslint refused $LINK_MODULE."

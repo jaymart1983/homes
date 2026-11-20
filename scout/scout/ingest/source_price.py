@@ -17,6 +17,12 @@ Rules of choose_price():
    package L6 writes the Redfin rows of this table. A stored row of that source with another price
    gets the list_price as an observed change (a writer changed list_price with no row in this table).
 
+Owner-and-other Zillow sweep (owner, 2026-11-20): the Zillow search does not return agent listings any
+more. The Zillow price of a Redfin listing then stays as it was and is not refreshed. Redfin refreshes its
+price each day. The old Zillow price wins only while its change day is newer than the last Redfin change
+day (rule 4), and only for STALE_AFTER after its last sighting (rule 1). A Redfin price change that Scout
+sees later has a newer day (price_observed_at) and wins. An equal day gives Redfin (rule 5).
+
 refresh_shown_price() writes the chosen price to core.listing.list_price with in_band, field_source and
 a price_change event. Before it replaces the price, it stores the row of rule 6, so the price of each
 source stays. It never replaces a locked list_price. It never replaces a price with null.

@@ -14,6 +14,9 @@ Checks:
    1 counted request for each request, and no vendor balance for the Zillow provider.
 9. A reprocess run is not a sighting. It moves no last_seen_at and no last_run_id, and it does not set a
    listing back to active.
+10. Owner-and-other sweep (2026-11-20): each request has listingType By_Owner_and_Other. Stored slices of
+   another search do not count. A Redfin listing that the search does not return keeps its status, and
+   the old Zillow price does not override the Redfin price.
 
 Requests go to an httpx.MockTransport. No test sends a request to the network.
 """
@@ -142,6 +145,8 @@ def handler_for(
         assert request.headers.get("x-realtyapi-key") == FAKE_KEY
         q = {k: v[0] for k, v in parse_qs(request.url.query.decode()).items()}
         assert q["listingStatus"] == "For_Sale" and q["location"] == "Salt Lake County, UT"
+        # Owner, 2026-11-20: only the owner-and-other search. No full Zillow sweep.
+        assert q["listingType"] == "By_Owner_and_Other" and "listingTypeOptions" not in q
         low, high = (int(x.split(":")[1]) for x in q["listPriceRange"].split(", "))
         page = int(q["page"])
         inside = [r for r in rows if low <= r["price"]["value"] <= high]
@@ -291,6 +296,12 @@ async def test_sweep_matches_creates_and_keeps_both_prices(db: dict[str, str], k
     # A first sweep reads the full band (no price band since 2026-11-20).
     assert [(int(a), int(b)) for a, b, _ in parts] == [(0, 50_000_000), (50_000_001, 100_000_000)]
     assert all(n <= 1000 for _, _, n in parts)
+    # Each slice names the search that made it.
+    assert q(
+        db["dsn"],
+        "SELECT DISTINCT query ->> 'listingType' FROM jobs.search_part"
+        " WHERE provider_key = 'realtyapi-zillow'",
+    ) == [("By_Owner_and_Other",)]
 
     z = {
         r[0]: r[1:]
@@ -424,6 +435,183 @@ async def test_a_redfin_row_keeps_the_newer_zillow_price(db: dict[str, str], key
     await sweep_once(db, market(), [])
     assert q(db["dsn"], "SELECT list_price FROM core.listing WHERE id = %s", a) == [(480_000,)]
     assert len(events()) == 2
+
+
+# Zillow rows of the synthetic market that are Redfin listings (agent listings). Owner, 2026-11-20: the
+# owner-and-other search does not return them.
+REDFIN_ZPIDS = (900000101, 900000102, 900000103)
+
+
+def owner_rows() -> list[dict[str, Any]]:
+    """Return the rows of the owner-and-other search: the market with no row of a Redfin listing."""
+    return [r for r in market() if r["zpid"] not in REDFIN_ZPIDS]
+
+
+async def test_a_redfin_listing_keeps_its_status_when_the_owner_search_does_not_return_it(
+    db: dict[str, str], key: str
+) -> None:
+    """Owner, 2026-11-20: a complete owner-and-other sweep does not return the Redfin listings.
+
+    The Redfin listings keep their status and miss_count. The old Zillow price does not override a
+    Redfin price after STALE_AFTER, and a newer Redfin price change wins at once.
+    """
+    ids = seed_redfin(db["dsn"])
+    enable(db["dsn"])
+    first = await sweep_once(db, market(), [])
+    assert first.complete_pull
+    a = ids["8000001"]
+    assert q(db["dsn"], "SELECT list_price FROM core.listing WHERE id = %s", a) == [(490_000,)]
+    before = q(
+        db["dsn"],
+        "SELECT id, status, miss_count, off_market_date FROM core.listing WHERE created_by = 'test:z01' "
+        "ORDER BY id",
+    )
+    # Two complete owner-and-other sweeps. Then the reconcile step runs on the two complete runs.
+    for _ in range(2):
+        result = await sweep_once(db, owner_rows(), [])
+        assert result.outcome == "ok" and result.complete_pull
+    async with worker_pool(db["worker"]) as pool, pool.connection() as conn, conn.transaction():
+        src = (
+            await (
+                await conn.execute("SELECT id FROM core.source WHERE slug = 'realtyapi-zillow'")
+            ).fetchone()
+        )[0]  # type: ignore[index]
+        rec = await reconcile_zillow_only(conn, area_id=area_id(db["dsn"]), source_id=src)
+    assert rec.set_off_market == 0 and rec.missed_once == 0
+    # The Redfin listings keep their status, their miss_count and their events (only the price event of A).
+    assert (
+        q(
+            db["dsn"],
+            "SELECT id, status, miss_count, off_market_date FROM core.listing WHERE created_by = 'test:z01' "
+            "ORDER BY id",
+        )
+        == before
+    )
+    assert q(
+        db["dsn"],
+        "SELECT kind FROM core.listing_event WHERE listing_id = ANY(%s) ORDER BY id",
+        list(ids.values()),
+    ) == [("price_change",)]
+    # The zpid stays on the Redfin listing (the Open in Zillow link).
+    assert q(
+        db["dsn"],
+        "SELECT listing_id FROM core.listing_external_id"
+        " WHERE scheme = 'zillow' AND external_id = '900000101'",
+    ) == [(a,)]
+    # The Zillow-only owner rows stay active.
+    assert q(
+        db["dsn"],
+        "SELECT count(*) FROM core.listing l JOIN core.listing_zillow z ON z.listing_id = l.id "
+        "WHERE z.match_method = 'created' AND l.status = 'active'",
+    ) == [(4,)]
+
+    router = ListingSinkRouter(FakeRedfinSink())
+    redfin = int(q(db["dsn"], "SELECT id FROM core.source WHERE slug = 'realtyapi-redfin'")[0][0])
+    ctx = SimpleNamespace(connector_key="realtyapi-redfin", source_id=redfin, run_id=None)
+
+    async def redfin_row(price: int) -> None:
+        data = {
+            "id_scheme": "redfin",
+            "scheme_external_id": "8000001",
+            "list_price": price,
+            "status": "active",
+            "list_date": "2026-09-01",
+        }
+        async with worker_pool(db["worker"]) as pool, pool.connection() as conn, conn.transaction():
+            await router.apply(conn, ctx, Candidate("listing", data), None)  # type: ignore[arg-type]
+
+    def shown() -> list[tuple]:
+        return q(
+            db["dsn"],
+            "SELECT l.list_price, s.slug FROM core.listing l"
+            " JOIN core.source s ON s.id = (l.field_source ->> 'list_price')::int WHERE l.id = %s",
+            a,
+        )
+
+    # The daily Redfin refresh with the same Redfin price. The Zillow price change (2026-11-10) is newer
+    # and is less than STALE_AFTER old, so it stays.
+    await redfin_row(500_000)
+    assert shown() == [(490_000, "realtyapi-zillow")]
+    # The Zillow price was last seen 8 days ago (more than STALE_AFTER). The next Redfin refresh shows
+    # the Redfin price again.
+    q(
+        db["dsn"],
+        "UPDATE core.listing_source_price SET last_seen_at = now() - interval '8 days'"
+        " WHERE listing_id = %s AND source_id = (SELECT id FROM core.source WHERE slug = 'realtyapi-zillow')"
+        " RETURNING 1",
+        a,
+    )
+    await redfin_row(500_000)
+    assert shown() == [(500_000, "realtyapi-redfin")]
+    # A later owner-and-other sweep does not bring the old Zillow price back.
+    await sweep_once(db, owner_rows(), [])
+    assert shown() == [(500_000, "realtyapi-redfin")]
+
+
+async def test_a_redfin_price_change_wins_over_an_old_zillow_price(db: dict[str, str], key: str) -> None:
+    """The Zillow price is not stale yet. A Redfin price change that Scout sees later still wins."""
+    ids = seed_redfin(db["dsn"])
+    enable(db["dsn"])
+    await sweep_once(db, market(), [])
+    await sweep_once(db, owner_rows(), [])
+    a = ids["8000001"]
+    router = ListingSinkRouter(FakeRedfinSink())
+    redfin = int(q(db["dsn"], "SELECT id FROM core.source WHERE slug = 'realtyapi-redfin'")[0][0])
+    ctx = SimpleNamespace(connector_key="realtyapi-redfin", source_id=redfin, run_id=None)
+    data = {
+        "id_scheme": "redfin",
+        "scheme_external_id": "8000001",
+        "list_price": 495_000,
+        "status": "active",
+        "list_date": "2026-09-01",
+    }
+    async with worker_pool(db["worker"]) as pool, pool.connection() as conn, conn.transaction():
+        await router.apply(conn, ctx, Candidate("listing", data), None)  # type: ignore[arg-type]
+    assert q(db["dsn"], "SELECT list_price, status FROM core.listing WHERE id = %s", a) == [
+        (495_000, "active")
+    ]
+
+
+async def test_the_sweep_ignores_the_slices_of_another_search(db: dict[str, str], key: str) -> None:
+    """Stored slices with no listingType (the full search) do not count. The sweep reads the full band."""
+    seed_redfin(db["dsn"])
+    enable(db["dsn"])
+    area = area_id(db["dsn"])
+    # The slices of a full search: ten slices of about 500 rows each.
+    step = 100_000
+    with psycopg.connect(db["dsn"], autocommit=True) as conn:
+        for i in range(10):
+            low = 0 if i == 0 else 200_000 + i * step + 1
+            high = 100_000_000 if i == 9 else 200_000 + (i + 1) * step
+            conn.execute(
+                "INSERT INTO jobs.search_part (provider_key, area_id, kind, query, last_rows, enabled, label)"
+                " VALUES ('realtyapi-zillow', %s, 'location', %s, 500, true, %s)",
+                (
+                    area,
+                    json.dumps({"locationName": "Salt Lake County, UT", "priceMin": low, "priceMax": high}),
+                    f"zillow-old-{i}",
+                ),
+            )
+    async with worker_pool(db["worker"]) as pool, pool.connection() as conn:
+        assert await zconnector.load_slices(conn, area) == []
+        assert await zconnector.load_slices(conn, area, "Any") == []
+    seen: list[httpx.Request] = []
+    result = await sweep_once(db, owner_rows(), seen, phantom=0)
+    assert result.outcome == "ok" and result.complete_pull
+    # One request: the full band with the few owner-and-other rows.
+    assert len(seen) == 1
+    assert parse_qs(seen[0].url.query.decode())["listPriceRange"] == ["min:0, max:100000000"]
+    parts = q(
+        db["dsn"],
+        "SELECT query ->> 'listingType', (query ->> 'priceMin')::bigint, (query ->> 'priceMax')::bigint,"
+        " last_rows FROM jobs.search_part WHERE provider_key = 'realtyapi-zillow'",
+    )
+    assert parts == [("By_Owner_and_Other", 0, 100_000_000, len(owner_rows()))]
+    # The next sweep uses the stored slice of its own search: the full band, one page.
+    async with worker_pool(db["worker"]) as pool, pool.connection() as conn:
+        stored = await zconnector.load_slices(conn, area)
+    assert stored == [(BAND, len(owner_rows()))]
+    assert zconnector.sweep_credit_limit([(BAND, len(owner_rows()))]) < zconnector.FIRST_SWEEP_CREDITS
 
 
 async def test_zillow_only_off_market_and_reconcile(db: dict[str, str], key: str) -> None:
@@ -890,6 +1078,14 @@ async def test_import_of_the_first_pull_sends_zero_requests(db: dict[str, str], 
             "zillow-ut-salt-lake-county-225000-712500",
             "zillow-ut-salt-lake-county-712501-1200000",
         ]
+        # The first pull was a full search. The owner-and-other sweep does not use its slices.
+        assert q(
+            db["dsn"],
+            "SELECT DISTINCT query ->> 'listingType' FROM jobs.search_part"
+            " WHERE provider_key = 'realtyapi-zillow'",
+        ) == [("Any",)]
+        async with pool.connection() as conn:
+            assert await zconnector.load_slices(conn, area_id(db["dsn"])) == []
         listings = q(db["dsn"], "SELECT count(*) FROM core.listing")
         # A reprocess of the stored raw records sends 0 requests and makes no duplicate.
         again = await execute_run(pool, ZillowSweep(), reprocess=True)

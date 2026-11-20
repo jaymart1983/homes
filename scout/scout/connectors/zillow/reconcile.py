@@ -10,6 +10,19 @@ This step applies the rule of proposal-data-first.md section 3.6, step 7, to the
 The connector framework has no step after the last row of a run. Thus the sweep runs this step at its
 start, in its own transaction, on the runs that are already complete. The off_market change thus comes
 at the start of the next sweep (one day later). A listing with locked status is not changed.
+
+Owner-and-other sweep (owner, 2026-11-20). The sweep reads only FSBO, new construction, foreclosures and
+auctions. The search does not return agent listings. The rules for a zpid that the search does not return:
+1. A listing with a Redfin id: this step never changes it. Its status, its miss_count and its columns stay
+   with Redfin (L7 reconcile). The sink also never changes the status of such a listing. Its Zillow price
+   in core.listing_source_price is not refreshed. After STALE_AFTER (7 days, source_price.py) the price
+   is not used. Until then a fresher Redfin price change wins (rule 4 of choose_price).
+2. A Zillow-only listing: two complete sweeps that do not return it set it off_market. This also applies to
+   a Zillow-only agent listing of an earlier full sweep, and to a FSBO home that changed to an agent
+   listing. When Redfin lists such a home, the Redfin merge (L6) usually finds the Zillow-only listing by
+   its address key and adds the Redfin id. The listing is then a Redfin listing, and Redfin sets its
+   status. Rule 2b of sink.py (move the zpid) needs a Zillow row of the zpid, so it does not apply here.
+   If L6 makes a second listing instead, the Zillow-only listing stays off_market with its marks and notes.
 """
 
 from __future__ import annotations

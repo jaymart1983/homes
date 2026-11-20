@@ -9,6 +9,11 @@ The client imports no HTTP library (CI check E-2).
 Request (research/zillow-vs-redfin.md, first pull of 2026-11-14):
 - location: a place name, for example "Salt Lake County, UT".
 - listingStatus: For_Sale.
+- listingType: By_Owner_and_Other (owner, 2026-11-20). The search returns only the homes that are not
+  agent listings: owner posted (FSBO), new construction, foreclosures, foreclosed (bank owned),
+  pre-foreclosures and auctions. Redfin has the agent listings. The client sends no listingTypeOptions,
+  so the search returns each of these kinds. The RealtyAPI OpenAPI gives the values Any, By_Agent and
+  By_Owner_and_Other (For_Sale only).
 - listPriceRange: "min:<low>, max:<high>" in USD. Both ends are in the range.
 - page: 1 to 5. Each page has 200 rows.
 The key goes in the header x-realtyapi-key. The key never goes in a URL or a log line.
@@ -38,6 +43,8 @@ SEARCH_URL = f"https://{HOST}{SEARCH_PATH}"
 KEY_HEADER = "x-realtyapi-key"
 BALANCE_HEADER = "x-credits-remaining"
 LISTING_STATUS = "For_Sale"
+# Owner, 2026-11-20: the sweep reads only the homes that Redfin lacks. No full Zillow sweep.
+LISTING_TYPE = "By_Owner_and_Other"
 KEY_ENV = "SCOUT_REALTYAPI_KEY"
 KEY_FILE_DEFAULT = "/run/secrets/realtyapi_key"
 _TRANSIENT_STATUSES = frozenset({408, 500, 502, 503, 504})
@@ -103,6 +110,7 @@ def search_params(location: str, price: PriceSlice, page: int) -> dict[str, str 
     return {
         "location": location.strip(),
         "listingStatus": LISTING_STATUS,
+        "listingType": LISTING_TYPE,
         "listPriceRange": f"min:{price.low}, max:{price.high}",
         "page": page,
     }

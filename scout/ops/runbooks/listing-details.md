@@ -167,9 +167,10 @@ What the release changes:
 - The area seed sets `collect = false` for `id-ada-county`. The Redfin plan file and its seed have no Ada tiles.
   The Zillow sweep has no Ada location. A Zillow sweep of Ada now stops with an error, so turn off its row.
 - The Redfin search keeps each row at each price. Each new listing gets `in_band = true`.
-- The Zillow band is 0 to 100,000,000 USD. The next sweep keeps the stored slices (225,000 to 1,200,000 USD)
-  and adds the slices 0 to 224,999 and 1,200,001 to 100,000,000 USD. A sweep with such a new slice gets a
-  credit limit of at least 90 (`FIRST_SWEEP_CREDITS`).
+- The Zillow band is 0 to 100,000,000 USD. Since the owner-and-other change of 2026-11-20
+  (`scout/ops/runbooks/zillow.md`), the next sweep does not use the stored slices of the full search. It reads
+  the full band as one slice and stores new slices. A sweep with no stored slice gets a credit limit of at
+  least 90 (`FIRST_SWEEP_CREDITS`, a cap and not the cost).
 
 ### Step 1. Stop the Ada collection (before or after the deploy)
 

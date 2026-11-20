@@ -40,6 +40,8 @@ LARGE = "https://ssl.cdn-redfin.com/photo/48/bigphoto/{n:03d}/9{n:07d}_{seq}_1.j
 ZILLOW = "https://photos.zillowstatic.com/fp/abc123-p_e.jpg"
 RDC = "https://ap.rdcpix.com/abc/def-m0xd-w1020_h770_q80.jpg"
 PAGE_PATH = "/UT/Salt-Lake-City/{n}-Test-St-84101/home/9{n:07d}"
+# The Zillow address link of a seed listing with no zpid (2026-11-20).
+ZILLOW_ADDRESS = "https://www.zillow.com/homes/{n}-Test-St,-Salt-Lake-City,-UT-84101_rb/"
 PORTAL_IMAGE_MARKERS = ("cdn-redfin.com", "zillowstatic.com", "rdcpix.com", "truliacdn.com")
 
 SEED = """
@@ -269,8 +271,10 @@ def test_detail_of_a_listing_in_the_filter(client: TestClient) -> None:
     assert body["detail"]["schools"][0]["logo"] == output_filter.REPLACEMENT
     assert body["detail"]["mls_disclaimer"] == "Test MLS."
     # The portal page link is a plain URL. The web app shows it as text.
+    # No zpid: the Zillow link is the address link (2026-11-20).
     assert body["portal_links"] == [
-        {"scheme": "redfin", "label": "Redfin", "url": "https://www.redfin.com" + PAGE_PATH.format(n=1)}
+        {"scheme": "redfin", "label": "Redfin", "url": "https://www.redfin.com" + PAGE_PATH.format(n=1)},
+        {"scheme": "zillow", "label": "Zillow", "url": ZILLOW_ADDRESS.format(n=1)},
     ]
     assert "https://www.redfin.com" + PAGE_PATH.format(n=1) in description
     assert body["events"][0]["kind"] == "listed" and "detail" not in body["events"][0]
@@ -321,7 +325,9 @@ def test_bad_portal_path_gives_no_link(l11_db: str, client: TestClient) -> None:
             " VALUES ('realtor', 'bad-1', 4, '//evil.example.org/x'), ('mls', 'WFR:1', 4, '/x')"
         )
     links = client.get("/api/listings/4").json()["portal_links"]
-    assert [link["scheme"] for link in links] == ["redfin"]
+    # The Zillow link of a listing with no zpid is the address link.
+    assert [link["scheme"] for link in links] == ["redfin", "zillow"]
+    assert links[1]["url"] == ZILLOW_ADDRESS.format(n=4)
 
 
 # E-8 sweep over each GET route ---------------------------------------------------------------------
@@ -478,9 +484,12 @@ def test_z02_zillow_link_and_subtype_of_the_listing_view(l11_db: str, client: Te
             "https://www.zillow.com/homedetails/7003_zpid/"
         ]
         assert body["zillow_subtype"] is None
-        # A listing with no zpid: no Zillow link and no subtype.
+        # A listing with no zpid: the Zillow address link (2026-11-20) and no subtype.
         body = client.get("/api/listings/1").json()
-        assert [link["scheme"] for link in body["portal_links"]] == ["redfin"]
+        assert [link["url"] for link in body["portal_links"]] == [
+            "https://www.redfin.com" + PAGE_PATH.format(n=1),
+            ZILLOW_ADDRESS.format(n=1),
+        ]
         assert body["zillow_subtype"] is None
         # Two rows with the same marketing status: the row of the last sweep wins.
         with psycopg.connect(l11_db, autocommit=True) as conn:

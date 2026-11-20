@@ -1,12 +1,14 @@
 // Z-02 text rules of the listing panel links and the subtype badge (no browser).
-// OWNER-DECISIONS.md, "Open in Zillow or Redfin": the panel has only two portal link forms.
+// OWNER-DECISIONS.md, "Open in Zillow or Redfin": the panel has only these portal link forms.
 // - Redfin: https://www.redfin.com + the stored Redfin path.
 // - Zillow: https://www.zillow.com/homedetails/<zpid>_zpid/.
+// - Zillow with no zpid (2026-11-20): https://www.zillow.com/homes/<address slug>_rb/.
 import { expect, test } from '@playwright/test';
 import { outsideLinks, redfinUrl, subtypeBadge, zillowUrl } from '../src/lib/listing/links';
 
 const REDFIN_PAGE = 'https://www.redfin.com/UT/Salt-Lake-City/1-Test-St-84101/home/91000001';
 const ZILLOW_PAGE = 'https://www.zillow.com/homedetails/12345678_zpid/';
+const ZILLOW_ADDRESS_PAGE = 'https://www.zillow.com/homes/11289-S-Aqua-St,-South-Jordan,-UT-84009_rb/';
 const BASE = { address_line: '1 Test St', city: 'Salt Lake City', state: 'UT', postal_code: '84101', lat: 40.76, lon: -111.88 };
 
 function links(portal: unknown) {
@@ -74,7 +76,7 @@ test.describe('portal link forms', () => {
 		}
 	});
 
-	test('the panel shows a portal button only for a link in one of the two forms', () => {
+	test('the panel shows a portal button only for a link in one of the link forms', () => {
 		const all = links([
 			{ scheme: 'redfin', label: 'Redfin', url: REDFIN_PAGE },
 			{ scheme: 'zillow', label: 'Zillow', url: ZILLOW_PAGE }
@@ -84,9 +86,14 @@ test.describe('portal link forms', () => {
 			['zillow', 'Open in Zillow', ZILLOW_PAGE],
 			['google_maps', 'Open in Google Maps', 'https://www.google.com/maps/search/?api=1&query=1%20Test%20St%2C%20Salt%20Lake%20City%2C%20UT%2084101']
 		]);
-		// No stored zpid: no Zillow button. The panel does not build a Zillow search link from the address.
+		// No Zillow link in the data: no Zillow button. The panel never builds a Zillow link itself.
 		expect(links([{ scheme: 'redfin', label: 'Redfin', url: REDFIN_PAGE }]).map((l) => l.key)).toEqual(['redfin', 'google_maps']);
 		expect(links([{ scheme: 'zillow', label: 'Zillow', url: ZILLOW_PAGE }]).map((l) => l.key)).toEqual(['zillow', 'google_maps']);
+		// The address link of a listing with no zpid gives the Zillow button too.
+		expect(links([{ scheme: 'zillow', label: 'Zillow', url: ZILLOW_ADDRESS_PAGE }]).map((l) => [l.key, l.label, l.url])).toEqual([
+			['zillow', 'Open in Zillow', ZILLOW_ADDRESS_PAGE],
+			['google_maps', 'Open in Google Maps', 'https://www.google.com/maps/search/?api=1&query=1%20Test%20St%2C%20Salt%20Lake%20City%2C%20UT%2084101']
+		]);
 		expect(links(undefined).map((l) => l.key)).toEqual(['google_maps']);
 		// A scheme and a URL of two different portals give no button.
 		expect(links([{ scheme: 'zillow', label: 'Zillow', url: REDFIN_PAGE }, { scheme: 'redfin', label: 'Redfin', url: ZILLOW_PAGE }]).map((l) => l.key)).toEqual(['google_maps']);

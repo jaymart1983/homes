@@ -363,6 +363,7 @@ def test_search_params_and_key_header() -> None:
     assert search_params("Lehi, UT", PriceSlice(225_000, 346_875), 2) == {
         "location": "Lehi, UT",
         "listingStatus": "For_Sale",
+        "listingType": "By_Owner_and_Other",
         "listPriceRange": "min:225000, max:346875",
         "page": 2,
     }
@@ -568,6 +569,23 @@ def test_no_change_time_on_either_side_gives_redfin() -> None:
     redfin = _price(1, 50, 500_000, listed=NOW - timedelta(days=30))
     zillow = _price(2, 60, 490_000, listed=NOW - timedelta(days=29))
     assert choose_price([redfin, zillow], now=NOW) is redfin
+
+
+def test_an_old_zillow_price_does_not_override_a_fresher_redfin_price() -> None:
+    """Owner, 2026-11-20: the owner-and-other sweep stops to refresh the Zillow price of a Redfin listing."""
+    # The Zillow price changed 5 days ago. The sweep last saw it 3 days ago.
+    zillow = _price(2, 60, 490_000, changed=NOW - timedelta(days=5), seen=NOW - timedelta(days=3))
+    # Redfin refreshes each day. It changed its price today (an observed change).
+    redfin_today = SourcePrice(1, 50, 480_000, None, NOW, NOW - timedelta(days=30), True, NOW)
+    assert choose_price([redfin_today, zillow], now=NOW) is redfin_today
+    # The same day as the Zillow change: Redfin wins (rule 5).
+    redfin_same_day = SourcePrice(1, 50, 485_000, None, NOW - timedelta(days=5), None, True, NOW)
+    assert choose_price([redfin_same_day, zillow], now=NOW) is redfin_same_day
+    # No Redfin change: the newer Zillow change stays until STALE_AFTER after its last sighting.
+    redfin_old = _price(1, 50, 500_000, listed=NOW - timedelta(days=30))
+    assert choose_price([redfin_old, zillow], now=NOW) is zillow
+    gone = _price(2, 60, 490_000, changed=NOW - timedelta(days=5), seen=NOW - timedelta(days=8))
+    assert choose_price([redfin_old, gone], now=NOW) is redfin_old
 
 
 def test_inactive_and_stale_prices_are_not_shown() -> None:
