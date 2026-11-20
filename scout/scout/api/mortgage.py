@@ -182,6 +182,8 @@ async def get_listing_estimate(
         "down_pct_cap": terms.get("down_pct") if terms.get("down_cash") is not None else None,
         "closing_cost_pct": float(terms.get("closing_cost_pct") or m.DEFAULT_CLOSING_PCT),
         "least_down_pct": m.MIN_DOWN_PCT.get(est["loan_type"], 3.0),
+        # The conforming limit of the jumbo compare. None: not a conventional loan.
+        "conforming_limit": (est.get("conforming") or {}).get("limit"),
     }
     income = m.income_monthly(profile.get("income_amount"), str(profile.get("income_period") or "annual"))
     first = est["scenarios"][0]["monthly"]["total"] if est["scenarios"] else None

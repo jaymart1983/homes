@@ -11,6 +11,8 @@ Parts:
   and no debt. Only a 20-point credit band (fico_band) for the rate query and the PMI table.
 - estimate(): the full monthly breakdown of one listing at the market rate, at each lender offer and with
   each known buydown. ai_view() removes each value that comes from private data.
+- conforming_view(): jumbo or conforming (FHFA limit). For a jumbo loan also the payment with the extra down
+  payment that brings the loan to the limit.
 
 Rules for the AI (owner): an AI tool gets only ai_view() of an estimate. It never gets the profile.
 """
@@ -26,8 +28,12 @@ from typing import Any
 LABEL = "Estimate"
 LOAN_TYPES = ("conventional", "fha", "va")
 TERMS = (15, 30)
-#: Conforming loan limit of 2026 (FHFA baseline, one unit). The setting mortgage.conforming_limit wins.
-CONFORMING_LIMIT = 832_750
+#: FHFA baseline conforming loan limit of each year (one unit). FHFA announces the next year in late November.
+#: Add the new year here then.
+FHFA_BASELINE = {2025: 806_500, 2026: 832_750}
+#: Keep the 2026 limit until FHFA announces the 2027 limit (owner, 2026-11-20).
+#: The setting mortgage.conforming_limit wins.
+CONFORMING_LIMIT = FHFA_BASELINE[2026]
 #: Typical effective property tax rate in percent of the market value each year (primary residence).
 #: Utah taxes 55 % of the value of a primary residence. These are county-typical values, not a bill.
 COUNTY_TAX_PCT = {"slco": 0.56, "utah": 0.50, "ada": 0.53}
@@ -641,6 +647,112 @@ def basis(
     )
 
 
+def limit_year(limit: float) -> int | None:
+    """Return the newest FHFA year of a conforming limit. None: a custom limit."""
+    years = [year for year, value in FHFA_BASELINE.items() if value == limit]
+    return max(years) if years else None
+
+
+def conforming_basis(
+    terms: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    b: Basis,
+    overrides: Mapping[str, Any] | None = None,
+    *,
+    conforming_limit: int = CONFORMING_LIMIT,
+) -> Basis:
+    """Return the basis with the down payment that brings the loan to the conforming limit.
+
+    The other overrides (term, tax rate) stay. The down percent of the overrides does not apply.
+    """
+    o = {k: v for k, v in (overrides or {}).items() if k not in ("down_pct", "down_payment")}
+    o["down_payment"] = max(b.price - conforming_limit, 0.0)
+    return basis(terms, facts, o, conforming_limit=conforming_limit)
+
+
+def _rate_of(market: Mapping[str, Any] | None) -> float | None:
+    return float(market["rate_pct"]) if market and market.get("rate_pct") else None
+
+
+def conforming_view(
+    terms: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    b: Basis,
+    note_rate: float | None,
+    market: Mapping[str, Any] | None,
+    other_market: Mapping[str, Any] | None,
+    overrides: Mapping[str, Any] | None = None,
+    *,
+    conforming_limit: int = CONFORMING_LIMIT,
+) -> dict[str, Any] | None:
+    """Return the jumbo or conforming status of a conventional loan (owner, 2026-11-20).
+
+    None: another loan type. market: the market rate of the basis (jumbo when b.rate_type is jumbo).
+    other_market: the market rate of the other rate type, or None.
+    status uses the loan size, also when the profile turns jumbo rates off.
+    compare (a jumbo loan only): the payment now and the payment with the extra down payment that brings the
+    loan to the limit, at the conforming rate. The block uses only the price, the down payment, the loan, the
+    rates and the public limit. It holds no income, no credit, no debt and no cash of the profile.
+    """
+    if b.loan_type != "conventional":
+        return None
+    limit = conforming_limit
+    jumbo = b.base_loan > limit
+    if b.rate_type == "jumbo":
+        jumbo_market, conf_market = _rate_of(market), _rate_of(other_market)
+    else:
+        conf_market, jumbo_market = _rate_of(market), _rate_of(other_market)
+    spread = jumbo_market - conf_market if jumbo_market is not None and conf_market is not None else 0.0
+    extra = max(b.base_loan - limit, 0.0)
+    out: dict[str, Any] = {
+        "limit": limit,
+        "limit_year": limit_year(limit),
+        "status": "jumbo" if jumbo else "conforming",
+        "headroom": round(max(limit - b.base_loan, 0.0), 2),
+        "extra_down": round(extra, 2),
+        "spread_pct": round(spread, 3),
+        "compare": None,
+    }
+    if not jumbo or note_rate is None:
+        return out
+    o = overrides or {}
+    alt = conforming_basis(terms, facts, b, o, conforming_limit=limit)
+    custom = _num(o.get("rate_pct"), 0.001, 19.999) is not None
+    if custom:
+        alt_rate = max(note_rate - spread, 0.0)
+        rate_note = "Your rate minus the jumbo spread" if spread else "Your rate"
+    elif b.rate_type == "jumbo" and conf_market is not None:
+        alt_rate = conf_market
+        rate_note = str((other_market or {}).get("label") or "Conforming market estimate")
+    else:
+        alt_rate = note_rate
+        rate_note = "Same rate: no conforming rate yet" if b.rate_type == "jumbo" else "Same rate"
+    jumbo_lines = lines(b, note_rate, terms)
+    conf_lines = lines(alt, alt_rate, terms)
+    out["compare"] = {
+        "jumbo": {
+            "rate_pct": round(note_rate, 3),
+            "monthly": jumbo_lines,
+            "down_payment": b.down_payment,
+            "down_pct": b.down_pct,
+            "loan_amount": b.loan_amount,
+        },
+        "conforming": {
+            "rate_pct": round(alt_rate, 3),
+            "rate_note": rate_note,
+            "monthly": conf_lines,
+            "down_payment": alt.down_payment,
+            "down_pct": alt.down_pct,
+            "loan_amount": alt.loan_amount,
+            "ltv_pct": alt.ltv_pct,
+        },
+        "extra_down": round(alt.down_payment - b.down_payment, 2),
+        "diff_monthly": round(jumbo_lines["total"] - conf_lines["total"], 2),
+        "rate_same": round(alt_rate, 3) == round(note_rate, 3),
+    }
+    return out
+
+
 def pmi_steps(terms: Mapping[str, Any], loan_type: str, term_years: int) -> list[list[float]]:
     """Return the mortgage insurance steps [[ltv_above, annual_pct], ...] for the web calculator.
 
@@ -832,10 +944,12 @@ def estimate(
     overrides: Mapping[str, Any] | None = None,
     *,
     conforming_limit: int = CONFORMING_LIMIT,
+    other_market: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return the payment estimate of one listing.
 
     market: {rate_pct, source, as_of, label} of the matching cached rate, or None.
+    other_market: the market rate of the other rate type (conforming or jumbo) for conforming_view(), or None.
     overrides: down_pct, down_payment, rate_pct, term_years (temporary, never stored).
     A relative buydown offer uses the market estimate as its base rate. Its monthly is the long-term payment.
     """
@@ -916,9 +1030,13 @@ def estimate(
         )
         conventional = _column(b, terms, note_rate, f"{note_rate:g}%, {source}")
     chosen = choose_incentive(terms, facts, o, incentives, note_rate, conforming_limit)
+    conforming = conforming_view(
+        terms, facts, b, note_rate, market, other_market, o, conforming_limit=conforming_limit
+    )
     return {
         "conventional": conventional,
         "incentive": chosen,
+        "conforming": conforming,
         "label": LABEL,
         "listing_id": facts.get("id"),
         "price": b.price,
@@ -1131,6 +1249,7 @@ AI_KEYS = (
     "label",
     "conventional",
     "incentive",
+    "conforming",
     "listing_id",
     "price",
     "down_payment",

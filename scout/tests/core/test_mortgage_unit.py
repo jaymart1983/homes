@@ -277,6 +277,56 @@ def test_ai_view_has_outputs_only() -> None:
     for word in PRIVATE_WORDS:
         assert f'"{word}' not in text, word
     assert view["scenarios"] and view["label"] == m.LABEL
+    assert "conforming" in view and view["conforming"]["status"] == "conforming"
+
+
+def test_conforming_view_jumbo_and_headroom() -> None:
+    terms = m.derive_terms(PROFILE, [])
+    big = {**FACTS, "list_price": 1_100_000}
+    jumbo_mkt = {"rate_pct": 6.75, "label": "jumbo"}
+    conf_mkt = {"rate_pct": 6.5, "label": "Conforming source"}
+    # 10 % down: a loan of 990,000 is above the limit. The jumbo market rate applies.
+    est = m.estimate(terms, big, jumbo_mkt, overrides={"down_pct": 10}, other_market=conf_mkt)
+    c = est["conforming"]
+    assert est["rate_type"] == "jumbo" and c["status"] == "jumbo" and c["limit"] == 832_750
+    assert c["limit_year"] == 2026 and c["headroom"] == 0 and c["extra_down"] == 157_250
+    assert c["spread_pct"] == 0.25
+    cmp = c["compare"]
+    assert cmp["jumbo"]["rate_pct"] == 6.75 and cmp["jumbo"]["down_payment"] == 110_000
+    conf = cmp["conforming"]
+    assert conf["rate_pct"] == 6.5 and conf["rate_note"] == "Conforming source" and not cmp["rate_same"]
+    assert conf["down_payment"] == 267_250 and conf["loan_amount"] == 832_750 and cmp["extra_down"] == 157_250
+    assert conf["monthly"]["principal_interest"] == round(m.monthly_pi(832_750, 6.5, 30), 2)
+    # The jumbo loan has PMI at 90 % LTV. The conforming loan at 75.7 % LTV has none.
+    assert cmp["jumbo"]["monthly"]["pmi"] > 0 and conf["monthly"]["pmi"] == 0
+    assert cmp["diff_monthly"] == round(cmp["jumbo"]["monthly"]["total"] - conf["monthly"]["total"], 2)
+    assert cmp["diff_monthly"] > 0
+    # A custom rate: the conforming column gets the custom rate minus the spread.
+    custom = m.estimate(
+        terms, big, jumbo_mkt, overrides={"down_pct": 10, "rate_pct": 7}, other_market=conf_mkt
+    )
+    assert custom["conforming"]["compare"]["conforming"]["rate_pct"] == 6.75
+    # No conforming rate: the same rate on both sides.
+    same = m.estimate(terms, big, jumbo_mkt, overrides={"down_pct": 10})["conforming"]
+    assert same["spread_pct"] == 0 and same["compare"]["rate_same"]
+    assert same["compare"]["conforming"]["rate_pct"] == 6.75
+    # 30 % down: a loan of 770,000 is conforming with 62,750 of headroom. No compare.
+    low = m.estimate(terms, big, conf_mkt, overrides={"down_pct": 30}, other_market=jumbo_mkt)
+    lc = low["conforming"]
+    assert lc["status"] == "conforming" and lc["headroom"] == 62_750 and lc["extra_down"] == 0
+    assert lc["spread_pct"] == 0.25 and lc["compare"] is None
+    # A jumbo size with jumbo rates off: status jumbo, the same rate on both sides.
+    off = m.estimate({**terms, "jumbo_aware": False}, big, conf_mkt, overrides={"down_pct": 10})
+    assert off["rate_type"] == "conventional" and off["conforming"]["status"] == "jumbo"
+    assert off["conforming"]["compare"]["rate_same"]
+    # FHA has no jumbo compare.
+    fha = m.estimate(m.derive_terms({**PROFILE, "loan_type": "fha"}, []), big, conf_mkt)
+    assert fha["conforming"] is None
+    assert m.limit_year(806_500) == 2025 and m.limit_year(832_750) == 2026 and m.limit_year(850_000) is None
+    # The block holds no private input.
+    text = json.dumps(c).lower()
+    for word in PRIVATE_WORDS:
+        assert f'"{word}' not in text, word
 
 
 def test_clean_incentive_rules() -> None:

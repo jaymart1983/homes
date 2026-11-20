@@ -1770,6 +1770,8 @@ TOOLS: tuple[AirTool, ...] = (
         "Estimate the monthly cost of one listing with the household mortgage defaults: principal and "
         "interest, tax, insurance, HOA, PMI and the total at the market rate estimate, at each lender offer "
         "and with each known financing incentive (buydown years, effective rate). Also the cash to close. "
+        "conforming: jumbo or conforming (FHFA limit), and for a jumbo loan the payment with the extra down "
+        "payment that brings the loan to the limit. "
         "Outputs only: the household income, credit and debts are private. Send 0 for the defaults.",
         _obj(
             {

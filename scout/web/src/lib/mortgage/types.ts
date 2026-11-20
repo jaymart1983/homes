@@ -101,9 +101,39 @@ export interface IncentiveColumn extends Column {
 	long_from: string | null;
 }
 
+/** One side of the jumbo compare. */
+export interface CompareSide {
+	rate_pct: number;
+	monthly: Lines;
+	down_payment: number;
+	down_pct: number;
+	loan_amount: number;
+}
+
+/** Jumbo or conforming (owner, 2026-11-20): conforming_view() of the server. Conventional loans only. */
+export interface ConformingView {
+	/** The FHFA baseline conforming loan limit (one unit), or the custom setting. */
+	limit: number;
+	/** The FHFA year of the limit. Null: a custom limit. */
+	limit_year: number | null;
+	status: 'jumbo' | 'conforming';
+	headroom: number;
+	extra_down: number;
+	/** The jumbo market rate minus the conforming market rate. 0 when one of them is missing. */
+	spread_pct: number;
+	compare: {
+		jumbo: CompareSide;
+		conforming: CompareSide & { rate_note: string; ltv_pct: number };
+		extra_down: number;
+		diff_monthly: number;
+		rate_same: boolean;
+	} | null;
+}
+
 export interface ListingEstimate {
 	conventional: Column | null;
 	incentive: IncentiveColumn | null;
+	conforming: ConformingView | null;
 	label: string;
 	listing_id: number;
 	price: number;

@@ -10,6 +10,7 @@ Roles:
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Mapping, Sequence
 from datetime import date
@@ -308,9 +309,18 @@ async def estimate_for_listing(
     limit = await conforming_limit(conn)
     day = today or date.today()
     b = m.basis(terms, facts, overrides, conforming_limit=limit)
-    market = market_for(terms, b, await load_rates(conn), day, await load_quotes(conn))
+    rates, quotes = await load_rates(conn), await load_quotes(conn)
+    market = market_for(terms, b, rates, day, quotes)
+    # The rate of the other rate type gives the jumbo spread and the conforming rate of the jumbo compare.
+    other: dict[str, Any] | None = None
+    if b.loan_type == "conventional" and terms.get("jumbo_aware", True):
+        if b.rate_type == "jumbo":
+            alt = m.conforming_basis(terms, facts, b, overrides, conforming_limit=limit)
+            other = market_for(terms, alt, rates, day, quotes)
+        else:
+            other = market_for(terms, dataclasses.replace(b, rate_type="jumbo"), rates, day, quotes)
     incentives = (await listing_incentives(conn, [listing_id])).get(listing_id, [])
-    return m.estimate(terms, facts, market, incentives, overrides, conforming_limit=limit)
+    return m.estimate(terms, facts, market, incentives, overrides, conforming_limit=limit, other_market=other)
 
 
 # ---------------------------------------------------------------- incentives

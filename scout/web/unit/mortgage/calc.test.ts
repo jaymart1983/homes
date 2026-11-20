@@ -1,7 +1,7 @@
 // Unit tests of the web mortgage calculator. The numbers match scout/tests/core/test_mortgage_unit.py.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buydownYears, cashPlan, dollars, downFromCash, explainRelative, loanForDown, prepaids, relativeYears, taxRatePct, insurancePct, lines, loanFor, monthlyIncome, monthlyPi, parseNumber, pct, ratio, type Basis } from '../../src/lib/mortgage/calc.ts';
+import { buydownYears, cashPlan, dollars, downFromCash, explainRelative, jumboCompare, loanForDown, prepaids, relativeYears, taxRatePct, insurancePct, lines, loanFor, monthlyIncome, monthlyPi, parseNumber, pct, ratio, type Basis } from '../../src/lib/mortgage/calc.ts';
 
 const BASIS: Basis = {
 	price: 500_000,
@@ -134,5 +134,26 @@ describe('cash to close (all in)', () => {
 		assert.equal(plan.short_usd, 15_000 - (25_000 - 16_900));
 		assert.equal(downFromCash(150_000, { ...B, down_pct_cap: 20 }).down, 100_000);
 		assert.equal(loanForDown(B, 43_100).loan_amount, 456_900);
+	});
+});
+
+describe('jumbo vs conforming', () => {
+	const B = { ...BASIS, price: 1_100_000 };
+
+	it('gives the conforming loan at the limit with the extra down payment, the same as conforming_view() of the server', () => {
+		const c = jumboCompare(B, 110_000, 6.75, 832_750, 0.25)!;
+		assert.equal(c.jumbo.loan.loan_amount, 990_000);
+		assert.equal(c.conforming.down, 267_250);
+		assert.equal(c.conforming.loan.loan_amount, 832_750);
+		assert.equal(c.extra, 157_250);
+		assert.equal(c.conforming.rate, 6.5);
+		assert.equal(c.conforming.monthly.principal_interest, Math.round(monthlyPi(832_750, 6.5, 30) * 100) / 100);
+		assert.ok(c.jumbo.monthly.pmi > 0 && c.conforming.monthly.pmi === 0);
+		assert.equal(c.diff, Math.round((c.jumbo.monthly.total - c.conforming.monthly.total) * 100) / 100);
+	});
+
+	it('gives null for a conforming loan or another loan type', () => {
+		assert.equal(jumboCompare(B, 330_000, 6.5, 832_750, 0.25), null);
+		assert.equal(jumboCompare({ ...B, loan_type: 'fha' }, 110_000, 6.5, 832_750, 0), null);
 	});
 });

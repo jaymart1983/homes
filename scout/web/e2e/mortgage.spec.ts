@@ -47,7 +47,8 @@ const ESTIMATE = {
 	cash_to_close: CASH,
 	notes: [],
 	profile_set: true,
-	basis: { price: 500000, tax_annual: 2800, insurance_annual: 1200, hoa_monthly: 50, loan_type: 'conventional', term_years: 30, pmi_steps: [[95, 0.7], [90, 0.51], [85, 0.38], [80, 0.23]], cash: 140000, down_pct_cap: 20, closing_cost_pct: 3, least_down_pct: 3 },
+	basis: { price: 500000, tax_annual: 2800, insurance_annual: 1200, hoa_monthly: 50, loan_type: 'conventional', term_years: 30, pmi_steps: [[95, 0.7], [90, 0.51], [85, 0.38], [80, 0.23]], cash: 140000, down_pct_cap: 20, closing_cost_pct: 3, least_down_pct: 3, conforming_limit: 832750 },
+	conforming: { limit: 832750, limit_year: 2026, status: 'conforming', headroom: 432750, extra_down: 0, spread_pct: 0.25, compare: null },
 	conventional: { rate_pct: 6.5, rate_note: '6.5%, Freddie Mac PMMS', monthly: LINES, down_payment: 100000, down_pct: 20, loan_amount: 400000, ltv_pct: 80, cash_to_close: CASH, cash_plan: null, plan_inputs: { points: 0, credits: 0, fees: 0 } },
 	incentive: { rate_pct: 4.5, rate_note: 'x', monthly: { ...LINES, principal_interest: 2026.74, total: 2410.07 }, down_payment: 100000, down_pct: 20, loan_amount: 400000, ltv_pct: 80, cash_to_close: CASH, cash_plan: null, plan_inputs: { points: 0, credits: 0, fees: 0 }, from: 'offer', kind: 'relative_buydown', label: 'Pennymac 2-1 buydown', source: 'lender offer, Pennymac', steps: [2, 1], years: [], explain: 'Temporary discounted rate: 2 points below the estimated market rate (6.5%) in year 1, 1 point below in year 2, then 6.5% from year 3. Source: lender offer, Pennymac.', temporary: true, long_rate_pct: 6.5, long_monthly: LINES, long_from: '3' },
 	ratios: { dti: 7.5, front_end: 24.3, back_end: 31.8 },
@@ -196,6 +197,9 @@ test('listing panel: the mortgage lines under the price, and the Mortgage sectio
 	await expect(section.getByTestId('mortgage-cash-conventional')).toContainText('$116,900');
 	await expect(section.getByTestId('mortgage-src-tax')).toHaveText('(county typical)');
 	await expect(section.getByTestId('mortgage-years')).toContainText('Yr 3+ 6.5%: $2,912');
+	// A loan of 400,000 is conforming: the badge and the 2026 limit, no jumbo compare.
+	await expect(section.getByTestId('mortgage-limit')).toContainText(/Conforming\s*Limit \$832,750 \(2026\)/);
+	await expect(section.getByTestId('mortgage-jumbo-badge')).toHaveCount(0);
 
 	// The cash to close is all in: less cash gives a smaller down payment and PMI.
 	await section.getByTestId('mortgage-cash-input').fill('60000');
