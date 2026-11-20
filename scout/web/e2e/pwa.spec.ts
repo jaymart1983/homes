@@ -40,7 +40,7 @@ test('the manifest and the icons meet the install rules', async ({ page, request
 	expect(pngSize(await apple.body())).toEqual([180, 180]);
 
 	await page.goto('/admin/settings');
-	await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/manifest.webmanifest');
+	await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/manifest.webmanifest?v=2');
 	await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', /\/icons\/apple-touch-icon\.png$/);
 	await expect(page.locator('meta[name="apple-mobile-web-app-capable"]')).toHaveAttribute('content', 'yes');
 });
