@@ -270,6 +270,11 @@ SELECT l.id, l.address_line, l.city, l.state, l.list_price, l.beds, l.baths, l.s
        (SELECT count(*) FROM core.listing_photo p
          WHERE p.listing_id = l.id AND p.gone_at IS NULL) AS photo_count,
        f.garage_spaces, f.garage_source, f.parking_total, f.lot_sqft, f.year_built, f.stories, f.view_notes,
+       (SELECT min(oh.t)
+          FROM (SELECT l.open_house_at AS t
+                UNION ALL
+                SELECT e.at FROM core.listing_event e WHERE e.listing_id = l.id AND e.kind = 'open_house') oh
+         WHERE oh.t >= %(oh_from)s AND (%(oh_to)s::timestamptz IS NULL OR oh.t < %(oh_to)s)) AS open_house_at,
        count(*) OVER () AS total
   FROM core.listing l
   LEFT JOIN core.listing_features f ON f.listing_id = l.id
@@ -300,7 +305,7 @@ def _listing_row(ctx: ToolCtx, r: Mapping[str, Any]) -> dict[str, Any]:
 
     address = ", ".join(p for p in (r["address_line"], r["city"]) if p)
     ctx.ref("listing", int(r["id"]), address)
-    return {
+    row: dict[str, Any] = {
         "id": int(r["id"]),
         "address": r["address_line"],
         "city": r["city"],
@@ -316,6 +321,12 @@ def _listing_row(ctx: ToolCtx, r: Mapping[str, Any]) -> dict[str, Any]:
         # Round 4: garage, parking, lot, age, stories and the MLS view entries. A missing fact is left out.
         **{k: r.get(k) for k in FEATURE_KEYS if r.get(k) not in (None, [], "")},
     }
+    # The next open house start in Mountain time (in the open house window of the call, if any).
+    # A listing with no open house gets no key.
+    opens = r.get("open_house_at")
+    if isinstance(opens, datetime):
+        row["open_house_at"] = opens.astimezone(budget.LOCAL_TZ).isoformat()
+    return row
 
 
 def _listing_where(resolved: scope.Resolved, a: Mapping[str, Any]) -> tuple[list[str], dict[str, Any]]:
@@ -351,7 +362,30 @@ def _listing_where(resolved: scope.Resolved, a: Mapping[str, Any]) -> tuple[list
         params["status"] = status
     elif resolved.listing_ids is None:
         where.append("l.status NOT IN ('sold', 'off_market')")
+    window = _open_house_window(a)
+    if window is not None:
+        from scout.core.saved_search import open_house_sql
+
+        params["oh_from"], params["oh_to"] = window
+        where.append(open_house_sql("l", "oh_from", "oh_to" if window[1] is not None else None))
     return where, params
+
+
+def _open_house_window(a: Mapping[str, Any]) -> tuple[datetime, datetime | None] | None:
+    """Return the time window of open_house_from and open_house_to. None when both are empty.
+
+    The days are Mountain time days and both ends are inclusive. The start is never before now.
+    """
+    start = _day(a.get("open_house_from") or "", "open_house_from")
+    end = _day(a.get("open_house_to") or "", "open_house_to")
+    if start is None and end is None:
+        return None
+    if start is not None and end is not None and end < start:
+        raise ToolRefused("bad_date", "open_house_to must not be before open_house_from.")
+    now = datetime.now(UTC)
+    low = max(now, datetime.combine(start, datetime.min.time(), budget.LOCAL_TZ)) if start else now
+    high = datetime.combine(end + timedelta(days=1), datetime.min.time(), budget.LOCAL_TZ) if end else None
+    return low, high
 
 
 async def listing_filter(
@@ -393,6 +427,9 @@ async def list_listings(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) 
     asked = int(a.get("limit") or 0)
     offset = max(0, int(a.get("offset") or 0))
     params.update(limit=_limit(asked), offset=offset)
+    # With no open house filter, the rows show the next future open house.
+    params.setdefault("oh_from", datetime.now(UTC))
+    params.setdefault("oh_to", None)
     rows = await events.fetch(conn, _LISTING_SQL.format(where=" AND ".join(where)), params)
     total = int(rows[0]["total"]) if rows else 0
     out: dict[str, Any] = {
@@ -1554,12 +1591,20 @@ MIN_GARAGE = _int(
     "Fewest garage spaces (the MLS data, else the listing text). A listing with an unknown garage does not "
     "match. 0: no limit."
 )
+OPEN_HOUSE_FROM = _text(
+    "Only listings with an open house on this day or later, YYYY-MM-DD, Mountain time. Past open houses "
+    'never match. "": no limit. Both open_house_from and open_house_to "": no open house filter.'
+)
+OPEN_HOUSE_TO = _text(
+    'Only listings with an open house on this day or earlier, YYYY-MM-DD, Mountain time. "": no limit.'
+)
 
 TOOLS: tuple[AirTool, ...] = (
     AirTool(
         "list_listings",
         "List homes for sale in a scope with simple filters. Returns total, truncated and rows with id, "
-        "address, price, beds, baths, sqft, status, point, photo_count and url. truncated is true when total "
+        "address, price, beds, baths, sqft, status, point, photo_count, url and open_house_at (the next open "
+        "house start in the open house days, if any). truncated is true when total "
         'is more than the rows. place or bbox narrow the scope with no map move. Send 0, "" or [] for no '
         "filter.",
         _obj(
@@ -1575,6 +1620,8 @@ TOOLS: tuple[AirTool, ...] = (
                 "min_baths": {"type": "number", "description": "Fewest bathrooms. 0: no limit."},
                 "min_sqft": _int("Smallest living area in sq ft. 0: no limit."),
                 "min_garage": MIN_GARAGE,
+                "open_house_from": OPEN_HOUSE_FROM,
+                "open_house_to": OPEN_HOUSE_TO,
                 "status": _enum(
                     ("", *LISTING_STATUSES), 'One status. "": the default (no sold, no off market).'
                 ),
@@ -1602,6 +1649,8 @@ TOOLS: tuple[AirTool, ...] = (
                 "min_baths": {"type": "number", "description": "Fewest bathrooms. 0: no limit."},
                 "min_sqft": _int("Smallest living area in sq ft. 0: no limit."),
                 "min_garage": MIN_GARAGE,
+                "open_house_from": OPEN_HOUSE_FROM,
+                "open_house_to": OPEN_HOUSE_TO,
                 "status": _enum(
                     ("", *LISTING_STATUSES), 'One status. "": the default (no sold, no off market).'
                 ),

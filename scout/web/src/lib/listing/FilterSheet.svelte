@@ -1,6 +1,6 @@
 <!--
 	Filter sheet of the listing layer (PLAN.md section 9.2, work package UI-01).
-	Filters: price, beds, baths, size, home type, status, list date, amenity clusters (AI-11b) and ratings. Builder plans,
+	Filters: price, beds, baths, size, home type, status, list date, open house, amenity clusters (AI-11b) and ratings. Builder plans,
 	out-of-band rows and rows that a person rated down stay hidden until the person includes them.
 	Each change applies to the map at once.
 	The person can save the filters as a saved search with a notify choice (feed or push).
@@ -12,7 +12,7 @@
 	import { session } from '../session.svelte';
 	import { actorOf, listingMarks, type Rater } from './marks.svelte';
 	import NumberField from '../components/NumberField.svelte';
-	import { CLUSTER_DISTANCES, DEFAULT_FILTERS, normalizeFilters, PROPERTY_TYPES, STATUSES, type ListingFilters, type PropertyType, type RatingFilter, type Status } from './filters';
+	import { CLUSTER_DISTANCES, DEFAULT_FILTERS, normalizeFilters, OPEN_HOUSES, PROPERTY_TYPES, STATUSES, type ListingFilters, type OpenHouse, type PropertyType, type RatingFilter, type Status } from './filters';
 	import { createSaved, deleteSaved, listSaved, NOTIFY_CHOICES, updateSaved, type Notify, type SavedSearch } from './saved';
 
 	interface Props {
@@ -171,6 +171,11 @@
 	<select id="f-days" value={filters.listed_within_days ?? ''} onchange={(e) => set('listed_within_days', numberFrom(e))}>
 		<option value="">Any time</option>
 		{#each DAYS as d (d)}<option value={d}>In the last {d} {d === 1 ? 'day' : 'days'}</option>{/each}
+	</select>
+
+	<label for="f-open-house" title="Listings with an open house in this time. This weekend: the coming Saturday and Sunday.">Open house</label>
+	<select id="f-open-house" value={filters.open_house} onchange={(e) => set('open_house', (e.currentTarget as HTMLSelectElement).value as OpenHouse)}>
+		{#each OPEN_HOUSES as o (o.id)}<option value={o.id}>{o.label}</option>{/each}
 	</select>
 
 	<fieldset class="types" data-testid="type-filter">

@@ -619,3 +619,40 @@ test('home type filter: each type checkbox changes the map, no type passes only 
 	await page.getByTestId('filter-sheet').getByRole('button', { name: 'Done' }).click();
 	await expect(await pillOf(page, 'listings')).toHaveAttribute('data-changed', '1');
 });
+
+test.describe('open house filter', () => {
+	// The weekend is a local time window. Mountain time and a fixed Thursday noon make it stable.
+	test.use({ timezoneId: 'America/Denver' });
+
+	test('open house filter: This weekend and Next 7 days keep the listings with an open house in the window', async ({ page, context, baseURL }) => {
+		await recordCsp(page);
+		await mockApi(context);
+		await guardNetwork(context, baseURL!, 'mock');
+		await mockListingApi(context);
+		await page.clock.setFixedTime(new Date('2026-11-19T12:00:00-07:00'));
+		// 1: Saturday. 4: Friday and Sunday. 7: Tuesday (open_house_at only). 8: a past open house.
+		const OPEN: Record<number, Record<string, unknown>> = {
+			1: { open_houses: ['2026-11-21T13:00:00-07:00'] },
+			4: { open_houses: ['2026-11-20T17:00:00-07:00', '2026-11-22T12:00:00-07:00'] },
+			7: { open_houses: null, open_house_at: '2026-11-24T10:00:00-07:00' },
+			8: { open_houses: ['2026-11-18T10:00:00-07:00'] }
+		};
+		const opens = { ...LISTINGS, features: LISTINGS.features.map((f) => ({ ...f, properties: { ...f.properties, ...(OPEN[f.id] ?? {}) } })) };
+		await context.route(/\/api\/listings\.geojson/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(opens) }));
+		await page.goto('/');
+		await waitForMap(page, 'openfreemap');
+		await (await pillOf(page, 'listings')).click();
+		const shownCount = page.getByTestId('filter-shown');
+		const select = page.getByLabel('Open house');
+		await expect(shownCount).toHaveText('6 listings');
+		await expect(select).toHaveValue('any');
+		await select.selectOption({ label: 'This weekend' });
+		await expect(shownCount).toHaveText('2 listings');
+		await select.selectOption({ label: 'Next 7 days' });
+		await expect(shownCount).toHaveText('3 listings');
+		await noHorizontalScroll(page);
+		// The open house filter counts as one changed filter when it is not Any.
+		await page.getByTestId('filter-sheet').getByRole('button', { name: 'Done' }).click();
+		await expect(await pillOf(page, 'listings')).toHaveAttribute('data-changed', '1');
+	});
+});

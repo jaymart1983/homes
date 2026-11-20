@@ -5,6 +5,9 @@
 // - A bound on price, beds, baths or size excludes a listing with no value for that field.
 // - "Listed within N days" excludes a listing with no list date.
 // - The home type filter is off when all types or no types are checked. A listing with no type counts as "other".
+// - The open house filter keeps a listing with a future open house in the window. "weekend" is the coming
+//   Saturday and Sunday (the current ones on a weekend). "next_7_days" is the next 7 days. Local time.
+//   The GeoJSON field open_houses holds the future starts (open_house_at and the open_house events).
 // - An area filter keeps a listing whose point is inside one of the areas (ids from the server).
 // - near_live_m keeps a listing within that distance of a stored cluster of a "Live near" rule (AI-11b).
 //   not_near_avoid_m removes a listing within that distance of a stored cluster of an "Avoid" rule.
@@ -41,6 +44,14 @@ export const PROPERTY_TYPES: { id: PropertyType; label: string }[] = [
 ];
 const ALL_TYPES: PropertyType[] = PROPERTY_TYPES.map((t) => t.id);
 
+/** The choices of the open house filter (2026-11-19). any: no filter. */
+export type OpenHouse = 'any' | 'weekend' | 'next_7_days';
+export const OPEN_HOUSES: { id: OpenHouse; label: string }[] = [
+	{ id: 'any', label: 'Any' },
+	{ id: 'weekend', label: 'This weekend' },
+	{ id: 'next_7_days', label: 'Next 7 days' }
+];
+
 export interface ListingFilters {
 	price_min: number | null;
 	price_max: number | null;
@@ -55,6 +66,8 @@ export interface ListingFilters {
 	 */
 	property_types: PropertyType[];
 	listed_within_days: number | null;
+	/** The open house window. An old saved filter has no value. It gets "any". */
+	open_house: OpenHouse;
 	area_ids: number[];
 	include_builder_plans: boolean;
 	include_out_of_band: boolean;
@@ -80,6 +93,7 @@ export const DEFAULT_FILTERS: ListingFilters = {
 	statuses: [...DEFAULT_STATUSES],
 	property_types: [...ALL_TYPES],
 	listed_within_days: null,
+	open_house: 'any',
 	area_ids: [],
 	include_builder_plans: false,
 	include_out_of_band: false,
@@ -126,6 +140,7 @@ export function normalizeFilters(v: unknown): ListingFilters {
 	}
 	if (Array.isArray(src.rated_by)) out.rated_by = RATERS.filter((w) => (src.rated_by as unknown[]).includes(w));
 	if (RATING_FILTERS.includes(src.rating as RatingFilter)) out.rating = src.rating as RatingFilter;
+	if (OPEN_HOUSES.some((o) => o.id === src.open_house)) out.open_house = src.open_house as OpenHouse;
 	// A stored "Favorited by" filter (round 4) becomes a rating filter for up ratings.
 	if (Array.isArray(src.favorited_by) && !Array.isArray(src.rated_by)) {
 		out.rated_by = RATERS.filter((w) => (src.favorited_by as unknown[]).includes(w));
@@ -164,6 +179,7 @@ export function changedCount(f: ListingFilters): number {
 	const def = new Set(DEFAULT_STATUSES);
 	if (f.statuses.length !== def.size || f.statuses.some((s) => !def.has(s))) n++;
 	if (typeFilterOn(f)) n++;
+	if (f.open_house !== 'any') n++;
 	return n;
 }
 
@@ -233,8 +249,40 @@ export function passesRating(by: ReadonlyMap<Rater, number> | undefined, flt: Li
 	});
 }
 
-/** True when the listing passes each filter part. */
-export function passes(f: Feature, flt: ListingFilters, ctx: FilterContext, firstDay: string | null): boolean {
+/**
+ * Return the window of an open house choice as [start, end) in milliseconds. Null for "any".
+ * "weekend": Saturday 00:00 to Monday 00:00 local time. On a Saturday or a Sunday it is the current weekend.
+ * The start is never before now.
+ */
+export function openHouseWindow(choice: OpenHouse, now: Date): [number, number] | null {
+	const t = now.getTime();
+	if (choice === 'next_7_days') return [t, t + 7 * 86_400_000];
+	if (choice !== 'weekend') return null;
+	// getDay(): Sunday is 0 and Saturday is 6.
+	const toSaturday = now.getDay() === 0 ? -1 : 6 - now.getDay();
+	const saturday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + toSaturday);
+	const monday = new Date(saturday.getFullYear(), saturday.getMonth(), saturday.getDate() + 2);
+	return [Math.max(t, saturday.getTime()), monday.getTime()];
+}
+
+/** True when an open house of the listing starts in the window. No window: true. */
+export function passesOpenHouse(p: Record<string, unknown>, win: [number, number] | null): boolean {
+	if (win === null) return true;
+	const starts: unknown[] = [...(Array.isArray(p.open_houses) ? p.open_houses : []), p.open_house_at];
+	return starts.some((s) => {
+		const ms = typeof s === 'string' ? Date.parse(s) : NaN;
+		return ms >= win[0] && ms < win[1];
+	});
+}
+
+/** True when the listing passes each filter part. openWin: the open house window (openHouseWindow). */
+export function passes(
+	f: Feature,
+	flt: ListingFilters,
+	ctx: FilterContext,
+	firstDay: string | null,
+	openWin: [number, number] | null = null
+): boolean {
 	const p = f.properties ?? {};
 	const id = Number(f.id ?? p.id);
 	if (!flt.include_out_of_band && p.in_band === false) return false;
@@ -249,6 +297,7 @@ export function passes(f: Feature, flt: ListingFilters, ctx: FilterContext, firs
 	if (!atLeast(p.beds, flt.beds_min) || !atLeast(p.baths, flt.baths_min)) return false;
 	if (!atLeast(p.sqft, flt.sqft_min) || !atMost(p.sqft, flt.sqft_max)) return false;
 	if (firstDay !== null && !(typeof p.list_date === 'string' && p.list_date.slice(0, 10) >= firstDay)) return false;
+	if (!passesOpenHouse(p, openWin)) return false;
 	if (ctx.areaIds !== null && !ctx.areaIds.has(id)) return false;
 	if (!passesRating(ctx.favoritedBy?.get(id), flt)) return false;
 	if (flt.near_live_m !== null) {
@@ -273,7 +322,8 @@ export function serverFilters(f: ListingFilters): Omit<ListingFilters, 'rated_by
 /** Return the listings that pass the filters. */
 export function applyFilters(fc: FeatureCollection, flt: ListingFilters, ctx: FilterContext): FeatureCollection {
 	const firstDay = flt.listed_within_days === null ? null : daysBefore(ctx.today, flt.listed_within_days);
-	return { type: 'FeatureCollection', features: fc.features.filter((f) => passes(f, flt, ctx, firstDay)) };
+	const openWin = openHouseWindow(flt.open_house, new Date());
+	return { type: 'FeatureCollection', features: fc.features.filter((f) => passes(f, flt, ctx, firstDay, openWin)) };
 }
 
 /** Count the rows that only the default hides: out of band and builder plans (for the notes on the map). */

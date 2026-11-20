@@ -103,9 +103,20 @@ _ZPID_RE = re.compile(r"[0-9]{1,12}")
 ZILLOW_SUBTYPES = frozenset({"agent", "fsbo", "auction", "bank_owned", "new_construction", "builder_plan"})
 
 
-def _props_sql(fields: tuple[str, ...]) -> str:
+# The future open house starts of a listing for the map filter "Open house", in time order, 10 or fewer.
+# They come from open_house_at and the open_house events (the listing panel merges the same two).
+# No future open house: null.
+OPEN_HOUSES_SQL = """(SELECT json_agg(oh.t ORDER BY oh.t)
+      FROM (SELECT l.open_house_at AS t WHERE l.open_house_at >= now()
+            UNION
+            SELECT e.at FROM core.listing_event e
+             WHERE e.listing_id = l.id AND e.kind = 'open_house' AND e.at >= now()
+            ORDER BY 1 LIMIT 10) oh)"""
+
+
+def _props_sql(fields: tuple[str, ...], *extra: str) -> str:
     # The field names are constants in this module, not user input.
-    parts = [f"'{f}', l.{f}" for f in fields]
+    parts = [f"'{f}', l.{f}" for f in fields] + list(extra)
     parts += [
         "'source', s.slug",
         "'legacy', s.slug LIKE 'legacy%%'",
@@ -220,7 +231,8 @@ async def listings_geojson(
                          'type', 'Feature',
                          'id', l.id,
                          'geometry', ST_AsGeoJSON(l.geom::geometry, 6)::json,
-                         'properties', {_props_sql(LISTING_FIELDS)}) AS feature
+                         'properties', {_props_sql(LISTING_FIELDS, f"'open_houses', {OPEN_HOUSES_SQL}")})
+                         AS feature
                   FROM core.listing l
                   JOIN core.source s ON s.id = l.source_id
                  WHERE {where}) f

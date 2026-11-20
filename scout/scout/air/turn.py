@@ -248,7 +248,8 @@ def history_parts(rows: Sequence[Mapping[str, Any]], summary: str | None) -> lis
 
 def build_messages(plan: Plan, now: datetime, live: spend.Spend | None = None) -> list[dict[str, Any]]:
     parts = history_parts(plan.rows, plan.thread["summary"])
-    tail = [f"<now>{provider.local_time(now)}</now>"]
+    # The weekday helps the model find the days of "this weekend" or "next Tuesday".
+    tail = [f"<now>{provider.local_time(now)}, {now.astimezone(provider.LOCAL_TZ):%A}</now>"]
     if live is not None:
         # Round 4: the live spend. The model trusts it over an old "monthly limit" event in the history.
         tail.append(f"<spend>{spend.live_line(live)}</spend>")
