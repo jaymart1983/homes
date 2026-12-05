@@ -1,0 +1,30 @@
+{
+  "request_id": 3,
+  "job_id": 512,
+  "asked_at": "2026-11-15T18:05:00+00:00",
+  "area": {
+    "id": 14,
+    "slug": "ut-slc-sugar-house",
+    "name": "Sugar House",
+    "kind": "neighborhood",
+    "state": "UT",
+    "parent": "Salt Lake City",
+    "center": {
+      "lat": 40.7226,
+      "lon": -111.8585
+    }
+  },
+  "untrusted_question": "What road work and new buildings are planned near 2100 South and 1100 East in the next two years?",
+  "research_domains": [
+    "slc.gov",
+    "saltlakecounty.gov",
+    "ksl.com",
+    "sltrib.com"
+  ],
+  "limits": {
+    "item_words": 40,
+    "body_words": 1000,
+    "web_items": 40,
+    "summary_items": 5
+  }
+}

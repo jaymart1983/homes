@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test provider key slug 'l3-anthropic' in egress DB tests (not an API key)."
+paths = ['''^scout/tests/egress/test_egress_db\.py$''']
+regexes = ['''l3-anthropic''']

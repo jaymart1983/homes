@@ -1,0 +1,305 @@
+{
+ "_fixture": "Synthetic test data for work package PC-3. Field names and JSON types follow research/realtyapi-structure.md. No value comes from a real listing.",
+ "status": "success",
+ "message": "Success",
+ "details": {
+  "aboveTheFold": {
+   "homeViewFactsDTO": {
+    "propertyId": 990000001
+   },
+   "mainHouseInfo": {
+    "listingId": 880000001,
+    "marketingRemarks": [
+     {
+      "displayLevel": 1,
+      "marketingRemark": "Synthetic remark one."
+     },
+     {
+      "displayLevel": 1,
+      "marketingRemark": "Synthetic remark two."
+     }
+    ],
+    "listingAgents": [
+     {
+      "agentInfo": {
+       "agentName": "Test Agent",
+       "isAgentNameBlank": false,
+       "isExternalAgent": true,
+       "isPartnerAgent": false,
+       "isRedfinAgent": false
+      },
+      "brokerName": "Example Realty",
+      "isOpendoor": false
+     }
+    ],
+    "mlsStatusDisplay": {
+     "definition": "Synthetic",
+     "displayValue": "Active",
+     "longerDefinitionToken": "x"
+    },
+    "buyingAgents": []
+   },
+   "openHouseInfo": {
+    "openHouseList": []
+   }
+  },
+  "belowTheFold": {
+   "publicRecordsInfo": {
+    "basicInfo": {
+     "apn": "99-88-777-666-0000",
+     "baths": 2.5,
+     "beds": 3,
+     "displayTimeZone": "US/Mountain",
+     "lotSqFt": 6010,
+     "numStories": 2.0,
+     "propertyLastUpdatedDate": 1767225600000,
+     "propertyTypeName": "Single Family Residential",
+     "sqFtFinished": 1801,
+     "totalSqFt": 1801,
+     "yearBuilt": 1987,
+     "yearRenovated": 2015
+    },
+    "allTaxInfo": [
+     {
+      "rollYear": 2025,
+      "taxesDue": 2400.25
+     },
+     {
+      "rollYear": 2024,
+      "taxesDue": 2299.75
+     },
+     {
+      "rollYear": 2023,
+      "taxesDue": 2199.25
+     },
+     {
+      "rollYear": 2022,
+      "taxesDue": 2098.75
+     },
+     {
+      "rollYear": 2021,
+      "taxesDue": 1998.25
+     },
+     {
+      "rollYear": 2020,
+      "taxesDue": 1897.75
+     },
+     {
+      "rollYear": 2019,
+      "taxesDue": 1797.25
+     },
+     {
+      "rollYear": 2018,
+      "taxesDue": 1696.75
+     },
+     {
+      "rollYear": 2017,
+      "taxesDue": 1596.25
+     },
+     {
+      "rollYear": 2016,
+      "taxesDue": 1495.75,
+      "taxableLandValue": 100000,
+      "taxableImprovementValue": 174000
+     },
+     {
+      "rollYear": 2015,
+      "taxesDue": 1395.25,
+      "taxableLandValue": 95000,
+      "taxableImprovementValue": 167000
+     },
+     {
+      "rollYear": 2014,
+      "taxesDue": 1294.75,
+      "taxableLandValue": 90000,
+      "taxableImprovementValue": 160000
+     }
+    ],
+    "mortgageCalculatorInfo": {
+     "displayLevel": 1,
+     "propertyTaxRate": 0.4326,
+     "homeInsuranceRate": 0.31,
+     "homeInsuranceData": {
+      "countyName": "Test County",
+      "hasPrivatePool": true,
+      "homeInsuranceYearlyEstimate": 1039,
+      "yearBuilt": 1987
+     }
+    }
+   },
+   "schoolsInfo": {
+    "servingThisHomeSchools": [
+     {
+      "name": "Example Elementary",
+      "gradeRanges": "K-5",
+      "greatSchoolsRating": 7,
+      "distanceInMiles": "0.8",
+      "elementary": true,
+      "high": false,
+      "middle": false,
+      "id": 1,
+      "schoolReviews": [
+       {
+        "review": "Synthetic review.",
+        "reviewerRating": 4
+       }
+      ]
+     }
+    ]
+   },
+   "propertyHistoryInfo": {
+    "events": [
+     {
+      "eventDate": 1761955200000,
+      "eventDescription": "Listed",
+      "price": 401000,
+      "priceDisplayLevel": 1,
+      "source": "SYN",
+      "sourceId": "880000001",
+      "mlsDescription": "Active",
+      "marketingRemarks": [
+       {
+        "displayLevel": 1,
+        "marketingRemark": "Synthetic history remark."
+       }
+      ]
+     },
+     {
+      "eventDate": 1577836800000,
+      "eventDescription": "Sold (Public Records)",
+      "priceDisplayLevel": 5,
+      "source": "Public Records"
+     }
+    ]
+   },
+   "mlsDisclaimerInfo": {
+    "mlsDislcaimerPlainText": "Synthetic MLS notice.",
+    "listingAgentName": "Test Agent"
+   },
+   "schoolsAndDistrictsInfo": {
+    "servingThisHomeSchools": []
+   }
+  },
+  "amenities": {
+   "superGroups": [
+    {
+     "titleString": "Interior",
+     "types": [
+      1
+     ],
+     "amenityGroups": [
+      {
+       "groupTitle": "Heating & Cooling",
+       "referenceName": "heat",
+       "amenityEntries": [
+        {
+         "accessLevel": 1,
+         "amenityName": "Heating",
+         "amenityValues": [
+          "Forced Air"
+         ],
+         "displayLevel": 1,
+         "referenceName": "h"
+        },
+        {
+         "accessLevel": 1,
+         "amenityValues": [
+          "Central Air"
+         ],
+         "displayLevel": 1,
+         "referenceName": "c"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "titleString": "Exterior",
+     "types": [
+      2
+     ],
+     "amenityGroups": [
+      {
+       "groupTitle": "Building Information",
+       "referenceName": "bldg",
+       "amenityEntries": [
+        {
+         "accessLevel": 1,
+         "amenityName": "Roof",
+         "amenityValues": [
+          "Asphalt Shingles"
+         ],
+         "displayLevel": 1,
+         "referenceName": "ROOF"
+        },
+        {
+         "accessLevel": 1,
+         "amenityName": "Construction Materials",
+         "amenityValues": [
+          "Brick",
+          "Stucco"
+         ],
+         "displayLevel": 1,
+         "referenceName": "CONSTRUCTION"
+        },
+        {
+         "accessLevel": 1,
+         "amenityName": "Exterior Features",
+         "amenityValues": [
+          "Covered Patio"
+         ],
+         "displayLevel": 1,
+         "referenceName": "EXTFEAT"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "neighborhoodStats": {
+   "walkScoreData": {
+    "walkScore": {
+     "value": 55.0,
+     "link": "https://www.walkscore.com/"
+    },
+    "bikeScore": {
+     "value": 60.0,
+     "link": "https://www.walkscore.com/"
+    },
+    "transitScore": {
+     "value": 30.0,
+     "link": "https://www.walkscore.com/"
+    }
+   }
+  },
+  "mainHouseInfoPanelInfo": {
+   "mainHouseInfo": {
+    "listingId": 880000001,
+    "mlsId": "SYN00001",
+    "lastUpdatedDate": 1767225600000,
+    "source": {
+     "dataSourceId": 999,
+     "dataSourceName": "Synthetic MLS",
+     "dataSourceDescription": "Synthetic"
+    }
+   }
+  },
+  "avm": {
+   "__root": {
+    "avmInfo": {
+     "displayLevel": 1
+    }
+   }
+  },
+  "customerConversionInfo": {
+   "x": [
+    null,
+    1
+   ]
+  },
+  "popularityInfo": {
+   "numHomeViews": 10
+  }
+ }
+}

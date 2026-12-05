@@ -1,0 +1,28 @@
+[
+ {
+  "Latitude": 43.6007,
+  "Longitude": -116.3479,
+  "UTC": "2026-11-15T14:00",
+  "Parameter": "PM2.5",
+  "Unit": "UG/M3",
+  "AQI": 17,
+  "Category": 1,
+  "SiteName": "Meridian St. Luke's",
+  "AgencyName": "Idaho Department of Environmental Quality",
+  "FullAQSCode": "160010010",
+  "IntlAQSCode": "840160010010"
+ },
+ {
+  "Latitude": 43.5621,
+  "Longitude": -116.563,
+  "UTC": "2026-11-15T14:00",
+  "Parameter": "OZONE",
+  "Unit": "PPB",
+  "AQI": 30,
+  "Category": 1,
+  "SiteName": "White Pine",
+  "AgencyName": "Idaho Department of Environmental Quality",
+  "FullAQSCode": "160010017",
+  "IntlAQSCode": "840160010017"
+ }
+]

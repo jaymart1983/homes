@@ -1,0 +1,21 @@
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/node_modules
+web/.svelte-kit
+web/build
+**/.env
+**/*.env
+**/.DS_Store
+tests/
+# P0-08a: the image holds the migrations and the host ops files. CI files and tests stay out.
+ops/ci/
+ops/tests/
+ops/cloudflare/
+db/*
+!db/migrations/
+# P0-05: the cutover runbook copies the area seed and the legacy import SQL from the image.
+!db/seeds/
+!db/migrate_legacy/
+mobile/

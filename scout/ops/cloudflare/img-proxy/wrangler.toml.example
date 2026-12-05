@@ -1,0 +1,44 @@
+# Template configuration for the scout-img-proxy Cloudflare Worker.
+# Copy to wrangler.toml (or edit wrangler.toml) with your own domain and R2 bucket name.
+#
+# IMPORTANT: Do NOT run a plain `wrangler dev` with this Worker. Local dev fetches listing
+# photos from your home IP address. Use `wrangler deploy` or `wrangler dev --remote` only.
+#
+# Set the shared signing secret (same 32-byte base64 key as SCOUT_IMG_PROXY_KEY in app.env & worker.env):
+#   wrangler secret put SIGNING_KEY
+
+name = "scout-img-proxy"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+
+# Answer only on your custom domain (no workers.dev or preview URLs).
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "img.example.com", custom_domain = true },
+]
+
+[vars]
+# Circuit-breaker alert callback on your Scout app domain.
+ALERT_URL = "https://scout.example.com/api/photo-proxy/alert"
+# Maximum agent photo requests per UTC day (0 disables agent photo fetches; UI requests are unlimited).
+AGENT_DAILY_LIMIT = "2500"
+
+# Private R2 bucket for kept listing photos. Create with: wrangler r2 bucket create scout-photos
+# Keep the bucket private (no r2.dev URL or public custom domain).
+[[r2_buckets]]
+binding = "PHOTOS"
+bucket_name = "scout-photos"
+
+# Durable Object holding circuit-breaker state (403 counts, pause window, alert queue).
+[[durable_objects.bindings]]
+name = "BREAKER"
+class_name = "ProxyBreaker"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ProxyBreaker"]
+
+[observability]
+enabled = true
+head_sampling_rate = 1

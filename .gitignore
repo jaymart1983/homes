@@ -1,0 +1,63 @@
+# Secrets / credentials (NEVER commit)
+unraid
+rapidapi
+realtyapi
+claude-api_scout-guide-ai
+github_pat*
+CREDENTIALS.local.txt
+*.local.txt
+.env
+secret.key
+*.pem
+*.jks
+*.keystore
+
+# Agent / editor state
+.claude/
+.DS_Store
+**/.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Android build output
+**/build/
+.gradle/
+local.properties
+
+# Built binaries / deploy-only assets (Android client builds, served on the server)
+*.apk
+
+# Tooling artifacts
+scoutshots/
+backups/
+*.bak
+*.log
+
+# RealtyAPI raw test responses (MLS content, do not commit)
+.realtyapi-samples/
+
+# Rebuild tool output
+.svelte-kit/
+.ruff_cache/
+*firebase-adminsdk*.json
+google-services.json
+GoogleService-Info.plist
+*.p8
+*.jks
+*.keystore
+scout_secret_key_fernet
+cloudflare_pat
+rapidapi
+unraid_root
+/cloudflare
+/cloudflare-2
+/cloudflare-*

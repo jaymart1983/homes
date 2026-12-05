@@ -1,0 +1,75 @@
+{
+  "claim_token": "example_claim_token_not_a_secret_00000000",
+  "job_id": 302,
+  "report": {
+    "model": "claude-opus-5-5",
+    "photo_set": "sha256:4f1c2b9a7d3e6f80",
+    "items": [
+      {
+        "key": "summary.1",
+        "section": "summary",
+        "type": "text",
+        "text": "Bright main floor with large living-room windows. Roof age is not stated."
+      },
+      {
+        "key": "photos.1",
+        "section": "photos",
+        "type": "photo",
+        "text": "Water stain on the basement ceiling near the stairs.",
+        "photo_keys": [
+          "2196400_2_4"
+        ]
+      },
+      {
+        "key": "text.1",
+        "section": "listing_text",
+        "type": "text",
+        "text": "The description gives no furnace or water heater age."
+      },
+      {
+        "key": "street.1",
+        "section": "street",
+        "type": "interpretation",
+        "text": "Flood zone and the nearby permits together suggest low site risk.",
+        "refs": [
+          "flood.zone",
+          "activity.count_0_5mi"
+        ]
+      },
+      {
+        "key": "news.1",
+        "section": "news",
+        "type": "web",
+        "text": "City council approved a road project 0.4 miles north, start 2027.",
+        "url": "https://www.slc.gov/transportation/projects/example",
+        "accessed": "2026-11-15"
+      },
+      {
+        "key": "hoa.1",
+        "section": "hoa",
+        "type": "gap",
+        "text": "Not found. No HOA registration found for this address."
+      },
+      {
+        "key": "q.1",
+        "section": "questions",
+        "type": "question",
+        "text": "Ask the agent about the cause of the basement ceiling stain."
+      },
+      {
+        "key": "gap.1",
+        "section": "gaps",
+        "type": "gap",
+        "text": "No garage photo, so the garage condition is not checked."
+      },
+      {
+        "key": "src.1",
+        "section": "sources",
+        "type": "web",
+        "text": "Salt Lake City transportation project page.",
+        "url": "https://www.slc.gov/transportation/projects/example",
+        "accessed": "2026-11-15"
+      }
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+# Template configuration for the optional scout-egress relay Cloudflare Worker.
+# Copy to wrangler.toml (or edit wrangler.toml) with your own domain.
+#
+# IMPORTANT: Do NOT run a plain `wrangler dev` with this Worker. Use `wrangler deploy` or `wrangler dev --remote`.
+#
+# Set the shared relay secret (same 32+ byte base64 key as SCOUT_EGRESS_RELAY_KEY in worker.env):
+#   wrangler secret put RELAY_KEY
+
+name = "scout-egress"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+
+# Answer only on your custom domain (no workers.dev or preview URLs).
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "egress.example.com", custom_domain = true },
+]
+
+[vars]
+# Exact hostnames allowed through the relay (comma-separated, no wildcard or subdomain matching).
+# Run `python -m scout.egress.relay hosts` inside the worker container to list enabled provider hosts.
+# The deny list in lib/rules.js always overrides this list.
+ALLOWED_HOSTS = "redfin.realtyapi.io,api.anthropic.com"
+
+# Keep invocation_logs = false so request headers (including target URL query params) are never logged.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = false

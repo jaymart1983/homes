@@ -1,0 +1,8 @@
+﻿License Number,License Type,License Category,DBA,Licensee Contact,Phone,Address,City,County,Zip Code,License Status
+BAR-0101,Bar,Retail,"Red Rock Tavern, LLC",Pat Example,801-555-0100,254 South 200 West,Salt Lake City,Salt Lake,84101,Active
+RE-0202,Full-Service Restaurant,Retail,The Copper Onion,Sam Example,801-555-0101,111 E Broadway Ste 170,Salt Lake City,Salt Lake,84111,Active
+OP-0203,Off-Premise Beer Retailer,Retail,Copper Onion,Sam Example,801-555-0101,111 East Broadway,Salt Lake City,Salt Lake,84111,Active
+RE-0303,Limited-Service Restaurant,Retail,Lehi Bistro,Lee Example,801-555-0102,50 W Main St,Lehi,Utah,84043,Active
+RE-0404,Full-Service Restaurant,Retail,Closed Diner,Kim Example,801-555-0103,9 N Main St,Salt Lake City,Salt Lake,84101,Expired
+RE-0505,Full-Service Restaurant,Retail,Ogden Grill,Ray Example,801-555-0104,1 Washington Blvd,Ogden,Weber,84401,Active
+RE-0606,Full-Service Restaurant,Retail,No Such Place Cafe,Jo Example,801-555-0105,777 S 900 E,Salt Lake City,Salt Lake,84105,Active
