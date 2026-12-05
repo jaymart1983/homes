@@ -106,7 +106,6 @@ select_jobs() {
       scout/web/e2e/*) jobs+=" web-e2e" ;;
       scout/web/package.json | scout/web/package-lock.json) jobs+=" web web-e2e audit" ;;
       scout/web/*) jobs+=" web web-e2e" ;;
-      scout/mobile/*) jobs+=" mobile" ;;
       scout/ops/cloudflare/img-proxy/*) jobs+=" img-proxy" ;;
       scout/ops/cloudflare/scout-egress/*) jobs+=" egress-relay" ;;
       scout/ops/cloudflare/*) ;;

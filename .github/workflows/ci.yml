@@ -86,20 +86,6 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - run: scout/ops/ci/egress-relay.sh
 
-  mobile:
-    # MOB-02 and MOB-03: phone shell code, tests and project files. No phone build and no signing.
-    name: Phone shell tests (links, push, resume, offline page)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: scout/mobile/package-lock.json
-      - run: scout/ops/ci/mobile.sh
-
   web-e2e:
     # P0-07: map under the E-7 policy, basemap fallback, WebGL recovery, E-9, 390-pixel layout.
     # Playwright installs into scout/web/e2e/node_modules only (E-3 keeps it out of the lock files).
@@ -330,10 +316,6 @@ jobs:
         run: scout/ops/ci/migrations.sh
         env:
           CI_TAG: main-${{ github.run_id }}
-      - name: Legacy import SQL on a fixture copy of the old tables (P0-05)
-        run: scout/db/tests/p0_05_legacy_import_test.sh
-        env:
-          CI_TAG: p0-05-${{ github.run_id }}
 
   secrets:
     name: gitleaks
@@ -387,7 +369,6 @@ jobs:
       - web
       - img-proxy
       - egress-relay
-      - mobile
       - web-e2e
       - app-db
       - worker

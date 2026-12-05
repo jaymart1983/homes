@@ -63,9 +63,8 @@ COPY --from=web /src/web/build /opt/scout/web
 COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 COPY --from=dbmate /usr/local/bin/dbmate /usr/local/bin/dbmate
 COPY db/migrations /opt/scout/db/migrations
-# P0-05: the area seed and the legacy import SQL for the cutover runbook (scout/ops/runbooks/db-cutover.md).
+# P0-05: the area seed.
 COPY db/seeds /opt/scout/db/seeds
-COPY db/migrate_legacy /opt/scout/db/migrate_legacy
 COPY ops /opt/scout/ops
 # REF-01: the seed files (for example data/ref_layers.yaml). The worker reads them from /opt/scout/data.
 COPY data /opt/scout/data

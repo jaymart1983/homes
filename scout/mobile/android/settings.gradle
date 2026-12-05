@@ -1,7 +1,0 @@
-include ':app'
-// Scout car app (AA-01): the Android Auto point-of-interest module.
-include ':car'
-include ':capacitor-cordova-android-plugins'
-project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
-
-apply from: 'capacitor.settings.gradle'

@@ -18,14 +18,6 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
 
-  - package-ecosystem: "npm"
-    directory: "/scout/mobile"
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 3
-
   - package-ecosystem: "docker"
     directory: "/scout"
     schedule:

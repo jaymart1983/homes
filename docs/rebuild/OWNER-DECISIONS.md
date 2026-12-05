@@ -155,7 +155,9 @@ These decisions replace the sections "Mail" and "Shared AI chat" above, the mail
 - 2026-11-20 owner: Zillow pulls only the homes that Redfin lacks. Redfin stays the main source. The daily Zillow sweep uses the owner-and-other search (`listingType=By_Owner_and_Other`): FSBO, new construction (builder), foreclosures and auctions. No full Zillow sweep. Redfin and Zillow share the credits of one RealtyAPI account. This replaces "Pull the Zillow For Sale search each day" and its cost of about 40 credits each day (Listings, "Zillow as a second source").
 - 2026-11-20 (owner: "All listings still get zillow link"): "Open in Zillow" for a listing with no zpid opens the Zillow address link `https://www.zillow.com/homes/<address slug>_rb/`. The zpid link wins when the listing has a zpid. The same link rules apply: a normal link that the person taps, no prefetch, no preview, no image, no server request.
 
-## Decisions of 2026-12-05 (GitHub Actions CI, GHCR, single stack)
+## Decisions of 2026-12-05 (GitHub Actions CI, GHCR, single stack, PWA only)
 
 - CI and images: move CI back to GitHub Actions (`.github/workflows/ci.yml`) and publish app images to GHCR (`ghcr.io/jaymart1983/scout-app`) in preparation for making the repository public. This replaces the 2026-11-16 local CI / `scout-registry` decision.
 - Single stack: merge `preview` into `main`, deploy to `scoutv2` (`app.scoutguide.net`), tear down the `scoutpreview` stack (`app-test.scoutguide.net`), and remove the Cloudflare test/preview tunnels and DNS record.
+- Remove v1: delete `archive/v1/`, `scout/db/migrate_legacy/`, legacy cutover test fixtures, and old Unraid v1/staging directories.
+- PWA only: stop building native Android/iOS Capacitor apps (`scout/mobile/` removed). Phone usage is the installable SvelteKit PWA (Add to Home Screen + Web Push).

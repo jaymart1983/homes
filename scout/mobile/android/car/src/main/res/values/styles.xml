@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- Theme of the setup screen. Android 10 and later use the day and night theme (values-v29). -->
-    <style name="ScoutCarPairTheme" parent="@android:style/Theme.DeviceDefault.Light" />
-</resources>

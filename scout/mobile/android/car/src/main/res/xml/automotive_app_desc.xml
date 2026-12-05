@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Scout is a template app (Car App Library). It is not a media app and not a messaging app. -->
-<automotiveApp>
-    <uses name="template" />
-</automotiveApp>

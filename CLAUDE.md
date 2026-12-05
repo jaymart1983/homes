@@ -39,12 +39,10 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 
 | Path | Content |
 |---|---|
-| `archive/v1/` | The old app. Read only. Do not change it. |
 | `scout/scout/` | The Python package. One package serves the `app` image and the `worker` image. |
 | `scout/db/migrations/` | dbmate SQL files. |
 | `scout/db/readonly-tables.txt` | The table list for the role `scout_readonly`. |
-| `scout/web/` | SvelteKit web app (`adapter-static`, TypeScript). |
-| `scout/mobile/` | Capacitor phone shells. |
+| `scout/web/` | SvelteKit PWA (`adapter-static`, TypeScript, service worker, Web Push). |
 | `scout/ops/` | Compose files, scripts, runbooks, Cloudflare Workers (`scout/ops/cloudflare/<name>/`). |
 | `scout/ops/ci/` | CI scripts. Each CI job calls one of these scripts. |
 | `scout/data/` | Seed files. |
@@ -52,10 +50,8 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 | `scout/contracts/` | Contracts between parts. |
 | `docs/rebuild/` | Plan, owner decisions, designs, code maps, runbooks, records. |
 
-- The code maps in `docs/rebuild/code/` name old paths. Add the prefix `archive/v1/` to each old path.
-  Example: `scout/backend/app/routers/meta.py` is now `archive/v1/scout/backend/app/routers/meta.py`.
 - A design path `scout/<module>/...` means `scout/scout/<module>/...`.
-- A design path `db/...`, `web/...`, `mobile/...`, `ops/...`, `tests/...` or `contracts/...` gets the prefix `scout/`.
+- A design path `db/...`, `web/...`, `ops/...`, `tests/...` or `contracts/...` gets the prefix `scout/`.
 
 ## 6. Dependencies
 

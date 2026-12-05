@@ -457,25 +457,3 @@ def test_push_tick_loads_the_native_keys_and_logs_no_value(
     assert [s.provider_key for s in tick.native] == ["fcm"]
     assert "APNs" in caplog.text and "BEGIN" not in caplog.text
     assert push.PushTick.from_env({}).native == ()
-
-
-def test_the_server_and_the_phone_apps_use_the_same_names() -> None:
-    """The channel IDs, the File tag prefixes, the app ID and the badge limit are equal in each part."""
-    mobile = Path(__file__).resolve().parents[2] / "mobile"
-    strings = (mobile / "android/app/src/main/res/values/strings.xml").read_text(encoding="utf-8")
-    assert f'name="scout_channel_files_id" translatable="false">{native.CHANNEL_FILES}<' in strings
-    assert "scout_mail" not in strings
-    assert f'name="scout_channel_alerts_id" translatable="false">{native.CHANNEL_ALERTS}<' in strings
-    java = (mobile / "android/app/src/main/java/net/scoutguide/app/BadgePush.java").read_text("utf-8")
-    swift = (mobile / "ios/App/App/ScoutShellPlugin.swift").read_text(encoding="utf-8")
-    shell = (mobile / "src/push.ts").read_text(encoding="utf-8")
-    assert f"MAX_BADGE = {push.MAX_BADGE};" in java
-    assert f"static let maxBadge = {push.MAX_BADGE}" in swift
-    assert f"export const MAX_BADGE = {push.MAX_BADGE};" in shell
-    prefixes = ", ".join(f'"{p}"' for p in native.FILES_TAG_PREFIXES)
-    assert f"FILES_TAG_PREFIXES = {{{prefixes}}};" in java
-    assert f"static let filesThreadPrefixes = [{prefixes}]" in swift
-    config = (mobile / "capacitor.config.ts").read_text(encoding="utf-8")
-    assert f"APP_ID = '{native.APP_ID}'" in config
-    # The shell reads the app path from "link" in both payloads.
-    assert "'link'" not in shell and ".link)" in shell

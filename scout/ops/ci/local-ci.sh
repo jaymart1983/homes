@@ -54,7 +54,7 @@ mkdir -p "$(dirname "$COMPOSE_LOCK")"
 
 # The longest jobs come first, so that the run ends sooner. A pull request runs its jobs in this order too.
 # web-e2e comes last. Its browser tests run alone (E2E_LOCK), and at the end of a run few other jobs run.
-ALL_JOBS=(app-db ops worker python egress records migrations web audit mobile
+ALL_JOBS=(app-db ops worker python egress records migrations web audit
   zillow overture-places osm-places place-status parcel-points clusters events news
   secrets no-browser-source agents-repo img-proxy egress-relay web-e2e)
 # These jobs use the fixed subnets of compose.yml. They take turns with a lock.
@@ -69,7 +69,6 @@ run_job() {
     web) "$C/web.sh" ;;
     img-proxy) "$C/img-proxy.sh" ;;
     egress-relay) "$C/egress-relay.sh" ;;
-    mobile) "$C/mobile.sh" ;;
     web-e2e)
       # run.sh with CI set calls "playwright install --with-deps", and that needs sudo.
       # ci-setup.sh installed the system packages once as root. So install the browser here
@@ -98,8 +97,7 @@ run_job() {
     news) CI_TAG="news-$RUN" "$C/news.sh" ;;
     migrations)
       CI_TAG="selftest-$RUN" "$C/migrations.sh" --self-test &&
-        CI_TAG="main-$RUN" "$C/migrations.sh" &&
-        CI_TAG="p0-05-$RUN" scout/db/tests/p0_05_legacy_import_test.sh
+        CI_TAG="main-$RUN" "$C/migrations.sh"
       ;;
     secrets) "$C/gitleaks.sh" ;;
     audit) "$C/audit.sh" ;;

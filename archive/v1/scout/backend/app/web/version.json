@@ -1,7 +1,0 @@
-{
-  "apk": "1.5",
-  "apk_file": "scout-1.5.apk",
-  "ui": "2026.09.10.1",
-  "base_url": "https://app.scoutguide.net",
-  "notes": "Roles & permissions (custom roles, enforced server-side), Profile page, dashboard trend date fix."
-}
