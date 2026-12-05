@@ -23,7 +23,7 @@ dependencies = [
     # W-01: the job queue. Keep the version equal to the schema copy in db/migrations/0011_p0_03_procrastinate.sql.
     "procrastinate==3.10.0",
     "psycopg-pool==3.3.3",
-    "psycopg[binary]==3.3.6",
+    "psycopg[binary]==3.3.9",
     # L4: the RealtyAPI response models. The same version that fastapi already locks.
     "pydantic==2.14.2",
     # PC-1: read the seed files in scout/data/*.yaml.
