@@ -11,7 +11,7 @@ dependencies = [
     "cryptography==50.0.2",
     # PLC-01: read the Overture Parquet files after the download through scout.egress. Network access is off.
     "duckdb==1.5.6",
-    "fastapi==0.162.0",
+    "fastapi==0.165.0",
     # M8b: HTTP/2 for the APNs hosts in scout.egress. APNs accepts HTTP/2 only. httpx uses h2 for it.
     "h2==4.4.1",
     # L3: the HTTP client of scout.egress. Only scout/scout/egress/ imports it (CI check E-2).
