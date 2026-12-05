@@ -443,10 +443,10 @@ async def _pmms_quotes(pool: AsyncConnectionPool, http_for: Any, on: set[str], d
     """Copy the newest PMMS rows into the quote table. With no row of the last 8 days, fetch the file."""
     sql = (
         "SELECT DISTINCT ON (term_years) term_years, median_rate, as_of FROM core.mortgage_rate"
-        " WHERE source = 'pmms' AND as_of > current_date - %s ORDER BY term_years, as_of DESC"
+        " WHERE source = 'pmms' AND as_of > %s::date - %s ORDER BY term_years, as_of DESC"
     )
     async with pool.connection() as conn:
-        cur = await conn.execute(sql, (PMMS_FRESH_DAYS,))
+        cur = await conn.execute(sql, (day, PMMS_FRESH_DAYS))
         rows = await cur.fetchall()
     if not rows and mr.PMMS_PROVIDER in on:
         http = http_for(mr.PMMS_PROVIDER)
@@ -470,7 +470,7 @@ async def _pmms_quotes(pool: AsyncConnectionPool, http_for: Any, on: set[str], d
                     median=row["rate_pct"],
                     run_id=None,
                 )
-            cur = await conn.execute(sql, (PMMS_FRESH_DAYS,))
+            cur = await conn.execute(sql, (day, PMMS_FRESH_DAYS))
             rows = await cur.fetchall()
     quotes = [
         mq.Quote(

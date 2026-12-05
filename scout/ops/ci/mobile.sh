@@ -23,8 +23,11 @@ command -v node >/dev/null || fail "Node is not installed."
 cd "$MOBILE_DIR"
 log "npm ci (node $(node --version))"
 npm ci --no-audit --no-fund
-log "npm audit"
-npm audit --audit-level=high
+log "npm audit (shipped packages)"
+# Only the "dependencies" packages ship in the phone shell. Build tools (devDependencies) never ship (owner, 2026-11-17).
+npm audit --omit=dev --audit-level=high
+log "npm audit (build tools, warning only)"
+npm audit --audit-level=high || log "WARNING: build-tool advisories. Update them when a fixed version is 7 days old."
 log "TypeScript check"
 npm run typecheck
 log "Shell tests"

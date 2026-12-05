@@ -103,9 +103,13 @@ jobs:
   web-e2e:
     # P0-07: map under the E-7 policy, basemap fallback, WebGL recovery, E-9, 390-pixel layout.
     # Playwright installs into scout/web/e2e/node_modules only (E-3 keeps it out of the lock files).
-    name: Web browser tests (map, fallback basemap, E-7, E-9)
+    name: Web browser tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/3", "2/3", "3/3"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -119,7 +123,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: scout/uv.lock
       - run: cd scout/web && npm ci --no-audit --no-fund && cd .. && uv sync --locked
-      - run: scout/web/e2e/run.sh
+      - run: scout/web/e2e/run.sh --shard=${{ matrix.shard }}
 
   app-db:
     name: App tests on postgis 16-3.6 (auth, CSRF, explorer, read API)

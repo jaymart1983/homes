@@ -55,5 +55,6 @@ def test_agent_session_is_refused_by_the_app(
     client.cookies.set(SESSION_COOKIE, member_token)
     assert client.get("/api/auth/me").status_code == 200, "The control case (member) must pass."
 
+    client.cookies.clear()
     client.cookies.set(SESSION_COOKIE, agent_token)
     assert client.get("/api/auth/me").status_code == 401, "The app must refuse a session of the agent role."
