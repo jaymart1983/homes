@@ -157,7 +157,7 @@ async def test_low_credit_price_stops_the_provider_start(
     credits_mode(superuser, "0.001")
     async with await wconn(db) as conn:
         with pytest.raises(ProviderSettingsInvalid):
-            await budget.check_provider_start(conn, PROVIDER)
+            await budget.check_provider_start(conn, PROVIDER, at=NOON)
     with pytest.raises(ProviderSettingsInvalid):
         await reserve(db, host=HOST)
     assert month_credits(superuser) == 0

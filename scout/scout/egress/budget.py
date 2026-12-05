@@ -884,13 +884,15 @@ async def claim_manual_refresh(
         raise error
 
 
-async def check_provider_start(conn: AsyncConnection, provider_key: str) -> Limits:
+async def check_provider_start(
+    conn: AsyncConnection, provider_key: str, *, at: datetime | None = None
+) -> Limits:
     """Check the budget settings before a provider starts. Return the limits.
 
     A setting that the code refuses raises ProviderSettingsInvalid and writes one alert each month.
     """
     async with conn.transaction():
-        found = await _read_settings(conn, provider_key, None, lock=False)
+        found = await _read_settings(conn, provider_key, at, lock=False)
         if found is None:
             raise ProviderSettingsInvalid(
                 provider_key, f"The provider {provider_key} does not exist in jobs.provider."
