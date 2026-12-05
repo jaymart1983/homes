@@ -41,7 +41,7 @@ dev = [
     "pywebpush==2.5.0",
     # Tests read YAML seed files.
     "pyyaml==6.0.3",
-    "ruff==0.17.3",
+    "ruff==0.17.6",
 ]
 
 [build-system]
