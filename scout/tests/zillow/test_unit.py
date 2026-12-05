@@ -20,17 +20,22 @@ from scout.connectors.zillow.client import (
     read_key,
     search_params,
 )
+from scout.connectors.zillow.connector import FIRST_SWEEP_CREDITS, sweep_credit_limit
 from scout.connectors.zillow.match import ListingCandidate, decide
 from scout.connectors.zillow.rows import normalize, parse_property, raw_item, slim_payload
 from scout.connectors.zillow.slices import (
     BAND,
+    FIRST_PULL_BAND,
+    MAX_REQUESTS_PER_AREA,
     Page,
     PriceSlice,
     covers_band,
     expected_requests,
     plan_slices,
+    planned_rows,
     sweep,
 )
+from scout.egress.budget import search_run_credit_limit
 from scout.ingest.connector import RejectRecord, TransientError
 from scout.ingest.source_price import SourcePrice, choose_price, in_band
 from tests.zillow.fixtures import make_page, make_property, ms
@@ -168,25 +173,102 @@ def test_hash_ignores_daily_values() -> None:
 # ---------------------------------------------------------------- slices
 
 
+def test_the_band_has_no_price_limit() -> None:
+    # Owner, 2026-11-20: no price band. The sweep reads each for-sale listing.
+    assert BAND == PriceSlice(0, 100_000_000)
+    assert BAND.split() == (PriceSlice(0, 50_000_000), PriceSlice(50_000_001, 100_000_000))
+    assert FIRST_PULL_BAND == PriceSlice(225_000, 1_200_000)
+
+
 def test_split_rule_gives_the_slices_of_the_first_pull() -> None:
-    low, high = BAND.split()
+    low, high = FIRST_PULL_BAND.split()
     assert (low, high) == (PriceSlice(225_000, 712_500), PriceSlice(712_501, 1_200_000))
     assert high.split() == (PriceSlice(712_501, 956_250), PriceSlice(956_251, 1_200_000))
     assert PriceSlice(346_876, 468_750).split()[0] == PriceSlice(346_876, 407_813)
 
 
-def test_plan_slices_merges_small_neighbors_and_needs_full_cover() -> None:
+LOW_EDGE = PriceSlice(0, 224_999)
+HIGH_EDGE = PriceSlice(1_200_001, 100_000_000)
+
+
+def test_plan_slices_merges_small_neighbors_and_adds_the_edge_slices() -> None:
     stored = [
         (PriceSlice(225_000, 400_000), 250),
         (PriceSlice(400_001, 600_000), 300),
         (PriceSlice(600_001, 1_200_000), 900),
     ]
-    assert plan_slices(stored) == [PriceSlice(225_000, 600_000), PriceSlice(600_001, 1_200_000)]
-    assert plan_slices(stored[:2]) == [BAND]
+    # The stored slices of the first pull get one edge slice below and one above. Edge slices do not merge.
+    assert plan_slices(stored) == [
+        LOW_EDGE,
+        PriceSlice(225_000, 600_000),
+        PriceSlice(600_001, 1_200_000),
+        HIGH_EDGE,
+    ]
+    assert plan_slices(stored[:2]) == [
+        LOW_EDGE,
+        PriceSlice(225_000, 600_000),
+        PriceSlice(600_001, 100_000_000),
+    ]
+    # A gap, an overlap or a slice outside the band gives the full band.
+    assert plan_slices([stored[0], stored[2]]) == [BAND]
+    assert plan_slices([*stored, (PriceSlice(1_000_000, 1_300_000), 10)]) == [BAND]
+    assert plan_slices([(PriceSlice(0, 200_000_000), 5)]) == [BAND]
     assert plan_slices([]) == [BAND]
-    assert covers_band([PriceSlice(225_000, 700_000), PriceSlice(700_001, 1_200_000)])
-    assert not covers_band([PriceSlice(225_000, 700_000), PriceSlice(700_002, 1_200_000)])
+
+
+def test_plan_slices_extends_the_band_of_the_first_pull() -> None:
+    # The stored slice 225,000 to 1,200,000 gives [0 to 224,999, the stored slice, 1,200,001 to 100,000,000].
+    assert plan_slices([(FIRST_PULL_BAND, 10)]) == [LOW_EDGE, FIRST_PULL_BAND, HIGH_EDGE]
+    full = [(LOW_EDGE, 300), (FIRST_PULL_BAND, 900), (HIGH_EDGE, 200)]
+    assert plan_slices(full) == [LOW_EDGE, FIRST_PULL_BAND, HIGH_EDGE]
+    assert plan_slices([(LOW_EDGE, 300), (FIRST_PULL_BAND, 100), (HIGH_EDGE, 250)]) == [
+        PriceSlice(0, 1_200_000),
+        HIGH_EDGE,
+    ]
+
+
+def test_covers_band_and_expected_requests() -> None:
+    assert covers_band([PriceSlice(225_000, 700_000), PriceSlice(700_001, 1_200_000)], FIRST_PULL_BAND)
+    assert not covers_band([PriceSlice(225_000, 700_000), PriceSlice(700_002, 1_200_000)], FIRST_PULL_BAND)
+    # The first-pull slices do not cover the band of 2026-11-20.
+    assert not covers_band([PriceSlice(225_000, 700_000), PriceSlice(700_001, 1_200_000)])
+    assert covers_band([LOW_EDGE, FIRST_PULL_BAND, HIGH_EDGE])
     assert expected_requests([(BAND, 950), (BAND, None)]) == 6
+
+
+def test_planned_rows_sums_the_stored_slices() -> None:
+    stored = [
+        (PriceSlice(225_000, 400_000), 250),
+        (PriceSlice(400_001, 600_000), 300),
+        (PriceSlice(600_001, 1_200_000), 900),
+    ]
+    assert planned_rows(plan_slices(stored), stored) == [
+        (LOW_EDGE, None),
+        (PriceSlice(225_000, 600_000), 550),
+        (PriceSlice(600_001, 1_200_000), 900),
+        (HIGH_EDGE, None),
+    ]
+    # A gap gives the full band with no row count.
+    assert planned_rows([BAND], [stored[0], stored[2]]) == [(BAND, None)]
+    assert planned_rows([BAND], [(BAND, 40)]) == [(BAND, 40)]
+    assert planned_rows([BAND], []) == [(BAND, None)]
+
+
+def test_the_run_limit_of_a_sweep() -> None:
+    # A first sweep of the band (no stored slices, or stored slices with a gap) gets FIRST_SWEEP_CREDITS.
+    assert sweep_credit_limit(planned_rows([BAND], [])) == FIRST_SWEEP_CREDITS
+    assert FIRST_SWEEP_CREDITS < MAX_REQUESTS_PER_AREA
+    # Stored slices with row counts get the search run limit of their pages: 2 + 3 + 5 pages.
+    known = [(LOW_EDGE, 300), (PriceSlice(225_000, 600_000), 550), (PriceSlice(600_001, 100_000_000), 900)]
+    assert sweep_credit_limit(planned_rows(plan_slices(known), known)) == search_run_credit_limit(2 + 3 + 5)
+    assert sweep_credit_limit([(BAND, 40)]) == search_run_credit_limit(1) < FIRST_SWEEP_CREDITS
+    # A new edge slice can split many times. The limit is at least FIRST_SWEEP_CREDITS.
+    first_pull = [(FIRST_PULL_BAND, 900)]
+    assert sweep_credit_limit(planned_rows(plan_slices(first_pull), first_pull)) == FIRST_SWEEP_CREDITS
+    # A large known sweep keeps its own limit, also with an edge slice.
+    many = [(PriceSlice(i * 100 + 1, (i + 1) * 100), 950) for i in range(80)]
+    big = sweep_credit_limit(planned_rows(plan_slices(many), many))
+    assert big == search_run_credit_limit(1 + 80 * 5 + 1) > FIRST_SWEEP_CREDITS
 
 
 def _fake_market(counts: dict[int, int]) -> Any:
@@ -210,7 +292,7 @@ def _fake_market(counts: dict[int, int]) -> Any:
 
 def test_sweep_splits_until_each_slice_has_1000_rows_or_fewer() -> None:
     fetch, calls = _fake_market({300_000: 700, 500_000: 600, 900_000: 400})
-    result = asyncio.run(sweep([BAND], fetch))
+    result = asyncio.run(sweep([FIRST_PULL_BAND], fetch))
     assert [r.slice for r in result.slices] == [
         PriceSlice(225_000, 468_750),
         PriceSlice(468_751, 712_500),
@@ -221,6 +303,23 @@ def test_sweep_splits_until_each_slice_has_1000_rows_or_fewer() -> None:
     # Probes: the band and [225,000, 712,500]. Pages: 4 + 3 + 2.
     assert result.probes == 2 and result.requests == 2 + 4 + 3 + 2
     assert len(calls) == result.requests
+
+
+def test_a_first_sweep_of_the_band_reads_each_price() -> None:
+    # Land at 40,000, homes at 300,000 and 500,000, and a home at 3,500,000 (no price band since 2026-11-20).
+    fetch, calls = _fake_market({40_000: 5, 300_000: 700, 500_000: 600, 3_500_000: 3})
+    result = asyncio.run(sweep([BAND], fetch))
+    assert result.complete and len(result.rows()) == 1308
+    assert covers_band([r.slice for r in result.slices])
+    assert [r.slice for r in result.slices][:3] == [
+        PriceSlice(0, 390_625),
+        PriceSlice(390_626, 781_250),
+        PriceSlice(781_251, 1_562_500),
+    ]
+    # Probes: 0 to 100,000,000 down to 0 to 781,250 (8 splits). Pages: 4 + 3 for the two slices with rows,
+    # and 1 for each of the 7 other slices.
+    assert result.probes == 8 and result.requests == 8 + 4 + 3 + 7
+    assert result.requests < FIRST_SWEEP_CREDITS and len(calls) == result.requests
 
 
 def test_sweep_with_one_price_over_1000_is_not_complete() -> None:
@@ -264,6 +363,7 @@ def test_search_params_and_key_header() -> None:
     assert search_params("Lehi, UT", PriceSlice(225_000, 346_875), 2) == {
         "location": "Lehi, UT",
         "listingStatus": "For_Sale",
+        "listingType": "By_Owner_and_Other",
         "listPriceRange": "min:225000, max:346875",
         "page": 2,
     }
@@ -471,10 +571,28 @@ def test_no_change_time_on_either_side_gives_redfin() -> None:
     assert choose_price([redfin, zillow], now=NOW) is redfin
 
 
+def test_an_old_zillow_price_does_not_override_a_fresher_redfin_price() -> None:
+    """Owner, 2026-11-20: the owner-and-other sweep stops to refresh the Zillow price of a Redfin listing."""
+    # The Zillow price changed 5 days ago. The sweep last saw it 3 days ago.
+    zillow = _price(2, 60, 490_000, changed=NOW - timedelta(days=5), seen=NOW - timedelta(days=3))
+    # Redfin refreshes each day. It changed its price today (an observed change).
+    redfin_today = SourcePrice(1, 50, 480_000, None, NOW, NOW - timedelta(days=30), True, NOW)
+    assert choose_price([redfin_today, zillow], now=NOW) is redfin_today
+    # The same day as the Zillow change: Redfin wins (rule 5).
+    redfin_same_day = SourcePrice(1, 50, 485_000, None, NOW - timedelta(days=5), None, True, NOW)
+    assert choose_price([redfin_same_day, zillow], now=NOW) is redfin_same_day
+    # No Redfin change: the newer Zillow change stays until STALE_AFTER after its last sighting.
+    redfin_old = _price(1, 50, 500_000, listed=NOW - timedelta(days=30))
+    assert choose_price([redfin_old, zillow], now=NOW) is zillow
+    gone = _price(2, 60, 490_000, changed=NOW - timedelta(days=5), seen=NOW - timedelta(days=8))
+    assert choose_price([redfin_old, gone], now=NOW) is redfin_old
+
+
 def test_inactive_and_stale_prices_are_not_shown() -> None:
     redfin = _price(1, 50, 500_000)
     off = _price(2, 60, 400_000, changed=NOW, active=False)
     stale = _price(3, 60, 410_000, changed=NOW, seen=NOW - timedelta(days=10))
     assert choose_price([redfin, off, stale], now=NOW) is redfin
     assert choose_price([off], now=NOW) is None
-    assert in_band(None) and in_band(225_000) and not in_band(1_200_001)
+    # Owner, 2026-11-20: no price band. Each price is in the band.
+    assert in_band(None) and in_band(225_000) and in_band(1_200_001) and in_band(40_000)

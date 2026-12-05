@@ -32,6 +32,24 @@ Owner request of 2026-11-18. Migration `1370_mortgage.sql`. Code: `scout/scout/c
 | `mortgage.rates_daily_cap` | 6 | Requests in 24 hours over both providers (0 to 24). |
 | `mortgage.conforming_limit` | 832750 | Conforming loan limit in USD. A conventional loan above it uses the jumbo rate. |
 
+### New conforming loan limit each year
+
+FHFA announces the baseline conforming loan limit of the next year in late November (one unit).
+The listing panel shows `Jumbo` or `Conforming`, the limit with its year, and a jumbo vs conforming table.
+The owner keeps the 2026 limit (832,750) until FHFA announces the 2027 limit.
+
+1. Add the new year to `FHFA_BASELINE` in `scout/scout/core/mortgage.py`, for example `2027: <limit>`.
+   Then set `CONFORMING_LIMIT = FHFA_BASELINE[2027]`. The web then shows `Limit $<limit> (2027)`.
+   A limit that is not in `FHFA_BASELINE` shows `(custom)`.
+2. Update the setting (it wins over the code value):
+
+   ```sql
+   UPDATE ops.setting SET value = '<limit>'::jsonb, updated_by = 'owner', updated_at = now()
+    WHERE key = 'mortgage.conforming_limit';
+   ```
+
+3. The app reads the setting at each estimate. No restart is necessary. Accepted range: 300,000 to 3,000,000.
+
 The provider rows also have `daily_request_budget` (cfpb-rates 24, freddie-pmms 4) and a gap of 5 s.
 Both providers are free (billing mode free).
 

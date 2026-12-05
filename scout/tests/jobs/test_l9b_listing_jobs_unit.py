@@ -2,7 +2,7 @@
 
 Checks:
 - The worker imports scout.jobs.listings. The module registers the schedule kinds of the listing jobs.
-- listings.sold_ada has no schedule kind, because test T5 has no result yet.
+- listings.sold_ada has no schedule kind. Scout collects no Ada County listings (owner, 2026-11-20).
 - The refresh job runs the search connector with the end step of L9b (same connector key).
 - The daily refresh time stays at 04:30 America/Denver, also after a daylight saving change.
 - The OpenAPI watch sends one GET with no key and keeps the file as one raw item.
@@ -56,10 +56,11 @@ def test_each_listing_job_has_a_schedule_kind_with_its_connector() -> None:
     assert {job.kind: job.connector for job in jobs.LISTING_JOBS} == expected
 
 
-def test_sold_ada_has_no_schedule_kind_before_t5() -> None:
-    assert jobs.JOB_SOLD_ADA == "listings.sold_ada"
-    assert get_schedule_kind(jobs.JOB_SOLD_ADA) is None
-    assert jobs.JOB_SOLD_ADA not in {job.kind for job in jobs.LISTING_JOBS}
+def test_sold_ada_has_no_schedule_kind() -> None:
+    # Owner, 2026-11-20: Scout collects no Ada County listings. The job listings.sold_ada does not exist.
+    assert not hasattr(jobs, "JOB_SOLD_ADA")
+    assert get_schedule_kind("listings.sold_ada") is None
+    assert "listings.sold_ada" not in {job.kind for job in jobs.LISTING_JOBS}
 
 
 def test_each_listing_job_uses_the_provider_of_its_schedule_row() -> None:

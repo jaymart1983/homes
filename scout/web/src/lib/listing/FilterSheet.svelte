@@ -1,6 +1,6 @@
 <!--
 	Filter sheet of the listing layer (PLAN.md section 9.2, work package UI-01).
-	Filters: price, beds, baths, size, status, list date, amenity clusters (AI-11b) and ratings. Builder plans,
+	Filters: price, beds, baths, size, home type, status, list date, open house, amenity clusters (AI-11b) and ratings. Builder plans,
 	out-of-band rows and rows that a person rated down stay hidden until the person includes them.
 	Each change applies to the map at once.
 	The person can save the filters as a saved search with a notify choice (feed or push).
@@ -12,7 +12,7 @@
 	import { session } from '../session.svelte';
 	import { actorOf, listingMarks, type Rater } from './marks.svelte';
 	import NumberField from '../components/NumberField.svelte';
-	import { CLUSTER_DISTANCES, DEFAULT_FILTERS, normalizeFilters, STATUSES, type ListingFilters, type RatingFilter, type Status } from './filters';
+	import { CLUSTER_DISTANCES, DEFAULT_FILTERS, normalizeFilters, OPEN_HOUSES, PROPERTY_TYPES, STATUSES, type ListingFilters, type OpenHouse, type PropertyType, type RatingFilter, type Status } from './filters';
 	import { createSaved, deleteSaved, listSaved, NOTIFY_CHOICES, updateSaved, type Notify, type SavedSearch } from './saved';
 
 	interface Props {
@@ -62,6 +62,13 @@
 	function toggleStatus(s: Status) {
 		const next = filters.statuses.includes(s) ? filters.statuses.filter((x) => x !== s) : [...filters.statuses, s];
 		if (next.length) set('statuses', next);
+	}
+
+	// Owner, 2026-11-19: the "Home type" list. All checked or none checked: no type filter.
+	let allTypes = $derived(PROPERTY_TYPES.every((t) => filters.property_types.includes(t.id)));
+	function toggleType(t: PropertyType) {
+		const on = filters.property_types;
+		set('property_types', on.includes(t) ? on.filter((x) => x !== t) : [...on, t]);
 	}
 
 	/** The name of the other person, from the marks. "Other" when the other person has no mark yet. */
@@ -166,6 +173,23 @@
 		{#each DAYS as d (d)}<option value={d}>In the last {d} {d === 1 ? 'day' : 'days'}</option>{/each}
 	</select>
 
+	<label for="f-open-house" title="Listings with an open house in this time. This weekend: the coming Saturday and Sunday.">Open house</label>
+	<select id="f-open-house" value={filters.open_house} onchange={(e) => set('open_house', (e.currentTarget as HTMLSelectElement).value as OpenHouse)}>
+		{#each OPEN_HOUSES as o (o.id)}<option value={o.id}>{o.label}</option>{/each}
+	</select>
+
+	<fieldset class="types" data-testid="type-filter">
+		<legend title="All or none checked: all types. A listing with no type shows with Other.">Home type</legend>
+		<button type="button" class="all" onclick={() => set('property_types', allTypes ? [] : PROPERTY_TYPES.map((t) => t.id))}>
+			{allTypes ? 'Deselect all' : 'Select all'}
+		</button>
+		<div class="checks">
+			{#each PROPERTY_TYPES as t (t.id)}
+				<label class="check"><input type="checkbox" checked={filters.property_types.includes(t.id)} onchange={() => toggleType(t.id)} />{t.label}</label>
+			{/each}
+		</div>
+	</fieldset>
+
 	<fieldset>
 		<legend>Status</legend>
 		<div class="checks">
@@ -194,7 +218,6 @@
 	<fieldset>
 		<legend>Also show</legend>
 		<label class="check"><input type="checkbox" checked={filters.include_builder_plans} onchange={(e) => set('include_builder_plans', e.currentTarget.checked)} />Builder plans</label>
-		<label class="check"><input type="checkbox" checked={filters.include_out_of_band} onchange={(e) => set('include_out_of_band', e.currentTarget.checked)} />Outside the price band</label>
 		<label class="check"><input type="checkbox" checked={filters.include_dismissed} onchange={(e) => set('include_dismissed', e.currentTarget.checked)} />Rated 👎 by a person</label>
 	</fieldset>
 
@@ -336,6 +359,18 @@
 		font-size: 0.9rem;
 		color: var(--text-2);
 		margin-bottom: 4px;
+	}
+	/* The Select all / Deselect all toggle sits on the legend line, at the right. */
+	.types {
+		position: relative;
+	}
+	.all {
+		position: absolute;
+		top: -4px;
+		right: 0;
+		min-height: 0;
+		padding: 2px 8px;
+		font-size: 0.85rem;
 	}
 	.checks {
 		display: flex;

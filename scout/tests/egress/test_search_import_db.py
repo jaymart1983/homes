@@ -102,7 +102,7 @@ def write_page(folder: Path, name: str, *homes: dict[str, Any], saved: datetime 
 
 
 def write_pages(folder: Path) -> None:
-    """Two areas. One property is on both pages. One row is out of the band, one outside each area."""
+    """Two areas. One property is on both pages. One row is at 1,250,000 USD, one outside each area."""
     write_page(
         folder,
         "slco_p1.json",
@@ -210,13 +210,14 @@ async def test_the_import_writes_the_listings_with_0_requests_and_no_reconcile(
         "FROM jobs.run WHERE id = %s",
         result.run_id,
     )
-    assert run == [("import", 0, False, env["search_source"], 4, 2)]
+    # No price band since 2026-11-20: the row at 1,250,000 USD is a listing too.
+    assert run == [("import", 0, False, env["search_source"], 4, 3)]
     assert q(env["dsn"], "SELECT count(*) FROM jobs.request_log") == [(0,)]
     # The pause and the provider switch did not change. The import needs neither.
     assert q(env["dsn"], "SELECT value FROM ops.setting WHERE key = 'egress.global_pause'") == [(True,)]
     assert q(env["dsn"], "SELECT enabled FROM jobs.provider WHERE key = %s", PROVIDER_KEY) == [(False,)]
 
-    # The search rules of normalize(): band and area filter. The duplicate gives one raw row.
+    # The search rules of normalize(): area filter. The duplicate gives one raw row.
     raw = q(
         env["dsn"],
         "SELECT external_id, parse_status, parse_error FROM raw.record WHERE source_id = %s "
@@ -225,12 +226,12 @@ async def test_the_import_writes_the_listings_with_0_requests_and_no_reconcile(
     )
     assert raw == [
         (f"redfin:{PREFIX}0001", "ok", None),
-        (f"redfin:{PREFIX}0002", "skipped", "out_of_band"),
+        (f"redfin:{PREFIX}0002", "ok", None),
         (f"redfin:{PREFIX}0003", "skipped", "outside_area"),
         (f"redfin:{PREFIX}0004", "ok", None),
     ]
     ids = listing_ids(env["dsn"])
-    assert set(ids) == {f"{PREFIX}0001", f"{PREFIX}0004", f"{PREFIX}0099"}
+    assert set(ids) == {f"{PREFIX}0001", f"{PREFIX}0002", f"{PREFIX}0004", f"{PREFIX}0099"}
     # The detail queue of the refresh job: the new listings wait for a detail.
     states = dict(
         q(
@@ -241,6 +242,7 @@ async def test_the_import_writes_the_listings_with_0_requests_and_no_reconcile(
         )
     )
     assert states[f"{PREFIX}0001"] == "queued" and states[f"{PREFIX}0004"] == "queued"
+    assert states[f"{PREFIX}0002"] == "queued"
     events = q(
         env["dsn"], "SELECT kind, run_id FROM core.listing_event WHERE listing_id = %s", ids[f"{PREFIX}0001"]
     )

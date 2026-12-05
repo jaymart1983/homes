@@ -832,9 +832,9 @@
 			align-items: flex-end;
 			gap: 6px;
 		}
+		/* Owner, 2026-11-19: no New File button on a phone. "Add to Files" of a listing and AiR make a File. */
 		.head {
-			width: auto;
-			padding: 0 0 6px;
+			display: none;
 		}
 		.pop {
 			position: fixed;

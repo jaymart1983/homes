@@ -60,19 +60,24 @@ const htmlSinkRules = {
 
 // Portal link rule (OWNER-DECISIONS.md, "Open in Zillow or Redfin", and CLAUDE.md section 8).
 // The app code must not hold a URL of a listing portal or of a portal image host.
-// Exception: src/lib/listing/links.ts holds the two link forms of the listing panel:
+// Exception: src/lib/listing/links.ts holds the link forms of the listing panel:
 // - PORTAL_LINK_FORMS[0] + the stored Redfin path.
 // - PORTAL_LINK_FORMS[1] + <zpid>_zpid/.
+// - PORTAL_LINK_FORMS[2] + <address slug>_rb/ (2026-11-20, a listing with no zpid).
 // A host name with no "//" before it stays permitted. The link filters use such names to refuse a portal link.
 // The text "\x2f" is a slash. An esquery regular expression cannot hold a plain slash.
 const PORTAL_LINK_MODULE = 'src/lib/listing/links.ts';
-const PORTAL_LINK_FORMS = ['https://www.redfin.com', 'https://www.zillow.com/homedetails/'];
+const PORTAL_LINK_FORMS = [
+	'https://www.redfin.com',
+	'https://www.zillow.com/homedetails/',
+	'https://www.zillow.com/homes/'
+];
 const PORTAL_NAMES = '(redfin|zillow|realtor|homes|trulia|cdn-redfin|rdcpix|zillowstatic)';
 const PORTAL_URL = `\\x2f\\x2f([^\\x2f@]*@)?([a-z0-9-]+\\.)*${PORTAL_NAMES}\\.com`;
 // The same URL in the source of a regular expression: "\/\/www\.redfin\.com".
 const PORTAL_URL_IN_REGEX = `(\\\\?\\x2f){2}([^\\x2f@]*@)?([a-z0-9-]+\\\\?\\.)*${PORTAL_NAMES}\\\\?\\.com`;
 const PORTAL_MESSAGE =
-	'Do not write a portal URL in the app code. Only src/lib/listing/links.ts holds the two link forms "Open in Redfin" and "Open in Zillow".';
+	'Do not write a portal URL in the app code. Only src/lib/listing/links.ts holds the link forms of "Open in Redfin" and "Open in Zillow".';
 
 /** @param {string[]} forms The exact texts that are permitted. */
 function portalUrlSyntax(forms) {

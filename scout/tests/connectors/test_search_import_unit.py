@@ -135,7 +135,7 @@ def test_fetch_reads_the_files_with_the_search_rules_and_sends_nothing(
     # Module rule 5: no part read and no complete pull.
     assert conn.stats.part_reads == {} and run.complete_pull is False
 
-    # normalize() is the one of the search connector: area filter and price band.
+    # normalize() is the one of the search connector: area filter (no price band since 2026-11-20).
     assert conn.normalize(items[0])[0].data["collect_area_slug"] == "ut-salt-lake-county"
     with pytest.raises(SkipRecord, match="outside_area"):
         conn.normalize(items[1])

@@ -3,6 +3,7 @@
 OWNER-DECISIONS.md, "Open in Zillow or Redfin". The two link forms:
 - Redfin: https://www.redfin.com + the stored Redfin path.
 - Zillow: https://www.zillow.com/homedetails/<zpid>_zpid/, built from the zpid.
+  With no zpid: https://www.zillow.com/homes/<address slug>_rb/, built from the address (2026-11-20).
 No test opens a connection.
 """
 
@@ -10,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from scout.api.listings import portal_links, zillow_subtype
+from scout.api.listings import ZILLOW_SLUG_RE, portal_links, zillow_address_url, zillow_subtype
 
 REDFIN_PATH = "/UT/Salt-Lake-City/1-Test-St-84101/home/91000001"
 
@@ -125,3 +126,103 @@ def test_each_other_scheme_keeps_its_rule() -> None:
             "url": "https://www.realtor.com/realestateandhomes-detail/M1",
         }
     ]
+
+
+# Zillow address link of a listing with no zpid (2026-11-20) --------------------------------------------
+
+ADDRESS = {
+    "address_line": "11289 S Aqua St",
+    "unit": None,
+    "city": "South Jordan",
+    "state": "UT",
+    "postal_code": "84009",
+}
+ADDRESS_URL = "https://www.zillow.com/homes/11289-S-Aqua-St,-South-Jordan,-UT-84009_rb/"
+
+
+def test_a_listing_with_no_zpid_gets_the_zillow_address_link() -> None:
+    assert zillow_address_url(ADDRESS) == ADDRESS_URL
+    links = portal_links([_redfin(REDFIN_PATH)], ADDRESS)
+    assert links == [
+        {"scheme": "redfin", "label": "Redfin", "url": "https://www.redfin.com" + REDFIN_PATH},
+        {"scheme": "zillow", "label": "Zillow", "url": ADDRESS_URL},
+    ]
+    # The address link has no Zillow subtype.
+    assert zillow_subtype([_redfin(REDFIN_PATH)]) is None
+    # A row with a bad zpid gives no zpid link. The address link stands in for it.
+    assert portal_links([_zillow("bad")], ADDRESS) == [
+        {"scheme": "zillow", "label": "Zillow", "url": ADDRESS_URL}
+    ]
+
+
+def test_the_zpid_link_wins_over_the_address_link() -> None:
+    links = portal_links([_redfin(REDFIN_PATH), _zillow("12345678")], ADDRESS)
+    assert [link["url"] for link in links if link["scheme"] == "zillow"] == [
+        "https://www.zillow.com/homedetails/12345678_zpid/"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("address", "url"),
+    [
+        # The unit goes after the street.
+        (
+            {**ADDRESS, "address_line": "100 W Test St", "unit": "5"},
+            "https://www.zillow.com/homes/100-W-Test-St-Unit-5,-South-Jordan,-UT-84009_rb/",
+        ),
+        # A unit that is already in the street line is not added again. "#" and "." are dropped.
+        (
+            {**ADDRESS, "address_line": "100 W. Test St #5", "unit": "5"},
+            "https://www.zillow.com/homes/100-W-Test-St-5,-South-Jordan,-UT-84009_rb/",
+        ),
+        # A ZIP+4 code gives the first 5 digits.
+        ({**ADDRESS, "postal_code": "84009-1234"}, ADDRESS_URL),
+        # Spaces at the ends and double spaces give one "-".
+        ({**ADDRESS, "address_line": "  11289  S Aqua St ", "city": " South  Jordan"}, ADDRESS_URL),
+        # Other characters are dropped: no "/", no "?", no "#", no "%", no "." and no non-ASCII letter.
+        (
+            {**ADDRESS, "address_line": "12 O'Brien Ave/../?x=1#top", "city": "Sandy%2F"},
+            "https://www.zillow.com/homes/12-O-Brien-Ave-x-1-top,-Sandy-2F,-UT-84009_rb/",
+        ),
+        # No city: the street and the state with the ZIP code.
+        ({**ADDRESS, "city": None}, "https://www.zillow.com/homes/11289-S-Aqua-St,-UT-84009_rb/"),
+        # No ZIP code: the state only.
+        (
+            {**ADDRESS, "postal_code": None},
+            "https://www.zillow.com/homes/11289-S-Aqua-St,-South-Jordan,-UT_rb/",
+        ),
+    ],
+)
+def test_the_address_slug(address: dict, url: str) -> None:
+    assert zillow_address_url(address) == url
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        None,
+        {},
+        # No house number: no link (for example a builder lot).
+        {**ADDRESS, "address_line": "Lot 7 Test Subdivision"},
+        {**ADDRESS, "address_line": None},
+        {**ADDRESS, "address_line": "#/?."},
+        # Only the street: no second part.
+        {"address_line": "11289 S Aqua St", "city": None, "state": None, "postal_code": None},
+        # A value that is not a text.
+        {**ADDRESS, "address_line": 11289},
+        # Too long.
+        {**ADDRESS, "address_line": "1 " + "A" * 300},
+    ],
+)
+def test_an_address_that_gives_no_slug_gives_no_zillow_link(address: dict | None) -> None:
+    assert zillow_address_url(address) is None
+    assert portal_links([], address) == []
+
+
+def test_each_address_link_has_the_strict_form() -> None:
+    for address in (ADDRESS, {**ADDRESS, "address_line": "9 Ünïcode Wäy", "unit": "B-2"}):
+        url = zillow_address_url(address)
+        assert url is not None
+        slug = url.removeprefix("https://www.zillow.com/homes/").removesuffix("_rb/")
+        assert ZILLOW_SLUG_RE.fullmatch(slug)
+        assert not set(slug) - set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-,")

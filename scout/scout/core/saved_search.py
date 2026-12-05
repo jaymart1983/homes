@@ -10,6 +10,11 @@ Filter rules:
 - Listings that a person marked "not for us" match only when the filter includes them.
 - A bound on price, beds, baths or size excludes a listing with no value for that field.
 - "Listed within N days" excludes a listing with no list date.
+- The home type filter (property_types) is off when it holds all types or no type. Else a listing with no
+  type matches only when the filter holds "other".
+- The open house filter (open_house) matches a listing with an open house that starts in the window.
+  "weekend" is the coming Saturday and Sunday (the current ones on a weekend). "next_7_days" is the next
+  7 days. Only a future open house matches. The start comes from open_house_at or an open_house event.
 - An area filter matches a listing whose point is inside one of the areas.
 - near_live_m (AI-11b) matches a listing within that distance of a stored cluster of a "Live near" rule.
   The value 0 means inside a cluster. not_near_avoid_m excludes a listing within that distance of a stored
@@ -23,8 +28,9 @@ The push job (MOB-01) and the feed read the saved searches with new_matches().
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.rows import dict_row
@@ -35,6 +41,21 @@ Status = Literal["active", "coming_soon", "pending", "off_market", "sold", "unkn
 STATUSES: tuple[Status, ...] = ("active", "coming_soon", "pending", "off_market", "sold", "unknown")
 # Legacy rows have the status unknown. The default keeps them on the map.
 DEFAULT_STATUSES: tuple[Status, ...] = ("active", "coming_soon", "pending", "unknown")
+# The values of core.listing.property_type.
+PropertyType = Literal["single_family", "townhouse", "multi_family", "condo", "land", "manufactured", "other"]
+PROPERTY_TYPES: tuple[PropertyType, ...] = (
+    "single_family",
+    "townhouse",
+    "multi_family",
+    "condo",
+    "land",
+    "manufactured",
+    "other",
+)
+# The choices of the open house filter. "any": no filter.
+OpenHouse = Literal["any", "weekend", "next_7_days"]
+# The days of the open house filter are Mountain time days.
+LOCAL_TZ = ZoneInfo("America/Denver")
 NOTIFY_CHOICES = ("none", "feed", "push")
 MAX_SEARCHES_PER_USER = 50
 MAX_AREAS = 20
@@ -66,7 +87,11 @@ class ListingFilters(BaseModel):
     sqft_min: Size | None = None
     sqft_max: Size | None = None
     statuses: tuple[Status, ...] = Field(default=DEFAULT_STATUSES, min_length=1, max_length=len(STATUSES))
+    # All types or no type: no type filter. An old stored value has no field and gets all types.
+    property_types: tuple[PropertyType, ...] = Field(default=PROPERTY_TYPES, max_length=len(PROPERTY_TYPES))
     listed_within_days: Annotated[int, Field(ge=1, le=3650, strict=True)] | None = None
+    # An old stored value has no field and gets "any".
+    open_house: OpenHouse = "any"
     area_ids: tuple[Annotated[int, Field(ge=1, strict=True)], ...] = Field(default=(), max_length=MAX_AREAS)
     include_builder_plans: StrictBool = False
     include_out_of_band: StrictBool = False
@@ -75,7 +100,7 @@ class ListingFilters(BaseModel):
     near_live_m: ClusterDistance | None = None
     not_near_avoid_m: ClusterDistance | None = None
 
-    @field_validator("statuses", "area_ids")
+    @field_validator("statuses", "property_types", "area_ids")
     @classmethod
     def _unique(cls, value: tuple[Any, ...]) -> tuple[Any, ...]:
         if len(set(value)) != len(value):
@@ -91,10 +116,50 @@ class ListingFilters(BaseModel):
         return self
 
 
-def where_sql(filters: ListingFilters, alias: str = "l") -> tuple[str, dict[str, Any]]:
+def open_house_window(choice: str, now: datetime) -> tuple[datetime, datetime] | None:
+    """Return the start and the end of an open house filter choice. None for "any".
+
+    "weekend": Saturday 00:00 to Monday 00:00 Mountain time. On a Saturday or a Sunday it is the current
+    weekend. The start is never before now.
+    """
+    if choice == "next_7_days":
+        return now, now + timedelta(days=7)
+    if choice != "weekend":
+        return None
+    day = now.astimezone(LOCAL_TZ).date()
+    # weekday(): Monday is 0, Saturday is 5 and Sunday is 6.
+    saturday = day - timedelta(days=1) if day.weekday() == 6 else day + timedelta(days=5 - day.weekday())
+    start = datetime.combine(saturday, time(0), LOCAL_TZ)
+    end = datetime.combine(saturday + timedelta(days=2), time(0), LOCAL_TZ)
+    return max(now, start), end
+
+
+def open_house_sql(alias: str, low: str, high: str | None) -> str:
+    """Return a condition: the listing has an open house that starts at low or later and before high.
+
+    low and high are names of bound parameters. high None: no end. The start comes from
+    core.listing.open_house_at or from a core.listing_event row of kind open_house.
+    """
+    if not alias.isidentifier():
+        raise ValueError("The alias must be an identifier.")
+
+    def within(column: str) -> str:
+        end = f" AND {column} < %({high})s" if high else ""
+        return f"{column} >= %({low})s{end}"
+
+    return (
+        f"(({within(f'{alias}.open_house_at')}) OR EXISTS (SELECT 1 FROM core.listing_event ohe"  # noqa: S608
+        f" WHERE ohe.listing_id = {alias}.id AND ohe.kind = 'open_house' AND {within('ohe.at')}))"
+    )
+
+
+def where_sql(
+    filters: ListingFilters, alias: str = "l", now: datetime | None = None
+) -> tuple[str, dict[str, Any]]:
     """Return a WHERE condition over core.listing with the given alias, and its bound values.
 
     The text holds only constant names. Each value is a named parameter with the prefix f_.
+    now sets the time of the open house filter. Default: the current time.
     """
     if not alias.isidentifier():
         raise ValueError("The alias must be an identifier.")
@@ -118,9 +183,18 @@ def where_sql(filters: ListingFilters, alias: str = "l") -> tuple[str, dict[str,
         if value is not None:
             parts.append(f"{a}.{column} {op} %(f_{name})s")
             params[f"f_{name}"] = value
+    types = set(filters.property_types)
+    if 0 < len(types) < len(PROPERTY_TYPES):
+        no_type = f" OR {a}.property_type IS NULL" if "other" in types else ""
+        parts.append(f"({a}.property_type = ANY(%(f_types)s){no_type})")
+        params["f_types"] = [t for t in PROPERTY_TYPES if t in types]
     if filters.listed_within_days is not None:
         parts.append(f"{a}.list_date >= current_date - %(f_days)s::int")
         params["f_days"] = filters.listed_within_days
+    window = open_house_window(filters.open_house, now or datetime.now(UTC))
+    if window is not None:
+        parts.append(open_house_sql(a, "f_oh_from", "f_oh_to"))
+        params["f_oh_from"], params["f_oh_to"] = window
     if filters.area_ids:
         inside = f"ST_Covers(fa.geom, {a}.geom)"
         parts.append(f"EXISTS (SELECT 1 FROM core.area fa WHERE fa.id = ANY(%(f_area_ids)s) AND {inside})")  # noqa: S608

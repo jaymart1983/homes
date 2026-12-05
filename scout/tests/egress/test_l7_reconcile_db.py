@@ -11,7 +11,7 @@ Acceptance checks (subsystem-listings.md section 11, row L7, and PLAN.md section
 - Two complete misses give off_market.
 - A 35% count drop sets complete_pull = false and sends an alert.
 - A unique count that differs from the sum of the parts sets complete_pull = false.
-- An out-of-band listing seen in the search counts no miss.
+- A listing at a new high price, a skipped row and a rejected row seen in the search count no miss.
 
 The tests run only when SCOUT_TEST_PG_URL is set (scout/ops/ci/egress.sh).
 """
@@ -410,14 +410,14 @@ async def test_a_unique_count_that_differs_from_the_part_sum_sets_complete_pull_
     assert [n[0] for n in notifications(dsn)] == ["listings.count_mismatch"]
 
 
-async def test_an_out_of_band_listing_seen_in_the_search_counts_no_miss(l7: dict[str, Any]) -> None:
+async def test_a_listing_seen_in_the_search_counts_no_miss(l7: dict[str, Any]) -> None:
     add_parts(l7, "a")
     dsn = l7["dsn"]
     await run(l7, {"a": [page(*homes(1, 5))]})
 
     def later() -> list[dict[str, Any]]:
         rows = homes(1, 5)
-        rows[0] = make_home(pid(1, 0), price="1300000")  # The price leaves the band.
+        rows[0] = make_home(pid(1, 0), price="1300000")  # Above the old band (no band since 2026-11-20).
         rows[1] = make_home(pid(1, 1), at=PARK_CITY)  # normalize() skips the row: outside_area.
         rows[2] = make_home(pid(1, 2), price="3000000000")  # normalize() rejects the row: int range.
         return rows
@@ -429,7 +429,7 @@ async def test_an_out_of_band_listing_seen_in_the_search_counts_no_miss(l7: dict
     out = listing(dsn, pid(1, 0))
     assert (out["status"], out["in_band"], out["miss_count"], out["list_price"]) == (
         "active",
-        False,
+        True,
         0,
         1_300_000,
     )

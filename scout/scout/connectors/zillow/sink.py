@@ -8,12 +8,15 @@ Steps for each Zillow row, inside the data transaction of the run:
    home now, and the Redfin merge did not find the Zillow-only listing): the zpid moves to the Redfin
    listing. The Zillow-only listing becomes off_market with an event. It keeps its marks and notes.
 3. No match: create a Zillow-only listing only for an active row of a built home in a collection area,
-   with a price in the band or no price. Else store the row in core.listing_zillow with a skip_reason.
+   at any price (no price band since 2026-11-20). Else store the row in core.listing_zillow with a
+   skip_reason.
    Owner decision: FSBO, auction, bank owned, builder spec homes and agent listings. Never an offMarket row.
-   Never a builder plan (not a built house).
+   Never a builder plan (not a built house). Since 2026-11-20 the sweep reads only the owner-and-other
+   search (client.py). Agent rows then come mostly from the import or a reprocess of old raw records.
 4. Price: store the Zillow price in core.listing_source_price. Show the newer price (source_price.py).
 5. Zillow-only listing (no Redfin id): update its columns and its status. offMarket sets off_market.
-   A listing with a Redfin id keeps the Redfin status and the Redfin columns.
+   A listing with a Redfin id keeps the Redfin status and the Redfin columns. This is also true when the
+   owner-and-other search stops to return its zpid (reconcile.py, rule 1).
 6. Store the state of the zpid in core.listing_zillow.
 
 Reprocess rule (same as work package L6, merge.py): a reprocess run is not a sighting. It reads the last
@@ -336,8 +339,6 @@ class ZillowListingSink:
             return "no_point"
         if area_id is None:
             return "outside_area"
-        if not in_band(row.price):
-            return "out_of_band"
         return None
 
     @staticmethod

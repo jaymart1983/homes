@@ -1,11 +1,19 @@
 """The Zillow connectors (work package Z-01).
 
 1. ZillowSweep (key realtyapi-zillow): the daily For Sale sweep of one collection area.
+   - Owner, 2026-11-20: Redfin stays the main source. The sweep reads only the owner-and-other homes
+     (listingType By_Owner_and_Other, client.py): FSBO, new construction, foreclosures and auctions.
+     No full Zillow sweep. Redfin and Zillow share one RealtyAPI account, so this keeps the credits low.
    - Schedule kind listings.zillow_sweep, one jobs.schedule row for each collection area.
    - The slices of the last run are in jobs.search_part (provider realtyapi-zillow, kind location).
+     The query of each slice holds the listingType of its search. The sweep uses only the slices of its
+     own listingType. Slices of another search (for example the full search of the first pull) do not
+     count, and the sweep starts from the full band (one slice).
    - Budget: GatedHttp -> BudgetedClient (L2, run credit limit) -> SharedBalanceGuard -> egress client (L3).
      A run has exactly one BudgetedClient. In the worker it is the client of the run in RunBudgetEgress.
    - A sweep that read each slice in full marks the run complete. Only a complete run counts a miss.
+     The miss rule applies only to Zillow-only listings (reconcile.py). A listing with a Redfin id keeps
+     its Redfin status when the owner-and-other search does not return its zpid.
 2. ZillowFileImport (key realtyapi-zillow-import): the import of the raw files of the first pull
    (.realtyapi-samples/zillow-2026-11-14/). The connector has no provider. It sends 0 requests.
 
@@ -31,6 +39,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from scout.connectors.zillow.client import (
+    LISTING_TYPE,
     PROVIDER_KEY,
     SharedBalanceGuard,
     ZillowClient,
@@ -42,12 +51,14 @@ from scout.connectors.zillow.rows import normalize, raw_item
 from scout.connectors.zillow.sink import SOURCE_SLUG, install_listing_sink
 from scout.connectors.zillow.slices import (
     BAND,
+    FIRST_PULL_BAND,
     Page,
     PriceSlice,
     SliceResult,
     covers_band,
     expected_requests,
     plan_slices,
+    planned_rows,
     sweep,
 )
 from scout.egress.budget import BudgetedClient, search_run_credit_limit
@@ -67,13 +78,32 @@ SCHEDULE_KIND = "listings.zillow_sweep"
 LOCATIONS: Mapping[str, str] = {
     "ut-salt-lake-county": "Salt Lake County, UT",
     "ut-lehi": "Lehi, UT",
-    "id-ada-county": "Ada County, ID",
 }
 # File name prefix of the first pull for each collection area.
-FILE_AREAS: Mapping[str, str] = {"slco": "ut-salt-lake-county", "lehi": "ut-lehi", "ada": "id-ada-county"}
+FILE_AREAS: Mapping[str, str] = {"slco": "ut-salt-lake-county", "lehi": "ut-lehi"}
 FILE_RE = re.compile(r"^(?P<area>[a-z]+)_(?P<low>[0-9]+)_(?P<high>[0-9]+)_p(?P<page>[0-9]+)\.json$")
-# Credit limit of a first sweep with no stored slices (no search_part rows).
-FIRST_SWEEP_CREDITS = 60
+# The listingType of the first pull of 2026-11-14 (a full search). The import stores its slices with it.
+FIRST_PULL_LISTING_TYPE = "Any"
+# Credit limit of a sweep that has a slice with no row count: a first sweep of the band (no stored slices,
+# stored slices with a gap, or stored slices of another listingType) or a sweep with a new edge slice.
+# Such a slice can split many times. The limit is a cap, not the cost. An owner-and-other sweep of the
+# band with 1,000 rows or fewer costs 1 to 5 credits. A full search of the band (about 6,000 rows) would
+# need about 40 to 50 credits. The limit is below MAX_REQUESTS_PER_AREA (slices.py).
+FIRST_SWEEP_CREDITS = 90
+
+
+def sweep_credit_limit(planned: Sequence[tuple[PriceSlice, int | None]]) -> int:
+    """Return the credit limit of a sweep from its planned slices and their expected row counts.
+
+    1. Each slice has a row count: the search run limit of the expected requests (L2).
+    2. A slice has no row count (the full band or a new edge slice): at least FIRST_SWEEP_CREDITS.
+       The split count of such a slice is not known. A limit that is too low stops each run with an error
+       before the run stores its slices.
+    """
+    limit = search_run_credit_limit(expected_requests(planned))
+    if any(rows is None for _, rows in planned):
+        return max(limit, FIRST_SWEEP_CREDITS)
+    return limit
 
 
 class RedfinNotLoaded(RuntimeError):
@@ -120,17 +150,24 @@ async def redfin_loaded(conn: AsyncConnection) -> bool:
     return bool(row and row[0])
 
 
-async def load_slices(conn: AsyncConnection, area_id: int) -> list[tuple[PriceSlice, int | None]]:
-    """Return the stored slices of an area with their last row counts."""
+async def load_slices(
+    conn: AsyncConnection, area_id: int, listing_type: str = LISTING_TYPE
+) -> list[tuple[PriceSlice, int | None]]:
+    """Return the stored slices of an area with their last row counts.
+
+    Only the slices of a search with this listingType count. A slice with no listingType or with another
+    listingType was sized for another search. The sweep then gets no stored slice and reads the full band.
+    """
     cur = await conn.execute(
         """
         SELECT (query ->> 'priceMin')::int, (query ->> 'priceMax')::int, last_rows
           FROM jobs.search_part
          WHERE provider_key = %s AND area_id = %s AND enabled
            AND query ? 'priceMin' AND query ? 'priceMax'
+           AND query ->> 'listingType' = %s
          ORDER BY 1
         """,
-        (PROVIDER_KEY, area_id),
+        (PROVIDER_KEY, area_id, listing_type),
     )
     out = []
     for low, high, rows in await cur.fetchall():
@@ -144,9 +181,18 @@ async def load_slices(conn: AsyncConnection, area_id: int) -> list[tuple[PriceSl
 
 
 async def save_slices(
-    conn: AsyncConnection, *, area_id: int, area_slug: str, location: str, slices: Sequence[SliceResult]
+    conn: AsyncConnection,
+    *,
+    area_id: int,
+    area_slug: str,
+    location: str,
+    slices: Sequence[SliceResult],
+    listing_type: str = LISTING_TYPE,
 ) -> None:
-    """Replace the stored slices of an area. Call it inside a transaction."""
+    """Replace the stored slices of an area. Call it inside a transaction.
+
+    The query of each slice holds the listingType of the search that made it (see load_slices).
+    """
     await conn.execute(
         "DELETE FROM jobs.search_part WHERE provider_key = %s AND area_id = %s", (PROVIDER_KEY, area_id)
     )
@@ -160,7 +206,12 @@ async def save_slices(
                 PROVIDER_KEY,
                 area_id,
                 Jsonb(
-                    {"locationName": location, "priceMin": result.slice.low, "priceMax": result.slice.high}
+                    {
+                        "locationName": location,
+                        "listingType": listing_type,
+                        "priceMin": result.slice.low,
+                        "priceMax": result.slice.high,
+                    }
                 ),
                 result.total,
                 f"zillow-{area_slug}-{result.slice.label}"[:80],
@@ -215,14 +266,14 @@ class ZillowSweep(Connector):
                 await reconcile_zillow_only(conn, area_id=area_id, source_id=ctx.source_id)
             stored = await load_slices(conn, area_id)
         slices = plan_slices(stored)
-        if stored and slices != [s for s, _ in stored]:
-            log.info("The Zillow sweep merged small slices: %s slices to %s.", len(stored), len(slices))
-        rows_by_slice = {s: r for s, r in stored}
-        credits = (
-            search_run_credit_limit(expected_requests([(s, rows_by_slice.get(s)) for s in slices]))
-            if stored
-            else FIRST_SWEEP_CREDITS
-        )
+        if not stored:
+            log.info(
+                "The Zillow sweep has no stored slices of the search %s. It reads the full band.",
+                LISTING_TYPE,
+            )
+        elif slices != [s for s, _ in stored]:
+            log.info("The Zillow sweep changed the stored slices: %s slices to %s.", len(stored), len(slices))
+        credits = sweep_credit_limit(planned_rows(slices, stored))
         install_budget(ctx, credits)
         client = ZillowClient(ctx.http, key=read_key())
         location = request["location"]
@@ -348,9 +399,10 @@ async def run_file_import(
             cur = await conn.execute("SELECT id FROM core.area WHERE slug = %s", (slug,))
             area = await cur.fetchone()
             ordered = sorted(e.slice for e in entries)
-            if area is None or not full or not covers_band(ordered):
+            if area is None or not full or not covers_band(ordered, FIRST_PULL_BAND):
                 log.warning(
-                    "The Zillow files of %s do not cover the band in full. The import stores no slices.", slug
+                    "The Zillow files of %s do not cover the first-pull band. The import stores no slices.",
+                    slug,
                 )
                 continue
             async with conn.transaction():
@@ -360,6 +412,8 @@ async def run_file_import(
                     area_slug=slug,
                     location=LOCATIONS[slug],
                     slices=[SliceResult(e.slice, e.total, len(e.pages)) for e in entries],
+                    # The first pull was a full search. The owner-and-other sweep does not use these slices.
+                    listing_type=FIRST_PULL_LISTING_TYPE,
                 )
             saved.append(slug)
     return ImportResult(result, tuple(saved))

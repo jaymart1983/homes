@@ -1,4 +1,4 @@
-"""RealtyAPI Redfin collector: normalize, area filter, dedupe and price band (work package L5).
+"""RealtyAPI Redfin collector: normalize, area filter and dedupe (work package L5).
 
 Sources: subsystem-listings.md sections 4.3, 5.1, 6.1 to 6.3 and 11 (row L5), PLAN.md section 5
 (rules for listings 1 to 5), OWNER-DECISIONS.md (Listings) and research/realtyapi-structure.md.
@@ -17,15 +17,11 @@ The connector has the four parts of the framework (scout.ingest):
 Rules of normalize():
 
 1. Area filter. A point outside each collection area (collect = true) is skipped with the reason
-   "outside_area". The collection areas are Salt Lake County, Lehi and Ada County (PLAN.md section 5, rule 5).
+   "outside_area". The collection areas are Salt Lake County and Lehi (OWNER-DECISIONS.md, 2026-11-20).
    The city area and the ZIP area come from the polygons, never from the city text (design section 4.3).
-2. Price band (OWNER-DECISIONS.md: 225,000 to 1,200,000 USD, both ends in the band).
-   - A row with a known price outside the band is skipped with the reason "out_of_band",
-     but only when no stored listing has its Redfin id.
-   - A stored listing outside the band stays. Its candidate has in_band = false.
+2. Price: the owner has no price band (OWNER-DECISIONS.md, 2026-11-20). Each row gets in_band = true.
    - A row with a hidden or null price is kept with list_price null. The database then sets
-     price_known = false. Such a row is in the band. A price of 0 counts as not known (same rule as
-     the legacy import).
+     price_known = false. A price of 0 counts as not known (same rule as the legacy import).
 3. Builder plans. A "FLOOR PLAN" or "Ready to Build" sash, or listing type 5, gives
    is_builder_plan = true and listing_kind "builder_plan". Type 1 is "mls". Type 2 is "fsbo".
    Type 4 and other codes give "other" and a warning.
@@ -107,12 +103,7 @@ SCHEMA_FAILURE_PREFIX = f"{ID_SCHEME}:schema-failure:"
 
 # ------------------------------------------------------------------------------------------ rules
 
-#: The price band of the owner in USD (OWNER-DECISIONS.md, Listings). Both ends are in the band.
-PRICE_BAND_MIN = 225_000
-PRICE_BAND_MAX = 1_200_000
-
 #: Skip reasons. They go to raw.record.parse_error.
-SKIP_OUT_OF_BAND = "out_of_band"
 SKIP_OUTSIDE_AREA = "outside_area"
 
 #: Warning codes of this module. A warning never holds a listing value.
@@ -148,11 +139,10 @@ PROPERTY_TYPE_BY_CODE: Mapping[int, str] = {
     13: "townhouse",
 }
 
-#: County text of each collection area. The legacy import writes "Ada" (db/migrate_legacy/listings.sql).
+#: County text of each collection area.
 COUNTY_BY_COLLECT_AREA: Mapping[str, str] = {
     "ut-salt-lake-county": "Salt Lake",
     "ut-lehi": "Utah",
-    "id-ada-county": "Ada",
 }
 
 DEFAULT_TZ = "America/Denver"
@@ -178,27 +168,6 @@ _STATE_RE = re.compile(r"^[A-Za-z]{2}$")
 
 class ConnectorNotPreparedError(RuntimeError):
     """normalize() or plan() ran before prepare() loaded the areas and the search parts."""
-
-
-# ------------------------------------------------------------------------------------------ price band
-
-
-def price_in_band(price: int | None) -> bool:
-    """Return True if the price is in the band or not known."""
-    return price is None or PRICE_BAND_MIN <= price <= PRICE_BAND_MAX
-
-
-def band_decision(price: int | None, *, stored: bool) -> tuple[bool, str | None]:
-    """Return (in_band, skip reason) for one row (PLAN.md section 5, rule 1).
-
-    A new row outside the band gets the skip reason "out_of_band". A stored listing outside the band
-    stays with in_band false. A row with no known price is in the band.
-    """
-    if price_in_band(price):
-        return True, None
-    if stored:
-        return False, None
-    return False, SKIP_OUT_OF_BAND
 
 
 # ------------------------------------------------------------------------------------------ areas
@@ -460,7 +429,7 @@ def normalize_home(
 ) -> dict[str, Any]:
     """Return the listing candidate data of one valid search row.
 
-    Raise SkipRecord for a point outside each collection area or a new row outside the price band.
+    Raise SkipRecord for a point outside each collection area.
     Raise RejectRecord for a price outside the int range.
     """
     lon, lat = home.longitude, home.latitude
@@ -475,10 +444,6 @@ def normalize_home(
     if price == 0:
         price = None
         warnings.append(WARN_PRICE_ZERO)
-    stored = home.property_id in stored_property_ids
-    in_band, skip = band_decision(price, stored=stored)
-    if skip is not None:
-        raise SkipRecord(skip)
 
     city_area = areas.city_area(lon, lat)
     zip_area = areas.zip_area(lon, lat)
@@ -542,7 +507,7 @@ def normalize_home(
         "status_code": status.code,
         "list_price": price,
         "price_known": price is not None,
-        "in_band": in_band,
+        "in_band": True,
         "list_date": _local_date(home.list_date, collect.tz),
         "beds": _bounded_int(home.beds, 0, BEDS_MAX, "beds", warnings),
         "baths": _baths(home.baths, warnings),

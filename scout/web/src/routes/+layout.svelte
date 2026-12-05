@@ -1,6 +1,7 @@
 <!--
 	App shell (AIR-PLAN S2): session gate, then one of two forms.
 	- The map at "/": the Profile button and the map. The map page holds the AiR bubble and the File tiles.
+	  The banners "Install app" and "Get alerts" show on the map only (lib/pwa/AppPrompts.svelte).
 	- Each other path: the page in the page frame, full screen, with Cancel and OK back to the map. No AiR.
 	The app runs at the site root.
 -->
@@ -12,6 +13,7 @@
 	import Login from '../lib/components/Login.svelte';
 	import ReconnectToast from '../lib/components/ReconnectToast.svelte';
 	import { installTooltips } from '../lib/components/tooltip';
+	import AppPrompts from '../lib/pwa/AppPrompts.svelte';
 	import PageFrame from '../lib/shell/PageFrame.svelte';
 	import ProfileMenu from '../lib/shell/ProfileMenu.svelte';
 	import { pageFrame } from '../lib/shell/frame.svelte';
@@ -53,6 +55,7 @@
 {:else if onMap}
 	<div class="content map">{@render children()}</div>
 	<ProfileMenu />
+	<AppPrompts />
 {:else}
 	<PageFrame title={pageFrame.title ?? frameTitle(page.url.pathname)} onok={pageFrame.onok}>
 		{@render children()}

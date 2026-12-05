@@ -58,14 +58,14 @@ BEGIN
   END IF;
 END $$;
 
--- 2. collect = true only on Salt Lake County, Lehi and Ada County.
+-- 2. collect = true only on Salt Lake County and Lehi (owner, 2026-11-20: no Ada County collection).
 DO $$
 DECLARE
   got text[];
 BEGIN
   SELECT array_agg(slug ORDER BY slug) INTO got FROM core.area WHERE collect;
-  IF got IS DISTINCT FROM ARRAY['id-ada-county', 'ut-lehi', 'ut-salt-lake-county'] THEN
-    RAISE EXCEPTION 'Check failed: collect = true must be on exactly 3 areas. Found: %', got;
+  IF got IS DISTINCT FROM ARRAY['ut-lehi', 'ut-salt-lake-county'] THEN
+    RAISE EXCEPTION 'Check failed: collect = true must be on exactly 2 areas. Found: %', got;
   END IF;
 END $$;
 
@@ -138,11 +138,12 @@ BEGIN
     ('salt-lake-city', -111.8910, 40.7608, 'ut-salt-lake-county', 'ut-rule-salt-lake-city', 'ut-salt-lake-city'),
     ('kearns', -111.9963, 40.6600, 'ut-salt-lake-county', 'ut-rule-salt-lake-county-other', 'ut-kearns'),
     ('lehi', -111.8508, 40.3916, 'ut-lehi', 'ut-rule-lehi', 'ut-lehi'),
-    ('meridian', -116.3915, 43.6121, 'id-ada-county', 'id-rule-ada-county', 'id-meridian'),
-    ('eagle', -116.3540, 43.6955, 'id-ada-county', 'id-rule-ada-county', 'id-eagle'),
-    ('kuna', -116.4201, 43.4918, 'id-ada-county', 'id-rule-ada-county', 'id-kuna'),
-    ('southeast-boise', -116.1500, 43.5650, 'id-ada-county', 'id-rule-ada-county', 'id-boise-southeast'),
-    ('barber-valley', -116.1044, 43.5607, 'id-ada-county', 'id-rule-ada-county', 'id-boise-barber-valley'),
+    -- Ada County is no collection area since 2026-11-20. Its points keep the rule area.
+    ('meridian', -116.3915, 43.6121, NULL, 'id-rule-ada-county', 'id-meridian'),
+    ('eagle', -116.3540, 43.6955, NULL, 'id-rule-ada-county', 'id-eagle'),
+    ('kuna', -116.4201, 43.4918, NULL, 'id-rule-ada-county', 'id-kuna'),
+    ('southeast-boise', -116.1500, 43.5650, NULL, 'id-rule-ada-county', 'id-boise-southeast'),
+    ('barber-valley', -116.1044, 43.5607, NULL, 'id-rule-ada-county', 'id-boise-barber-valley'),
     -- Saratoga Springs (Utah County) must be outside each collection area and each rule area.
     ('saratoga-springs', -111.9047, 40.3491, NULL, NULL, NULL)
   ) AS v(label, lon, lat, want_collect, want_rule, want_area) LOOP

@@ -47,8 +47,6 @@ log = logging.getLogger(__name__)
 
 LOCAL_TZ = ZoneInfo("America/Denver")
 
-# Owner price band (OWNER-DECISIONS.md, Listings). The normalize step writes core.listing.in_band.
-PRICE_BAND_USD = (225_000, 1_200_000)
 DETAIL_FILTER_KEY = "listings.detail_filter"
 
 # Design values (subsystem-ai-agents.md sections 5.1 and 6.2).
@@ -102,7 +100,7 @@ FACT_WORDS: Mapping[str, tuple[str, ...]] = {
 class PoolFilter(BaseModel):
     """Structured filters of an AI-screened saved search (core.saved_search.filters).
 
-    The price band of the owner always applies and is not a field. A minimum with no listing value fails.
+    The owner has no price band (2026-11-20). A minimum with no listing value fails.
     An unknown key makes the filter not valid. The build then skips the search (fail closed).
     """
 
@@ -138,7 +136,7 @@ class PoolFilter(BaseModel):
 
 
 class DetailFilterValue(BaseModel):
-    """Value of the setting listings.detail_filter. The price band always applies and is not a field.
+    """Value of the setting listings.detail_filter. core.listing.in_band always applies and is not a field.
 
     This model has the same fields and limits as scout.api.photos.DetailFilter, which signs the photo URLs.
     A unit test compares the two models. The worker does not import the API package.
@@ -160,10 +158,8 @@ def parse_detail_filter(value: object) -> DetailFilterValue | None:
 
 
 def price_ok(price: int | None, flt: PoolFilter) -> bool:
-    """Return True if a known price is in the owner band and in the price range of the search."""
+    """Return True if a known price is in the price range of the search. The owner has no price band."""
     if price is None:
-        return False
-    if not PRICE_BAND_USD[0] <= price <= PRICE_BAND_USD[1]:
         return False
     if flt.price_min is not None and price < flt.price_min:
         return False

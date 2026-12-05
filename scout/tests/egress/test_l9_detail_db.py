@@ -123,9 +123,10 @@ def add_listing(
     office: str | None = None,
     hidden: bool = False,
     state: str = "none",
+    in_band: bool = True,
 ) -> int:
+    # No price band since 2026-11-20: each listing has in_band true. A row of the old band can have false.
     lon, lat = MIDVALE if utah else MERIDIAN
-    in_band = price is None or 225_000 <= price <= 1_200_000
     with psycopg.connect(env["dsn"], autocommit=True) as conn:
         row = conn.execute(
             """
@@ -276,7 +277,7 @@ def set_budget(env: dict[str, Any], **values: Any) -> None:
 async def test_only_new_non_builder_listings_in_the_filter_are_queued(l9: dict[str, Any]) -> None:
     add_listing(l9, "990900001")
     add_listing(l9, "990900002", builder=True)
-    add_listing(l9, "990900003", price=1_300_000)  # A stored listing that left the band.
+    add_listing(l9, "990900003", price=1_300_000)  # Above the old band (no price band since 2026-11-20).
     add_listing(l9, "990900004", status="off_market")
     add_listing(l9, "990900005", hidden=True)
     add_listing(l9, "990900006", ref=None)  # No listingId: /detailsbyid cannot run.
@@ -284,6 +285,7 @@ async def test_only_new_non_builder_listings_in_the_filter_are_queued(l9: dict[s
     done_with_row = add_listing(l9, "990900008")
     add_listing(l9, "990900009", price=None)  # A hidden price is in the band.
     add_listing(l9, "990900010", status="pending")
+    add_listing(l9, "990900013", price=1_300_000, in_band=False)  # A row of the old band before the update.
     with psycopg.connect(l9["dsn"], autocommit=True) as conn:
         conn.execute(
             "INSERT INTO core.listing_detail (listing_id, fetched_at, source_id, created_by, updated_by) "
@@ -291,11 +293,11 @@ async def test_only_new_non_builder_listings_in_the_filter_are_queued(l9: dict[s
             (done_with_row, l9["detail_source"]),
         )
     result = await queue(l9["worker"])
-    assert result.queued == 3 and result.builder_skipped == 1
+    assert result.queued == 4 and result.builder_skipped == 1
     assert states(l9) == {
         "990900001": "queued",
         "990900002": "skipped",
-        "990900003": "none",
+        "990900003": "queued",
         "990900004": "none",
         "990900005": "none",
         "990900006": "none",
@@ -303,6 +305,7 @@ async def test_only_new_non_builder_listings_in_the_filter_are_queued(l9: dict[s
         "990900008": "none",
         "990900009": "queued",
         "990900010": "queued",
+        "990900013": "none",
     }
 
 

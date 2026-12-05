@@ -65,7 +65,7 @@ def seeded(db: dict[str, str]) -> Iterator[psycopg.Connection]:
     dsn = db["dsn"]
     with psycopg.connect(dsn, autocommit=True) as conn:
         row = conn.execute("SELECT count(*) FROM core.area WHERE collect").fetchone()
-        if row is None or row[0] < 3:
+        if row is None or row[0] < 2:
             conn.execute((SEEDS / "areas.sql").read_text(encoding="utf-8"))  # type: ignore[arg-type]
         conn.execute(CLEAN_SQL, (PROVIDER,))
         _load_seed(dsn)

@@ -22,8 +22,10 @@ export interface DriveView {
 	accuracy: number | null;
 	/** The direction of travel in degrees. Null: the marker shows a dot only. */
 	heading: number | null;
-	/** The map bearing in degrees: the heading (heading-up), or 0 (north-up). */
+	/** The map bearing in degrees: the heading (heading-up). */
 	bearing: number;
+	/** True: the camera follows the car. False: Drive is paused. The marker moves and the camera stays. */
+	follow: boolean;
 	/** The listings of the two columns. The map marks each one with its side. */
 	sides: { id: number; lon: number; lat: number; side: 'left' | 'right' }[];
 }
@@ -33,8 +35,8 @@ export function driveWide(width: number): boolean {
 }
 
 /**
- * The map padding of the drive mode. dock: the height of the drive part at the bottom (the status row on a wide
- * screen, the status row and the strips on a phone). The car is at the middle of the free width and at LOOK_AHEAD
+ * The map padding of the drive mode. dock: the height of the drive part at the bottom (the strips on a phone,
+ * 0 on a wide screen). The car is at the middle of the free width and at LOOK_AHEAD
  * of the free height between the top bar and the dock.
  */
 export function driveInsets(width: number, height: number, dock: number, bar = DRIVE_BAR): Insets {

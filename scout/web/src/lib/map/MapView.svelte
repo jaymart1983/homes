@@ -64,7 +64,9 @@
 	import type { CameraRequest, Selection } from './types';
 	// Drive with me: the location marker and the drive camera (lib/drive/mapDrive.ts).
 	import { DriveMapLayer } from '../drive/mapDrive';
+	import { LocateControl, type DriveAction } from './locate';
 	import type { DriveView } from '../drive/layout';
+	import type { DriveState } from '../drive/driving.svelte';
 
 	interface Props {
 		listings: FeatureCollection;
@@ -114,6 +116,10 @@
 		instantInsets?: boolean;
 		/** Drive with me: the car, the heading, the map bearing and the side listings. Null: no drive. */
 		drive?: DriveView | null;
+		/** The Drive state. The Locate button shows it (./locate.ts). */
+		driveState?: DriveState;
+		/** The Locate button starts, stops or continues Drive. A map move of the person while Drive is on pauses it. */
+		ondriveaction?: (action: DriveAction | 'pause') => void;
 	}
 
 	let {
@@ -148,8 +154,13 @@
 		peekText = { category: () => 'Place', rule: '' },
 		insets = NO_INSETS,
 		instantInsets = false,
-		drive = null
+		drive = null,
+		driveState = 'off',
+		ondriveaction
 	}: Props = $props();
+	let locateCtl: LocateControl | null = null;
+	/** True from the start to the end of a map move of a person (drag, pinch, wheel, keys, zoom buttons). */
+	let gesture = false;
 	/** The padding of the last map move. The map eases to a new padding when the insets change. */
 	let padding: Insets = NO_INSETS;
 	let heatCtl: PriceHeat | null = null;
@@ -224,6 +235,17 @@
 		padding = insets;
 		m.setPadding(padding);
 		m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+		// Owner, 2026-11-19: "Locate me" under the zoom buttons. The move uses the padding of the page.
+		// A long press starts Drive. While Drive is on, the button stops it (./locate.ts).
+		locateCtl = new LocateControl(
+			(center, zoom) => {
+				padding = insets;
+				aimAt(m, { center, zoom }, insets);
+			},
+			(action) => ondriveaction?.(action)
+		);
+		locateCtl.setDrive(driveState);
+		m.addControl(locateCtl, 'top-right');
 		m.on('style.load', () => {
 			// The cluster polygons come first, then the place and event layers. The listing layers draw above them.
 			// The outline of the selected Saved Area draws below the places and the listings.
@@ -260,7 +282,19 @@
 			pressed = peek && hoverAt?.key === peek.id ? hoverAt : null;
 			hover.hide();
 		});
-		m.on('movestart', () => hover.hide());
+		m.on('movestart', (e) => {
+			hover.hide();
+			// Only a move of a person has an original event. The moves of the app (follow, padding) have none.
+			if (!e.originalEvent) return;
+			gesture = true;
+			// Owner, 2026-11-19: a map move of a person pauses Drive.
+			if (driveState === 'on') ondriveaction?.('pause');
+		});
+		m.on('moveend', () => {
+			if (!gesture) return;
+			gesture = false;
+			settle(m);
+		});
 		m.on('touchstart', () => hover.touch());
 		for (const id of TAP_LAYERS) {
 			// The draw mode owns the cursor (crosshair). No layer takes a hover or a click then.
@@ -701,9 +735,10 @@
 	// Owner, 2026-11-18: a panel opens or closes. The point at the center of the free part of the map stays at the
 	// center of the new free part. MapLibre keeps the center point and eases the padding. Never a jump.
 	// During a camera move (for example to a selected listing) the move keeps its target with the new padding.
+	// A padding change during a map move of a person waits for the end of the move (settle), so that it does not stop the move.
 	$effect(() => {
 		const pad = insets;
-		if (!map || sameInsets(pad, padding)) return;
+		if (!map || sameInsets(pad, padding) || gesture) return;
 		padding = pad;
 		const m = map;
 		untrack(() => {
@@ -711,6 +746,18 @@
 			else m.easeTo({ padding: pad, center: m.getCenter(), duration: instantInsets ? 0 : MOVE_MS, easing: moveEase });
 		});
 	});
+
+	/**
+	 * The end of a map move of a person. Apply a padding change that waited. A paused Drive is a normal map,
+	 * so the map also turns back to north-up (a person cannot turn this map).
+	 */
+	function settle(m: maplibregl.Map): void {
+		const pad = insets;
+		const north = driveState === 'paused' && m.getBearing() !== 0;
+		if (sameInsets(pad, padding) && !north) return;
+		padding = pad;
+		m.easeTo({ padding: pad, center: m.getCenter(), ...(north ? { bearing: 0 } : {}), duration: MOVE_MS, easing: moveEase });
+	}
 
 	function grow(p: Insets, by: number): Insets {
 		return { left: p.left + by, right: p.right + by, top: p.top + by, bottom: p.bottom + by };
@@ -776,10 +823,18 @@
 				driveLayer = null;
 			}
 			if (!d || !m) return;
+			locateCtl?.setFix(d.pos, d.accuracy);
 			driveLayer ??= new DriveMapLayer(m, () => insets);
-			padding = insets;
+			// A paused Drive does not move the camera. The padding then follows the insets effect.
+			if (d.follow) padding = insets;
 			driveLayer.update(d);
 		});
+	});
+
+	// The Locate button shows the Drive state: the Stop icon while Drive is on (./locate.ts).
+	$effect(() => {
+		const s = driveState;
+		untrack(() => locateCtl?.setDrive(s));
 	});
 
 	// Theme change: the fallback style has a dark flavor. The overlays take new colors.
@@ -829,5 +884,46 @@
 		height: 40px;
 		min-height: 40px;
 		padding: 0;
+	}
+	/* "Locate me" (./locate.ts): one round button. Its error note shows to the left of it. */
+	.map :global(.scout-locate) {
+		position: relative;
+		border-radius: 50%;
+	}
+	/* A long press starts Drive: no text selection, no iPhone callout and no browser gesture on the button. */
+	.map :global(.scout-locate button) {
+		border-radius: 50%;
+		-webkit-touch-callout: none;
+		-webkit-user-select: none;
+		user-select: none;
+		touch-action: none;
+	}
+	/* Drive is on: the button shows a Stop icon (a red square). */
+	.map :global(.scout-locate button.scout-locate-stop .maplibregl-ctrl-icon) {
+		background-image: none;
+		display: grid;
+		place-items: center;
+	}
+	.map :global(.scout-locate button.scout-locate-stop .maplibregl-ctrl-icon::before) {
+		content: '';
+		width: 14px;
+		height: 14px;
+		border-radius: 3px;
+		background: #d93025;
+	}
+	.map :global(.scout-locate-note) {
+		position: absolute;
+		top: 50%;
+		right: calc(100% + 8px);
+		transform: translateY(-50%);
+		padding: 6px 10px;
+		border-radius: 999px;
+		background: var(--surface, #fff);
+		color: var(--text, #111);
+		border: 1px solid var(--border, #ddd);
+		box-shadow: var(--shadow, 0 1px 4px rgb(0 0 0 / 0.3));
+		font-size: 0.85rem;
+		white-space: nowrap;
+		pointer-events: none;
 	}
 </style>

@@ -74,8 +74,9 @@ def test_required_areas_exist():
     assert len(AREAS) == 34
 
 
-def test_collect_only_on_three_areas():
-    assert {a.slug for a in AREAS if a.collect} == {"ut-salt-lake-county", "ut-lehi", "id-ada-county"}
+def test_collect_only_on_two_areas():
+    # Owner, 2026-11-20: Salt Lake County and Lehi only. Ada County is no collection area.
+    assert {a.slug for a in AREAS if a.collect} == {"ut-salt-lake-county", "ut-lehi"}
 
 
 def test_no_davis_or_weber_county():
@@ -102,9 +103,9 @@ def test_four_rule_areas():
     [
         ("slco-unincorporated-canyon", -111.7100, 40.6250, "ut-salt-lake-county"),
         ("slco-unincorporated-mine", -112.1500, 40.5200, "ut-salt-lake-county"),
-        ("meridian", -116.3915, 43.6121, "id-ada-county"),
-        ("eagle", -116.3540, 43.6955, "id-ada-county"),
-        ("kuna", -116.4201, 43.4918, "id-ada-county"),
+        ("meridian", -116.3915, 43.6121, None),
+        ("eagle", -116.3540, 43.6955, None),
+        ("kuna", -116.4201, 43.4918, None),
         ("lehi", -111.8508, 40.3916, "ut-lehi"),
         ("saratoga-springs", -111.9047, 40.3491, None),
     ],

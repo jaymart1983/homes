@@ -5,11 +5,13 @@
 // - Each link is a normal link that the person taps. The page never loads, prefetches or previews it.
 // - The link opens in a new tab with rel="noopener noreferrer" and no referrer.
 // - No image from a portal. The app server never requests a portal page.
-// - The panel has only two portal link forms. The API field portal_links supplies the two URLs.
+// - The panel has only these portal link forms. The API field portal_links supplies the URLs.
 //   Redfin: REDFIN_ORIGIN + the stored Redfin path.
 //   Zillow: ZILLOW_HOME + <zpid>_zpid/.
-//   A URL in a different form gives no button. No zpid gives no Zillow button.
-// - This module is the only file that can hold a portal URL. It can hold only the two texts below.
+//   Zillow with no zpid (2026-11-20): ZILLOW_ADDRESS + <address slug>_rb/. The API builds the slug
+//   (scout/scout/api/listings.py, zillow_address_url). The zpid link wins when the listing has a zpid.
+//   A URL in a different form gives no button.
+// - This module is the only file that can hold a portal URL. It can hold only the three texts below.
 //   The eslint rule in scout/web/eslint.config.js enforces this (self-test: scout/ops/ci/web-link-rule.sh).
 // - The Google Maps link is built from the address with no request.
 // - Homes.com is dropped: no documented link form can be built from the address alone (PLAN.md section 12.4).
@@ -40,6 +42,13 @@ const REDFIN_PATH = /^\/(?!\/)[A-Za-z0-9._~!$&'()*+,;=:@%/-]{1,400}$/;
 // A portal path with an image file extension is an image address, not a listing page (E-8).
 const IMAGE_PATH = /\.(jpe?g|png|gif|webp|avif|bmp|svg|ico|tiff?|heic)$/i;
 const ZILLOW_TAIL = /^[0-9]{1,12}_zpid\/$/;
+const ZILLOW_ADDRESS = 'https://www.zillow.com/homes/';
+// The address slug: the street with a house number first, then 1 to 3 parts after ",-".
+// Only ASCII letters, ASCII digits, "-" and ",". No dot, no slash, no "%", no query and no fragment.
+// The same form as ZILLOW_SLUG_RE in scout/scout/api/listings.py.
+const ZILLOW_ADDRESS_TAIL = /^[0-9][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*(?:,-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*){1,3}_rb\/$/;
+const ZILLOW_SLUG_MAX = 200;
+const ZILLOW_ORIGIN = new URL(ZILLOW_HOME).origin;
 
 /** Return true when the browser reads the text as exactly this URL: the same host, no dot segments. */
 function isCanonical(url: string, origin: string): boolean {
@@ -59,11 +68,21 @@ export function redfinUrl(url: unknown): string | null {
 	return isCanonical(url, REDFIN_ORIGIN) ? url : null;
 }
 
-/** Return the URL when it has the Zillow link form with a zpid. Each other value gives null. */
+/**
+ * Return the URL when it has one of the two Zillow link forms: the zpid form or the address form.
+ * Each other value gives null.
+ */
 export function zillowUrl(url: unknown): string | null {
-	if (typeof url !== 'string' || !url.startsWith(ZILLOW_HOME)) return null;
-	if (!ZILLOW_TAIL.test(url.slice(ZILLOW_HOME.length))) return null;
-	return isCanonical(url, new URL(ZILLOW_HOME).origin) ? url : null;
+	if (typeof url !== 'string') return null;
+	if (url.startsWith(ZILLOW_HOME)) {
+		if (!ZILLOW_TAIL.test(url.slice(ZILLOW_HOME.length))) return null;
+	} else if (url.startsWith(ZILLOW_ADDRESS)) {
+		const tail = url.slice(ZILLOW_ADDRESS.length);
+		if (tail.length > ZILLOW_SLUG_MAX + '_rb/'.length || !ZILLOW_ADDRESS_TAIL.test(tail)) return null;
+	} else {
+		return null;
+	}
+	return isCanonical(url, ZILLOW_ORIGIN) ? url : null;
 }
 
 function addressText(l: Record<string, unknown>): string {

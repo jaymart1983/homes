@@ -1,10 +1,12 @@
 """Price slices of the daily Zillow sweep (work package Z-01).
 
 Zillow returns 200 rows on each page and 1,000 rows at most for one search. The sweep splits the price
-band of an area into slices until each slice has 1,000 rows or fewer (owner decision).
+range of an area into slices until each slice has 1,000 rows or fewer (owner decision).
 
 Rules:
-1. The band is 225,000 to 1,200,000 USD. Both ends are in the band.
+1. The band is 0 to 100,000,000 USD. Both ends are in the band. The owner has no price band (2026-11-20):
+   the sweep reads each for-sale listing. The first pull of 2026-11-14 covered 225,000 to 1,200,000 USD
+   (FIRST_PULL_BAND).
 2. A slice [low, high] splits at mid = (low + high) // 2 into [low, mid] and [mid + 1, high].
    The first pull of 2026-11-14 used the same rule.
 3. Page 1 of a slice gives the total. A total above 1,000 splits the slice. The rows of that page are dropped,
@@ -13,6 +15,8 @@ Rules:
    area as not complete.
 5. The sweep starts from the slices of the last run (jobs.search_part). Two neighbor slices with
    MERGE_ROWS rows or fewer together become one slice. This keeps the credits low.
+   Stored slices with no gap that do not reach an end of the band get one new edge slice for each
+   missing end. An edge slice has no row count, so it does not merge. Stored slices with a gap give the band.
 6. A slice is complete when it returned its total, less a small tolerance for rows that move between pages.
 
 This module is pure. The page function is a parameter.
@@ -26,8 +30,8 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-BAND_LOW = 225_000
-BAND_HIGH = 1_200_000
+BAND_LOW = 0
+BAND_HIGH = 100_000_000
 PAGE_SIZE = 200
 MAX_ROWS = 1_000
 MAX_PAGES = MAX_ROWS // PAGE_SIZE
@@ -63,6 +67,8 @@ class PriceSlice:
 
 
 BAND = PriceSlice(BAND_LOW, BAND_HIGH)
+# The band of the first pull of 2026-11-14 (the old owner band). The file import checks the files with it.
+FIRST_PULL_BAND = PriceSlice(225_000, 1_200_000)
 
 
 @dataclass(frozen=True)
@@ -142,12 +148,23 @@ def plan_slices(
 ) -> list[PriceSlice]:
     """Return the slices of the next sweep from the stored slices and their row counts.
 
-    Stored slices that do not cover the band give the full band. Neighbor slices with merge_rows
-    rows or fewer together become one slice.
+    1. No stored slice, a gap, an overlap or a slice outside the band gives the full band.
+    2. Stored slices that do not reach an end of the band get an edge slice with no row count for each
+       missing end.
+    3. Neighbor slices with merge_rows rows or fewer together become one slice. A slice with no row count
+       does not merge.
     """
     items = sorted(stored, key=lambda item: item[0])
-    if not covers_band([s for s, _ in items], band):
+    if not items:
         return [band]
+    first, last = items[0][0], items[-1][0]
+    inside = band.low <= first.low and last.high <= band.high
+    if not inside or not covers_band([s for s, _ in items], PriceSlice(first.low, last.high)):
+        return [band]
+    if first.low > band.low:
+        items.insert(0, (PriceSlice(band.low, first.low - 1), None))
+    if last.high < band.high:
+        items.append((PriceSlice(last.high + 1, band.high), None))
     merged: list[tuple[PriceSlice, int | None]] = []
     for s, rows in items:
         if merged:
@@ -157,6 +174,26 @@ def plan_slices(
                 continue
         merged.append((s, rows))
     return [s for s, _ in merged]
+
+
+def planned_rows(
+    slices: Sequence[PriceSlice], stored: Iterable[tuple[PriceSlice, int | None]]
+) -> list[tuple[PriceSlice, int | None]]:
+    """Return each planned slice with its expected row count from the stored slices.
+
+    The count is the sum of the stored slices inside the planned slice. It is None when these stored slices
+    do not cover the planned slice with no gap, or when one of them has no row count.
+    """
+    known = list(stored)
+    out: list[tuple[PriceSlice, int | None]] = []
+    for planned in slices:
+        inside = [(s, rows) for s, rows in known if planned.low <= s.low and s.high <= planned.high]
+        rows_known = all(rows is not None for _, rows in inside)
+        if inside and rows_known and covers_band([s for s, _ in inside], planned):
+            out.append((planned, sum(int(rows or 0) for _, rows in inside)))
+        else:
+            out.append((planned, None))
+    return out
 
 
 def expected_requests(slices: Sequence[tuple[PriceSlice, int | None]]) -> int:

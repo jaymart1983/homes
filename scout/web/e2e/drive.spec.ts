@@ -1,4 +1,6 @@
 // MOB-01 "Drive with me" checks. Run with e2e/run.sh.
+// - Owner, 2026-11-19: a long press (or a right-click) on "Locate me" starts Drive. The button then shows Stop.
+//   A map move of the person pauses Drive. A tap on Locate continues it. A pause of 1 hour stops it.
 // - Owner, 2026-11-18: the left and right columns show the listings within about one block on each side of the
 //   road. The map turns heading-up. A location marker shows the car.
 // - The mode asks for a screen wake lock and releases it at Stop.
@@ -120,11 +122,47 @@ async function setup(page: Page, context: BrowserContext, baseURL: string, listi
 	return { api, net };
 }
 
+/** Press and hold the button for the time (ms). */
+async function hold(page: Page, testid: string, ms: number) {
+	const b = (await page.getByTestId(testid).boundingBox())!;
+	await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+	await page.mouse.down();
+	await page.waitForTimeout(ms);
+	await page.mouse.up();
+}
+
 async function startDrive(page: Page) {
-	// Owner, 2026-11-18: Drive is in the Profile popup.
-	await page.getByTestId('profile-button').click();
-	await page.getByTestId('drive-chip').click();
-	await expect(page.getByTestId('drive-mode')).toBeVisible();
+	// Owner, 2026-11-19: a long press on "Locate me" starts Drive. The press does not also do the tap (no location request).
+	const locate = page.getByTestId('locate-me');
+	await expect(locate).toHaveAttribute('title', 'Zoom to my location. Hold to drive.');
+	await hold(page, 'locate-me', 700);
+	await expect(page.getByTestId('drive-mode')).toHaveCount(1);
+	await expect(locate).toHaveAttribute('data-drive', 'on');
+	await expect(locate).toHaveAttribute('aria-label', 'Stop driving');
+	await expect(page.getByTestId('locate-dot')).toHaveCount(0);
+	await expect(page.getByTestId('locate-error')).toHaveCount(0);
+	// The Profile popup has no Drive item.
+	await expect(page.getByTestId('drive-chip')).toHaveCount(0);
+}
+
+/** A tap on the Locate button (Stop icon) stops Drive. */
+async function stopDrive(page: Page) {
+	await page.getByTestId('locate-me').click();
+	await expect(page.getByTestId('drive-mode')).toHaveCount(0);
+	await expect(page.getByTestId('locate-me')).toHaveAttribute('data-drive', 'off');
+}
+
+function zoom(page: Page): Promise<number> {
+	return page.evaluate(() => (window as unknown as { __scoutMap: { map: { getZoom(): number } } }).__scoutMap.map.getZoom());
+}
+
+/** Drag the map with the mouse, as a person does. */
+async function dragMap(page: Page) {
+	const vp = page.viewportSize()!;
+	await page.mouse.move(vp.width / 2, vp.height * 0.35);
+	await page.mouse.down();
+	await page.mouse.move(vp.width / 2 - 60, vp.height * 0.35 + 40, { steps: 8 });
+	await page.mouse.up();
 }
 
 async function sideIds(page: Page, side: 'left' | 'right'): Promise<number[]> {
@@ -228,19 +266,74 @@ test('driving along a street fills the left and right stacks and turns the map h
 		expect(y).toBeLessThan(0.7);
 	}
 
-	// The compass button changes to north-up.
-	await page.getByTestId('drive-compass').click();
-	await expect.poll(async () => Math.abs(await bearing(page)), { timeout: 5000 }).toBeLessThan(1);
-	await page.getByTestId('drive-compass').click();
-	await expect.poll(async () => Math.abs((await bearing(page)) - 90), { timeout: 5000 }).toBeLessThan(3);
+	// The overlay has no Stop button, no status row and no compass. The Locate button is the stop.
+	await expect(page.getByTestId('drive-stop')).toHaveCount(0);
+	await expect(page.getByTestId('drive-compass')).toHaveCount(0);
+	await expect(page.getByTestId('drive-status')).toHaveCount(0);
 
-	// Stop: north-up and no marker.
-	await page.getByTestId('drive-stop').click();
-	await expect(page.getByTestId('drive-mode')).toHaveCount(0);
+	// Stop: north-up and no marker. The Locate dot shows the last place.
+	await stopDrive(page);
 	await expect(page.getByTestId('drive-location')).toHaveCount(0);
 	await expect(page.getByTestId('drive-side-tag')).toHaveCount(0);
+	await expect(page.getByTestId('locate-dot')).toBeVisible();
 	await expect.poll(async () => Math.abs(await bearing(page)), { timeout: 5000 }).toBeLessThan(1);
 	expect(await cspViolations(page)).toEqual([]);
+});
+
+test('a map move pauses Drive, a tap on Locate continues it, a pause of 1 hour stops it', async ({ page, context, baseURL }) => {
+	await setup(page, context, baseURL!, STREET);
+	await context.setGeolocation({ longitude: at(-80, 0)[0], latitude: at(-80, 0)[1], accuracy: 8 });
+	await page.goto('/');
+	await waitForMap(page);
+	await startDrive(page);
+	for (const east of [-60, -40, -20, 0, 20, 40]) await fixAt(page, context, at(east, 0));
+	await expect.poll(() => sideIds(page, 'right')).toEqual([21, 22]);
+	await expect.poll(async () => Math.abs((await bearing(page)) - 90), { timeout: 5000 }).toBeLessThan(3);
+	const locate = page.getByTestId('locate-me');
+
+	// A drag of the person pauses Drive: a normal north-up map, no side cards, no side tags, the Locate icon.
+	await dragMap(page);
+	await expect(locate).toHaveAttribute('data-drive', 'paused');
+	await expect(locate).toHaveAttribute('aria-label', 'Follow me again');
+	await expect(page.getByTestId('drive-card')).toHaveCount(0);
+	await expect(page.getByTestId('drive-side-tag')).toHaveCount(0);
+	await expect.poll(async () => Math.abs(await bearing(page)), { timeout: 5000 }).toBeLessThan(1);
+	// The map does not follow the car. The location dot keeps moving.
+	await page.locator('.maplibregl-ctrl-zoom-out').click();
+	await expect.poll(() => zoom(page), { timeout: 5000 }).toBeLessThan(15.5);
+	await expect.poll(() => page.evaluate(() => (window as unknown as { __scoutMap: { map: { isMoving(): boolean } } }).__scoutMap.map.isMoving())).toBe(false);
+	const z = await zoom(page);
+	const before = (await page.getByTestId('drive-location').boundingBox())!;
+	await fixAt(page, context, at(60, 0));
+	await expect.poll(async () => (await page.getByTestId('drive-location').boundingBox())!.x).not.toBe(before.x);
+	await page.waitForTimeout(1200);
+	expect(Math.abs((await zoom(page)) - z)).toBeLessThan(0.01);
+	expect(Math.abs(await bearing(page))).toBeLessThan(1);
+
+	// A tap on Locate continues Drive: street zoom, heading-up, side cards.
+	await locate.click();
+	await expect(locate).toHaveAttribute('data-drive', 'on');
+	await expect(locate).toHaveAttribute('aria-label', 'Stop driving');
+	await expect.poll(() => zoom(page), { timeout: 5000 }).toBeGreaterThan(15.9);
+	await expect.poll(async () => (await sideIds(page, 'right')).length).toBeGreaterThan(0);
+	await fixAt(page, context, at(80, 0));
+	await expect.poll(async () => Math.abs((await bearing(page)) - 90), { timeout: 5000 }).toBeLessThan(3);
+
+	// A right-click while paused also continues Drive.
+	await dragMap(page);
+	await expect(locate).toHaveAttribute('data-drive', 'paused');
+	await locate.click({ button: 'right' });
+	await expect(locate).toHaveAttribute('data-drive', 'on');
+
+	// Pause again. After 1 hour the next check stops Drive: no GPS watch, no wake lock, no overlay.
+	await dragMap(page);
+	await expect(locate).toHaveAttribute('data-drive', 'paused');
+	await page.clock.setFixedTime(Date.now() + 61 * 60 * 1000);
+	await context.setGeolocation({ longitude: at(100, 0)[0], latitude: at(100, 0)[1], accuracy: 8 });
+	await expect(page.getByTestId('drive-mode')).toHaveCount(0);
+	await expect(locate).toHaveAttribute('data-drive', 'off');
+	await expect(page.getByTestId('drive-location')).toHaveCount(0);
+	expect(await page.evaluate(() => (window as unknown as { __wake: string[] }).__wake)).toEqual(['screen', 'release']);
 });
 
 test('the drive mode keeps the screen on and sends no request per position', async ({ page, context, baseURL }) => {
@@ -252,7 +345,6 @@ test('the drive mode keeps the screen on and sends no request per position', asy
 	// No heading yet: the map is north-up, so the listings east of the car are on the right.
 	await expect.poll(() => sideIds(page, 'right')).toEqual([1, 2]);
 	await expect(page.getByTestId('drive-left')).toContainText('No listings on this side');
-	await expect(page.getByTestId('drive-status')).toContainText('stays on');
 	expect(await page.evaluate(() => (window as unknown as { __wake: string[] }).__wake)).toEqual(['screen']);
 	await expect(page.getByTestId('drive-card').first()).toContainText('1 Drive St');
 
@@ -265,13 +357,12 @@ test('the drive mode keeps the screen on and sends no request per position', asy
 	await expect.poll(() => sideIds(page, 'right')).toContain(7);
 	const during = api.slice(before);
 	expect(during.filter((p) => p.includes('/api/drive/marks')).length).toBeGreaterThanOrEqual(1);
-	// The Profile popup (where Drive is) loads the AI usage and the notifications once. The cards load their photos.
-	const allowed = ['/api/air/usage', '/api/notifications', '/api/drive/marks', '/api/listings/cards'];
+	// The mode loads the marks once. The cards load their photos.
+	const allowed = ['/api/drive/marks', '/api/listings/cards'];
 	expect(during.map((p) => p.replace(/^GET /, '')).filter((p) => !allowed.includes(p))).toEqual([]);
 	await noHorizontalScroll(page);
 
-	await page.getByTestId('drive-stop').click();
-	await expect(page.getByTestId('drive-mode')).toHaveCount(0);
+	await stopDrive(page);
 	expect(await page.evaluate(() => (window as unknown as { __wake: string[] }).__wake)).toEqual(['screen', 'release']);
 	expect(await cspViolations(page)).toEqual([]);
 	expectOnlyAllowedHosts(net, baseURL!);
@@ -281,12 +372,16 @@ test('a tap on a drive card opens the listing panel', async ({ page, context, ba
 	await setup(page, context, baseURL!);
 	await page.goto('/');
 	await waitForMap(page);
-	await startDrive(page);
+	// A right-click on Locate (a computer) starts Drive with no browser menu.
+	await page.getByTestId('locate-me').click({ button: 'right' });
+	await expect(page.getByTestId('drive-mode')).toHaveCount(1);
+	await expect(page.getByTestId('locate-me')).toHaveAttribute('data-drive', 'on');
 	await expect.poll(() => sideIds(page, 'right')).toEqual([1, 2]);
 	await page.getByTestId('drive-card').first().click();
 	await expect(page.getByText('1 Test St').first()).toBeVisible();
 	// The drive mode stays on under the panel.
 	await expect(page.getByTestId('drive-mode')).toHaveCount(1);
+	await expect(page.getByTestId('locate-me')).toHaveAttribute('data-drive', 'on');
 });
 
 test('on a 375 px phone the strips sit under the map and the listing panel opens full screen', async ({ page, context, baseURL }) => {
@@ -321,21 +416,12 @@ test('on a 375 px phone the strips sit under the map and the listing panel opens
 	await page.getByTestId('drive-card').first().click();
 	const panel = page.getByTestId('listing-panel');
 	await expect(panel).toBeVisible();
-	// The mode shows its status row only. The Stop button stays.
+	// The strips hide under the panel. The panel fills the screen from the top to the bottom.
 	await expect(page.getByTestId('drive-card')).toHaveCount(0);
-	await expect(page.getByTestId('drive-stop')).toBeVisible();
-	// The panel ends above the drive mode, so the full panel can scroll into view.
-	await expect
-		.poll(async () => {
-			const p = await panel.boundingBox();
-			const d = await page.getByTestId('drive-mode').boundingBox();
-			return p && d ? d.y - (p.y + p.height) : -1;
-		})
-		.toBeGreaterThanOrEqual(0);
-	// Full screen: the panel starts at the top.
-	// The drive mode shrinks to its status row first. Then the panel grows to its full height.
 	await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeGreaterThan(600);
-	expect((await panel.boundingBox())!.y).toBeLessThan(40);
+	const p = (await panel.boundingBox())!;
+	expect(p.y).toBeLessThan(40);
+	expect(p.y + p.height).toBeLessThanOrEqual(812);
 	await noHorizontalScroll(page);
 	// The strips come back when the panel closes.
 	await panel.getByRole('button', { name: 'Close' }).click();
@@ -348,8 +434,10 @@ test('a blocked location shows a clear message and no cards', async ({ page, con
 	await page.goto('/');
 	await waitForMap(page);
 	await startDrive(page);
-	await expect(page.getByTestId('drive-finding')).toContainText('Location is blocked');
+	await expect(page.getByTestId('drive-finding')).toContainText('Location access is off');
 	await expect(page.getByTestId('drive-card')).toHaveCount(0);
 	await expect(page.getByTestId('drive-location')).toHaveCount(0);
-	await expect(page.getByTestId('drive-stop')).toBeVisible();
+	// The Locate button stops Drive. The message goes.
+	await stopDrive(page);
+	await expect(page.getByTestId('drive-finding')).toHaveCount(0);
 });

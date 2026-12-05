@@ -22,7 +22,8 @@ import { isAppPath } from '../lib/pwa/shell-paths';
 const CACHE = `scout-shell-${version}`;
 const SHELL_KEY = '/__shell';
 // Map fonts and sprites stay out. The map loads them when it needs them.
-const PRECACHE = [...immutable, ...assets].map((f) => '/' + f.path.replace(/^\/+/, '')).filter((p) => !p.startsWith('/map/'));
+// The web manifest stays out too. The server sets its app name (app-test has its own name), so it must be fresh.
+const PRECACHE = [...immutable, ...assets].map((f) => '/' + f.path.replace(/^\/+/, '')).filter((p) => !p.startsWith('/map/') && p !== '/manifest.webmanifest');
 const PRECACHED = new Set(PRECACHE);
 
 sw.addEventListener('install', (event) => {

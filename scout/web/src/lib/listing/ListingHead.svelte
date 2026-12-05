@@ -35,7 +35,6 @@
 <p>{factList(l).join(' · ')}</p>
 {#if badge}<p class="badges"><span class="badge" data-testid="subtype-badge" data-subtype={badge.key} title={badge.title}>{badge.label}</span></p>{/if}
 {#if l.is_builder_plan}<p class="note">Builder plan: not a built home.</p>{/if}
-{#if l.in_band === false}<p class="note">Outside the price band (225,000 to 1,200,000 USD).</p>{/if}
 {#if l.data_note}<p class="note" data-testid="legacy-note">{text(l.data_note)}</p>{/if}
 
 <style>

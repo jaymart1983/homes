@@ -14,6 +14,7 @@ Checks of row EVT-01:
 - The dedupe rule joins a show in both sources.
 - Venue addresses geocode one time through the Census geocoder with a cache.
 - Only events with a venue point inside a collection polygon are stored (the Nampa event gives no row).
+  Ada County is no collection area since 2026-11-20 (owner). Thus the Boise event gives no row too.
 - add_event items of the review list with an address and no point are geocoded and decided again.
 """
 
@@ -550,18 +551,18 @@ def test_ticketmaster_stores_only_events_inside_the_collection_polygons(
     # Two regions times six month windows, one page each.
     assert server.count("app.ticketmaster.com") == 12 == ledger(su, "ticketmaster")
     rows = events(su)
-    assert {k for k in rows if "#" not in k} == {"Jonas Brothers", "Lehi Pops Concert", "Boise Comedy Night"}
-    # Nampa (Canyon County) and Park City are outside the collection polygons. Parking is not an event.
+    assert {k for k in rows if "#" not in k} == {"Jonas Brothers", "Lehi Pops Concert"}
+    # Boise (Ada County, no collection area since 2026-11-20), Nampa (Canyon County) and Park City are
+    # outside the collection polygons. Parking is not an event.
     jonas = rows["Jonas Brothers"]
     assert jonas["source"] == "ticketmaster" and jonas["city_area"] == "ut-salt-lake-city"
     assert jonas["starts_at"] == when(5, 19, 30)
     assert jonas["ticket_urls"] == ["https://www.ticketmaster.com/event/EvtJonas"]
     assert jonas["review_state"] == "accepted" and jonas["category"] == "music"
-    assert rows["Boise Comedy Night"]["tz"] == "America/Boise"
     venues = su.execute(
         "SELECT name, category, tags -> 'venue_keys' FROM core.place ORDER BY name"
     ).fetchall()
-    assert [v[0] for v in venues] == ["Delta Center", "Idaho Central Arena", "Lehi Legacy Center"]
+    assert [v[0] for v in venues] == ["Delta Center", "Lehi Legacy Center"]
     assert all(v[1] == "venue" for v in venues)
     # Each Ticketmaster raw record expires 30 days after the event end (here the start, no end time).
     exp = su.execute(
@@ -572,6 +573,8 @@ def test_ticketmaster_stores_only_events_inside_the_collection_polygons(
         "SELECT entity_id, expires_at IS NOT NULL FROM raw.record WHERE external_id = 'tm:EvtNampa'"
     ).fetchone()
     assert nampa == (None, True)
+    boise = su.execute("SELECT entity_id FROM raw.record WHERE external_id = 'tm:EvtBoise'").fetchone()
+    assert boise == (None,)
     # No stored text holds the key.
     for table, col in (("jobs.run", "error"), ("raw.record", "payload::text"), ("raw.record", "source_url")):
         found = su.execute(f"SELECT count(*) FROM {table} WHERE {col} LIKE %s", (f"%{KEY}%",)).fetchone()
@@ -584,7 +587,7 @@ def test_second_run_updates_and_adds_no_row(su: psycopg.Connection, db: dict[str
     result = run(db["worker"], ticketmaster.CONNECTOR_KEY, Server())
     assert result.outcome == "ok"
     assert su.execute("SELECT count(*) FROM core.event").fetchone() == first
-    assert su.execute("SELECT count(*) FROM core.place").fetchone() == (3,)
+    assert su.execute("SELECT count(*) FROM core.place").fetchone() == (2,)
 
 
 def test_ticketmaster_daily_limit_120(su: psycopg.Connection, db: dict[str, str]) -> None:
@@ -949,6 +952,7 @@ def test_purge_keeps_an_event_with_marks_or_locked_fields(su: psycopg.Connection
         "utah": [
             tm_event("EvtJonas", "Jonas Brothers", when(5, 19, 30), DELTA, info="Ticketmaster text."),
             tm_event("EvtLehi", "Lehi Pops Concert", when(6, 18), LEHI, info="Ticketmaster text."),
+            tm_event("EvtLate", "Late Delta Show", when(7, 21), DELTA, info="Ticketmaster text."),
         ],
         "boise": boise_events(),
     }
@@ -959,7 +963,7 @@ def test_purge_keeps_an_event_with_marks_or_locked_fields(su: psycopg.Connection
         "ON CONFLICT (username) DO UPDATE SET display_name = EXCLUDED.display_name RETURNING id"
     ).fetchone()
     assert user is not None
-    # One person marked the Jonas Brothers show. A deleted mark on the Boise event does not count.
+    # One person marked the Jonas Brothers show. A deleted mark on the late Delta show does not count.
     su.execute(
         "INSERT INTO core.note (entity_type, entity_id, author_user_id, via, is_favorite, visited) "
         "VALUES ('event', %s, %s, 'ui', true, true)",
@@ -968,7 +972,7 @@ def test_purge_keeps_an_event_with_marks_or_locked_fields(su: psycopg.Connection
     su.execute(
         "INSERT INTO core.note (entity_type, entity_id, author_user_id, via, is_favorite, deleted_at) "
         "VALUES ('event', %s, %s, 'ui', true, now())",
-        (before["Boise Comedy Night"]["id"], user[0]),
+        (before["Late Delta Show"]["id"], user[0]),
     )
     # A person changed the title of the Lehi event.
     su.execute(

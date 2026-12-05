@@ -5,7 +5,7 @@ These steps send no request to RealtyAPI.
 
 Background (`docs/rebuild/design/subsystem-listings.md` section 6.5, code `scout/scout/ingest/reconcile.py`):
 
-- After each refresh, the worker checks each collection area (Salt Lake County, Lehi, Ada County).
+- After each refresh, the worker checks each collection area (Salt Lake County and Lehi since 2026-11-20).
   The table `jobs.run_area` has one row for each area of each run.
 - Only a complete area counts a miss. Two misses in sequence set a listing to `off_market`.
   The setting `listing_miss_limit` can change this to 3.
@@ -25,7 +25,7 @@ Background (`docs/rebuild/design/subsystem-listings.md` section 6.5, code `scout
   The run counts no miss for that listing, and its miss count goes to 0.
   The warning "Listing rows of ... failed the schema check" (`listings.row_rejects`) gives the count.
 - Each sighting sets the miss count of a listing to 0. A sighting also counts when the run skipped the row
-  (for example outside the area or out of the price band) or rejected it. Thus the misses are always in sequence.
+  (for example outside the area) or rejected it. Thus the misses are always in sequence.
 
 The examples use the superuser `scout`. Use the name in `SCOUT_DB_SUPERUSER` if it is different.
 

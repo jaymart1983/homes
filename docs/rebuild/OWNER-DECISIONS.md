@@ -6,12 +6,14 @@ This file records the owner's decisions. Each decision replaces a different stat
 
 - Utah: all of Salt Lake County, plus the city of Lehi. Davis County and Weber County are out. (2026-11-14)
 - Idaho: the Boise area (Ada County), with southeast Boise as a separate area. Stop all other Idaho data.
+- Collection areas (owner, 2026-11-20, replaces the Idaho line for listings): collect listings only in Salt Lake County and Lehi (the whole Lehi city polygon). Stop the Ada County (Boise) collection. Archive the Boise listings.
 
 ## Listings
 
 - Source: RealtyAPI, Redfin endpoints. Selected after the API test on 2026-11-14.
 - Rule: use the API that gives current listings with pictures at the lowest cost.
-- Price band: collect only listings from 225,000 USD to 1,200,000 USD. The owner uses the Zillow app for other listings. (2026-11-14)
+- Price band: collect only listings from 225,000 USD to 1,200,000 USD. The owner uses the Zillow app for other listings. (2026-11-14, replaced on 2026-11-20)
+- No price band (owner, 2026-11-20, replaces the price band): collect all for-sale listings at each price, with detail data. This includes land, mobile homes and homes above 1,200,000 USD.
 - First load: the owner wants all listing data loaded at the start.
 - Detail data and photo work (photo proxy, AI photo review) are scoped by filters: price, square feet, beds and baths.
 - Photo filter values (owner, 2026-11-14): price 600,000 to 1,000,000 USD, 3 to 6 beds, 2,500 to 4,000 square feet. This is the first value of `listings.detail_filter` for photo work.
@@ -141,3 +143,14 @@ These decisions replace the sections "Mail" and "Shared AI chat" above, the mail
 - The MCP endpoint `/mcp` is read-only. The tool `send_to_scout`, the submission parser and its review handlers are removed. The tables `core.submission` and `core.submission_item` stay. Claude and Gemini cannot read mail any more. (D1)
 - The cloud-agent stack (`/mcp/agent`, the agent jobs, the candidates, `scout-agents/`) stays for now. Only its ties to the old chat are removed. A later change can remove it. (D2)
 - CLAUDE.md changes are left to the owner. (D7)
+
+## Decisions of 2026-11-19
+
+- 2026-11-19 owner: sessions slide to 90 days of no use, so the installed app stays signed in.
+
+## Decisions of 2026-11-20
+
+- Areas: collect listings only in Salt Lake County and Lehi. Keep the whole Lehi city polygon. Stop the Ada County (Boise) collection: the Redfin search tiles, the Zillow sweep and the area flag `collect`. Archive the Boise listings (hidden, with the undo in `scout/ops/runbooks/listing-details.md`).
+- Listings: no price band. Collect all for-sale listings at each price, with detail data: land, mobile homes and homes above 1,200,000 USD too. Each listing has `in_band` true.
+- 2026-11-20 owner: Zillow pulls only the homes that Redfin lacks. Redfin stays the main source. The daily Zillow sweep uses the owner-and-other search (`listingType=By_Owner_and_Other`): FSBO, new construction (builder), foreclosures and auctions. No full Zillow sweep. Redfin and Zillow share the credits of one RealtyAPI account. This replaces "Pull the Zillow For Sale search each day" and its cost of about 40 credits each day (Listings, "Zillow as a second source").
+- 2026-11-20 (owner: "All listings still get zillow link"): "Open in Zillow" for a listing with no zpid opens the Zillow address link `https://www.zillow.com/homes/<address slug>_rb/`. The zpid link wins when the listing has a zpid. The same link rules apply: a normal link that the person taps, no prefetch, no preview, no image, no server request.

@@ -22,7 +22,7 @@ Background (`docs/rebuild/design/subsystem-listings.md` sections 5.2, 5.5 and 6.
   Its requests count in its own `jobs.provider_usage` rows, not in the counter of `realtyapi-redfin`.
 - A disabled or paused provider starts no job of that provider.
   The global pause (`egress.global_pause`) starts no job.
-- `listings.sold_ada` does not exist. Test T5 (design section 5.6) decides if it exists. T5 has no result yet.
+- `listings.sold_ada` does not exist. Scout collects no Ada County listings (owner, 2026-11-20).
 - Each run gets the budget of `scout.egress.budget`: the monthly cap, the 50 USD code ceiling and the daily
   limit. A search run also stops after "number of parts x 1.5, plus 2" credits (outcome `error`).
 - After each refresh, the worker queues the new listings for details and starts the detail job within a minute.

@@ -159,6 +159,8 @@ class ToolCtx:
     user_text: str = ""
     #: start_file handed a File to AiF: (file id, title). The turn then ends with one short line.
     handoff: tuple[int, str] | None = None
+    #: The map filter of the reply (list_listings with show_on_map): {ids, label, total}. The last call wins.
+    map_filter: dict[str, Any] | None = None
 
     def ref(self, kind: str, rid: Any, label: Any) -> None:
         if isinstance(rid, int) and not isinstance(rid, bool) and rid > 0 and len(self.refs) < 400:
@@ -270,6 +272,11 @@ SELECT l.id, l.address_line, l.city, l.state, l.list_price, l.beds, l.baths, l.s
        (SELECT count(*) FROM core.listing_photo p
          WHERE p.listing_id = l.id AND p.gone_at IS NULL) AS photo_count,
        f.garage_spaces, f.garage_source, f.parking_total, f.lot_sqft, f.year_built, f.stories, f.view_notes,
+       (SELECT min(oh.t)
+          FROM (SELECT l.open_house_at AS t
+                UNION ALL
+                SELECT e.at FROM core.listing_event e WHERE e.listing_id = l.id AND e.kind = 'open_house') oh
+         WHERE oh.t >= %(oh_from)s AND (%(oh_to)s::timestamptz IS NULL OR oh.t < %(oh_to)s)) AS open_house_at,
        count(*) OVER () AS total
   FROM core.listing l
   LEFT JOIN core.listing_features f ON f.listing_id = l.id
@@ -300,7 +307,7 @@ def _listing_row(ctx: ToolCtx, r: Mapping[str, Any]) -> dict[str, Any]:
 
     address = ", ".join(p for p in (r["address_line"], r["city"]) if p)
     ctx.ref("listing", int(r["id"]), address)
-    return {
+    row: dict[str, Any] = {
         "id": int(r["id"]),
         "address": r["address_line"],
         "city": r["city"],
@@ -316,6 +323,12 @@ def _listing_row(ctx: ToolCtx, r: Mapping[str, Any]) -> dict[str, Any]:
         # Round 4: garage, parking, lot, age, stories and the MLS view entries. A missing fact is left out.
         **{k: r.get(k) for k in FEATURE_KEYS if r.get(k) not in (None, [], "")},
     }
+    # The next open house start in Mountain time (in the open house window of the call, if any).
+    # A listing with no open house gets no key.
+    opens = r.get("open_house_at")
+    if isinstance(opens, datetime):
+        row["open_house_at"] = opens.astimezone(budget.LOCAL_TZ).isoformat()
+    return row
 
 
 def _listing_where(resolved: scope.Resolved, a: Mapping[str, Any]) -> tuple[list[str], dict[str, Any]]:
@@ -351,7 +364,30 @@ def _listing_where(resolved: scope.Resolved, a: Mapping[str, Any]) -> tuple[list
         params["status"] = status
     elif resolved.listing_ids is None:
         where.append("l.status NOT IN ('sold', 'off_market')")
+    window = _open_house_window(a)
+    if window is not None:
+        from scout.core.saved_search import open_house_sql
+
+        params["oh_from"], params["oh_to"] = window
+        where.append(open_house_sql("l", "oh_from", "oh_to" if window[1] is not None else None))
     return where, params
+
+
+def _open_house_window(a: Mapping[str, Any]) -> tuple[datetime, datetime | None] | None:
+    """Return the time window of open_house_from and open_house_to. None when both are empty.
+
+    The days are Mountain time days and both ends are inclusive. The start is never before now.
+    """
+    start = _day(a.get("open_house_from") or "", "open_house_from")
+    end = _day(a.get("open_house_to") or "", "open_house_to")
+    if start is None and end is None:
+        return None
+    if start is not None and end is not None and end < start:
+        raise ToolRefused("bad_date", "open_house_to must not be before open_house_from.")
+    now = datetime.now(UTC)
+    low = max(now, datetime.combine(start, datetime.min.time(), budget.LOCAL_TZ)) if start else now
+    high = datetime.combine(end + timedelta(days=1), datetime.min.time(), budget.LOCAL_TZ) if end else None
+    return low, high
 
 
 async def listing_filter(
@@ -387,15 +423,97 @@ def _cut_note(total: int, shown: int, noun: str) -> str:
     )
 
 
+#: The most listing ids of one map filter (list_listings with show_on_map).
+MAP_MAX_IDS = 5000
+MAP_LABEL_MAX = 60
+#: The kind of the map filter entry in core.air_message.actions. The web app shows it on the map.
+MAP_ACTION_KIND = "map"
+_MAP_IDS_SQL = """
+SELECT l.id
+  FROM core.listing l
+ WHERE {where}
+ ORDER BY l.id
+ LIMIT %(map_limit)s
+"""
+
+
+def _money_text(usd: float) -> str:
+    if usd >= 1_000_000:
+        return f"${usd / 1_000_000:.2f}".rstrip("0").rstrip(".") + "M"
+    return f"${round(usd / 1000)}k"
+
+
+def _day_text(value: str) -> str:
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return value
+    return f"{day:%a} {day.month}/{day.day}"
+
+
+def map_label(a: Mapping[str, Any]) -> str:
+    """Return the short chip text of a map filter. The text of the model wins. Else the filters give it."""
+    given = " ".join(str(a.get("map_label") or "").split())
+    if given:
+        return given[:MAP_LABEL_MAX]
+    parts: list[str] = []
+    if (a.get("min_beds") or 0) > 0:
+        parts.append(f"{a['min_beds']}+ bd")
+    if (a.get("min_baths") or 0) > 0:
+        parts.append(f"{a['min_baths']:g}+ ba")
+    low, high = a.get("min_price") or 0, a.get("max_price") or 0
+    if low > 0 and high > 0:
+        parts.append(f"{_money_text(low)}-{_money_text(high)}")
+    elif high > 0:
+        parts.append(f"under {_money_text(high)}")
+    elif low > 0:
+        parts.append(f"over {_money_text(low)}")
+    if (a.get("min_sqft") or 0) > 0:
+        parts.append(f"{a['min_sqft']:,}+ sqft")
+    if (a.get("min_garage") or 0) > 0:
+        parts.append(f"{a['min_garage']}+ garage")
+    if a.get("status"):
+        parts.append(str(a["status"]).replace("_", " "))
+    start, end = a.get("open_house_from") or "", a.get("open_house_to") or ""
+    if start or end:
+        days = "-".join(_day_text(d) for d in (start, end) if d)
+        parts.append(f"open house {days}")
+    if a.get("place"):
+        parts.append(place.clean_place(str(a["place"])))
+    return (", ".join(parts) or "Listings")[:MAP_LABEL_MAX]
+
+
+async def _show_on_map(
+    ctx: ToolCtx, conn: AsyncConnection, where: list[str], params: dict[str, Any], a: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Find all ids of the filter (not only the page) and keep them as the map filter of the reply."""
+    sql = _MAP_IDS_SQL.format(where=" AND ".join(where))
+    rows = await events.fetch(conn, sql, {**params, "map_limit": MAP_MAX_IDS + 1})
+    ids = [int(r["id"]) for r in rows]
+    if len(ids) > MAP_MAX_IDS:
+        return {
+            "map": "not_shown",
+            "count": f"more than {MAP_MAX_IDS}",
+            "map_note": f"The map takes {MAP_MAX_IDS} listings or fewer. Narrow the filters and call again.",
+        }
+    ctx.map_filter = {"ids": ids, "label": map_label(a), "total": len(ids)}
+    return {"map": "shown", "count": len(ids)}
+
+
 async def list_listings(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) -> Any:
     resolved = await resolve_scope(ctx, conn, a)
     where, params, info = await listing_filter(conn, resolved, a)
+    shown = await _show_on_map(ctx, conn, where, params, a) if a.get("show_on_map") is True else {}
     asked = int(a.get("limit") or 0)
     offset = max(0, int(a.get("offset") or 0))
     params.update(limit=_limit(asked), offset=offset)
+    # With no open house filter, the rows show the next future open house.
+    params.setdefault("oh_from", datetime.now(UTC))
+    params.setdefault("oh_to", None)
     rows = await events.fetch(conn, _LISTING_SQL.format(where=" AND ".join(where)), params)
     total = int(rows[0]["total"]) if rows else 0
     out: dict[str, Any] = {
+        **shown,
         "scope_used": resolved.describe(),
         "total": total,
         "truncated": total > offset + len(rows),
@@ -404,7 +522,8 @@ async def list_listings(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) 
     if out["truncated"]:
         out["note"] = _cut_note(total, len(rows), "listings")
         # Only the row cap of the tool cuts the set. A small limit that AiR asks for is a choice.
-        if asked <= 0 or asked >= MAX_ROWS:
+        # The map shows the full set, so a shown map needs no "Quick summary, or a File?" question.
+        if (asked <= 0 or asked >= MAX_ROWS) and shown.get("map") != "shown":
             ctx.truncated = max(ctx.truncated, total)
     return _with_place(out, info, total)
 
@@ -1554,14 +1673,23 @@ MIN_GARAGE = _int(
     "Fewest garage spaces (the MLS data, else the listing text). A listing with an unknown garage does not "
     "match. 0: no limit."
 )
+OPEN_HOUSE_FROM = _text(
+    "Only listings with an open house on this day or later, YYYY-MM-DD, Mountain time. Past open houses "
+    'never match. "": no limit. Both open_house_from and open_house_to "": no open house filter.'
+)
+OPEN_HOUSE_TO = _text(
+    'Only listings with an open house on this day or earlier, YYYY-MM-DD, Mountain time. "": no limit.'
+)
 
 TOOLS: tuple[AirTool, ...] = (
     AirTool(
         "list_listings",
         "List homes for sale in a scope with simple filters. Returns total, truncated and rows with id, "
-        "address, price, beds, baths, sqft, status, point, photo_count and url. truncated is true when total "
+        "address, price, beds, baths, sqft, status, point, photo_count, url and open_house_at (the next open "
+        "house start in the open house days, if any). truncated is true when total "
         'is more than the rows. place or bbox narrow the scope with no map move. Send 0, "" or [] for no '
-        "filter.",
+        "filter. show_on_map true also filters the user's map to ALL matching listings (not only the rows) "
+        'and fits the map to them. The result then has "map" and "count".',
         _obj(
             {
                 "scope": SCOPE,
@@ -1575,11 +1703,22 @@ TOOLS: tuple[AirTool, ...] = (
                 "min_baths": {"type": "number", "description": "Fewest bathrooms. 0: no limit."},
                 "min_sqft": _int("Smallest living area in sq ft. 0: no limit."),
                 "min_garage": MIN_GARAGE,
+                "open_house_from": OPEN_HOUSE_FROM,
+                "open_house_to": OPEN_HOUSE_TO,
                 "status": _enum(
                     ("", *LISTING_STATUSES), 'One status. "": the default (no sold, no off market).'
                 ),
                 "limit": _int("Rows to return, 50 or fewer. 0: 50."),
                 "offset": _int("Rows to skip for the next page. 0: none."),
+                "show_on_map": {
+                    "type": "boolean",
+                    "description": "true: show only the matching listings on the user's map. false: no map "
+                    "change.",
+                },
+                "map_label": _text(
+                    'Short chip text of the map filter, 60 characters or fewer, for example "4+ bd, under '
+                    '$600k, open house Sat-Sun". "": built from the filters.'
+                ),
             }
         ),
         list_listings,
@@ -1602,6 +1741,8 @@ TOOLS: tuple[AirTool, ...] = (
                 "min_baths": {"type": "number", "description": "Fewest bathrooms. 0: no limit."},
                 "min_sqft": _int("Smallest living area in sq ft. 0: no limit."),
                 "min_garage": MIN_GARAGE,
+                "open_house_from": OPEN_HOUSE_FROM,
+                "open_house_to": OPEN_HOUSE_TO,
                 "status": _enum(
                     ("", *LISTING_STATUSES), 'One status. "": the default (no sold, no off market).'
                 ),
@@ -1629,6 +1770,8 @@ TOOLS: tuple[AirTool, ...] = (
         "Estimate the monthly cost of one listing with the household mortgage defaults: principal and "
         "interest, tax, insurance, HOA, PMI and the total at the market rate estimate, at each lender offer "
         "and with each known financing incentive (buydown years, effective rate). Also the cash to close. "
+        "conforming: jumbo or conforming (FHFA limit), and for a jumbo loan the payment with the extra down "
+        "payment that brings the loan to the limit. "
         "Outputs only: the household income, credit and debts are private. Send 0 for the defaults.",
         _obj(
             {

@@ -249,8 +249,6 @@ test('filters: builder plans and out-of-band rows hidden by default, each filter
 	await sheet.getByLabel('Listed').selectOption('');
 	await sheet.getByLabel('Price to (USD)').fill('');
 	await sheet.getByLabel('Price to (USD)').blur();
-	await sheet.getByLabel('Outside the price band').check();
-	await expect(page.getByTestId('filter-shown')).toHaveText('7 listings');
 	// Owner, 2026-11-18: no Area choice in the filter. The Saved Areas of the Layers popover replace it.
 	await expect(sheet.getByLabel('Test Area')).toHaveCount(0);
 	await sheet.getByRole('button', { name: 'Reset' }).click();
@@ -582,4 +580,77 @@ test('photos: a tile opens the lightbox, and Open in new tab of the overlay open
 	await expect(roll.getByTestId('roll-photo')).toHaveAttribute('src', `${PROXY}/r/l/photo/48/a_1.jpg?e=1&s=x`);
 	expect([...net.hosts].filter((h) => PORTAL_HOSTS.test(h))).toEqual([]);
 	await noHorizontalScroll(roll);
+});
+
+test('home type filter: each type checkbox changes the map, no type passes only with Other, Select all resets', async ({ page, context, baseURL }) => {
+	await recordCsp(page);
+	await mockApi(context);
+	await guardNetwork(context, baseURL!, 'mock');
+	await mockListingApi(context);
+	// Listings 4 to 6 are condos, 7 is land, 8 has no type. The rest are houses.
+	const TYPE: Record<number, string | null> = { 4: 'condo', 5: 'condo', 6: 'condo', 7: 'land', 8: null };
+	const typed = { ...LISTINGS, features: LISTINGS.features.map((f) => ({ ...f, properties: { ...f.properties, property_type: f.id in TYPE ? TYPE[f.id] : 'single_family' } })) };
+	await context.route(/\/api\/listings\.geojson/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(typed) }));
+	await page.goto('/');
+	await waitForMap(page, 'openfreemap');
+	const pill = await pillOf(page, 'listings');
+	await pill.click();
+	const types = page.getByTestId('type-filter');
+	const shownCount = page.getByTestId('filter-shown');
+	await expect(shownCount).toHaveText('6 listings');
+	await expect(types.getByRole('button', { name: 'Deselect all' })).toBeVisible();
+	await types.getByLabel('Condos').uncheck();
+	await expect(shownCount).toHaveText('3 listings');
+	await types.getByLabel('Other').uncheck();
+	await expect(shownCount).toHaveText('2 listings');
+	// None checked: no type filter.
+	await types.getByRole('button', { name: 'Select all' }).click();
+	await types.getByRole('button', { name: 'Deselect all' }).click();
+	await expect(types.getByRole('checkbox', { checked: true })).toHaveCount(0);
+	await expect(shownCount).toHaveText('6 listings');
+	await types.getByLabel('Lots/Land').check();
+	await expect(shownCount).toHaveText('1 listings');
+	await types.getByRole('button', { name: 'Select all' }).click();
+	await expect(shownCount).toHaveText('6 listings');
+	// The type filter counts as one changed filter when some types are off.
+	await types.getByLabel('Condos').uncheck();
+	await page.getByTestId('filter-sheet').getByRole('button', { name: 'Done' }).click();
+	await expect(await pillOf(page, 'listings')).toHaveAttribute('data-changed', '1');
+});
+
+test.describe('open house filter', () => {
+	// The weekend is a local time window. Mountain time and a fixed Thursday noon make it stable.
+	test.use({ timezoneId: 'America/Denver' });
+
+	test('open house filter: This weekend and Next 7 days keep the listings with an open house in the window', async ({ page, context, baseURL }) => {
+		await recordCsp(page);
+		await mockApi(context);
+		await guardNetwork(context, baseURL!, 'mock');
+		await mockListingApi(context);
+		await page.clock.setFixedTime(new Date('2026-11-19T12:00:00-07:00'));
+		// 1: Saturday. 4: Friday and Sunday. 7: Tuesday (open_house_at only). 8: a past open house.
+		const OPEN: Record<number, Record<string, unknown>> = {
+			1: { open_houses: ['2026-11-21T13:00:00-07:00'] },
+			4: { open_houses: ['2026-11-20T17:00:00-07:00', '2026-11-22T12:00:00-07:00'] },
+			7: { open_houses: null, open_house_at: '2026-11-24T10:00:00-07:00' },
+			8: { open_houses: ['2026-11-18T10:00:00-07:00'] }
+		};
+		const opens = { ...LISTINGS, features: LISTINGS.features.map((f) => ({ ...f, properties: { ...f.properties, ...(OPEN[f.id] ?? {}) } })) };
+		await context.route(/\/api\/listings\.geojson/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(opens) }));
+		await page.goto('/');
+		await waitForMap(page, 'openfreemap');
+		await (await pillOf(page, 'listings')).click();
+		const shownCount = page.getByTestId('filter-shown');
+		const select = page.getByLabel('Open house');
+		await expect(shownCount).toHaveText('6 listings');
+		await expect(select).toHaveValue('any');
+		await select.selectOption({ label: 'This weekend' });
+		await expect(shownCount).toHaveText('2 listings');
+		await select.selectOption({ label: 'Next 7 days' });
+		await expect(shownCount).toHaveText('3 listings');
+		await noHorizontalScroll(page);
+		// The open house filter counts as one changed filter when it is not Any.
+		await page.getByTestId('filter-sheet').getByRole('button', { name: 'Done' }).click();
+		await expect(await pillOf(page, 'listings')).toHaveAttribute('data-changed', '1');
+	});
 });

@@ -1,9 +1,9 @@
 <!--
 	Map (start view). AiR rebuild, stream S5 (AIR-PLAN section 4, "S5 Map"), floating layout of the owner (2026-11-18).
 	The map is the background of each part. Each part floats over it:
-	- Top bar: the Profile button (layout), the Layers pill and one pill for each layer that is on, then Drive,
+	- Top bar: the Profile button (layout), the Layers pill and one pill for each layer that is on,
 	  the Saved Areas dropdown and the master search (addresses, areas, places and Files).
-	  A phone shows two rows: Drive, Saved Areas and the search, then the pills.
+	  A phone shows two rows: Saved Areas and the search, then the pills. A long press on "Locate me" starts Drive.
 	- The File tiles at the right edge (a strip at the bottom on a phone) and the File window next to them.
 	- The AiR bubble in the lower left corner. The listing panel and the other cards.
 	A panel that opens or closes keeps the map point at the center of the free part of the map (lib/shell/layout.ts).
@@ -23,6 +23,7 @@
 	import { COLUMN_SHARE, driveInsets, driveWide, type DriveView } from '../lib/drive/layout';
 	import AirBubble from '../lib/air/AirBubble.svelte';
 	import { airBubble } from '../lib/air/bubble.svelte';
+	import { aiMapFilter, boundsOf, chipText, onlyIds, type AiMapFilter } from '../lib/air/mapFilter.svelte';
 	import FileStack from '../lib/files/FileStack.svelte';
 	import FilesFilter from '../lib/files/FilesFilter.svelte';
 	import FileView from '../lib/files/FileView.svelte';
@@ -110,12 +111,29 @@
 	let clusterDistances = $state<ListingDistances | null>(null);
 	// Owner, 2026-11-18: a selected Saved Area hides the listings outside its shape (lib/map/areaFilter.ts).
 	// Drive with me shows the listings near the car, also outside the selected Saved Area.
+	// Owner, 2026-11-19: the map filter of AiR or AiF (lib/air/mapFilter.svelte.ts) replaces the listing filters
+	// and the Saved Area limit while it is on. The map shows exactly the listings that the AI found.
+	let aiFilter = $derived(aiMapFilter.current);
+	let aiIds = $derived(aiFilter ? new Set(aiFilter.ids) : null);
 	let shown = $derived.by(() =>
-		filterToArea(
-			applyFilters(listings, filters, { areaIds: null, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) }),
-			driveMode.on ? null : savedArea?.geometry
-		)
+		aiIds
+			? onlyIds(listings, aiIds)
+			: filterToArea(
+					applyFilters(listings, filters, { areaIds: null, dismissed: listingMarks.dismissed, today: isoDate(new Date()), clusterDistances, favoritedBy: favoritedBy(listingMarks.rows, session.user?.id ?? null) }),
+					driveMode.on ? null : savedArea?.geometry
+				)
 	);
+	// A new AI map filter fits the map to its listings, with the insets of the open panels.
+	let fitNonce = 0;
+	$effect(() => {
+		const f = aiFilter;
+		if (!f || f.nonce === fitNonce || !listings.features.length) return;
+		fitNonce = f.nonce;
+		const box = boundsOf(untrack(() => shown));
+		if (!box) return;
+		const [[w, s], [e, n]] = box;
+		untrack(() => (camera = w === e && s === n ? { center: [w, s], zoom: Math.max(15, mapZoom()), nonce: Date.now() } : { bounds: box, nonce: Date.now() }));
+	});
 	// The Files of each listing: a File tab on its pill, and a half-pulled tile while it is selected.
 	let byListing = $derived(filesByListing(filesStore.tiles));
 	let mapData = $derived(prepareListings(shown, listingMarks.favorites, viewedListings.ids, new Date(), listingMarks.aiOnly, tabHues(byListing)));
@@ -150,8 +168,10 @@
 	/** The badge of the Filter button: the listing filters and the Files filter choices that are not the default. */
 	let filterCount = $derived(changed + filesStore.filterCount);
 	// MOB-01: "Drive with me". The mode uses the filtered listings that the map shows.
-	// MOB-01: the Profile popup turns Drive on and off (lib/drive/driving.svelte.ts).
+	// Owner, 2026-11-19: the "Locate me" button starts, pauses and stops Drive (lib/map/locate.ts, lib/drive/driving.svelte.ts).
 	let driving = $derived(driveMode.on);
+	// True while the map follows the car. A paused Drive is a normal map with the location dot.
+	let following = $derived(driveMode.following);
 	// The height of the Drive overlay. An open panel stays above the overlay (CSS variable --drive-h).
 	let driveHeight = $state(0);
 	// Owner, 2026-11-18: the car, the heading and the side listings for the map (lib/drive/mapDrive.ts).
@@ -324,7 +344,7 @@
 	/** The map edges that the floating panels cover. A change eases the map and keeps its center point. */
 	// Owner, 2026-11-18: with no open panel the drive mode sets the insets: the side columns and the look-ahead.
 	let insets = $derived(
-		driving && selection === null
+		following && selection === null
 			? driveInsets(winW, winH, driveHeight + 8)
 			: mapInsets({ width: winW, height: winH, fileOpen: filesStore.shown, listingOpen: selection?.kind === 'listing', airOpen: airBubble.open, pull, wants })
 	);
@@ -335,7 +355,7 @@
 	 * the File window or the half-pulled tiles. In the wide drive mode they stay left of the right drive column.
 	 */
 	const CTRL_MARGIN = 12;
-	let ctrlRight = $derived(Math.max(insets.right, driving && driveWide(winW) ? Math.round(winW * COLUMN_SHARE) : 0) + CTRL_MARGIN);
+	let ctrlRight = $derived(Math.max(insets.right, following && driveWide(winW) ? Math.round(winW * COLUMN_SHARE) : 0) + CTRL_MARGIN);
 
 	function mapZoom(): number {
 		return viewZoom ?? 0;
@@ -349,6 +369,8 @@
 	function setFilters(f: ListingFilters) {
 		// A saved search from before can hold area ids. The Saved Areas of the map replace them.
 		f = { ...f, area_ids: [] };
+		// A filter choice of the person ends the AI map filter. The map then shows the filters of the person.
+		aiMapFilter.clear();
 		filters = f;
 		saveFilters(f);
 	}
@@ -817,10 +839,10 @@
 	class="wrap"
 	data-basemap={basemapKind ?? ''}
 	data-pane={selection?.kind === 'listing' ? 'listing' : undefined}
-	data-drive={driving ? (driveWide(winW) ? 'wide' : 'phone') : undefined}
+	data-drive={following ? (driveWide(winW) ? 'wide' : 'phone') : undefined}
 	data-resizing={widths.dragging ? 'true' : undefined}
 	style:--ctrl-right={`${ctrlRight}px`}
-	style:--drive-h={driving ? `${driveHeight + 8}px` : '0px'}
+	style:--drive-h={following ? `${driveHeight + 8}px` : '0px'}
 	style:--files-w={desk ? `${filesWidth(winW, filesStore.shown, pull, widths.file)}px` : '0px'}
 	style:--file-w={`${fileWidth(winW, widths.file)}px`}
 	style:--listing-w={`${listingWidth(widths.listing)}px`}
@@ -861,11 +883,22 @@
 		{insets}
 		instantInsets={widths.dragging}
 		drive={driving ? driveView : null}
+		driveState={driveMode.state}
+		ondriveaction={(a) => driveMode[a]()}
 	/>
+
+	<!-- The map filter of AiR or AiF. The × shows the filters and the Area of the person again.
+	     A desktop shows it next to the Filter button. A phone shows it under the bar, clear of the zoom buttons. -->
+	{#snippet aiChip(f: AiMapFilter)}
+		<div class="chip ai-chip" data-testid="ai-map-chip" title={`${f.persona} filters the map: ${f.label}`}>
+			<span class="ai-text">{chipText(f)}</span>
+			<button class="ai-x" data-testid="ai-map-clear" onclick={() => aiMapFilter.clear()} title="Show all listings again" aria-label="Show all listings again">×</button>
+		</div>
+	{/snippet}
 
 	<div class="bar">
 		<!-- Owner, 2026-11-18: Profile (layout) and Layers at the left, the Filter button and the search at the right.
-		     The Areas, the layers that are on and their options are in the Layers popover. Drive is in the Profile popup. -->
+		     The Areas, the layers that are on and their options are in the Layers popover. "Locate me" starts Drive. -->
 		<div class="top">
 			<div class="left">
 				<button class="chip layers" aria-expanded={layersOpen} onclick={() => ((layersOpen = !layersOpen), (openPill = null))} data-testid="layers-chip" title="Layers and Areas">
@@ -874,6 +907,7 @@
 				</button>
 			</div>
 			<div class="row">
+				{#if aiFilter && desk}{@render aiChip(aiFilter)}{/if}
 				<button
 					class="chip filter"
 					class:on={filterCount > 0}
@@ -889,6 +923,9 @@
 				<SearchBox {index} {onpick} />
 			</div>
 		</div>
+		{#if aiFilter && !desk}
+			<div class="ai-under">{@render aiChip(aiFilter)}</div>
+		{/if}
 		{#if openInfo && openInfo.key !== 'listings' && openInfo.key !== 'clusters'}
 			{@const key = openInfo.key}
 			<LayerPopover title={openInfo.count !== null ? `${openInfo.label} (${openInfo.count})` : openInfo.label} {key} onhide={() => hideLayer(key)} onclose={() => (openPill = null)}>
@@ -935,7 +972,7 @@
 			listings={shown}
 			ondrive={(v) => (driveView = v)}
 			onselect={(id) => (selection = { kind: 'listing', id })}
-			onstop={() => (driveMode.on = false)}
+			paused={!following}
 			compact={selection !== null}
 			bind:height={driveHeight}
 		/>
@@ -957,7 +994,7 @@
 				{viewBounds}
 				pending={pendingArea}
 				onareas={(list) => (savedAreas = list)}
-				onselect={(a) => selectArea(a)}
+				onselect={(a) => (aiMapFilter.clear(), selectArea(a))}
 				ondraw={() => ((layersOpen = false), startDraw())}
 				oncancelpending={() => (pendingArea = null)}
 			/>
@@ -1057,8 +1094,8 @@
 		/* clip, not hidden: a focused tile at the edge must not scroll the map sideways. */
 		overflow: clip;
 	}
-	/* Owner, 2026-11-18: Drive on a phone opens the listing panel full screen, above the bar. The Drive status row
-	   with Stop stays under it (lib/drive/DriveMode.svelte). */
+	/* Owner, 2026-11-18: Drive on a phone opens the listing panel full screen, above the bar. The side strips hide
+	   under it (lib/drive/DriveMode.svelte). */
 	.wrap[data-drive='phone'] :global(aside[data-testid='listing-panel']) {
 		z-index: 18;
 		top: calc(8px + var(--safe-top));
@@ -1191,6 +1228,50 @@
 		border-color: var(--accent);
 		color: var(--accent);
 		font-weight: 600;
+	}
+	/* The AI map filter chip: next to the Filter button. On a phone under the bar at the left, clear of the zoom buttons. */
+	.ai-chip {
+		flex: 0 1 auto;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		min-width: 0;
+		max-width: 320px;
+		min-height: var(--touch);
+		padding: 0 4px 0 12px;
+		border: 1px solid var(--accent);
+		background: var(--surface);
+		color: var(--accent);
+		font-weight: 600;
+	}
+	.ai-text {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.ai-x {
+		flex: none;
+		min-width: 28px;
+		min-height: 28px;
+		padding: 0;
+		border: none;
+		border-radius: 50%;
+		background: transparent;
+		color: inherit;
+		font-size: 1.1rem;
+		line-height: 1;
+	}
+	.ai-x:hover,
+	.ai-x:focus-visible {
+		background: var(--surface-2);
+	}
+	.ai-under {
+		display: flex;
+		max-width: calc(100% - 56px);
+	}
+	.ai-under .ai-chip {
+		max-width: 100%;
+		min-height: 34px;
 	}
 	.seg {
 		display: inline-flex;

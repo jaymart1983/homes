@@ -20,6 +20,8 @@ export interface Basis {
 	down_pct_cap?: number | null;
 	closing_cost_pct?: number;
 	least_down_pct?: number;
+	/** The conforming loan limit (FHFA). Null: not a conventional loan. */
+	conforming_limit?: number | null;
 }
 
 /** The points, the credits (lender and seller) and the fees of a column. */
@@ -153,6 +155,41 @@ export function lines(basis: Basis, loan: Loan, ratePct: number): Lines {
 		pmi: round2((loan.base_loan * insurancePct(basis.pmi_steps, loan.ltv_pct)) / 100 / 12)
 	};
 	return { ...out, total: round2(out.principal_interest + out.tax + out.insurance + out.hoa + out.pmi) };
+}
+
+/** Show the headroom to the conforming limit only when it is this percent of the limit or less. */
+export const HEADROOM_SHOW_PCT = 5;
+
+export interface JumboSide {
+	rate: number;
+	down: number;
+	loan: Loan;
+	monthly: Lines;
+}
+
+export interface JumboCompare {
+	jumbo: JumboSide;
+	conforming: JumboSide;
+	/** The extra down payment that brings the loan to the limit. */
+	extra: number;
+	/** The jumbo total minus the conforming total, each month. */
+	diff: number;
+}
+
+/**
+ * The jumbo loan of a down payment and the conforming loan at the limit (the same rule as conforming_view() of the
+ * server). rate: the jumbo rate. The conforming rate is the jumbo rate minus spreadPct. Null: not a jumbo loan.
+ */
+export function jumboCompare(b: Basis, down: number, rate: number, limit: number, spreadPct: number): JumboCompare | null {
+	if (b.loan_type !== 'conventional' || !(limit > 0)) return null;
+	const loan = loanForDown(b, down);
+	if (loan.base_loan <= limit) return null;
+	const altDown = Math.max(b.price - limit, 0);
+	const alt = loanForDown(b, altDown);
+	const altRate = Math.max(rate - spreadPct, 0);
+	const jumbo = { rate, down: loan.down_payment, loan, monthly: lines(b, loan, rate) };
+	const conforming = { rate: altRate, down: alt.down_payment, loan: alt, monthly: lines(b, alt, altRate) };
+	return { jumbo, conforming, extra: round2(alt.down_payment - loan.down_payment), diff: round2(jumbo.monthly.total - conforming.monthly.total) };
 }
 
 /** The rate of each year of a relative buydown schedule ("2-1" at 6.5 gives 4.5, 5.5, then 6.5). */

@@ -6,6 +6,8 @@
 	- The cash to close of the profile is all in. The down payment is what is left after the closing costs, the
 	  prepaids and escrow, the points, plus the credits (cashPlan() of ./calc.ts, the same rule as the server).
 	- Tweaks (never stored): the cash to close and the rate. The page recomputes both columns with ./calc.ts.
+	- Jumbo or conforming (owner, 2026-11-20): a badge, the FHFA limit, and for a jumbo loan a compare table with
+	  the extra down payment that brings the loan to the limit. It uses the conventional column, so a tweak applies.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
@@ -13,7 +15,7 @@
 	import { errorText } from '../api';
 	import TempRate from '../components/TempRate.svelte';
 	import { date } from '../format';
-	import { downFromCash, dollars, lines, loanForDown, parseNumber, pct, relativeYears, type Lines, type PlanInputs } from './calc';
+	import { downFromCash, dollars, HEADROOM_SHOW_PCT, jumboCompare, lines, loanForDown, parseNumber, pct, relativeYears, type Lines, type PlanInputs } from './calc';
 	import { getEstimate } from './estimates';
 	import type { Column, ListingEstimate } from './types';
 
@@ -136,11 +138,43 @@
 	}
 
 	const headline = $derived(views.length ? `${dollars(views[0].monthly.total)}/mo` : '');
+
+	const conf = $derived(est?.conforming ?? null);
+	const convView = $derived(views.find((v) => v.key === 'conventional') ?? null);
+
+	/** Jumbo or conforming at the down payment of the conventional column (a cash tweak applies). */
+	const limitInfo = $derived.by(() => {
+		if (!est || !conf) return null;
+		const base = est.price - (convView?.down ?? est.down_payment);
+		const jumbo = base > conf.limit;
+		const headroom = Math.max(conf.limit - base, 0);
+		return { jumbo, headroom, showHeadroom: !jumbo && headroom <= (conf.limit * HEADROOM_SHOW_PCT) / 100 };
+	});
+
+	/**
+	 * The jumbo compare. The rate of the conventional column is a jumbo rate only when the server priced a jumbo
+	 * loan. Then the conforming rate is that rate minus the spread. Else both sides use the same rate.
+	 */
+	const spread = $derived(est?.rate_type === 'jumbo' ? (conf?.spread_pct ?? 0) : 0);
+	const compare = $derived(est && conf && convView ? jumboCompare(est.basis, convView.down, convView.rate, conf.limit, spread) : null);
+	const compareNote = $derived(
+		rateTweak === null && cashTweak === null && conf?.compare
+			? conf.compare.conforming.rate_note
+			: spread > 0
+				? `Jumbo rate minus the spread of ${pct(spread)}`
+				: 'Same rate'
+	);
+
+	const COMPARE_ROWS: [keyof Lines, string][] = [
+		['principal_interest', 'P&I'],
+		['pmi', 'PMI / MI']
+	];
 </script>
 
 <section class="mortgage" data-testid="mortgage-section" data-panel="mortgage">
 	<button type="button" class="head" aria-expanded={open} onclick={() => (open = !open)} data-testid="mortgage-toggle">
 		<span class="title">Mortgage</span>
+		{#if limitInfo?.jumbo}<span class="badge jumbo" data-testid="mortgage-jumbo-badge">Jumbo</span>{/if}
 		<span class="sum">{headline}</span>
 		<span class="chev" aria-hidden="true">{open ? '▾' : '▸'}</span>
 	</button>
@@ -225,6 +259,58 @@
 				<p class="muted">No market rate yet. Enter a rate.</p>
 			{/if}
 
+			{#if conf && limitInfo}
+				<p class="small limit" data-testid="mortgage-limit">
+					<span class="badge" class:jumbo={limitInfo.jumbo}>{limitInfo.jumbo ? 'Jumbo' : 'Conforming'}</span>
+					<span>Limit {dollars(conf.limit)} ({conf.limit_year ?? 'custom'})</span>
+					{#if limitInfo.showHeadroom}<span class="muted" data-testid="mortgage-headroom">Headroom {dollars(limitInfo.headroom)}</span>{/if}
+					<InfoTip text="Conforming loan limit (FHFA baseline, one unit). A conventional loan above it is a jumbo loan with its own rate. Jumbo lenders usually need 10 to 20 % down." />
+				</p>
+			{/if}
+			{#if compare}
+				<p class="small sub">Jumbo vs conforming <InfoTip text="Extra down payment that brings the loan to the limit. The difference comes from the smaller loan and the rate. Estimate." /></p>
+				<div class="scroll">
+					<table data-testid="mortgage-jumbo-table">
+						<thead>
+							<tr>
+								<th></th>
+								<th>Jumbo <span class="rate">{pct(compare.jumbo.rate)}</span></th>
+								<th>Conforming <span class="rate"><button type="button" class="tip" data-tip={compareNote}>{pct(compare.conforming.rate)}</button></span></th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<th scope="row">Down</th>
+								<td>{dollars(compare.jumbo.down)}</td>
+								<td>{dollars(compare.conforming.down)} <span class="src" data-testid="mortgage-jumbo-extra">+{dollars(compare.extra)}</span></td>
+							</tr>
+							<tr>
+								<th scope="row">Loan</th>
+								<td>{dollars(compare.jumbo.loan.loan_amount)}</td>
+								<td>{dollars(compare.conforming.loan.loan_amount)}</td>
+							</tr>
+							{#each COMPARE_ROWS as [key, label] (key)}
+								<tr>
+									<th scope="row">{label}</th>
+									<td>{dollars(compare.jumbo.monthly[key])}</td>
+									<td>{dollars(compare.conforming.monthly[key])}</td>
+								</tr>
+							{/each}
+							<tr class="total">
+								<th scope="row">PITI</th>
+								<td>{dollars(compare.jumbo.monthly.total)}</td>
+								<td>{dollars(compare.conforming.monthly.total)}</td>
+							</tr>
+							<tr>
+								<th scope="row">Difference</th>
+								<td></td>
+								<td data-testid="mortgage-jumbo-diff">{compare.diff >= 0 ? '−' : '+'}{dollars(Math.abs(compare.diff))}/mo</td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+			{/if}
+
 			{#if est.ratios.front_end !== null}
 				<p class="small" data-testid="mortgage-dti">DTI {est.ratios.front_end}% / {est.ratios.back_end}% <InfoTip text="Front end: housing over gross income. Back end: housing and debts over gross income. Conventional column, profile cash." /></p>
 			{/if}
@@ -273,6 +359,31 @@
 	}
 	.chev {
 		color: var(--text-2);
+	}
+	.badge {
+		display: inline-block;
+		padding: 0 6px;
+		border: 1px solid var(--accent);
+		border-radius: 999px;
+		color: var(--accent);
+		font-size: 0.72rem;
+		font-weight: 600;
+	}
+	.badge.jumbo {
+		border-color: var(--warn-text);
+		background: var(--warn-bg);
+		color: var(--warn-text);
+	}
+	.limit {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 8px;
+		margin: 8px 0 0;
+	}
+	.sub {
+		margin: 8px 0 2px;
+		font-weight: 600;
 	}
 	.tweaks {
 		display: flex;
