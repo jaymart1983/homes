@@ -11,10 +11,10 @@ Do not paste a password, a token or a key in a chat. Type secret values only on 
 | Docker Compose 2.24 or later on Unraid | Unraid plugin "Docker Compose Manager" | `docker compose version` |
 | rclone and the User Scripts plugin | Owner action 0.9 | `rclone version` |
 | R2 bucket `scout-backups` and one scoped token | Owner action 0.9 | Cloudflare dashboard, R2 |
-| Scout image registry on Unraid (`scout-registry`, `127.0.0.1:55500`) | `scout/ops/registry/registry.sh` (replaces owner action 0.10, no GitHub token) | `curl -fsS http://127.0.0.1:55500/v2/` |
+| GHCR image access (`ghcr.io/jaymart1983/scout-app`) | Public GHCR package (or `docker login ghcr.io` with a `read:packages` token while private) | `docker pull <ref>` |
 | New Tunnel token | Owner action 0.14, `scout/ops/cloudflare/tunnel.md` | Zero Trust, Tunnels |
 | One env file for each container | Owner action 0.15, section 2 of this runbook | `ls -l /mnt/user/appdata/scout/env/` |
-| A green local CI run on `main` with a published image | Local CI on the build machine (CLAUDE.md section 11) | `~/ci/logs/<commit>/publish.log` in WSL shows a deploy command |
+| A green GitHub Actions `CI` run on `main` with a published image | GitHub Actions `.github/workflows/ci.yml` | Workflow summary shows the `deploy.sh` command |
 | The PMTiles file | Owner action 0.16 | `ls /mnt/user/appdata/scout/tiles/` |
 
 The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) uses the files of this runbook. Do sections 1 and 2 before the cutover.
@@ -40,13 +40,13 @@ The database cutover (`scout/ops/runbooks/db-cutover.md`, work package P0-05) us
 
 ## 2. One-time setup
 
-1. Find the newest published image. On the build machine, the file `publish.log` of the newest `main` run in `~/ci/logs/` (WSL) shows a line like this:
+1. Find the newest published image. The GitHub Actions `CI` workflow summary of the newest green `main` run shows a line like this:
 
    ```
-   Deploy with: /mnt/user/appdata/scout/ops/deploy.sh 127.0.0.1:55500/scout-app@sha256:<64 hex digits>
+   /mnt/user/appdata/scout/ops/deploy.sh ghcr.io/jaymart1983/scout-app@sha256:<64 hex digits>
    ```
 
-   In this runbook, `<ref>` means the text `127.0.0.1:55500/scout-app@sha256:<64 hex digits>` from that line. Unraid pulls it from its own registry. No login is needed.
+   In this runbook, `<ref>` means `ghcr.io/jaymart1983/scout-app@sha256:<64 hex digits>` from that line. Once the GHCR package is public, Unraid pulls with no login. While the package is private, run `docker login ghcr.io` on Unraid once with a `read:packages` token.
 
 2. Copy the ops files of that release from the image to the server:
 
@@ -307,7 +307,7 @@ Each command starts a scratch database with no network, restores the newest set 
 | Message | Cause | Action |
 |---|---|---|
 | `Another ops script runs now` | A deploy, rollback or backup runs, or one stopped hard. | Wait. If no script runs, remove the folder named in the message. |
-| `pull access denied`, `manifest unknown` or `connection refused` | The registry `scout-registry` is not running, or the image was not published. | Run `scout/ops/registry/registry.sh` on Unraid. Check `publish.log` on the build machine. |
+| `pull access denied`, `manifest unknown` or `connection refused` | GHCR package is private without `docker login ghcr.io`, or the image was not published. | Check the GitHub Actions `CI` workflow run, and run `docker login ghcr.io` on Unraid if the package is private. |
 | `The passphrase file ... is missing` | Section 2 step 4 is not done. | Do section 2 step 4. |
 | `Set SCOUT_APP_IMAGE` | You ran `docker compose` with the file directly. | Use `dc.sh`, `deploy.sh` or `rollback.sh`. |
 | `E-4 FAILED` | The compose file lost a portal name entry. | Stop. Do not use the release. Tell the agent. |

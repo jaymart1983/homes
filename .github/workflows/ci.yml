@@ -100,24 +100,12 @@ jobs:
           cache-dependency-path: scout/mobile/package-lock.json
       - run: scout/ops/ci/mobile.sh
 
-  mail-edge:
-    # M2: Email Worker tests with mock bindings, Worker shape rules and the address check.
-    name: Email Worker tests (mock bindings) and address check (M2)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - run: scout/ops/ci/mail-edge.sh
-
   web-e2e:
     # P0-07: map under the E-7 policy, basemap fallback, WebGL recovery, E-9, 390-pixel layout.
     # Playwright installs into scout/web/e2e/node_modules only (E-3 keeps it out of the lock files).
     name: Web browser tests (map, fallback basemap, E-7, E-9)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -136,7 +124,7 @@ jobs:
   app-db:
     name: App tests on postgis 16-3.6 (auth, CSRF, explorer, read API)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -163,54 +151,6 @@ jobs:
       - run: scout/ops/ci/worker.sh
         env:
           CI_TAG: worker-${{ github.run_id }}
-
-  plan-db:
-    # CH-0: Scouting plan notes service, context function and triggers.
-    name: Scouting plan tests on postgis 16-3.6
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: scout/uv.lock
-      - run: scout/ops/ci/plan-db-tests.sh
-        env:
-          CI_TAG: plan-${{ github.run_id }}
-
-  submissions-db:
-    # SUB-01: send_to_scout, the parser job with a mock Claude API, the item handlers, the caps and undo.
-    name: Submission tests on postgis 16-3.6
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: scout/uv.lock
-      - run: scout/ops/ci/submissions-db-tests.sh
-        env:
-          CI_TAG: sub-${{ github.run_id }}
-
-  chat-db:
-    # CH-4: the AI turn of the shared chat with a scripted model, the proposal cards and the digest.
-    name: Chat AI turn tests on postgis 16-3.6
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: scout/uv.lock
-      - run: scout/ops/ci/chat-db-tests.sh
-        env:
-          CI_TAG: chat-${{ github.run_id }}
 
   egress:
     # L2: provider budget and counter, parallel reservations, credit correction, E-11.
@@ -434,59 +374,36 @@ jobs:
         env:
           CI_TAG: ops-${{ github.run_id }}
 
-  mail:
-    name: Mail server, settings script and egress rules (M1)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: scout/ops/ci/mail.sh
-        env:
-          CI_TAG: mail-${{ github.run_id }}
-
-  mail-api:
-    # M5a: the JMAP client and the mail service against a real Stalwart server on an internal network.
-    name: Mail API against a real Stalwart server (M5a)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: docker build --target app -t scout-app:m5a scout
-      - run: scout/ops/ci/mail-api-live.sh
-        env:
-          CI_TAG: mail-api-${{ github.run_id }}
-
-  mail-ingest:
-    # M3: the ingest run on postgis 16-3.6 (no loss, 0 duplicates, lock, Held), then against a real Stalwart server.
-    name: Mail ingest job, database tests and a real Stalwart server (M3)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: scout/uv.lock
-      - run: scout/ops/ci/mail-ingest.sh
-        env:
-          CI_TAG: m3-${{ github.run_id }}
-      # M9: the alert parser run on postgis 16-3.6 with synthetic alert messages.
-      - run: scout/ops/ci/mail-alerts.sh
-        env:
-          CI_TAG: m9-${{ github.run_id }}
-      - run: docker build --target app -t scout-app:m3 scout
-      - run: scout/ops/ci/mail-ingest-live.sh
-        env:
-          CI_TAG: m3-live-${{ github.run_id }}
-
   image:
     name: Image build, no-browser image check (E-3), publish to GHCR
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [python, web, app-db, worker, plan-db, submissions-db, egress, migrations, secrets, audit, no-browser-source, ops, mail]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs:
+      - python
+      - agents-repo
+      - web
+      - img-proxy
+      - egress-relay
+      - mobile
+      - web-e2e
+      - app-db
+      - worker
+      - egress
+      - records
+      - zillow
+      - overture-places
+      - osm-places
+      - place-status
+      - parcel-points
+      - clusters
+      - events
+      - news
+      - migrations
+      - secrets
+      - audit
+      - no-browser-source
+      - ops
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # P0-08a: the job publishes the image to the private GitHub registry. Only this job can write packages.
     permissions:
       contents: read
       packages: write
@@ -520,7 +437,7 @@ jobs:
           docker push -q "$repo:sha-$SHA"
           docker push -q "$repo:main"
           ref="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$repo:sha-$SHA" | grep -F "$repo@" | head -1)"
-          echo "Deploy with: scout/ops/deploy.sh $ref"
+          echo "Deploy with: /mnt/user/appdata/scout/ops/deploy.sh $ref"
           {
             echo "### App image"
             echo

@@ -134,15 +134,7 @@ Scout Guide is a personal app for one couple. This file gives the rules for each
 
 ## 11. CI
 
-- CI runs on the Windows build machine, not on GitHub (owner, 2026-11-16). GitHub stores the code only.
-- `scout/ops/ci/local-ci.sh` runs all 31 jobs, 5 at a time (`CI_PARALLEL`), each in its own clone. Each job calls a script in `scout/ops/ci/`.
-  Two runs at the same time need different `CI_SLOT` values. An agent uses the slot of its task (4 to 19).
-  The browser tests of `web-e2e` run alone with `CI_E2E_WORKERS` workers (default 6).
-- The systemd user timer `scout-ci.timer` in WSL runs `scout/ops/local/ci-poll.sh` each 5 minutes.
-  It tests each new head of `main`, `rebuild/integration` and each open pull request.
-  A pull request runs only the jobs for the files it changes (`select_jobs` in `ci-poll.sh`). `main` and integration run all jobs.
-  It sends the result to GitHub as the commit status `local-ci`. Merge a pull request only when `local-ci` is green.
-- After a pass on `main`, `scout/ops/ci/publish-image.sh` pushes the app image to the Scout registry on Unraid
-  (`127.0.0.1:55500`, CNCF Distribution, only reachable over SSH). It prints the `deploy.sh` command.
-- `.github/workflows/ci.yml` is history. Do not add GitHub Actions jobs. Do not use GHCR.
+- CI runs on GitHub Actions (`.github/workflows/ci.yml`) on pull requests and on pushes to `main` and `rebuild/**` (owner, 2026-12-05).
+- Each job calls a script in `scout/ops/ci/`. You can still run any single script or `scout/ops/ci/local-ci.sh` locally to repeat a job.
+- On a green push to `main`, the `image` job builds the app image, runs the E-3 image check, and pushes it to GHCR (`ghcr.io/jaymart1983/scout-app:sha-<commit>` and `:main`). Its workflow summary prints the `deploy.sh` command with the image digest.
 - `.github/dependabot.yml` updates `/scout`, `/scout/web` and the Docker images. Each update waits 7 days.

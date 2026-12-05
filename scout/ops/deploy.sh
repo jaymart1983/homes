@@ -2,7 +2,7 @@
 # Deploy one app image to the Unraid server (judge must_fix: deploy and rollback).
 #
 # Usage: deploy.sh <image>@sha256:<digest>
-# Example: deploy.sh 127.0.0.1:55500/scout-app@sha256:0123...
+# Example: deploy.sh ghcr.io/jaymart1983/scout-app@sha256:0123...
 #
 # Steps:
 #   1. Pull the image by digest. A tag is not accepted.
@@ -39,7 +39,7 @@ if [[ "$old_ref" == "$ref" ]]; then
 fi
 
 log "Step 1: pull $ref."
-docker pull -q "$ref" >/dev/null || die "docker pull failed for $ref. Check that scout-registry runs (scout/ops/registry/registry.sh)."
+docker pull -q "$ref" >/dev/null || die "docker pull failed for $ref. Check registry access (docker login ghcr.io for a private GHCR package)."
 
 log "Step 2: start db if it does not run, then make a pre-deploy dump."
 SCOUT_APP_IMAGE="${old_ref:-$ref}" dc up -d --no-recreate db
