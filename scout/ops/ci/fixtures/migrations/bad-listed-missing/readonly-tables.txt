@@ -1,0 +1,3 @@
+# Fixture list: core.ghost never exists.
+core.thing
+core.ghost

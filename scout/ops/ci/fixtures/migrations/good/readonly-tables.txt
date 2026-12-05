@@ -1,0 +1,2 @@
+# Fixture list of tables that scout_readonly can read.
+core.thing

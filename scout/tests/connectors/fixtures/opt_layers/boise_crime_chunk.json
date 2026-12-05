@@ -1,0 +1,62 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "id": 109267,
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -116.207768,
+     43.625743
+    ]
+   },
+   "properties": {
+    "ChargeID": 1197441,
+    "CrimeCodeGroup": "Drug/Narcotic Offenses",
+    "CrimeType": "Society",
+    "ChargeGroup": "Drug Paraphernalia",
+    "Severity": "Misdemeanor",
+    "OccurredDateTime": 1787224560000
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 109268,
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -116.207768,
+     43.625743
+    ]
+   },
+   "properties": {
+    "ChargeID": 1197439,
+    "CrimeCodeGroup": "Drug/Narcotic Offenses",
+    "CrimeType": "Society",
+    "ChargeGroup": "Drug Violations",
+    "Severity": "Felony",
+    "OccurredDateTime": 1787224560000
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 109279,
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -116.248624,
+     43.581582
+    ]
+   },
+   "properties": {
+    "ChargeID": 1197394,
+    "CrimeCodeGroup": "Larceny/Theft Offenses",
+    "CrimeType": "Property",
+    "ChargeGroup": "Theft From Building",
+    "Severity": "Misdemeanor",
+    "OccurredDateTime": 1787130960000
+   }
+  }
+ ]
+}

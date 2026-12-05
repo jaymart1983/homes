@@ -1,0 +1,3 @@
+# Direct dependencies of the tools. Pin each one to an exact version that is 7 days old or more.
+# Compile tools/requirements.txt with the command in README.md.
+pillow==13.0.0

@@ -1,0 +1,115 @@
+# Reference hazard layers for the Boise area (work package PC-5).
+# Sources: subsystem-property-context.md sections 2, 6.2 and 10 (row PC-5), boise-compare.md section 5.5,
+# parcel-gis.md section 6. Service URLs and fields were read from the public services on 2026-11-15.
+#
+# The import job (scout/scout/connectors/ref_layers_idaho.py) reads this file. It uses the same import code
+# and the same rules as the Utah file scout/data/ref_layers.yaml (work package REF-01).
+# Each layer belongs to one source. The source key is the core.source slug and the jobs.provider key
+# (migration 0430_pc_5_hazards.sql). The provider path prefixes must allow each url.
+#
+# Rules for a layer entry:
+# - key: core.ref_layer key. scout/scout/records/hazards.py reads these keys. Do not rename a key.
+# - url: ArcGIS layer URL that ends with the layer id. The job adds "/query".
+# - info_url: the page of the data set for a person. The job does not read it.
+# - id_field: source field with a stable feature id. It becomes core.ref_feature.external_id.
+# - out_fields: the source fields to store. Never add an owner, a contact or a free-text HTML field.
+# - chunk_size: features in one request. Large polygons need a small value.
+#
+# OWNER-DECISIONS.md: Idaho is the Boise area (Ada County) only. Stop all other Idaho data.
+# Not available for Idaho: liquefaction data and fault rupture zones (boise-compare.md 5.1).
+
+version: 1
+
+# Box of Ada County (WGS 84), from scout/data/areas/idaho-ada-county.geojson with a small margin.
+# [west, south, east, north]
+extent: [-116.52, 43.10, -115.97, 43.82]
+
+layers:
+  - key: fema_flood_zones_ada
+    name: FEMA flood zones (Ada County)
+    group: hazard
+    source: ref-fema-ada
+    url: https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28
+    info_url: https://www.fema.gov/flood-maps/national-flood-hazard-layer
+    geometry: polygon
+    id_field: FLD_AR_ID
+    name_field: FLD_ZONE
+    out_fields: [OBJECTID, DFIRM_ID, FLD_AR_ID, FLD_ZONE, ZONE_SUBTY, SFHA_TF, STATIC_BFE, DEPTH]
+    # Some flood polygons are more than 1 MB of GeoJSON. The service often answers slowly (HTTP 504).
+    chunk_size: 20
+    timeout_s: 120
+    attribution: FEMA National Flood Hazard Layer (NFHL)
+    note: For reference only. Not a site study. No polygon at a point gives "unknown", not zone X.
+    map_style: {type: fill, color_field: FLD_ZONE, opacity: 0.35}
+
+  - key: ada_wildfire_wui
+    name: Wildland urban interface (Ada County)
+    group: hazard
+    source: ref-ada
+    # Layer 0 "Wildland_Urban_Fire_Interface" of the Ada County GIS organization. 1 multipolygon.
+    url: https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Wildland_Urban_Fire_Interface/FeatureServer/0
+    info_url: https://adacounty.id.gov/
+    geometry: polygon
+    id_field: FID
+    out_fields: [FID, ACRES]
+    chunk_size: 5
+    timeout_s: 120
+    attribution: Ada County GIS
+    note: For reference only. Not a site study.
+    map_style: {type: fill, color: "#f46d43", opacity: 0.3}
+
+  - key: boise_wildfire_wui
+    name: Wildland urban interface (City of Boise)
+    group: hazard
+    source: ref-boise
+    # Layer 0 "Wildland-Urban Interface Areas" of the City of Boise organization. 2 polygons (IR1, IR2).
+    url: https://services1.arcgis.com/WHM6qC35aMtyAAlN/arcgis/rest/services/WildlandUrbanInterface/FeatureServer/0
+    info_url: https://www.cityofboise.org/
+    geometry: polygon
+    id_field: OBJECTID
+    name_field: AREA_NAME
+    out_fields: [OBJECTID, AREA_NAME, ACRES]
+    chunk_size: 10
+    timeout_s: 60
+    attribution: City of Boise
+    note: For reference only. Not a site study.
+    map_style: {type: fill, color: "#d73027", opacity: 0.3}
+
+  - key: nri_tracts_ada
+    name: National Risk Index census tracts (Ada County)
+    group: hazard
+    source: ref-fema-nri
+    # FEMA feature service "National Risk Index Census Tracts", version 1.20 (NRI_VER "December 2025").
+    # The data set page lists the same tract table as a file. 145 tracts touch the box.
+    url: https://services.arcgis.com/XG15cJAlne2vxtgt/arcgis/rest/services/National_Risk_Index_Census_Tracts/FeatureServer/0
+    info_url: https://www.fema.gov/about/openfema/data-sets/national-risk-index-data
+    geometry: polygon
+    id_field: TRACTFIPS
+    name_field: TRACTFIPS
+    # *_RISKR fields hold the rating text, for example "Relatively High". WFIR is wildfire.
+    out_fields: [TRACTFIPS, STCOFIPS, COUNTY, NRI_VER, RISK_RATNG, RISK_SCORE, WFIR_RISKR, WFIR_RISKS, ERQK_RISKR, IFLD_RISKR, WNTW_RISKR]
+    chunk_size: 25
+    timeout_s: 120
+    attribution: "FEMA National Risk Index, version 1.20 (December 2025), accessed on the import date. Not endorsed by FEMA."
+    note: For planning reference only. The rating compares the tract with all United States tracts.
+    map_style: {type: fill, color_field: WFIR_RISKR, opacity: 0.25}
+
+  - key: usgs_faults_idaho
+    name: Quaternary fault lines (USGS, Idaho)
+    group: hazard
+    source: ref-usgs
+    # Layer 8 "Idaho" of the USGS Quaternary fault map service.
+    url: https://earthquake.usgs.gov/arcgis/rest/services/haz/Qfaults/MapServer/8
+    info_url: https://www.usgs.gov/programs/earthquake-hazards/faults
+    geometry: line
+    id_field: OBJECTID
+    name_field: fault_name
+    out_fields: [OBJECTID, fault_name, section_name, fault_id, age, slip_sense, class, mapped_scale]
+    chunk_size: 500
+    timeout_s: 60
+    attribution: U.S. Geological Survey Quaternary Fault and Fold Database
+    note: For reference only. Not a site study.
+    map_style: {type: line, color: "#b2182b", width: 1.5}
+    # A larger box than Ada County, so that the nearest fault outside the county also counts.
+    # 72 fault lines touch this box (2026-11-15).
+    extent: [-117.0, 42.8, -115.5, 44.1]

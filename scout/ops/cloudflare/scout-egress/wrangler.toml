@@ -1,0 +1,38 @@
+# Relay Worker scout-egress (optional part OPT-RELAY, PLAN.md section 13.9).
+# The owner deploys it with scout/ops/runbooks/egress-relay.md. An agent does not deploy it.
+#
+# Do not run a plain "wrangler dev" with this file. The local runtime sends each request to the data hosts
+# with the home IP address. Use only "wrangler deploy" or "wrangler dev --remote".
+#
+# The secret RELAY_KEY is not in this file. Set it with "wrangler secret put RELAY_KEY".
+
+name = "scout-egress"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+
+# The Worker answers only on its custom domain. No workers.dev URL and no preview URL.
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "egress.scoutguide.net", custom_domain = true },
+]
+
+[vars]
+# The host allowlist of the relay: exact host names, separated by commas. No subdomain match.
+# Keep it equal to the hosts of the enabled jobs.provider rows that use the relay. The command
+# "python -m scout.egress.relay hosts" in the worker container prints that list.
+# The deny list in code (lib/rules.js) wins over this list.
+ALLOWED_HOSTS = "redfin.realtyapi.io,api.anthropic.com"
+
+# Workers Logs keep the console.log lines of lib/handler.js only. These lines hold no path, no query and no key.
+# The invocation logs are off. An invocation log holds the request headers. The header x-scout-relay-target
+# holds the full target URL with its query, and some providers put an API key in the query.
+# Cloudflare redacts headers by name only, so it does not redact this header.
+# Do not set invocation_logs = true. Do not use "wrangler tail --format json" for this Worker.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = false

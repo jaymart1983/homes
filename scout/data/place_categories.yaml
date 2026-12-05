@@ -1,0 +1,132 @@
+# Place categories of the Overture places loader (work package PLC-01).
+#
+# Sources: subsystem-area-intel.md section 7.2, research/poi.md sections 5.3 and 8.1,
+# proposal-data-first.md section 7.1. Taxonomy values: Overture release 2026-10-21.0.
+#
+# Rules for this file:
+# - Each category key must exist in core.place_category (migration 0006_p0_03_places_events_news.sql).
+# - The loader reads the rules in order. The first rule that matches gives the category.
+# - A rule with "exclude: true" drops the record. A record that no rule matches is not loaded.
+# - Match keys of a rule (all keys of one rule must match):
+#     hierarchy:  a prefix of taxonomy.hierarchy. [food_and_drink, restaurant] matches each record
+#                 with hierarchy[1] = food_and_drink and hierarchy[2] = restaurant.
+#     primary:    a list of taxonomy.primary values.
+#     alternates: a list of values. One of them must be in taxonomy.alternates.
+#     name_pattern: a Python regular expression for names.primary.
+# - The tests check that each food_and_drink record gets a category. The food count of the
+#   acceptance check (4,484 in the Salt Lake Valley box) counts all food_and_drink records.
+
+version: 1
+
+overture:
+  # Top level values of taxonomy.hierarchy. DuckDB reads only records with one of these values.
+  groups:
+    - food_and_drink
+    - shopping
+    - arts_and_entertainment
+    - sports_and_recreation
+  # Records with a lower confidence are not loaded (subsystem-area-intel.md 7.1, filter 1).
+  min_confidence: 0.7
+
+  rules:
+    # Food and drink -------------------------------------------------------------------------------
+    - category: fast_food
+      primary: [fast_food_restaurant]
+    - category: coffee
+      primary: [coffee_shop, coffee_roastery, cafe]
+    - category: winery
+      primary: [winery]
+    - category: wine_bar
+      primary: [wine_bar]
+    - category: wine_bar
+      hierarchy: [food_and_drink]
+      alternates: [wine_bar]
+    - category: wine_bar
+      hierarchy: [food_and_drink, alcoholic_beverage_venue]
+      name_pattern: '(?i)\b(wine|vino|enoteca)'
+    - category: brewery
+      primary: [brewery, beer_bar, beer_garden]
+    - category: distillery
+      primary: [distillery]
+    - category: bar
+      hierarchy: [food_and_drink, alcoholic_beverage_venue]
+    - category: restaurant
+      hierarchy: [food_and_drink, restaurant]
+    # Casual eateries that serve meals count as restaurants. Not in the design table. See followups.
+    - category: restaurant
+      primary: [diner, bistro, gastropub, tapas_bar, fondue_restaurant, delicatessen, sandwich_shop]
+    # Bakeries, sweets, tea, juice and other food places. No own category exists yet.
+    - category: other
+      hierarchy: [food_and_drink]
+
+    # Shopping ----------------------------------------------------------------------------------
+    - category: grocery
+      primary:
+        - grocery_store
+        - supermarket
+        - asian_grocery_store
+        - indian_grocery_store
+        - international_grocery_store
+        - organic_grocery_store
+        - health_food_store
+        - produce_store
+        - butcher_shop
+        - fishmonger
+        - seafood_market
+        - specialty_foods_store
+        - farmers_market
+    # Car dealers are not amenities.
+    - exclude: true
+      hierarchy: [shopping, vehicle_dealer]
+    - category: shopping
+      hierarchy: [shopping]
+
+    # Arts and entertainment -----------------------------------------------------------------------
+    - exclude: true
+      hierarchy: [arts_and_entertainment, spiritual_advising]
+    - exclude: true
+      hierarchy: [arts_and_entertainment, social_club]
+    - exclude: true
+      hierarchy: [arts_and_entertainment, ticket_office_or_booth]
+    - category: venue
+      hierarchy: [arts_and_entertainment, performing_arts_venue]
+    - category: venue
+      hierarchy: [arts_and_entertainment, event_venue]
+    - category: venue
+      hierarchy: [arts_and_entertainment, stadium_arena]
+    - category: venue
+      hierarchy: [arts_and_entertainment, festival_venue]
+    - category: entertainment
+      hierarchy: [arts_and_entertainment]
+
+    # Selected sports and recreation values (research/poi.md 8.1) -----------------------------------
+    - category: park
+      hierarchy: [sports_and_recreation, park]
+    - category: park
+      primary: [skate_park, disc_golf_course]
+    - category: entertainment
+      primary:
+        - bowling_alley
+        - miniature_golf_course
+        - go_kart_track
+        - laser_tag
+        - trampoline_park
+        - roller_skating_rink
+        - ice_skating_rink
+        - skating_rink
+        - pool_hall
+        - pool_billiards
+        - rock_climbing_gym
+        - indoor_playcenter
+        - paintball
+        - golf_course
+        - escape_room
+
+# Duplicate merge groups (subsystem-area-intel.md 6.6 and 7.2). Two places are duplicates only when
+# their categories are in the same group. A category that is not in a group is its own group.
+merge_groups:
+  restaurant: [restaurant]
+  fast_food: [fast_food]
+  coffee: [coffee]
+  wine: [wine_bar, winery]
+  brewery: [brewery]

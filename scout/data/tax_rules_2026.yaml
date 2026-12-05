@@ -1,0 +1,36 @@
+# Primary-residence tax rules for each state (subsystem-property-context.md section 5.4).
+# Work package PC-1. scout/scout/records/property_context_seed.py reads this file and writes
+# scout/db/seeds/property_context.sql. Regenerate the seed after each change:
+#   cd scout && uv run python -m scout.records.property_context_seed
+#
+# PC-11 verified the Idaho values for 2026 on the Idaho State Tax Commission page (2026-11-15).
+# For a new year, check the values again. Do not set verified: true with no check.
+# Tax rates for each tax area are not in this file. PC-11 loads them into ref.tax_rate.
+
+year: 2026
+
+rules:
+  - state: UT
+    # Utah exempts 45 % of the market value of a primary residence. 55 % is taxed.
+    residential_taxable_share: 0.55
+    source_url: https://tax.utah.gov/propertytax/tax-relief/primary-residential-exemption/
+    verified: true
+    verified_on: 2026-11-14
+    note: >-
+      The page states a 45 % exemption on the market value of qualifying primary residential property
+      (research/boise-compare.md 7.1). Live check 2026-11-14 of SLCo parcel 15134280190000, tax year 2026:
+      taxable_value 193,490 = 0.55 x market value 351,800 (research/parcel-gis.md).
+  - state: ID
+    # The homeowner exemption is min(exemption_percent x eligible value, exemption_cap).
+    exemption_percent: 0.50
+    exemption_cap: 125000
+    exemption_land_acres: 1.0
+    source_url: https://tax.idaho.gov/taxes/property/homeowners/exemption/
+    verified: true
+    verified_on: 2026-11-15
+    note: >-
+      PC-11 check on 2026-11-15. The page states that the exemption is 50 % of the value of the home and up
+      to one acre of land, maximum 125,000 USD. Its history table ends with the row 2021-2025. Idaho Code
+      63-602G(1) (https://legislature.idaho.gov/statutesrules/idstat/title63/t63ch6/sect63-602g/) states
+      "for each tax year" the lesser of 125,000 USD and 50 % of the homestead value, with no yearly index.
+      So the values apply to 2026.

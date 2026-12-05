@@ -1,0 +1,97 @@
+# Tables that the role scout_readonly can read (the query_data tool, PLAN.md section 4.1).
+# Write one "schema.table" name on each line. Lines that start with # are comments.
+# The migration that grants SELECT to scout_readonly adds the table here in the same change.
+# A line "~schema.table" names a table that a later migration drops (see the end of this file).
+# CI (scout/ops/ci/migrations.sh) fails when this list and the grants differ.
+
+# P0-03 (0004 to 0008)
+core.source
+core.area
+core.area_external_id
+jobs.run
+ops.mcp_call
+ops.audit_log
+core.listing
+core.listing_event
+core.place_category
+core.place
+core.event
+core.news_item
+core.note
+core.ref_layer
+core.ref_feature
+core.metric_def
+core.area_metric
+
+# L1 (0012). core.listing_photo and core.listing_external_id are not listed: they hold portal URLs (E-8).
+core.listing_detail
+
+# AG-1 (0810). The agent jobs, the screen pool and the feedback notes are not listed.
+core.photo_criterion
+core.photo_finding
+core.candidate
+core.research_report
+
+# AG-2 (0850)
+core.criteria_version
+
+# PC-1 (0300). core.insurance_quote is not listed: the couple enters it.
+ref.tax_rate
+ref.tax_rule
+ref.insurance_param
+ref.insurance_band
+ref.flood_policy_cost
+core.parcel
+core.tax_history
+core.listing_context
+core.insurance_estimate
+
+# AI-1 (0320). Area report and amenity clusters.
+core.gis_layer
+core.city_link
+core.listing_report
+core.listing_report_layer
+core.permit
+core.activity_item
+core.plan_item
+core.listing_item_link
+core.parcel_district
+core.parcel_document
+core.parcel_point
+core.cluster_rule
+core.amenity_cluster
+core.amenity_cluster_place
+
+# Z-01 (1020). core.listing_zillow is not listed: a zpid gives a portal link.
+core.listing_source_price
+
+# UI-01 (0090)
+core.saved_search
+# AI-11a (0500). The recompute state of the cluster rules and the listing relation (a view).
+core.cluster_rule_state
+core.listing_cluster
+
+# NEWS-01 (0400). The publisher feed list of the news feed.
+core.news_feed
+
+# OPT-RESEARCH (1090). Area research questions and reports (optional part).
+core.area_research_request
+core.area_research_report
+
+# AIR-PLAN S1 (1200) dropped these tables. The "~" keeps them listed for the migrations before 1200.
+~core.market_stat
+~core.note_topic
+~core.scouting_note
+~core.scouting_note_link
+~core.journal_entry
+~core.preference_item
+
+# Round 4 (1303). Garage, parking and view facts of each listing (a view).
+core.listing_features
+
+# Place location check (1350). Moved points and address point lookups.
+core.place_location_fix
+core.place_address_check
+
+# Mortgage (1370). Financing incentives of a listing. The mortgage profile tables are app only and never listed.
+core.listing_incentive

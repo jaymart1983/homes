@@ -1,0 +1,30 @@
+# Seed of the optional air quality and weather layers (work package OPT-LAYERS).
+# scout/scout/connectors/optional/airnow.py and weather.py read this file.
+
+version: 1
+
+air_quality:
+  # One AirNow request for each box. [west, south, east, north] in WGS 84.
+  boxes:
+    # Salt Lake County and Lehi with a margin.
+    - {key: utah, extent: [-112.30, 40.25, -111.50, 40.95]}
+    # Ada County with a margin.
+    - {key: ada, extent: [-116.60, 43.05, -115.90, 43.90]}
+  # AirNow parameter names of the request.
+  parameters: [OZONE, PM25, PM10]
+  # The request asks for the observations of the last N hours. The newest value of each monitor wins.
+  hours: 3
+
+weather:
+  # One National Weather Service request for each point. office, grid_x and grid_y come from
+  # https://api.weather.gov/points/<lat>,<lon> (read on 2026-11-15). A grid cell is about 2.5 km.
+  # If the service returns HTTP 404 for a point, read its grid cell again and change this file.
+  points:
+    - {key: slc-downtown, name: Salt Lake City, lat: 40.7608, lon: -111.8910, office: SLC, grid_x: 100, grid_y: 175}
+    - {key: west-valley, name: West Valley City, lat: 40.6916, lon: -112.0011, office: SLC, grid_x: 96, grid_y: 173}
+    - {key: sandy, name: Sandy, lat: 40.5712, lon: -111.8590, office: SLC, grid_x: 100, grid_y: 167}
+    - {key: lehi, name: Lehi, lat: 40.3916, lon: -111.8508, office: SLC, grid_x: 100, grid_y: 159}
+    - {key: boise-downtown, name: Boise, lat: 43.6150, lon: -116.2023, office: BOI, grid_x: 133, grid_y: 86}
+    - {key: boise-southeast, name: Southeast Boise, lat: 43.5650, lon: -116.1500, office: BOI, grid_x: 135, grid_y: 83}
+  # Count of forecast periods to store for each point (a period is a day or a night).
+  periods: 6

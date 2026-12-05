@@ -1,0 +1,25 @@
+# Tool settings only. The tools have no package. Their dependencies are in tools/requirements.txt.
+[project]
+name = "scout-agents"
+version = "1.0.0"
+description = "Prompts, subagents, hooks and download tools of the Scout cloud agents."
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE"]
+ignore = ["S101"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["scout_common", "contact_sheet", "fetch_manifest", "fetch_photos", "briefs"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+pythonpath = ["tools", "tools/hooks"]
