@@ -27,7 +27,7 @@ dependencies = [
     # L4: the RealtyAPI response models. The same version that fastapi already locks.
     "pydantic==2.14.2",
     # PC-1: read the seed files in scout/data/*.yaml.
-    "pyyaml==6.0.3",
+    "pyyaml==6.0.4",
     "uvicorn==0.54.0",
 ]
 
@@ -40,7 +40,7 @@ dev = [
     "pytest==9.2.0",
     "pywebpush==2.5.0",
     # Tests read YAML seed files.
-    "pyyaml==6.0.3",
+    "pyyaml==6.0.4",
     "ruff==0.17.3",
 ]
 
