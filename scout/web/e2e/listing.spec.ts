@@ -342,9 +342,9 @@ test('listing panel: round icon buttons, ratings, photo arrows and thumbnails, t
 	// Round icon buttons across the top. Each one has its full name as tooltip and aria-label.
 	const actions = panel.getByTestId('listing-actions');
 	const named = await actions.locator('button, a').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('title')]));
-	expect(named.map((n) => n[0])).toEqual(['Thumb up', 'Thumb down', 'Get area report', 'Research', 'Add to Files', 'Open in Redfin', 'Open in Zillow', 'Open in Google Maps']);
+	expect(named.map((n) => n[0])).toEqual(['Thumb up', 'Thumb down', 'Get area report', 'Research', 'Add to Files', 'Open in Redfin', 'Open in Zillow', 'Open in Google Maps', 'Share my rating on this listing']);
 	for (const [label, title] of named) expect(title).toBe(label);
-	expect(await actions.locator('svg').count()).toBe(8);
+	expect(await actions.locator('svg').count()).toBe(9);
 	// No Favorite, Not for us, Visited or star buttons any more.
 	await expect(panel.getByRole('button', { name: /Favorite|Not for us|Visited|of 5/ })).toHaveCount(0);
 	// The ratings of the other person and of AiR or AiF show as one short line.

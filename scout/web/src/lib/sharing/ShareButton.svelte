@@ -17,12 +17,14 @@
 		itemId,
 		title = 'Share item',
 		compact = false,
+		round = false,
 		allowEdit = true
 	}: {
 		itemType: ShareItemType;
 		itemId: number;
 		title?: string;
 		compact?: boolean;
+		round?: boolean;
 		allowEdit?: boolean;
 	} = $props();
 
@@ -110,11 +112,22 @@
 	type="button"
 	class="share-trigger"
 	class:compact
+	class:round
 	onclick={openModal}
 	aria-label={title}
 	title={title}
 >
-	Share
+	{#if round}
+		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<circle cx="18" cy="5" r="3" />
+			<circle cx="6" cy="12" r="3" />
+			<circle cx="18" cy="19" r="3" />
+			<line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+			<line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+		</svg>
+	{:else}
+		Share
+	{/if}
 </button>
 
 {#if open}
@@ -203,6 +216,23 @@
 		font-size: 0.78rem;
 		padding: 3px 8px;
 		min-height: 26px;
+	}
+	.share-trigger.round {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 32px;
+		height: 32px;
+		min-height: 0;
+		padding: 0;
+		border: 1px solid var(--border);
+		border-radius: 50%;
+		background: var(--surface);
+		color: var(--text-2, inherit);
+	}
+	.share-trigger.round:hover {
+		border-color: var(--accent);
+		color: var(--accent);
 	}
 	.backdrop {
 		position: fixed;

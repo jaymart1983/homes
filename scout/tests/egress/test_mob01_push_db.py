@@ -59,6 +59,11 @@ INSERT INTO core.source (slug, name, kind) VALUES ('mob01-test', 'MOB-01 test so
 INSERT INTO auth.app_user (username, display_name, role)
 VALUES ('mob01-anna', 'Anna', 'admin'), ('mob01-ben', 'Ben', 'member')
 ON CONFLICT (username) DO NOTHING;
+INSERT INTO core.account_share (owner_user_id, shared_with_user_id, permission)
+SELECT a.id, b.id, 'edit'
+  FROM auth.app_user a, auth.app_user b
+ WHERE a.username = 'mob01-anna' AND b.username = 'mob01-ben'
+ON CONFLICT (owner_user_id, shared_with_user_id) DO NOTHING;
 UPDATE ops.setting SET value = 'false', updated_by = 'mob01-test' WHERE key = 'egress.global_pause';
 UPDATE jobs.provider SET enabled = true, min_gap_ms = 0, paused_until = NULL, block_count = 0
  WHERE key = 'web-push';

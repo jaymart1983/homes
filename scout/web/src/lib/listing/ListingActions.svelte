@@ -186,7 +186,7 @@
 				data-sveltekit-reload><IconGlyph name={LINK_ICON[link.key]} size={16} /></a
 			>
 		{/each}
-		<ShareButton itemType="listing_mark" itemId={listing.id} title="Share my rating on this listing" compact allowEdit={false} />
+		<ShareButton itemType="listing_mark" itemId={listing.id} title="Share my rating on this listing" round allowEdit={false} />
 	</div>
 	{#if others.length}
 		<p class="others" data-testid="rated-by">

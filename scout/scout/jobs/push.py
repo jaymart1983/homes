@@ -400,19 +400,49 @@ async def _targets(conn: AsyncConnection) -> list[dict[str, Any]]:
     return await cur.fetchall()
 
 
+async def _saved_search_recipients(conn: AsyncConnection, owner_id: int, saved_search_id: int) -> set[int]:
+    """Return user_ids allowed to receive push notifications for a saved search (owner + collaborators)."""
+    recipients: set[int] = {owner_id}
+    cur = await conn.execute(
+        """
+        SELECT shared_with_user_id FROM core.account_share WHERE owner_user_id = %s
+        UNION
+        SELECT shared_with_user_id
+          FROM core.item_share
+         WHERE owner_user_id = %s AND item_type = 'saved_search' AND item_id = %s
+        """,
+        (owner_id, owner_id, saved_search_id),
+    )
+    for (uid,) in await cur.fetchall():
+        recipients.add(int(uid))
+    return recipients
+
+
 async def queue_messages(
-    conn: AsyncConnection, payload: Mapping[str, Any], dedupe_prefix: str, *, user_id: int | None = None
+    conn: AsyncConnection,
+    payload: Mapping[str, Any],
+    dedupe_prefix: str,
+    *,
+    user_id: int | None = None,
+    user_ids: Sequence[int] | set[int] | None = None,
 ) -> int:
-    """Write one ops.outbox push row for each enabled target (of one user, or of each user).
+    """Write one ops.outbox push row for each enabled target (of one user, a set of users, or each user).
 
     A target is a browser (Web Push), the iPhone app (APNs) or the Android app (FCM).
 
     Return the count of new rows. The dedupe key "<prefix>:s:<target id>" stops a second copy.
     """
+    allowed: set[int] | None = None
+    if user_ids is not None:
+        allowed = {int(u) for u in user_ids}
+        if user_id is not None:
+            allowed.add(int(user_id))
+    elif user_id is not None:
+        allowed = {int(user_id)}
     targets = await _targets(conn)
     count = 0
     for target in targets:
-        if user_id is not None and target["user_id"] != user_id:
+        if allowed is not None and int(target["user_id"]) not in allowed:
             continue
         cur = await conn.execute(
             """
@@ -459,6 +489,7 @@ async def queue_matches(pool: AsyncConnectionPool, *, now: datetime | None = Non
             rows = await ss.new_matches(conn, filters, since, viewer_user_id=owner_id)
             if not rows:
                 continue
+            recipient_ids = await _saved_search_recipients(conn, owner_id, sid)
             async with conn.transaction():
                 cur = await conn.execute(
                     """
@@ -478,7 +509,7 @@ async def queue_matches(pool: AsyncConnectionPool, *, now: datetime | None = Non
                 payload = match_payload(str(search["name"]), fresh, sid)
                 result.matches += len(fresh)
                 result.messages += await queue_messages(
-                    conn, payload, f"push:ss:{sid}:m:{batch}", user_id=owner_id
+                    conn, payload, f"push:ss:{sid}:m:{batch}", user_ids=recipient_ids
                 )
     if result.messages:
         log.info("The push job queued %s push messages for %s new matches.", result.messages, result.matches)

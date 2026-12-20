@@ -110,7 +110,19 @@ class Server:
 
 
 def feed(name: str) -> tuple[int, bytes, dict[str, str]]:
-    return 200, (FIXTURES / name).read_bytes(), {"content-type": "application/rss+xml"}
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    d2 = now - timedelta(days=2)
+    d1 = now - timedelta(days=1)
+    text = (FIXTURES / name).read_text(encoding="utf-8")
+    text = (
+        text.replace("Thu, 12 Nov 2026", d2.strftime("%a, %d %b %Y"))
+        .replace("Fri, 13 Nov 2026", d1.strftime("%a, %d %b %Y"))
+        .replace("2026-11-12T", f"{d2.strftime('%Y-%m-%d')}T")
+        .replace("2026-11-13T", f"{d1.strftime('%Y-%m-%d')}T")
+    )
+    return 200, text.encode("utf-8"), {"content-type": "application/rss+xml"}
 
 
 def google_routes() -> dict[str, Any]:
