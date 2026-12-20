@@ -23,6 +23,7 @@
 	import { dismiss } from '../components/dismiss';
 	import { mapCommands } from '../scope/scope.svelte';
 	import { session } from '../session.svelte';
+	import ShareButton from '../sharing/ShareButton.svelte';
 	import RichText from '../text/RichText.svelte';
 	import ResizeEdge from '../shell/ResizeEdge.svelte';
 	import {
@@ -364,6 +365,11 @@
 		<span class="chip fpat" data-pattern={look.pattern} style:--h={look.hue} aria-hidden="true"></span>
 		<input class="title" aria-label="Title" data-testid="file-title" maxlength={MAX_TITLE} bind:value={title} oninput={onTitle} onblur={onTitleBlur} />
 		<span class="save" class:quiet={saveText === 'Saved'} data-testid="save-state" aria-live="polite">{doc ? saveText : ''}</span>
+		{#if doc && doc.mine !== false}
+			<ShareButton itemType="file" itemId={doc.id} title="Share File" compact />
+		{:else if doc && doc.owner_name}
+			<span class="save" title="Shared File">{doc.owner_name}{doc.access === 'view' ? ' · View' : ''}</span>
+		{/if}
 		{#if hasVisit(doc)}
 			<button
 				type="button"

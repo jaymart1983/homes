@@ -76,6 +76,15 @@ def people(database: dict) -> dict[str, int]:
                 """,
                 (ids["ben"], "ios" if label == "iphone" else "android", f"token-{TAG}-{label}", label),
             )
+        # Anna and Ben share accounts for collaboration in this suite.
+        conn.execute(
+            """
+            INSERT INTO core.account_share (owner_user_id, shared_with_user_id, permission)
+            VALUES (%s, %s, 'edit'), (%s, %s, 'edit')
+            ON CONFLICT DO NOTHING
+            """,
+            (ids["anna"], ids["ben"], ids["ben"], ids["anna"]),
+        )
     return ids
 
 

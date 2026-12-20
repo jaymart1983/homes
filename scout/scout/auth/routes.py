@@ -100,7 +100,9 @@ def _me(session: SessionInfo) -> dict:
     return {
         "id": session.user_id,
         "username": session.username,
+        "email": session.email,
         "display_name": session.display_name,
+        "avatar_url": session.avatar_url,
         "role": session.role,
         "totp_enrolled": session.totp_enrolled,
     }
@@ -122,9 +124,14 @@ user_router = APIRouter(
 
 @public_router.post("/login")
 async def login(body: LoginBody, request: Request, response: Response) -> dict:
-    """Check the password and start a pending session."""
+    """Check the password and start a pending session (only when Google OIDC is not configured)."""
     check_origin(request)
     settings = get_settings(request)
+    if settings.google_enabled:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Sign in with Google is required on this server.",
+        )
     pools = get_pools(request)
     username = body.username.strip().lower()
     name_hash = keyed_hash(settings.session_key, "login-name", username)

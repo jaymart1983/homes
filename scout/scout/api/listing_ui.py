@@ -33,6 +33,7 @@ from scout.auth.sessions import SessionInfo
 from scout.core import candidates as candidates_core
 from scout.core import marks as marks_core
 from scout.core import saved_search as ss
+from scout.core import sharing
 
 router = APIRouter(
     prefix="/api", tags=["listing-ui"], dependencies=[Depends(require_user), Depends(check_change)]
@@ -55,13 +56,21 @@ def _since(days: int) -> datetime:
 @router.get("/marks")
 async def get_marks(
     request: Request,
+    user: User,
     entity_type: Annotated[str, Query(pattern=r"^(listing|place|event|area|news_item)$")] = "listing",
     entity_id: Annotated[int | None, Query(ge=1)] = None,
+    scope: Annotated[sharing.Scope, Query()] = "all",
 ) -> dict:
-    """Return the marks of both persons on records of one type, or on one record."""
+    """Return visible marks (own, AI, and shared) on records of one type, or on one record."""
     ids = None if entity_id is None else [entity_id]
     async with get_pools(request).app.connection() as conn:
-        rows = await marks_core.list_marks(conn, entity_type=entity_type, entity_ids=ids)
+        rows = await marks_core.list_marks(
+            conn,
+            entity_type=entity_type,
+            entity_ids=ids,
+            viewer_user_id=user.user_id,
+            scope=scope,
+        )
     return scrub({"marks": rows})
 
 
@@ -103,10 +112,14 @@ def _search_error(exc: ss.SavedSearchError) -> HTTPException:
 
 
 @router.get("/saved-searches")
-async def get_saved_searches(request: Request, user: User) -> dict:
-    """Return the listing saved searches of both persons."""
+async def get_saved_searches(
+    request: Request,
+    user: User,
+    scope: Annotated[sharing.Scope, Query()] = "all",
+) -> dict:
+    """Return listing saved searches visible to the caller."""
     async with get_pools(request).app.connection() as conn:
-        rows = await ss.list_searches(conn, user.user_id)
+        rows = await ss.list_searches(conn, user.user_id, scope=scope)
     return scrub({"saved_searches": rows})
 
 
@@ -125,7 +138,7 @@ async def post_saved_search(body: ss.SavedSearchIn, request: Request, user: User
 async def put_saved_search(
     search_id: Annotated[int, Path(ge=1)], body: ss.SavedSearchIn, request: Request, user: User
 ) -> dict:
-    """Replace one of the caller's own saved searches."""
+    """Replace one of the caller's own (or edit-shared) saved searches."""
     async with get_pools(request).app.connection() as conn:
         try:
             row = await ss.update_search(conn, user.user_id, search_id, body)
@@ -158,7 +171,7 @@ async def get_saved_search_matches(
             filters = ss.parse_filters(search["filters"])
         except ss.SavedSearchError as exc:
             raise _search_error(exc) from None
-        rows = await ss.new_matches(conn, filters, _since(days))
+        rows = await ss.new_matches(conn, filters, _since(days), viewer_user_id=user.user_id)
     return scrub({"saved_search": search, "days": days, "matches": rows})
 
 
@@ -219,11 +232,17 @@ _LISTING_COLUMNS = """
 
 
 @router.get("/feed/new")
-async def feed_new(request: Request, user: User, days: Days = FEED_DAYS) -> dict:
+async def feed_new(
+    request: Request,
+    user: User,
+    days: Days = FEED_DAYS,
+    scope: Annotated[sharing.Scope, Query()] = "all",
+) -> dict:
     """Return the Feed > New lists: saved search matches (notify feed or push), price changes, favorites."""
     since = _since(days)
+    norm_scope = sharing.normalize_scope(scope)
     async with get_pools(request).app.connection() as conn:
-        searches = await ss.list_searches(conn, user.user_id)
+        searches = await ss.list_searches(conn, user.user_id, scope=norm_scope)
         groups = []
         for search in searches:
             if search["notify"] == "none":
@@ -235,8 +254,12 @@ async def feed_new(request: Request, user: User, days: Days = FEED_DAYS) -> dict
                     {"saved_search": search, "error": "The stored filters are not valid.", "matches": []}
                 )
                 continue
-            rows = await ss.new_matches(conn, filters, since, limit=FEED_LIMIT)
+            rows = await ss.new_matches(conn, filters, since, limit=FEED_LIMIT, viewer_user_id=user.user_id)
             groups.append({"saved_search": search, "error": None, "matches": rows})
+
+        acct_shares = await sharing.account_shares_incoming(conn, user.user_id)
+        mark_shares = await sharing.listing_mark_shares_incoming(conn, user.user_id)
+
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 f"""
@@ -257,19 +280,41 @@ async def feed_new(request: Request, user: User, days: Days = FEED_DAYS) -> dict
             await cur.execute(
                 f"""
                 SELECT {_LISTING_COLUMNS},
-                       array_agg(u.display_name ORDER BY u.display_name) AS favorite_of,
-                       max(n.updated_at) AS marked_at
+                       n.author_user_id,
+                       u.display_name AS author_name,
+                       n.updated_at AS marked_at
                   FROM core.note n
                   JOIN core.listing l ON l.id = n.entity_id
                   JOIN auth.app_user u ON u.id = n.author_user_id
                  WHERE n.entity_type = 'listing' AND n.is_favorite AND n.deleted_at IS NULL
                    AND l.hidden_at IS NULL
-                 GROUP BY l.id
-                 ORDER BY max(n.updated_at) DESC
-                 LIMIT 200
+                 ORDER BY n.updated_at DESC
+                 LIMIT 600
                 """,  # noqa: S608 - _LISTING_COLUMNS is a module constant.
             )
-            favorites = await cur.fetchall()
+            fav_rows = await cur.fetchall()
+
+        by_listing: dict[int, dict] = {}
+        for fr in fav_rows:
+            author_id = int(fr["author_user_id"])
+            lid = int(fr["id"])
+            is_mine = author_id == user.user_id
+            if not is_mine and author_id not in acct_shares and (lid, author_id) not in mark_shares:
+                continue
+            if not sharing.matches_scope(norm_scope, is_mine=is_mine):
+                continue
+            entry = by_listing.get(lid)
+            if entry is None:
+                entry = {k: v for k, v in fr.items() if k not in ("author_user_id", "author_name")}
+                entry["favorite_of"] = [fr["author_name"]]
+                by_listing[lid] = entry
+            else:
+                if fr["author_name"] not in entry["favorite_of"]:
+                    entry["favorite_of"].append(fr["author_name"])
+                    entry["favorite_of"].sort()
+                if fr["marked_at"] > entry["marked_at"]:
+                    entry["marked_at"] = fr["marked_at"]
+        favorites = sorted(by_listing.values(), key=lambda x: x["marked_at"], reverse=True)[:200]
     return scrub(
         {
             "days": days,

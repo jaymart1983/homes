@@ -197,14 +197,38 @@ async def _send_one(
     conn: AsyncConnection, egress: Any, config: cf_email.CfEmailConfig, row: Mapping[str, Any], origin: str
 ) -> str:
     """Send one row. Return "sent", "failed", "dead", "blocked" or "stop"."""
+    from scout.notify.welcome import render_welcome_email
+
     row_id = int(row["id"])
     attempts = int(row["attempts"]) + 1
     payload = row["payload"] if isinstance(row["payload"], dict) else {}
-    to = await _address(conn, row["user_id"])
-    if to is None:
-        await _finish(conn, row_id, "dead", attempts=attempts - 1, error="The person has no email address.")
-        return "dead"
-    subject, text = email_text(payload, origin)
+    kind = str(payload.get("kind") or "")
+    html_body: str | None = None
+    if kind == "welcome":
+        to = str(payload.get("to_email") or "").strip() or await _address(conn, row["user_id"])
+        if not to:
+            await _finish(
+                conn, row_id, "dead", attempts=attempts - 1, error="The person has no email address."
+            )
+            return "dead"
+        subject, text, html_body = render_welcome_email(
+            origin=origin,
+            email=to,
+            display_name=payload.get("display_name"),
+            invited_by=payload.get("invited_by"),
+            app_name=str(payload.get("app_name") or os.environ.get("SCOUT_APP_NAME") or "Scout Guide"),
+        )
+    else:
+        to = await _address(conn, row["user_id"])
+        if to is None:
+            await _finish(
+                conn, row_id, "dead", attempts=attempts - 1, error="The person has no email address."
+            )
+            return "dead"
+        subject, text = email_text(payload, origin)
+        raw_html = payload.get("html")
+        if isinstance(raw_html, str) and raw_html.strip():
+            html_body = raw_html
     try:
         await cf_email.send_email(
             egress,
@@ -214,6 +238,7 @@ async def _send_one(
             to=to,
             subject=subject,
             text=text,
+            html=html_body,
         )
     except ValueError as exc:
         if isinstance(exc, cf_email.CfEmailConfigError):

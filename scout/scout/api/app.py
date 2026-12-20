@@ -21,6 +21,7 @@ from starlette.types import Scope
 
 from scout import __version__
 from scout.api import (
+    admin_users,
     agent_air_photos,
     agent_manifest,
     area_demographics,
@@ -47,11 +48,12 @@ from scout.api import (
     pwa,
     read,
     settings_ai,
+    sharing,
 )
 from scout.api.config import Settings, load_settings
 from scout.api.db import make_pools
 from scout.api.output_filter import OutputGuardMiddleware
-from scout.auth import oauth_routes, oauth_settings
+from scout.auth import google_oidc, oauth_routes, oauth_settings
 from scout.auth import routes as auth_routes
 from scout.core import favorites  # noqa: F401 - registers the needs_research review handler (AG-12)
 from scout.explorer import quote_routes as explorer_quote_routes
@@ -135,7 +137,7 @@ class SpaStaticFiles(StaticFiles):
     index.html has "no-cache", so that a phone gets the new asset names after a deploy.
     """
 
-    _NO_FALLBACK = ("api", "_app", "map", ".well-known")
+    _NO_FALLBACK = ("api", "auth", "_app", "map", ".well-known")
     # DL-01: the deep link /map?c=... is a client route. Only the files under map/ get no fallback.
     _CLIENT_ROUTES = ("map",)
 
@@ -231,6 +233,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_routes.public_router)
     app.include_router(auth_routes.step_router)
     app.include_router(auth_routes.user_router)
+    app.include_router(google_oidc.public_router)
+    app.include_router(google_oidc.user_router)
+    app.include_router(admin_users.router)
+    app.include_router(sharing.router)
     app.include_router(read.router)
     app.include_router(listings.router)
     app.include_router(clusters.router)

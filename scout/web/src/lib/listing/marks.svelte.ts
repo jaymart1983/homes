@@ -43,8 +43,8 @@ class ListingMarks {
 	}
 	/** Listings that only AiR or AiF rated up. */
 	aiOnly = $derived(aiOnlyUp(this.rows));
-	/** Listings that a person rated down. The map hides them unless the filter includes them. */
-	dismissed = $derived(downByPerson(this.rows));
+	/** Listings that the signed-in user rated down. The map hides them unless the filter includes them. */
+	dismissed = $derived(downByPerson(this.rows, session.user?.id ?? null));
 
 	async load(signal?: AbortSignal): Promise<void> {
 		const r = await api<{ marks: Mark[] }>('/api/marks?entity_type=listing', { signal });

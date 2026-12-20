@@ -80,10 +80,31 @@ def _http(exc: store.AirError) -> HTTPException:
     return HTTPException(exc.status, exc.message, headers={"X-Scout-Error": exc.code})
 
 
+async def _check_file_thread_access(conn: psycopg.AsyncConnection, file_id: int, user_id: int) -> None:
+    from scout.core import files, sharing
+
+    row = await files.get_file(conn, file_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The File does not exist.")
+    owner_id = row.get("owner_user_id")
+    if owner_id is not None:
+        access = await sharing.check_item_access(
+            conn,
+            user_id=user_id,
+            item_type="file",
+            item_id=file_id,
+            owner_user_id=int(owner_id),
+        )
+        if access is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "The File does not exist.")
+
+
 async def _thread(conn: psycopg.AsyncConnection, thread_id: int, session: SessionInfo) -> dict[str, Any]:
     thread = await store.get_thread(conn, thread_id)
     if thread is None or not store.can_view(thread, session.user_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"The thread {thread_id} does not exist.")
+    if thread.get("file_id") is not None:
+        await _check_file_thread_access(conn, int(thread["file_id"]), session.user_id)
     return thread
 
 
@@ -92,6 +113,8 @@ async def get_thread(
     request: Request, session: Person, file_id: Annotated[int | None, Query(ge=1)] = None
 ) -> dict[str, Any]:
     async with get_pools(request).app.connection() as conn:
+        if file_id is not None:
+            await _check_file_thread_access(conn, file_id, session.user_id)
         try:
             async with conn.transaction():
                 thread = await store.thread_for(conn, user_id=session.user_id, file_id=file_id)

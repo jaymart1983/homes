@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from scout.auth.deps import check_change, get_pools, require_user
 from scout.auth.sessions import SessionInfo
+from scout.core import files, sharing
 from scout.core import mortgage as m
 from scout.core import mortgage_rates as mr
 from scout.core import mortgage_store as store
@@ -92,13 +93,85 @@ class ProfileBody(BaseModel):
 
 def _household(user: SessionInfo) -> None:
     if user.role not in HOUSEHOLD_ROLES:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the household can use the mortgage profile.")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only human accounts can use the mortgage profile.")
 
 
-async def _profile_view(conn: Any) -> dict[str, Any]:
-    profile = await store.load_profile(conn)
-    offers = await store.load_offers(conn)
-    terms = await store.load_terms(conn)
+async def _accessible_mortgage_profiles(conn: Any, user: SessionInfo) -> list[dict[str, Any]]:
+    """Return [{user_id, display_name, access, mine, has_profile}] accessible to user."""
+    acct_shares = await sharing.account_shares_incoming(conn, user.user_id)
+    item_shares = await sharing.item_shares_incoming(conn, user.user_id, "mortgage")
+    names = {u["id"]: u["display_name"] for u in await files.active_users(conn)}
+    cur = await conn.execute("SELECT user_id FROM core.mortgage_profile WHERE user_id IS NOT NULL")
+    existing_ids = {int(r[0]) for r in await cur.fetchall()}
+
+    candidate_ids = [user.user_id]
+    other_ids = sorted(set(acct_shares.keys()) | set(item_shares.keys()))
+    for oid in other_ids:
+        if oid != user.user_id and oid in names:
+            candidate_ids.append(oid)
+
+    out: list[dict[str, Any]] = []
+    for uid in candidate_ids:
+        if uid == user.user_id:
+            access: sharing.AccessLevel = "owner"
+        else:
+            best = sharing.best_permission(acct_shares.get(uid), item_shares.get(uid))
+            if best is None:
+                continue
+            access = best
+        out.append(
+            {
+                "user_id": uid,
+                "display_name": names.get(uid, user.display_name if uid == user.user_id else f"User {uid}"),
+                "access": access,
+                "mine": uid == user.user_id,
+                "has_profile": uid in existing_ids,
+            }
+        )
+    return out
+
+
+async def _resolve_target(
+    conn: Any,
+    user: SessionInfo,
+    owner_id: int | None,
+    *,
+    need_edit: bool = False,
+) -> tuple[int, sharing.AccessLevel, list[dict[str, Any]]]:
+    available = await _accessible_mortgage_profiles(conn, user)
+    by_id = {p["user_id"]: p for p in available}
+    if owner_id is not None:
+        entry = by_id.get(owner_id)
+        if entry is None:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have access to that mortgage profile.")
+        if need_edit and entry["access"] == "view":
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "You have view-only access to this mortgage profile."
+            )
+        return owner_id, entry["access"], available
+
+    # Default selection when owner_id is omitted:
+    # - Always use caller's own profile when editing, or when caller already has a saved profile.
+    # - On reads, if caller has no saved profile yet, fall back to the first shared collaborator with one.
+    mine = by_id[user.user_id]
+    if need_edit or mine["has_profile"]:
+        return user.user_id, "owner", available
+    for entry in available:
+        if not entry["mine"] and entry["has_profile"]:
+            return int(entry["user_id"]), entry["access"], available
+    return user.user_id, "owner", available
+
+
+async def _profile_view(
+    conn: Any,
+    *,
+    owner_user_id: int,
+    access: sharing.AccessLevel,
+    available: list[dict[str, Any]],
+) -> dict[str, Any]:
+    profile = await store.load_profile(conn, user_id=owner_user_id)
+    offers = await store.load_offers(conn, user_id=owner_user_id)
+    terms = await store.load_terms(conn, user_id=owner_user_id)
     rows = await store.load_rates(conn)
     p = profile or {}
     income = m.income_monthly(p.get("income_amount"), str(p.get("income_period") or "annual"))
@@ -107,7 +180,13 @@ async def _profile_view(conn: Any) -> dict[str, Any]:
     # The same order as a listing: the pinned rate, the median of the public sources, then the rate cache.
     loan = SimpleNamespace(rate_type=rate_type, term_years=int(terms.get("term_years") or 30), ltv_pct=ltv)
     market = store.market_for(terms, cast(m.Basis, loan), rows, date.today(), await store.load_quotes(conn))
+    owner_entry = next((x for x in available if x["user_id"] == owner_user_id), None)
     return {
+        "owner_user_id": owner_user_id,
+        "owner_name": owner_entry["display_name"] if owner_entry else None,
+        "access": access,
+        "mine": access == "owner",
+        "available_profiles": available,
         "profile": profile,
         "offers": offers,
         "income_monthly": round(income, 2) if income is not None else None,
@@ -119,23 +198,36 @@ async def _profile_view(conn: Any) -> dict[str, Any]:
 
 
 @router.get("/profile")
-async def get_profile(request: Request, user: User) -> dict[str, Any]:
+async def get_profile(
+    request: Request,
+    user: User,
+    owner_id: Annotated[int | None, Query(ge=1)] = None,
+) -> dict[str, Any]:
     _household(user)
     async with get_pools(request).app.connection() as conn:
-        return await _profile_view(conn)
+        target_id, access, available = await _resolve_target(conn, user, owner_id)
+        return await _profile_view(conn, owner_user_id=target_id, access=access, available=available)
 
 
 @router.put("/profile")
-async def put_profile(body: ProfileBody, request: Request, user: User) -> dict[str, Any]:
+async def put_profile(
+    body: ProfileBody,
+    request: Request,
+    user: User,
+    owner_id: Annotated[int | None, Query(ge=1)] = None,
+) -> dict[str, Any]:
     _household(user)
     async with get_pools(request).app.connection() as conn:
+        target_id, access, _ = await _resolve_target(conn, user, owner_id, need_edit=True)
         await store.save_profile(
             conn,
             body.profile.model_dump(),
             [o.model_dump() for o in body.offers],
             f"user:{user.user_id}",
+            user_id=target_id,
         )
-        return await _profile_view(conn)
+        available = await _accessible_mortgage_profiles(conn, user)
+        return await _profile_view(conn, owner_user_id=target_id, access=access, available=available)
 
 
 @router.get("/listings/{listing_id}")
@@ -143,6 +235,7 @@ async def get_listing_estimate(
     request: Request,
     user: User,
     listing_id: Annotated[int, Path(ge=1, le=2**62)],
+    owner_id: Annotated[int | None, Query(ge=1)] = None,
     down_pct: Annotated[float | None, Query(ge=0, le=100)] = None,
     down_payment: Annotated[float | None, Query(ge=0, le=100_000_000)] = None,
     rate_pct: Annotated[float | None, Query(gt=0, lt=20)] = None,
@@ -160,14 +253,15 @@ async def get_listing_estimate(
         if v is not None
     }
     async with get_pools(request).app.connection() as conn:
+        target_id, _access, _available = await _resolve_target(conn, user, owner_id)
         try:
-            est = await store.estimate_for_listing(conn, listing_id, overrides)
+            est = await store.estimate_for_listing(conn, listing_id, overrides, user_id=target_id)
         except ValueError as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
         if est is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "The listing does not exist.")
-        profile = await store.load_profile(conn) or {}
-        terms = await store.load_terms(conn)
+        profile = await store.load_profile(conn, user_id=target_id) or {}
+        terms = await store.load_terms(conn, user_id=target_id)
     # The inputs of the web calculator (lib/mortgage/calc.ts) for the temporary tweaks on the page.
     est["basis"] = {
         "price": est["price"],
@@ -202,14 +296,14 @@ class PinBody(BaseModel):
     quote_id: Annotated[int | None, Field(ge=1, le=2**62)] = None
 
 
-async def _quotes_view(conn: Any) -> dict[str, Any]:
+async def _quotes_view(conn: Any, *, owner_user_id: int) -> dict[str, Any]:
     from scout.core import mortgage_quotes as mq
     from scout.jobs import mortgage_rates as job
 
-    terms = await store.load_terms(conn)
+    terms = await store.load_terms(conn, user_id=owner_user_id)
     quotes = await store.load_quotes(conn)
     cur = await conn.execute("SELECT source, outcome, note, fetched_at FROM core.mortgage_quote_source")
-    status = {
+    status_map = {
         str(r[0]): {"outcome": r[1], "note": r[2], "fetched_at": r[3].isoformat()}
         for r in await cur.fetchall()
     }
@@ -232,7 +326,7 @@ async def _quotes_view(conn: Any) -> dict[str, Any]:
                 "kind": src.kind,
                 "note": src.note,
                 "url": src.url,
-                "status": status.get(src.key),
+                "status": status_map.get(src.key),
                 "rows": rows,
             }
         )
@@ -253,14 +347,23 @@ async def _quotes_view(conn: Any) -> dict[str, Any]:
 
 
 @router.get("/rates")
-async def get_rates(request: Request, user: User) -> dict[str, Any]:
+async def get_rates(
+    request: Request,
+    user: User,
+    owner_id: Annotated[int | None, Query(ge=1)] = None,
+) -> dict[str, Any]:
     _household(user)
     async with get_pools(request).app.connection() as conn:
-        return await _quotes_view(conn)
+        target_id, _, _ = await _resolve_target(conn, user, owner_id)
+        return await _quotes_view(conn, owner_user_id=target_id)
 
 
 @router.post("/rates/fetch")
-async def fetch_rates(request: Request, user: User) -> dict[str, Any]:
+async def fetch_rates(
+    request: Request,
+    user: User,
+    owner_id: Annotated[int | None, Query(ge=1)] = None,
+) -> dict[str, Any]:
     """Queue one fetch of the public rate sources. A fetch of the last 6 hours (setting) is reused."""
     from psycopg.types.json import Jsonb
 
@@ -268,6 +371,7 @@ async def fetch_rates(request: Request, user: User) -> dict[str, Any]:
 
     _household(user)
     async with get_pools(request).app.connection() as conn:
+        target_id, _, _ = await _resolve_target(conn, user, owner_id)
         cur = await conn.execute("SELECT value FROM ops.setting WHERE key = %s", (job.SETTING_CACHE,))
         row = await cur.fetchone()
         hours = row[0] if row and isinstance(row[0], int) and 1 <= row[0] <= 48 else 6
@@ -286,16 +390,22 @@ async def fetch_rates(request: Request, user: User) -> dict[str, Any]:
                 (job.QUOTES_QUEUE, job.QUOTES_TASK, job.QUOTES_LOCK, job.QUOTES_LOCK, Jsonb({})),
             )
             queued = await cur.fetchone() is not None
-        view = await _quotes_view(conn)
+        view = await _quotes_view(conn, owner_user_id=target_id)
     return {**view, "queued": queued, "cached": not queued and bool(total and fresh == total)}
 
 
 @router.put("/rates/pin")
-async def pin_rate(body: PinBody, request: Request, user: User) -> dict[str, Any]:
+async def pin_rate(
+    body: PinBody,
+    request: Request,
+    user: User,
+    owner_id: Annotated[int | None, Query(ge=1)] = None,
+) -> dict[str, Any]:
     _household(user)
     async with get_pools(request).app.connection() as conn:
+        target_id, _, _ = await _resolve_target(conn, user, owner_id, need_edit=True)
         try:
-            await store.set_pinned(conn, body.quote_id)
+            await store.set_pinned(conn, body.quote_id, user_id=target_id)
         except LookupError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-        return await _quotes_view(conn)
+        return await _quotes_view(conn, owner_user_id=target_id)

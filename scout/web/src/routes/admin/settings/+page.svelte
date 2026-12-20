@@ -11,11 +11,13 @@
 	import ClientRegistration from '../../../lib/admin/ClientRegistration.svelte';
 	import InfoTip from '../../../lib/admin/InfoTip.svelte';
 	import OAuthClients from '../../../lib/admin/OAuthClients.svelte';
+	import UsersAdmin from '../../../lib/admin/UsersAdmin.svelte';
 	import { api, errorText } from '../../../lib/api';
 	import { date } from '../../../lib/format';
 	import PushSettings from '../../../lib/push/PushSettings.svelte';
 	import { getBasemapPref, setBasemapPref, type BasemapPref } from '../../../lib/prefs';
 	import { session } from '../../../lib/session.svelte';
+	import AccountSharing from '../../../lib/sharing/AccountSharing.svelte';
 
 	interface SessionRow {
 		id: number;
@@ -59,6 +61,12 @@
 
 <main class="page">
 	<h1 class="sr">Settings</h1>
+
+	<AccountSharing />
+
+	{#if session.user?.role === 'admin'}
+		<UsersAdmin />
+	{/if}
 
 	<section class="card" aria-labelledby="sessions-h">
 		<h2 id="sessions-h">Sessions</h2>

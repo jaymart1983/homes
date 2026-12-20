@@ -7,6 +7,9 @@
 	import { errorText } from '../api';
 	import { dismiss } from '../components/dismiss';
 	import AddToFiles from '../files/AddToFiles.svelte';
+	import ScopeToggle from '../sharing/ScopeToggle.svelte';
+	import ShareButton from '../sharing/ShareButton.svelte';
+	import type { ShareScope } from '../sharing/api';
 	import {
 		cleanBounds,
 		cleanName,
@@ -42,6 +45,7 @@
 	const num = new Intl.NumberFormat('en-US');
 
 	let open = $state(false);
+	let scope = $state<ShareScope>('all');
 	/** The name form: a new view, a drawn polygon or the rename of one area. */
 	let form = $state<{ kind: 'view' } | { kind: 'drawn' } | { kind: 'rename'; id: number } | null>(null);
 	let name = $state('');
@@ -50,6 +54,13 @@
 	let confirmId = $state<number | null>(null);
 
 	let selected = $derived(areas.find((a) => a.id === selectedId) ?? null);
+	let visibleAreas = $derived(
+		areas.filter((a) => {
+			if (scope === 'mine') return a.mine === true;
+			if (scope === 'shared') return a.mine === false;
+			return true;
+		})
+	);
 
 	// Owner, 2026-11-18: a new area joins the data pulls. The name form shows what it adds, for example
 	// "Adds about 3 searches a day". The preview saves nothing. A failure shows no line.
@@ -179,11 +190,14 @@
 	</button>
 	{#if open}
 		<div class="menu" role="group" aria-label="Saved areas" data-testid="saved-areas-menu">
+			<div class="area-scope">
+				<ScopeToggle value={scope} onchange={(next) => (scope = next)} label="Filter saved areas" />
+			</div>
 			<ul>
 				<li>
 					<button class="row" class:current={selectedId === null} onclick={() => pick(null)} data-testid="area-none">None</button>
 				</li>
-				{#each areas as a (a.id)}
+				{#each visibleAreas as a (a.id)}
 					<li class="item" data-area={a.name}>
 						{#if form?.kind === 'rename' && form.id === a.id}
 							<form class="name" onsubmit={submit}>
@@ -198,13 +212,21 @@
 						{:else}
 							<button class="row" class:current={selectedId === a.id} onclick={() => pick(a)} title={areaTitle(a, num.format(a.listing_count))}>
 								<span class="name-text">{a.name}</span>
+								{#if a.mine === false && a.owner_name}<span class="owner-tag">{a.owner_name}</span>{/if}
 								{#if a.source === 'air' || a.source === 'aif'}<span class="ai" aria-label={a.source === 'air' ? 'by AiR' : 'by AiF'} data-testid="area-ai">✦</span>{/if}
 								{#if coverageStatus(a)}<span class="status" class:loading={a.coverage?.data === 'loading'} title={a.coverage?.note ?? ''} data-testid="area-status">{coverageStatus(a)}</span>{/if}
 								<span class="count">{num.format(a.listing_count)}</span>
 								{#if a.coverage?.parcels === false}<span class="sub" data-testid="area-parcels">No parcel data for this county</span>{/if}
 							</button>
-							<button class="icon" aria-label={`Rename ${a.name}`} title="Rename" onclick={() => startForm({ kind: 'rename', id: a.id }, a.name)}>✎</button>
-							<button class="icon" aria-label={`Delete ${a.name}`} title="Delete" onclick={() => ((confirmId = a.id), (form = null))}>×</button>
+							{#if a.mine !== false && a.created_by !== null}
+								<ShareButton itemType="saved_area" itemId={a.id} title={`Share ${a.name}`} compact />
+							{/if}
+							{#if a.access !== 'view'}
+								<button class="icon" aria-label={`Rename ${a.name}`} title="Rename" onclick={() => startForm({ kind: 'rename', id: a.id }, a.name)}>✎</button>
+							{/if}
+							{#if a.mine !== false}
+								<button class="icon" aria-label={`Delete ${a.name}`} title="Delete" onclick={() => ((confirmId = a.id), (form = null))}>×</button>
+							{/if}
 						{/if}
 					</li>
 				{/each}
@@ -233,6 +255,15 @@
 </div>
 
 <style>
+	.area-scope {
+		padding: 6px 8px 4px;
+		border-bottom: 1px solid var(--border);
+	}
+	.owner-tag {
+		font-size: 0.72rem;
+		color: var(--muted);
+		flex: none;
+	}
 	.ai {
 		color: var(--accent);
 		font-size: 0.8rem;

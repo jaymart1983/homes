@@ -220,11 +220,45 @@ def _coverage_view(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def list_areas(conn: AsyncConnection) -> list[dict[str, Any]]:
-    """Return each area that is not deleted, in dropdown order."""
+async def list_areas(
+    conn: AsyncConnection,
+    *,
+    user_id: int | None = None,
+    scope: str = "all",
+) -> list[dict[str, Any]]:
+    """Return areas visible to user_id (or all areas when user_id is None), in dropdown order."""
     cur = conn.cursor(row_factory=dict_row)
     await cur.execute(_SELECT + _ORDER, _SELECT_PARAMS)  # type: ignore[arg-type]
-    return [_view(r) for r in await cur.fetchall()]
+    rows = [_view(r) for r in await cur.fetchall()]
+    if user_id is None:
+        return rows
+
+    from scout.core import sharing
+
+    norm_scope = sharing.normalize_scope(scope)
+    acct_shares = await sharing.account_shares_incoming(conn, user_id)
+    item_shares = await sharing.item_shares_incoming(conn, user_id, "saved_area")
+    visible: list[dict[str, Any]] = []
+    for area in rows:
+        owner_id = area.get("created_by")
+        is_seed = area.get("source") == "seed" or owner_id is None
+        access = sharing.resolve_access(
+            user_id=user_id,
+            owner_user_id=int(owner_id) if owner_id is not None else None,
+            item_id=int(area["id"]),
+            acct_shares=acct_shares,
+            item_shares=item_shares,
+            seed_readable=is_seed,
+        )
+        if access is None:
+            continue
+        is_mine = access == "owner"
+        if not sharing.matches_scope(norm_scope, is_mine=is_mine):
+            continue
+        area["access"] = access
+        area["mine"] = is_mine
+        visible.append(area)
+    return visible
 
 
 async def get_area(conn: AsyncConnection, area_id: int) -> dict[str, Any] | None:
@@ -321,6 +355,24 @@ async def ids_in_geometry(conn: AsyncConnection, geometry: dict[str, Any], limit
     return [int(v) for v in row[0]] if row else []
 
 
+async def _check_seed_name_conflict(
+    conn: AsyncConnection, clean: str, *, exclude_id: int | None = None
+) -> None:
+    cur = await conn.execute(
+        """
+        SELECT 1 FROM core.saved_area
+         WHERE user_id IS NULL
+           AND deleted_at IS NULL
+           AND lower(name) = lower(%s)
+           AND (%s::bigint IS NULL OR id <> %s::bigint)
+         LIMIT 1
+        """,
+        (clean, exclude_id, exclude_id),
+    )
+    if await cur.fetchone() is not None:
+        raise DuplicateName(f'An area with the name "{clean}" exists.')
+
+
 async def create_area(
     conn: AsyncConnection,
     *,
@@ -333,6 +385,7 @@ async def create_area(
     clean = clean_name(name)
     polygon, source = _shape(bounds, geometry)
     polygon = await clean_geometry(conn, polygon, allow_multi=False)
+    await _check_seed_name_conflict(conn, clean)
     try:
         async with conn.transaction():
             cur = conn.cursor()
@@ -368,6 +421,7 @@ async def update_area(
     params: dict[str, Any] = {"id": area_id, "name": None, "geojson": None, "source": None}
     if name is not None:
         params["name"] = clean_name(name)
+        await _check_seed_name_conflict(conn, params["name"], exclude_id=area_id)
     if bounds is not None or geometry is not None:
         polygon, params["source"] = _shape(bounds, geometry)
         polygon = await clean_geometry(conn, polygon, allow_multi=False)

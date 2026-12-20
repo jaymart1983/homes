@@ -12,6 +12,8 @@
 	import { clearEstimates } from '../../lib/mortgage/estimates';
 	import RatesTable from '../../lib/mortgage/RatesTable.svelte';
 	import { EMPTY_PROFILE, type Offer, type Profile, type ProfileView } from '../../lib/mortgage/types';
+	import { session } from '../../lib/session.svelte';
+	import ShareButton from '../../lib/sharing/ShareButton.svelte';
 	import { pageFrame } from '../../lib/shell/frame.svelte';
 
 	interface OfferRow {
@@ -34,6 +36,7 @@
 	let loaded = $state(false);
 	let loadError = $state('');
 	let view = $state<ProfileView | null>(null);
+	let selectedOwnerId = $state<number | null>(null);
 	let p = $state<Profile>({ ...EMPTY_PROFILE });
 	// Text of the decimal fields. Each one is parsed at OK.
 	let t = $state({ score1: '', score2: '', downPct: '20', points: '0', pmi: '', taxSlco: '', taxUtah: '', taxOther: '', closing: '3' });
@@ -41,8 +44,13 @@
 
 	const str = (n: number | null | undefined) => (n === null || n === undefined ? '' : String(n));
 
+	function profileUrl(ownerId: number | null = selectedOwnerId): string {
+		return ownerId !== null ? `/api/mortgage/profile?owner_id=${ownerId}` : '/api/mortgage/profile';
+	}
+
 	function fill(v: ProfileView) {
 		view = v;
+		if (v.owner_user_id !== undefined) selectedOwnerId = v.owner_user_id;
 		p = { ...EMPTY_PROFILE, ...(v.profile ?? {}) };
 		t = {
 			score1: str(p.borrower1_score),
@@ -72,18 +80,27 @@
 		}));
 	}
 
+	async function loadProfile(ownerId: number | null = null) {
+		loaded = false;
+		loadError = '';
+		try {
+			fill(await api<ProfileView>(profileUrl(ownerId)));
+		} catch (err) {
+			loadError = errorText(err);
+		} finally {
+			loaded = true;
+		}
+	}
+
 	onMount(() => {
 		pageFrame.onok = save;
-		api<ProfileView>('/api/mortgage/profile')
-			.then(fill)
-			.catch((err) => (loadError = errorText(err)))
-			.finally(() => (loaded = true));
+		void loadProfile(null);
 	});
 
 	/** Read the market line again after Get rates or a pin. The form fields stay as they are. */
 	async function refreshMarket() {
 		try {
-			const v = await api<ProfileView>('/api/mortgage/profile');
+			const v = await api<ProfileView>(profileUrl());
 			if (view) view.market = v.market;
 		} catch {
 			// The line keeps the old rate.
@@ -147,7 +164,8 @@
 
 	async function save() {
 		if (!loaded || loadError) throw new Error('The profile did not load. Nothing was saved.');
-		fill(await api<ProfileView>('/api/mortgage/profile', { method: 'PUT', body: body() }));
+		if (view?.access === 'view') throw new Error('This shared mortgage profile is view-only.');
+		fill(await api<ProfileView>(profileUrl(), { method: 'PUT', body: body() }));
 		clearEstimates();
 	}
 
@@ -167,6 +185,31 @@
 	{:else if loadError}
 		<p class="error" role="alert">{loadError}</p>
 	{:else}
+		<div class="mortgage-bar">
+			{#if (view?.available_profiles?.length ?? 0) > 1}
+				<label class="switcher">
+					<span class="muted small">Profile</span>
+					<select
+						aria-label="Mortgage profile owner"
+						value={selectedOwnerId ?? ''}
+						onchange={(e) => void loadProfile(Number((e.currentTarget as HTMLSelectElement).value))}
+					>
+						{#each view?.available_profiles ?? [] as prof (prof.user_id)}
+							<option value={prof.user_id}>
+								{prof.mine ? `${prof.display_name} (Mine)` : `${prof.display_name} (${prof.access === 'edit' ? 'Can edit' : 'View only'})`}
+							</option>
+						{/each}
+					</select>
+				</label>
+			{/if}
+			{#if view?.access === 'view'}
+				<span class="muted small">View-only shared profile</span>
+			{/if}
+			{#if session.user && view?.mine !== false}
+				<ShareButton itemType="mortgage" itemId={session.user.id} title="Share my mortgage profile" />
+			{/if}
+		</div>
+
 		<section class="card" aria-labelledby="m-rate">
 			<h2 id="m-rate">Rate today <InfoTip text="Our estimated rate: the pinned rate, else the median of the public sources below, else the Freddie Mac weekly average adjusted for our credit band, LTV and loan type. An estimate, not an offer." /></h2>
 			{#if view?.market}
@@ -181,7 +224,7 @@
 		</section>
 
 		<section class="card" aria-labelledby="m-income">
-			<h2 id="m-income">Household <InfoTip text="Private. Only this app reads it. The AI sees only payments and rates." /></h2>
+			<h2 id="m-income">Household <InfoTip text="Private by default. Only you and people you share with can view it. The AI sees only computed payments and rates." /></h2>
 			<div class="row">
 				<div>
 					<label for="m-income-amt">Gross income</label>
@@ -363,6 +406,20 @@
 </main>
 
 <style>
+	.mortgage-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		margin-bottom: 12px;
+	}
+	.switcher {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		margin: 0;
+	}
 	.row {
 		display: flex;
 		gap: 8px;

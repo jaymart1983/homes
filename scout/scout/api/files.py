@@ -33,7 +33,7 @@ from scout import notify
 from scout.api.output_filter import scrub
 from scout.auth.deps import check_change, get_pools, require_user
 from scout.auth.sessions import SessionInfo
-from scout.core import files
+from scout.core import files, sharing
 
 router = APIRouter(prefix="/api", tags=["files"], dependencies=[Depends(require_user), Depends(check_change)])
 
@@ -117,8 +117,54 @@ def _actor_name(actor: str | None, names: dict[int, str]) -> str | None:
     return None
 
 
-def _file_out(row: dict[str, Any], names: dict[int, str]) -> dict[str, Any]:
-    return {**row, "updated_by_name": _actor_name(row.get("updated_by"), names)}
+def _file_out(
+    row: dict[str, Any],
+    names: dict[int, str],
+    *,
+    access: sharing.AccessLevel | None = None,
+) -> dict[str, Any]:
+    owner_id = row.get("owner_user_id")
+    owner_name = names.get(int(owner_id)) if owner_id is not None else None
+    out = {
+        **row,
+        "updated_by_name": _actor_name(row.get("updated_by"), names),
+        "owner_name": owner_name,
+    }
+    if access is not None:
+        out["access"] = access
+        out["mine"] = access == "owner"
+    return out
+
+
+async def _require_file_access(
+    conn: Any,
+    file_id: int,
+    user: SessionInfo,
+    *,
+    need_edit: bool = False,
+    owner_only: bool = False,
+) -> tuple[dict[str, Any], sharing.AccessLevel]:
+    row = await files.get_file(conn, file_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The File does not exist.")
+    owner_id = row.get("owner_user_id")
+    if owner_id is None:
+        return row, "edit"
+    access = await sharing.check_item_access(
+        conn,
+        user_id=user.user_id,
+        item_type="file",
+        item_id=file_id,
+        owner_user_id=int(owner_id),
+        need_edit=False,
+    )
+    if access is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The File does not exist.")
+    if owner_only and access != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the File owner can delete this File.")
+    if need_edit and access == "view":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You have view-only access to this File.")
+    return row, access
 
 
 def _review_out(review: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -141,8 +187,9 @@ async def list_files(
     place_id: Annotated[int | None, Query(ge=1, le=2**62)] = None,
     area_id: Annotated[int | None, Query(ge=1, le=2**62)] = None,
     file_status: Annotated[Literal["active", "archived", "all"], Query(alias="status")] = "active",
+    scope: Annotated[sharing.Scope, Query()] = "all",
 ) -> Any:
-    """List the Files, newest change first."""
+    """List the Files visible to the caller, newest change first."""
     async with get_pools(request).app.connection() as conn:
         rows = await files.list_files(
             conn,
@@ -154,13 +201,16 @@ async def list_files(
             saved_area_id=saved_area_id,
             place_id=place_id,
             area_id=area_id,
+            scope=scope,
         )
-    return _out({"files": rows})
+        names = await _names(conn)
+    enriched = [_file_out(r, names) for r in rows]
+    return _out({"files": enriched})
 
 
 @router.post("/files", status_code=status.HTTP_201_CREATED)
 async def create_file(body: CreateBody, request: Request, user: User) -> Any:
-    """Create a File."""
+    """Create a File owned by the caller."""
     async with get_pools(request).app.connection() as conn:
         try:
             file_id = await files.create_file(
@@ -173,6 +223,7 @@ async def create_file(body: CreateBody, request: Request, user: User) -> Any:
                 saved_area_id=body.saved_area_id,
                 place_id=body.place_id,
                 area_id=body.area_id,
+                owner_user_id=user.user_id,
             )
         except files.FileError as exc:
             raise _error(exc) from None
@@ -180,19 +231,17 @@ async def create_file(body: CreateBody, request: Request, user: User) -> Any:
         row = await files.get_file(conn, file_id)
         names = await _names(conn)
     assert row is not None
-    return _out({"file": _file_out(row, names)})
+    return _out({"file": _file_out(row, names, access="owner")})
 
 
 @router.get("/files/{file_id}")
 async def get_file(file_id: FileId, request: Request, user: User) -> Any:
     """Return one File with the notes, the current review and the comments. Mark the File seen."""
     async with get_pools(request).app.connection() as conn:
-        row = await files.get_file(conn, file_id)
-        if row is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "The File does not exist.")
+        row, access = await _require_file_access(conn, file_id, user)
         names = await _names(conn)
         result = {
-            "file": _file_out(row, names),
+            "file": _file_out(row, names, access=access),
             "notes": await files.notes(conn, file_id),
             "note_blocks": await files.note_blocks(conn, file_id),
             "review": _review_out(await files.current_review(conn, file_id)),
@@ -212,16 +261,17 @@ async def get_file(file_id: FileId, request: Request, user: User) -> Any:
 
 @router.get("/files/{file_id}/live")
 async def get_file_live(
-    file_id: FileId, request: Request, since: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0
+    file_id: FileId,
+    request: Request,
+    user: User,
+    since: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
 ) -> Any:
     """Return the AiR run of a File and the text when its version is newer than `since`.
 
     The File view polls this while AiR writes the File. It marks nothing seen.
     """
     async with get_pools(request).app.connection() as conn:
-        row = await files.get_file(conn, file_id)
-        if row is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "The File does not exist.")
+        row, _access = await _require_file_access(conn, file_id, user)
         version = int(row["version"])
         changed = version > since
         result = {
@@ -244,6 +294,7 @@ async def patch_file(file_id: FileId, body: PatchBody, request: Request, user: U
     """
     conflict: dict[str, Any] | None = None
     async with get_pools(request).app.connection() as conn:
+        await _require_file_access(conn, file_id, user, need_edit=True)
         try:
             if body.has_text_change() or body.visited is None:
                 await files.update_file(
@@ -286,8 +337,9 @@ async def patch_file(file_id: FileId, body: PatchBody, request: Request, user: U
 
 @router.delete("/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_file(file_id: FileId, request: Request, user: User) -> Response:
-    """Soft delete a File."""
+    """Soft delete a File (owner only)."""
     async with get_pools(request).app.connection() as conn:
+        await _require_file_access(conn, file_id, user, owner_only=True)
         try:
             await files.delete_file(conn, file_id, actor=_actor(user))
         except files.FileNotFound as exc:
@@ -299,6 +351,7 @@ async def delete_file(file_id: FileId, request: Request, user: User) -> Response
 async def put_note(file_id: FileId, body: NoteBody, request: Request, user: User) -> Any:
     """Write the note of the person. One note for each person and File."""
     async with get_pools(request).app.connection() as conn:
+        await _require_file_access(conn, file_id, user, need_edit=True)
         try:
             stamp = await files.put_note(conn, file_id, user.user_id, body.body)
         except (files.FileError, files.FileNotFound) as exc:
@@ -311,6 +364,7 @@ async def put_note(file_id: FileId, body: NoteBody, request: Request, user: User
 async def add_note_block(file_id: FileId, body: NoteBody, request: Request, user: User) -> Any:
     """Add a block of the person at the end of the Notes (round 4)."""
     async with get_pools(request).app.connection() as conn:
+        await _require_file_access(conn, file_id, user, need_edit=True)
         try:
             block = await files.add_note_block(conn, file_id, user.user_id, body.body)
         except (files.FileError, files.FileNotFound) as exc:
@@ -325,6 +379,7 @@ async def put_note_block(
 ) -> Any:
     """Change a block of the person. An empty text deletes it. A block of another author gives 403."""
     async with get_pools(request).app.connection() as conn:
+        await _require_file_access(conn, file_id, user, need_edit=True)
         try:
             async with conn.transaction():
                 block = await files.edit_note_block(conn, file_id, block_id, user.user_id, body.body)
@@ -341,8 +396,33 @@ async def put_note_block(
 
 @router.post("/files/{file_id}/review", status_code=status.HTTP_201_CREATED)
 async def request_review(file_id: FileId, body: ReviewBody, request: Request, user: User) -> Any:
-    """Flag the File for review by the other person. Notify the reviewer."""
+    """Flag the File for review by another person. Grants view share if owner and notifies the reviewer."""
     async with get_pools(request).app.connection() as conn:
+        row, access = await _require_file_access(conn, file_id, user, need_edit=True)
+        owner_id = row.get("owner_user_id")
+        if owner_id is not None:
+            reviewer_access = await sharing.check_item_access(
+                conn,
+                user_id=body.reviewer_user_id,
+                item_type="file",
+                item_id=file_id,
+                owner_user_id=int(owner_id),
+            )
+            if reviewer_access is None:
+                if access == "owner":
+                    await sharing.upsert_item_share(
+                        conn,
+                        owner_user_id=user.user_id,
+                        shared_with_user_id=body.reviewer_user_id,
+                        item_type="file",
+                        item_id=file_id,
+                        permission="view",
+                    )
+                else:
+                    raise HTTPException(
+                        status.HTTP_403_FORBIDDEN,
+                        "That person does not have access to this File.",
+                    )
         try:
             review = await files.request_review(
                 conn,
@@ -353,8 +433,6 @@ async def request_review(file_id: FileId, body: ReviewBody, request: Request, us
             )
         except (files.FileNotFound, files.ReviewError) as exc:
             raise _error(exc) from None
-        row = await files.get_file(conn, file_id)
-        assert row is not None
         who = user.display_name or "The other person"
         await notify.send(
             conn,
@@ -372,12 +450,11 @@ async def request_review(file_id: FileId, body: ReviewBody, request: Request, us
 async def finish_review(file_id: FileId, request: Request, user: User) -> Any:
     """End the open review. Notify the other person of the review."""
     async with get_pools(request).app.connection() as conn:
+        row, _access = await _require_file_access(conn, file_id, user)
         try:
             review = await files.finish_review(conn, file_id, user_id=user.user_id)
         except (files.FileNotFound, files.ReviewError) as exc:
             raise _error(exc) from None
-        row = await files.get_file(conn, file_id)
-        assert row is not None
         reviewer, requester = review["reviewer_user_id"], review["requested_by"]
         other = requester if user.user_id == reviewer else reviewer
         if other != user.user_id:
@@ -396,14 +473,13 @@ async def finish_review(file_id: FileId, request: Request, user: User) -> Any:
 
 @router.post("/files/{file_id}/comments", status_code=status.HTTP_201_CREATED)
 async def add_comment(file_id: FileId, body: CommentBody, request: Request, user: User) -> Any:
-    """Add a comment. Notify the other person."""
+    """Add a comment. Notify the collaborators on this File."""
     async with get_pools(request).app.connection() as conn:
+        row, _access = await _require_file_access(conn, file_id, user)
         try:
             comment = await files.add_comment(conn, file_id, user_id=user.user_id, body=body.body)
         except (files.FileError, files.FileNotFound) as exc:
             raise _error(exc) from None
-        row = await files.get_file(conn, file_id)
-        assert row is not None
         who = user.display_name or "The other person"
         for other in await files.other_parties(conn, file_id, user.user_id):
             await notify.send(

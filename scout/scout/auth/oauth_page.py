@@ -108,15 +108,21 @@ def consent_page(
     pending: bool = False,
     offered: tuple[str, ...] = cfg.ALL_SCOPES,
     resource_name: str = "Scout Guide",
+    signed_in_as: str | None = None,
+    csrf_token: str | None = None,
 ) -> str:
     """Return the consent page. params holds the authorization request values for the hidden fields.
 
     offered holds the scopes that the requested resource permits. The page shows no box for another scope.
+    When signed_in_as is set (Google OIDC session), password and TOTP fields are omitted and a hidden
+    CSRF token is included instead.
     """
     hidden = "".join(
         f'<input type="hidden" name="{escape(name, quote=True)}" value="{escape(value, quote=True)}">'
         for name, value in params.items()
     )
+    if csrf_token:
+        hidden += f'<input type="hidden" name="csrf_token" value="{escape(csrf_token, quote=True)}">'
     note = ""
     if new_redirect:
         note = (
@@ -139,6 +145,17 @@ def consent_page(
             f"<span>{escape(SCOPE_TEXT[cfg.SCOPE_WRITE])}</span></label>"
         )
     err = f'<p class="err" role="alert">{escape(error)}</p>' if error else ""
+    if signed_in_as:
+        cred_block = f'<p class="muted">Signed in as <strong>{escape(signed_in_as)}</strong>.</p>'
+    else:
+        cred_block = f"""
+  <label for="username">Scout user name</label>
+  <input type="text" id="username" name="username" value="{escape(username, quote=True)}"
+    autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64">
+  <label for="password">Password</label>
+  <input type="password" id="password" name="password" autocomplete="current-password" maxlength="1024">
+  <label for="totp">TOTP code</label>
+  <input type="text" id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="10">"""
     body = f"""
 <h1>Connect an AI app to Scout</h1>
 <div class="card">
@@ -150,7 +167,7 @@ def consent_page(
     <span class="uri">{escape(redirect_uri)}</span></div>
   {note}
 </div>
-<div class="warn">Approve only a connection that you started in Claude or Gemini a moment ago.
+<div class="warn">Approve only a connection that you started in an AI app a moment ago.
 If you did not start it, select Deny.</div>
 <form method="post" action="/authorize" class="card" autocomplete="off">
   {err}
@@ -159,13 +176,7 @@ If you did not start it, select Deny.</div>
   <label class="scope"><input type="checkbox" checked disabled>
     <span>{escape(SCOPE_TEXT[cfg.SCOPE_READ])}</span></label>
   {write_box}
-  <label for="username">Scout user name</label>
-  <input type="text" id="username" name="username" value="{escape(username, quote=True)}"
-    autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64">
-  <label for="password">Password</label>
-  <input type="password" id="password" name="password" autocomplete="current-password" maxlength="1024">
-  <label for="totp">TOTP code</label>
-  <input type="text" id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="10">
+  {cred_block}
   <div class="buttons">
     <button type="submit" name="decision" value="deny">Deny</button>
     <button type="submit" name="decision" value="approve" class="primary">Approve</button>

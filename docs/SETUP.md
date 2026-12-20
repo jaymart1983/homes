@@ -110,6 +110,8 @@ chmod 400 "$BASE/secrets/"*
   - `SCOUT_IMG_PROXY_ORIGIN=https://img.example.com`
   - `SCOUT_IMG_PROXY_KEY=<shared 32-byte base64 key>`
   - `TUNNEL_TOKEN=<Cloudflare Tunnel token>` (see Section 3)
+  - `SCOUT_GOOGLE_CLIENT_ID=<Google OAuth 2.0 Web client ID>` and `SCOUT_GOOGLE_CLIENT_SECRET=<client secret>` (see Section 5)
+  - `SCOUT_ADMIN_EMAILS=user@example.com` (bootstrap admin email for first Google sign-in; optional comma-separated `SCOUT_ALLOWED_EMAILS` for additional bootstrap users)
   - `SCOUT_APP_NAME=Scout Guide` and `SCOUT_APP_SHORT_NAME=Scout` (optional PWA display name)
 - **`worker.env`**: set `SCOUT_DB_WORKER_PASSWORD`, `SCOUT_IMG_PROXY_KEY`, `SCOUT_IMG_PROXY_ORIGIN`, `SCOUT_VAPID_SUBJECT=https://scout.example.com` (and VAPID keys once generated in Section 6).
 
@@ -202,19 +204,29 @@ SQL
 
 ---
 
-## 5. Create Your First Admin User
+## 5. Sign In with Google & Invite Users
 
-Create your admin account interactively inside the running `app` container (passwords are prompted without echo):
+### 5.1 Configure Google OIDC
 
-```bash
-./dc.sh exec app python -m scout.auth.cli create-user yourname "Your Name" admin
-```
+1. In [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services → Credentials**, create an **OAuth 2.0 Client ID** of type **Web application**.
+2. Add your Authorized Redirect URI:
+   ```text
+   https://scout.example.com/auth/google/callback
+   ```
+3. Put the client ID and client secret into `$BASE/env/app.env` (`SCOUT_GOOGLE_CLIENT_ID`, `SCOUT_GOOGLE_CLIENT_SECRET`), set `SCOUT_ADMIN_EMAILS=user@example.com`, and restart `app`.
+4. Open `https://scout.example.com` and click **Sign in with Google**.
 
-Open `https://scout.example.com`, log in, and complete TOTP (authenticator app) enrollment on first sign-in. You can add additional household members with role `member`.
+### 5.2 Invite Family & Friends (Welcome Email) and Share Data
 
-To install Scout as a **PWA** on mobile:
-- **iOS (Safari):** Open `https://scout.example.com` → tap **Share** → **Add to Home Screen**.
-- **Android / Desktop (Chrome):** Tap the **Install app** prompt (or Profile menu → **Install app**).
+- **Allowlist & HTML welcome email:** In **Admin → Settings → Allowed users**, add any Google email address (as `Member` or `Admin`). Leaving **Send HTML welcome email with login link** checked queues a branded welcome email through `ops.outbox` → `worker` → Cloudflare Email Sending (requires `cf_email_token` in `$BASE/secrets/` and the `cloudflare-email` provider enabled).
+- **Private by default, share on demand:** Each user's ratings, favorites, notes, Files, saved searches, saved areas, mortgage profile, and main AiR chat are isolated to that user.
+  - **Whole-account collaboration:** Under **Settings → Sharing & collaboration**, share your entire account (`Can edit` or `Can view`) with a partner or family member. Collaborators see blended data with a quick **All / Mine / Shared** filter (main AiR chat stays personal).
+  - **Granular item sharing:** Use the **Share** button on any individual File, Saved Area, Saved Search, Listing rating, or Mortgage profile to share just that item.
+
+### 5.3 Install as a Mobile PWA
+
+- **iOS (Safari):** Open `https://scout.example.com` → tap **Share** → **Add to Home Screen**. Because iOS Home Screen web apps keep separate cookies from Safari, generate a 2-minute 6-digit code under **Settings → Home Screen sign-in code** in Safari and enter it on the Home Screen app login screen.
+- **Android / Desktop (Chrome):** Tap the **Install app** prompt (or browser menu → **Install app**).
 
 ---
 

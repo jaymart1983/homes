@@ -14,6 +14,7 @@
 	import { createFile, fileFor, MAX_TITLE } from '../files/api';
 	import { filesStore } from '../files/files.svelte';
 	import { session } from '../session.svelte';
+	import ShareButton from '../sharing/ShareButton.svelte';
 	import IconGlyph from './IconGlyph.svelte';
 	import type { IconName } from './icons';
 	import { outsideLinks } from './links';
@@ -185,6 +186,7 @@
 				data-sveltekit-reload><IconGlyph name={LINK_ICON[link.key]} size={16} /></a
 			>
 		{/each}
+		<ShareButton itemType="listing_mark" itemId={listing.id} title="Share my rating on this listing" compact allowEdit={false} />
 	</div>
 	{#if others.length}
 		<p class="others" data-testid="rated-by">

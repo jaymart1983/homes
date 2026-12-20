@@ -177,10 +177,15 @@ def test_bad_shapes_give_422(one: TestClient) -> None:
 def test_duplicate_name_gives_409(one: TestClient, two: TestClient) -> None:
     name = _name("Twice")
     _create(one, name=name, bounds=BOX)
-    r = two.post("/api/saved-areas", json={"name": name.upper(), "bounds": BOX}, headers=_csrf(two))
+    # Same user gets 409 on case-insensitive duplicate.
+    r = one.post("/api/saved-areas", json={"name": name.upper(), "bounds": BOX}, headers=_csrf(one))
     assert r.status_code == 409, r.text
+    # Colliding with a seed area gives 409.
     r = one.post("/api/saved-areas", json={"name": "utah", "bounds": BOX}, headers=_csrf(one))
     assert r.status_code == 409, r.text
+    # A different user can use the same name for their own private saved area.
+    r = two.post("/api/saved-areas", json={"name": name.upper(), "bounds": BOX}, headers=_csrf(two))
+    assert r.status_code == 201, r.text
 
 
 def test_rename_reshape_and_delete(one: TestClient) -> None:
@@ -209,8 +214,17 @@ def test_rename_reshape_and_delete(one: TestClient) -> None:
 def test_both_persons_see_the_areas(one: TestClient, two: TestClient) -> None:
     name = _name("Shared")
     area = _create(one, name=name, bounds=BOX)
+    # Private by default until shared.
+    assert name not in _names(two)
+    two_id = two.get("/api/auth/me").json()["id"]
+    r_share = one.post(
+        "/api/sharing/account",
+        json={"user_id": two_id, "permission": "edit"},
+        headers=_csrf(one),
+    )
+    assert r_share.status_code == 201, r_share.text
     assert name in _names(two)
-    # The other person can rename it too.
+    # The edit collaborator can rename it too.
     r = two.patch(f"/api/saved-areas/{area['id']}", json={"name": name + " 2"}, headers=_csrf(two))
     assert r.status_code == 200, r.text
     assert name + " 2" in _names(one)

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hmac
 import json
 import logging
 import re
@@ -30,7 +31,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 import psycopg
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from psycopg.rows import dict_row
 
 from scout.auth import oauth_config as cfg
@@ -50,6 +51,7 @@ from scout.auth.oauth_store import (
     verify_client_secret,
 )
 from scout.auth.routes import totp_context
+from scout.auth.sessions import CSRF_COOKIE, SESSION_COOKIE, csrf_hash, lookup_session
 
 log = logging.getLogger("scout.oauth")
 
@@ -333,15 +335,45 @@ async def cors_preflight() -> Response:
     return Response(status_code=204, headers=CORS)
 
 
+def _use_session_consent(settings, target: res.ProtectedResource) -> bool:
+    """Human MCP consent uses the active Google-authenticated session when Google OIDC is enabled."""
+    return bool(settings.google_enabled and target is not res.AGENT_MCP)
+
+
+async def _session_from_request(conn, settings, request: Request):
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token or len(token) > 200:
+        return None
+    session = await lookup_session(conn, settings.session_key, token)
+    if session is None or not session.mfa_passed:
+        return None
+    return session
+
+
 @router.get("/authorize")
 async def authorize_page(request: Request) -> Response:
     """Show the consent page for a valid authorization request."""
     settings = get_settings(request)
     pools = get_pools(request)
+    signed_in_as: str | None = None
+    csrf_token: str | None = None
     try:
         params = _query_params(request)
         async with pools.app.connection() as conn:
             req = await validate_auth_request(conn, settings.public_origin, params)
+            if _use_session_consent(settings, req.target):
+                session = await _session_from_request(conn, settings, request)
+                if session is None or session.role not in req.target.roles:
+                    next_target = "/authorize"
+                    if request.url.query:
+                        next_target = f"/authorize?{request.url.query}"
+                    return RedirectResponse(
+                        f"/auth/google/start?{urlencode({'next': next_target})}",
+                        status_code=302,
+                        headers=PAGE_HEADERS,
+                    )
+                signed_in_as = session.email or session.display_name or session.username
+                csrf_token = request.cookies.get(CSRF_COOKIE) or ""
     except PageError as exc:
         return _html(oauth_page.error_page(str(exc)), 400)
     except RedirectError as exc:
@@ -357,6 +389,8 @@ async def authorize_page(request: Request) -> Response:
             offered=req.target.scopes,
             resource_name=req.target.name,
             pending=req.client.pending,
+            signed_in_as=signed_in_as,
+            csrf_token=csrf_token,
         )
     )
 
@@ -367,6 +401,29 @@ class _Login:
     ok: bool = False
     blocked: bool = False
     role: str | None = None
+    signed_in_as: str | None = None
+
+
+async def _check_session_approval(
+    conn, request: Request, settings, form: dict[str, str], roles: frozenset[str]
+) -> _Login:
+    """Verify the active Google-authenticated session and hidden CSRF form token."""
+    session = await _session_from_request(conn, settings, request)
+    if session is None or session.role not in roles:
+        return _Login(ok=False)
+    sent_csrf = form.get("csrf_token", "")
+    if (
+        not sent_csrf
+        or session.csrf_token_hash is None
+        or not hmac.compare_digest(csrf_hash(settings.session_key, sent_csrf), session.csrf_token_hash)
+    ):
+        return _Login(ok=False, signed_in_as=session.email or session.display_name or session.username)
+    return _Login(
+        user_id=session.user_id,
+        ok=True,
+        role=session.role,
+        signed_in_as=session.email or session.display_name or session.username,
+    )
 
 
 async def _check_login(
@@ -423,7 +480,7 @@ async def _use_totp_step(conn, user_id: int, step: int) -> bool:
 
 @router.post("/authorize")
 async def authorize_decision(request: Request) -> Response:
-    """Approve or deny an authorization request. Approval needs the password and a TOTP code."""
+    """Approve or deny an authorization request."""
     settings = get_settings(request)
     pools = get_pools(request)
     iss = cfg.issuer(settings.public_origin)
@@ -452,11 +509,20 @@ async def authorize_decision(request: Request) -> Response:
                 values["state"] = req.state
             values["iss"] = iss
             return _html(oauth_page.return_page(label, with_query(req.redirect_uri, values), approved=False))
-        login = await _check_login(conn, request, settings, form, req.target.roles)
+        session_mode = _use_session_consent(settings, req.target)
+        if session_mode:
+            login = await _check_session_approval(conn, request, settings, form, req.target.roles)
+        else:
+            login = await _check_login(conn, request, settings, form, req.target.roles)
         if login.blocked or not login.ok or login.user_id is None:
-            message = (
-                "Too many failed attempts. Wait 15 minutes and try again." if login.blocked else _BAD_LOGIN
-            )
+            if session_mode:
+                message = "Your Scout session expired or the page token did not match. Reload and try again."
+            else:
+                message = (
+                    "Too many failed attempts. Wait 15 minutes and try again."
+                    if login.blocked
+                    else _BAD_LOGIN
+                )
             result = _html(
                 oauth_page.consent_page(
                     client_name=label,
@@ -470,6 +536,8 @@ async def authorize_decision(request: Request) -> Response:
                     username=form.get("username", "")[:64],
                     error=message,
                     pending=req.client.pending,
+                    signed_in_as=login.signed_in_as if session_mode else None,
+                    csrf_token=(request.cookies.get(CSRF_COOKIE) or "") if session_mode else None,
                 ),
                 429 if login.blocked else 401,
             )

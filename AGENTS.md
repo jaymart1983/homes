@@ -28,6 +28,7 @@ These invariants are enforced by CI and must never be weakened:
    - Never run plain `wrangler dev` on `scout-img-proxy` or `scout-egress` (local dev uses the host IP); use `wrangler deploy` or `wrangler dev --remote`.
 5. **Output scrub (E-8):** `OutputGuardMiddleware` (`scout/scout/api/output_filter.py`) strips portal image URLs from API responses.
 6. **Secret isolation (S5):** `app` holds no third-party API keys, no worker password, and no `scout_owner` password. Only `worker` mounts `/run/secrets/*`. Only `migrate` holds `scout_owner`.
+7. **Google OIDC & Per-User Isolation:** Human logins use Google OIDC (`scout/scout/auth/google_oidc.py`, with outbound calls isolated in `scout/scout/egress/google_oidc.py`) against an email allowlist managed via `POST /api/admin/users` (which queues HTML welcome emails through `ops.outbox` → `worker` → `cf_email.py`). Personal data (Files, Saved Areas, Saved Searches, Listing marks/ratings, Mortgage profiles) is private per user by default and shared explicitly via `core.account_share` or `core.item_share` (`scout/scout/core/sharing.py`).
 
 ---
 

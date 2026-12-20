@@ -10,6 +10,9 @@
 	import { api, errorText } from '../api';
 	import { count, date, price } from '../format';
 	import type { Area } from '../search/search';
+	import ScopeToggle from '../sharing/ScopeToggle.svelte';
+	import ShareButton from '../sharing/ShareButton.svelte';
+	import type { ShareScope } from '../sharing/api';
 	import type { SavedSearch } from './saved';
 
 	interface Counts {
@@ -47,6 +50,7 @@
 	let areas = $state<Area[]>([]);
 	let areaId = $state<number | null>(readArea());
 	let days = $state(7);
+	let scope = $state<ShareScope>('all');
 	let counts = $state<Counts | null>(null);
 	let feed = $state<FeedNew | null>(null);
 	let error = $state('');
@@ -102,7 +106,8 @@
 
 	$effect(() => {
 		const ctrl = new AbortController();
-		api<FeedNew>(`/api/feed/new?days=${days}`, { signal: ctrl.signal })
+		const sq = scope !== 'all' ? `&scope=${scope}` : '';
+		api<FeedNew>(`/api/feed/new?days=${days}${sq}`, { signal: ctrl.signal })
 			.then((r) => (feed = r))
 			.catch((err) => {
 				if (!ctrl.signal.aborted) error = errorText(err);
@@ -137,6 +142,10 @@
 	</div>
 </div>
 
+<div class="scope-row">
+	<ScopeToggle value={scope} onchange={(next) => (scope = next)} label="Filter saved searches and favorites" />
+</div>
+
 <div class="counts" data-testid="feed-counts" aria-live="polite">
 	<div class="count"><span class="n" data-testid="count-new">{counts ? counts.new : '…'}</span><span>New</span></div>
 	<div class="count"><span class="n" data-testid="count-active">{counts ? counts.active : '…'}</span><span>Active</span></div>
@@ -151,7 +160,12 @@
 	<h2>Saved searches</h2>
 	{#each feed.saved_searches as g (g.saved_search.id)}
 		<section class="card">
-			<h3>{g.saved_search.name} <span class="muted small">({g.saved_search.mine ? 'yours' : g.saved_search.user_name}, {g.saved_search.notify})</span></h3>
+			<div class="card-head">
+				<h3>{g.saved_search.name} <span class="muted small">({g.saved_search.mine ? 'yours' : g.saved_search.user_name}, {g.saved_search.notify})</span></h3>
+				{#if g.saved_search.mine}
+					<ShareButton itemType="saved_search" itemId={g.saved_search.id} title={`Share ${g.saved_search.name}`} compact />
+				{/if}
+			</div>
 			{#if g.error}
 				<p class="error">{g.error}</p>
 			{:else if g.matches.length === 0}
@@ -196,6 +210,15 @@
 		display: grid;
 		grid-template-columns: 2fr 1fr;
 		gap: 0 10px;
+	}
+	.scope-row {
+		margin-top: 10px;
+	}
+	.card-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 8px;
 	}
 	.counts {
 		display: grid;

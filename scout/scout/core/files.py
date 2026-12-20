@@ -119,7 +119,7 @@ def listing_ids(listing_id: int | None, body: str, limit: int = MAX_LISTING_IDS)
 
 _FILE_COLUMNS = """
 f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.place_id, f.area_id, f.body_md, f.created_by,
-f.created_by_user_id,
+f.created_by_user_id, f.owner_user_id,
 f.updated_by, f.source_run_id, f.status, f.version, f.created_at, f.updated_at, f.visited_at,
 f.summary_md, f.summary_at
 """
@@ -149,16 +149,17 @@ async def list_files(
     saved_area_id: int | None = None,
     place_id: int | None = None,
     area_id: int | None = None,
+    scope: str = "all",
 ) -> list[dict[str, Any]]:
-    """Return the Files, newest change first. Each row has an excerpt, the current review and unread.
+    """Return the Files visible to user_id, newest change first.
 
-    research_new is true when an AiR research run of the File finished after the last open of the reader.
-
-    q: words in the title or the text. status: "active", "archived" or None for both.
-    user_id: the reader. unread is true when another actor changed the File, wrote a note or a comment after
-    the last open of the reader. With no reader, unread is false.
+    When user_id is provided, files are filtered to the user's own Files plus Files shared via
+    core.account_share or core.item_share (respecting scope='all'|'mine'|'shared').
     """
+    from scout.core import sharing
+
     limit = max(1, min(int(limit), 500))
+    norm_scope = sharing.normalize_scope(scope)
     where = ["f.deleted_at IS NULL"]
     params: dict[str, Any] = {"limit": limit, "me": user_id, "actor": f"user:{user_id}"}
     if status is not None:
@@ -184,11 +185,42 @@ async def list_files(
         key = f"w{i}"
         params[key] = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         where.append(f"(f.title ILIKE %({key})s OR f.body_md ILIKE %({key})s)")
+
+    acct_shares: dict[int, sharing.Permission] = {}
+    item_shares: dict[int, sharing.Permission] = {}
+    if user_id is not None:
+        acct_shares = await sharing.account_shares_incoming(conn, user_id)
+        item_shares = await sharing.item_shares_incoming(conn, user_id, "file")
+        if norm_scope == "mine":
+            where.append("f.owner_user_id = %(me)s")
+        elif norm_scope == "shared":
+            shared_owners = list(acct_shares.keys())
+            shared_ids = list(item_shares.keys())
+            clauses = ["f.owner_user_id IS NULL"]
+            if shared_owners:
+                params["shared_owners"] = shared_owners
+                clauses.append("f.owner_user_id = ANY(%(shared_owners)s)")
+            if shared_ids:
+                params["shared_ids"] = shared_ids
+                clauses.append("f.id = ANY(%(shared_ids)s)")
+            where.append("(f.owner_user_id IS DISTINCT FROM %(me)s AND (" + " OR ".join(clauses) + "))")
+        else:
+            shared_owners = list(acct_shares.keys())
+            shared_ids = list(item_shares.keys())
+            clauses = ["f.owner_user_id = %(me)s", "f.owner_user_id IS NULL"]
+            if shared_owners:
+                params["shared_owners"] = shared_owners
+                clauses.append("f.owner_user_id = ANY(%(shared_owners)s)")
+            if shared_ids:
+                params["shared_ids"] = shared_ids
+                clauses.append("f.id = ANY(%(shared_ids)s)")
+            where.append("(" + " OR ".join(clauses) + ")")
+
     cur = conn.cursor(row_factory=dict_row)
     await cur.execute(
         f"""
         SELECT f.id, f.title, f.kind, f.listing_id, f.saved_area_id, f.place_id, f.area_id,
-               f.body_md AS body_md,
+               f.body_md AS body_md, f.owner_user_id,
                f.created_by, f.updated_by, f.status, f.version, f.created_at, f.updated_at, f.visited_at,
                f.summary_md, f.summary_at,
                (SELECT max(ar.finished_at) FROM core.air_run ar
@@ -233,6 +265,23 @@ async def list_files(
             if review_id is None
             else {"id": review_id, "state": state, "reviewer_user_id": reviewer, "requested_by": requested_by}
         )
+        if user_id is not None:
+            owner_id = row.get("owner_user_id")
+            if owner_id is None:
+                access = "edit"
+            else:
+                access = (
+                    sharing.resolve_access(
+                        user_id=user_id,
+                        owner_user_id=int(owner_id),
+                        item_id=int(row["id"]),
+                        acct_shares=acct_shares,
+                        item_shares=item_shares,
+                    )
+                    or "view"
+                )
+            row["access"] = access
+            row["mine"] = access == "owner"
         out.append(row)
     return out
 
@@ -252,16 +301,18 @@ async def create_file(
     source_run_id: int | None = None,
     place_id: int | None = None,
     area_id: int | None = None,
+    owner_user_id: int | None = None,
 ) -> int:
     """Create a File. Return its id."""
     user_id = actor_user_id(actor)
+    effective_owner = owner_user_id if owner_user_id is not None else user_id
     if kind not in KINDS:
         raise FileError("The kind must be house, neighborhood, research or note.")
     cur = await conn.execute(
         """
         INSERT INTO core.file (title, kind, listing_id, saved_area_id, place_id, area_id, body_md, created_by,
-                               created_by_user_id, updated_by, source_run_id)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                               created_by_user_id, owner_user_id, updated_by, source_run_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
         (
@@ -274,6 +325,7 @@ async def create_file(
             _check_body(body_md or ""),
             actor,
             user_id,
+            effective_owner,
             actor,
             source_run_id,
         ),
@@ -654,13 +706,24 @@ async def add_comment(conn: AsyncConnection, file_id: int, *, user_id: int, body
 async def other_parties(conn: AsyncConnection, file_id: int, user_id: int) -> list[int]:
     """Return the persons to notify about a comment of the user.
 
-    During an open review: the other person of the review. Else: each other active person.
+    During an open review: the other person of the review. Else: owner and collaborators with access.
     """
+    from scout.core import sharing
+
     review = await current_review(conn, file_id)
     if review is not None and review["state"] == "open":
         parties = {review["requested_by"], review["reviewer_user_id"]}
         if user_id in parties:
             return sorted(parties - {user_id})
+    row = await get_file(conn, file_id)
+    if row is not None and row.get("owner_user_id") is not None:
+        recipients = await sharing.users_with_item_access(
+            conn,
+            item_type="file",
+            item_id=file_id,
+            owner_user_id=int(row["owner_user_id"]),
+        )
+        return sorted(recipients - {user_id})
     return [u["id"] for u in await active_users(conn) if u["id"] != user_id]
 
 

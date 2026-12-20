@@ -195,7 +195,20 @@ export interface Offer {
 	notes: string;
 }
 
+export interface AvailableMortgageProfile {
+	user_id: number;
+	display_name: string;
+	access: 'owner' | 'edit' | 'view';
+	mine: boolean;
+	has_profile: boolean;
+}
+
 export interface ProfileView {
+	owner_user_id?: number;
+	owner_name?: string | null;
+	access?: 'owner' | 'edit' | 'view';
+	mine?: boolean;
+	available_profiles?: AvailableMortgageProfile[];
 	profile: Profile | null;
 	offers: Offer[];
 	income_monthly: number | null;

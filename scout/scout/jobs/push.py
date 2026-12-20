@@ -437,7 +437,7 @@ async def queue_matches(pool: AsyncConnectionPool, *, now: datetime | None = Non
         cur = conn.cursor(row_factory=dict_row)
         await cur.execute(
             """
-            SELECT id, name, filters, created_at, coalesce(%s::timestamptz, now()) AS now
+            SELECT id, user_id, name, filters, created_at, coalesce(%s::timestamptz, now()) AS now
               FROM core.saved_search
              WHERE notify = 'push' AND entity_type = 'listing'
              ORDER BY id
@@ -447,6 +447,7 @@ async def queue_matches(pool: AsyncConnectionPool, *, now: datetime | None = Non
         searches = await cur.fetchall()
         for search in searches:
             sid = int(search["id"])
+            owner_id = int(search["user_id"])
             result.searches += 1
             try:
                 filters = ss.parse_filters(search["filters"])
@@ -455,7 +456,7 @@ async def queue_matches(pool: AsyncConnectionPool, *, now: datetime | None = Non
                 result.skipped.append(sid)
                 continue
             since = max(search["created_at"], search["now"] - LOOKBACK)
-            rows = await ss.new_matches(conn, filters, since)
+            rows = await ss.new_matches(conn, filters, since, viewer_user_id=owner_id)
             if not rows:
                 continue
             async with conn.transaction():
@@ -476,7 +477,9 @@ async def queue_matches(pool: AsyncConnectionPool, *, now: datetime | None = Non
                 batch = min(int(row_id) for row_id, _ in added)
                 payload = match_payload(str(search["name"]), fresh, sid)
                 result.matches += len(fresh)
-                result.messages += await queue_messages(conn, payload, f"push:ss:{sid}:m:{batch}")
+                result.messages += await queue_messages(
+                    conn, payload, f"push:ss:{sid}:m:{batch}", user_id=owner_id
+                )
     if result.messages:
         log.info("The push job queued %s push messages for %s new matches.", result.messages, result.matches)
     return result

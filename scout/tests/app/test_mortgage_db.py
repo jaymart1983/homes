@@ -147,7 +147,7 @@ def test_profile_save_and_listing_estimate(client: TestClient, db: psycopg.Conne
     }
     assert body["market"]["source"] == "pmms" and body["market"]["rate_pct"] == 6.75
     assert client.get("/api/mortgage/profile").json()["offers"][0]["notes"] == "private note"
-    terms = db.execute("SELECT terms FROM core.mortgage_terms").fetchone()
+    terms = db.execute("SELECT terms FROM core.mortgage_terms WHERE user_id = 1").fetchone()
     assert terms is not None
     text = json.dumps(terms[0])
     for word in (*PRIVATE, "private note"):

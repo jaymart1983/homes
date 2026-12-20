@@ -46,6 +46,10 @@ export interface FileTile {
 	summary_md?: string;
 	/** A research run of the File finished after the last open of this person (owner, 2026-11-18). */
 	research_new?: boolean;
+	owner_user_id?: number | null;
+	owner_name?: string | null;
+	access?: 'owner' | 'edit' | 'view';
+	mine?: boolean;
 }
 
 export interface FileDoc {
@@ -65,6 +69,10 @@ export interface FileDoc {
 	visited_at?: string | null;
 	/** See FileTile.summary_md. */
 	summary_md?: string;
+	owner_user_id?: number | null;
+	owner_name?: string | null;
+	access?: 'owner' | 'edit' | 'view';
+	mine?: boolean;
 }
 
 export interface FileNote {
@@ -112,9 +120,12 @@ export class ConflictError extends Error {
 	}
 }
 
-export function listFiles(q = ''): Promise<{ files: FileTile[] }> {
-	const query = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
-	return api<{ files: FileTile[] }>(`/api/files${query}`);
+export function listFiles(q = '', scope: 'all' | 'mine' | 'shared' = 'all'): Promise<{ files: FileTile[] }> {
+	const params = new URLSearchParams();
+	if (q.trim()) params.set('q', q.trim());
+	if (scope !== 'all') params.set('scope', scope);
+	const qs = params.toString();
+	return api<{ files: FileTile[] }>(`/api/files${qs ? `?${qs}` : ''}`);
 }
 
 export function getFile(id: number): Promise<FileDetail> {

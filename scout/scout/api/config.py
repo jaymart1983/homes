@@ -42,11 +42,27 @@ OPTIONAL_KEYS = {
 }
 
 # Optional secret with no default. Empty turns the feature off.
-# SCOUT_AI_KEY_STORE_KEY encrypts the Claude API key of Settings, "AI Service", only.
+# SCOUT_AI_KEY_STORE_KEY encrypts the AI API key of Settings, "AI Service", only.
 # The worker gets this key and not SCOUT_SECRET_STORE_KEY (ops.sh check S5).
 AI_KEY_STORE_KEY = "SCOUT_AI_KEY_STORE_KEY"
+GOOGLE_CLIENT_ID_KEY = "SCOUT_GOOGLE_CLIENT_ID"
+GOOGLE_CLIENT_SECRET_KEY = "SCOUT_GOOGLE_CLIENT_SECRET"  # noqa: S105
+ALLOWED_EMAILS_KEY = "SCOUT_ALLOWED_EMAILS"
+ADMIN_EMAILS_KEY = "SCOUT_ADMIN_EMAILS"
+DEV_LOGIN_KEY = "SCOUT_DEV_LOGIN"
 
-ALL_KEYS = frozenset(REQUIRED_KEYS) | frozenset(OPTIONAL_KEYS) | {AI_KEY_STORE_KEY}
+ALL_KEYS = (
+    frozenset(REQUIRED_KEYS)
+    | frozenset(OPTIONAL_KEYS)
+    | {
+        AI_KEY_STORE_KEY,
+        GOOGLE_CLIENT_ID_KEY,
+        GOOGLE_CLIENT_SECRET_KEY,
+        ALLOWED_EMAILS_KEY,
+        ADMIN_EMAILS_KEY,
+        DEV_LOGIN_KEY,
+    }
+)
 
 MIN_SESSION_KEY_BYTES = 32
 
@@ -73,8 +89,31 @@ class Settings:
     public_origin: str = "https://app.scoutguide.net"
     trusted_proxies: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
     web_dir: str = "/opt/scout/web"
-    # None means that no AI key store key is set. Then the app cannot store a Claude API key.
+    # None means that no AI key store key is set. Then the app cannot store an AI API key.
     ai_key_store_key: bytes | None = field(default=None, repr=False)
+    google_client_id: str = ""
+    google_client_secret: str = field(default="", repr=False)
+    allowed_emails: frozenset[str] = frozenset()
+    admin_emails: frozenset[str] = frozenset()
+    dev_login_enabled: bool = False
+
+    @property
+    def google_enabled(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret)
+
+    @property
+    def google_redirect_uri(self) -> str:
+        return f"{self.public_origin}/auth/google/callback"
+
+    @property
+    def is_local_origin(self) -> bool:
+        return re.fullmatch(r"http://(localhost|127\.0\.0\.1)(:[0-9]{1,5})?", self.public_origin) is not None
+
+
+def _parse_email_list(raw: str | None) -> frozenset[str]:
+    if not raw:
+        return frozenset()
+    return frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
 
 
 def _read(env: Mapping[str, str], name: str) -> str | None:
@@ -138,7 +177,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     except ValueError:
         raise ConfigError("SCOUT_DB_PORT must be a number.") from None
     origin = opt["SCOUT_PUBLIC_ORIGIN"].rstrip("/")
-    # A local test on the Mac can use http://localhost:PORT. Browsers treat localhost as a secure context.
+    # A local test can use http://localhost:PORT. Browsers treat localhost as a secure context.
     local_http = re.fullmatch(r"http://(localhost|127\.0\.0\.1)(:[0-9]{1,5})?", origin) is not None
     if not origin.startswith("https://") and not local_http:
         raise ConfigError(
@@ -154,6 +193,13 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         raise ConfigError(
             "SCOUT_TRUSTED_PROXIES must be a list of networks, for example 127.0.0.1/32."
         ) from None
+
+    google_client_id = (_read(env, GOOGLE_CLIENT_ID_KEY) or "").strip()
+    google_client_secret = (_read(env, GOOGLE_CLIENT_SECRET_KEY) or "").strip()
+    admin_emails = _parse_email_list(_read(env, ADMIN_EMAILS_KEY))
+    allowed_emails = _parse_email_list(_read(env, ALLOWED_EMAILS_KEY)) | admin_emails
+    dev_login_raw = (_read(env, DEV_LOGIN_KEY) or "").strip().lower()
+    dev_login_enabled = local_http and dev_login_raw in ("1", "true", "yes")
 
     return Settings(
         session_key=session_key,
@@ -171,4 +217,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         trusted_proxies=proxies,
         web_dir=opt["SCOUT_WEB_DIR"],
         ai_key_store_key=ai_key_store_key,
+        google_client_id=google_client_id,
+        google_client_secret=google_client_secret,
+        allowed_emails=allowed_emails,
+        admin_emails=admin_emails,
+        dev_login_enabled=dev_login_enabled,
     )

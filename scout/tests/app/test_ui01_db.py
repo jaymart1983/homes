@@ -41,6 +41,8 @@ INSERT INTO core.source (slug, name, kind) VALUES ('realtyapi-redfin', 'RealtyAP
   ON CONFLICT (slug) DO NOTHING;
 INSERT INTO auth.app_user (username, display_name, role)
 VALUES ('anna', 'Anna', 'admin'), ('ben', 'Ben', 'member');
+INSERT INTO core.account_share (owner_user_id, shared_with_user_id, permission)
+VALUES (1, 2, 'view'), (2, 1, 'view');
 INSERT INTO core.area (slug, name, kind, region, geom, source_id, created_by, updated_by)
 SELECT v.slug, v.name, 'city', 'utah', ST_Multi(ST_MakeEnvelope(v.w, 40.6, v.e, 40.8, 4326))::geography,
        s.id, 'test', 'test'

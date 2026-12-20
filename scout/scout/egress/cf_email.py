@@ -38,6 +38,7 @@ FROM_ENV = "SCOUT_MAIL_FROM"
 REQUEST_TIMEOUT_S = 20.0
 MAX_SUBJECT = 200
 MAX_TEXT = 20000
+MAX_HTML = 60000
 
 _ACCOUNT_RE = re.compile(r"^[0-9a-f]{32}$")
 _ADDRESS_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,64}@[A-Za-z0-9.-]{1,189}$")
@@ -119,14 +120,22 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def request_body(*, sender: str, to: str, subject: str, text: str) -> dict[str, Any]:
-    """Return the JSON body of one plain text email."""
+def request_body(*, sender: str, to: str, subject: str, text: str, html: str | None = None) -> dict[str, Any]:
+    """Return the JSON body of one email (plain text, with optional HTML body)."""
     if not _ADDRESS_RE.fullmatch(to):
         raise ValueError("The recipient is not one email address.")
     if not _ADDRESS_RE.fullmatch(sender):
         raise ValueError("The sender is not one email address.")
     subject = " ".join(subject.split()) or "Scout Guide"
-    return {"to": to, "from": sender, "subject": _clip(subject, MAX_SUBJECT), "text": _clip(text, MAX_TEXT)}
+    body: dict[str, Any] = {
+        "to": to,
+        "from": sender,
+        "subject": _clip(subject, MAX_SUBJECT),
+        "text": _clip(text, MAX_TEXT),
+    }
+    if html:
+        body["html"] = _clip(html, MAX_HTML)
+    return body
 
 
 def _error_codes(response: Any) -> tuple[int, ...]:
@@ -150,16 +159,24 @@ def _retry_after(response: Any) -> float | None:
 
 
 async def send_email(
-    egress: Any, *, token: str, account_id: str, sender: str, to: str, subject: str, text: str
+    egress: Any,
+    *,
+    token: str,
+    account_id: str,
+    sender: str,
+    to: str,
+    subject: str,
+    text: str,
+    html: str | None = None,
 ) -> None:
-    """Send one plain text email through the egress client.
+    """Send one email (plain text + optional HTML) through the egress client.
 
     egress: an object with the request() method of scout.ingest.gate.EgressClient.
     Raise CfEmailError when Cloudflare refuses the email. The egress client raises EgressDenied, SendRefused
     or EgressNetworkError. The caller handles them.
     """
     url = send_url(account_id)
-    body = request_body(sender=sender, to=to, subject=subject, text=text)
+    body = request_body(sender=sender, to=to, subject=subject, text=text, html=html)
     response = await egress.request(
         "POST",
         url,

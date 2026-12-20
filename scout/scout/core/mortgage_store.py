@@ -89,23 +89,39 @@ def _plain(value: Any) -> Any:
 # ---------------------------------------------------------------- profile (app only)
 
 
-async def load_profile(conn: AsyncConnection) -> dict[str, Any] | None:
+async def load_profile(conn: AsyncConnection, user_id: int | None = None) -> dict[str, Any] | None:
     # The column names are constants of this module. No value of a person goes into the SQL text.
-    sql = f"SELECT {', '.join(PROFILE_FIELDS)}, updated_at FROM core.mortgage_profile"  # noqa: S608
-    rows = await _rows(conn, sql)
+    if user_id is not None:
+        sql = f"SELECT {', '.join(PROFILE_FIELDS)}, updated_at FROM core.mortgage_profile WHERE user_id = %s"  # noqa: S608
+        rows = await _rows(conn, sql, (user_id,))
+    else:
+        sql = f"SELECT {', '.join(PROFILE_FIELDS)}, updated_at FROM core.mortgage_profile ORDER BY id LIMIT 1"  # noqa: S608
+        rows = await _rows(conn, sql)
     if not rows:
         return None
     return {k: _plain(v) for k, v in rows[0].items()}
 
 
-async def load_offers(conn: AsyncConnection) -> list[dict[str, Any]]:
-    sql = f"SELECT id, {', '.join(OFFER_FIELDS)} FROM core.mortgage_offer ORDER BY sort, id"  # noqa: S608
-    rows = await _rows(conn, sql)
+async def load_offers(conn: AsyncConnection, user_id: int | None = None) -> list[dict[str, Any]]:
+    if user_id is not None:
+        sql = (
+            f"SELECT id, {', '.join(OFFER_FIELDS)} FROM core.mortgage_offer"  # noqa: S608
+            " WHERE user_id = %s ORDER BY sort, id"
+        )
+        rows = await _rows(conn, sql, (user_id,))
+    else:
+        sql = f"SELECT id, {', '.join(OFFER_FIELDS)} FROM core.mortgage_offer ORDER BY sort, id"  # noqa: S608
+        rows = await _rows(conn, sql)
     return [{k: _plain(v) for k, v in r.items()} for r in rows]
 
 
 async def save_profile(
-    conn: AsyncConnection, profile: Mapping[str, Any], offers: Sequence[Mapping[str, Any]], actor: str
+    conn: AsyncConnection,
+    profile: Mapping[str, Any],
+    offers: Sequence[Mapping[str, Any]],
+    actor: str,
+    *,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
     """Store the profile, replace the offers and write the derived terms, in one transaction."""
     async with conn.transaction():
@@ -113,40 +129,70 @@ async def save_profile(
         cols = ", ".join(PROFILE_FIELDS)
         marks = ", ".join(["%s"] * len(PROFILE_FIELDS))
         updates = ", ".join(f"{f} = EXCLUDED.{f}" for f in PROFILE_FIELDS)
-        sql = (
-            f"INSERT INTO core.mortgage_profile (id, {cols}, updated_by) VALUES (1, {marks}, %s)"  # noqa: S608
-            f" ON CONFLICT (id) DO UPDATE SET {updates}, updated_by = EXCLUDED.updated_by,"
-            " updated_at = now()"
-        )
-        await conn.execute(sql, (*values, actor))
-        await conn.execute("DELETE FROM core.mortgage_offer")
-        for n, offer in enumerate(offers[:MAX_OFFERS]):
-            await conn.execute(
-                f"INSERT INTO core.mortgage_offer ({', '.join(OFFER_FIELDS)}, sort)"  # noqa: S608
-                f" VALUES ({', '.join(['%s'] * len(OFFER_FIELDS))}, %s)",
-                (*[offer.get(f) for f in OFFER_FIELDS], n),
+        if user_id is not None:
+            sql = (
+                f"INSERT INTO core.mortgage_profile (user_id, {cols}, updated_by)"  # noqa: S608
+                f" VALUES (%s, {marks}, %s)"
+                f" ON CONFLICT (user_id) WHERE user_id IS NOT NULL DO UPDATE"
+                f" SET {updates}, updated_by = EXCLUDED.updated_by, updated_at = now()"
             )
-        stored_profile = await load_profile(conn)
-        stored_offers = await load_offers(conn)
+            await conn.execute(sql, (user_id, *values, actor))
+            await conn.execute("DELETE FROM core.mortgage_offer WHERE user_id = %s", (user_id,))
+            for n, offer in enumerate(offers[:MAX_OFFERS]):
+                await conn.execute(
+                    f"INSERT INTO core.mortgage_offer (user_id, {', '.join(OFFER_FIELDS)}, sort)"  # noqa: S608
+                    f" VALUES (%s, {', '.join(['%s'] * len(OFFER_FIELDS))}, %s)",
+                    (user_id, *[offer.get(f) for f in OFFER_FIELDS], n),
+                )
+        else:
+            sql = (
+                f"INSERT INTO core.mortgage_profile (id, {cols}, updated_by) VALUES (1, {marks}, %s)"  # noqa: S608
+                f" ON CONFLICT (id) DO UPDATE SET {updates}, updated_by = EXCLUDED.updated_by,"
+                " updated_at = now()"
+            )
+            await conn.execute(sql, (*values, actor))
+            await conn.execute("DELETE FROM core.mortgage_offer WHERE user_id IS NULL")
+            for n, offer in enumerate(offers[:MAX_OFFERS]):
+                await conn.execute(
+                    f"INSERT INTO core.mortgage_offer ({', '.join(OFFER_FIELDS)}, sort)"  # noqa: S608
+                    f" VALUES ({', '.join(['%s'] * len(OFFER_FIELDS))}, %s)",
+                    (*[offer.get(f) for f in OFFER_FIELDS], n),
+                )
+        stored_profile = await load_profile(conn, user_id=user_id)
+        stored_offers = await load_offers(conn, user_id=user_id)
         terms = m.derive_terms(stored_profile, stored_offers)
         # The pinned market rate is a choice of the mortgage page. A profile save keeps it.
-        pinned = (await load_terms(conn)).get("pinned")
+        pinned = (await load_terms(conn, user_id=user_id)).get("pinned")
         if pinned:
             terms["pinned"] = pinned
-        await conn.execute(
-            "INSERT INTO core.mortgage_terms (id, terms) VALUES (1, %s)"
-            " ON CONFLICT (id) DO UPDATE SET terms = EXCLUDED.terms, updated_at = now()",
-            (Jsonb(terms),),
-        )
+        if user_id is not None:
+            await conn.execute("DELETE FROM core.mortgage_terms WHERE user_id IS NULL")
+            await conn.execute(
+                "INSERT INTO core.mortgage_terms (user_id, terms) VALUES (%s, %s)"
+                " ON CONFLICT (user_id) WHERE user_id IS NOT NULL"
+                " DO UPDATE SET terms = EXCLUDED.terms, updated_at = now()",
+                (user_id, Jsonb(terms)),
+            )
+        else:
+            await conn.execute(
+                "INSERT INTO core.mortgage_terms (id, terms) VALUES (1, %s)"
+                " ON CONFLICT (id) DO UPDATE SET terms = EXCLUDED.terms, updated_at = now()",
+                (Jsonb(terms),),
+            )
     return {"profile": stored_profile, "offers": stored_offers, "terms": terms}
 
 
 # ---------------------------------------------------------------- shared reads (app and worker)
 
 
-async def load_terms(conn: AsyncConnection) -> dict[str, Any]:
-    """Return the derived terms, or the defaults when the household saved no profile yet."""
-    cur = await conn.execute("SELECT terms FROM core.mortgage_terms WHERE id = 1")
+async def load_terms(conn: AsyncConnection, user_id: int | None = None) -> dict[str, Any]:
+    """Return the derived terms for user_id, or the defaults when no profile is saved yet."""
+    if user_id is not None:
+        cur = await conn.execute("SELECT terms FROM core.mortgage_terms WHERE user_id = %s", (user_id,))
+    else:
+        cur = await conn.execute(
+            "SELECT terms FROM core.mortgage_terms ORDER BY updated_at DESC, id DESC LIMIT 1"
+        )
     row = await cur.fetchone()
     return dict(row[0]) if row and isinstance(row[0], dict) else m.default_terms()
 
@@ -297,15 +343,16 @@ async def estimate_for_listing(
     overrides: Mapping[str, Any] | None = None,
     *,
     today: date | None = None,
+    user_id: int | None = None,
 ) -> dict[str, Any] | None:
-    """Return the full estimate of a listing with the household defaults. None: no visible listing.
+    """Return the full estimate of a listing with the user's mortgage defaults. None: no visible listing.
 
     Raise ValueError when the listing has no price.
     """
     facts = await listing_facts(conn, listing_id)
     if facts is None:
         return None
-    terms = await load_terms(conn)
+    terms = await load_terms(conn, user_id=user_id)
     limit = await conforming_limit(conn)
     day = today or date.today()
     b = m.basis(terms, facts, overrides, conforming_limit=limit)
@@ -504,7 +551,9 @@ async def financing_lines(conn: AsyncConnection, listing_ids: Sequence[int], *, 
     return lines
 
 
-async def set_pinned(conn: AsyncConnection, quote_id: int | None) -> dict[str, Any] | None:
+async def set_pinned(
+    conn: AsyncConnection, quote_id: int | None, *, user_id: int | None = None
+) -> dict[str, Any] | None:
     """Pin one public rate row as our market rate, or clear the pin. Return the pin. Raise LookupError."""
     pinned: dict[str, Any] | None = None
     if quote_id is not None:
@@ -527,11 +576,19 @@ async def set_pinned(conn: AsyncConnection, quote_id: int | None) -> dict[str, A
             "as_of": q["as_of"],
         }
     async with conn.transaction():
-        terms = await load_terms(conn)
+        terms = await load_terms(conn, user_id=user_id)
         terms["pinned"] = pinned
-        await conn.execute(
-            "INSERT INTO core.mortgage_terms (id, terms) VALUES (1, %s)"
-            " ON CONFLICT (id) DO UPDATE SET terms = EXCLUDED.terms, updated_at = now()",
-            (Jsonb(terms),),
-        )
+        if user_id is not None:
+            await conn.execute(
+                "INSERT INTO core.mortgage_terms (user_id, terms) VALUES (%s, %s)"
+                " ON CONFLICT (user_id) WHERE user_id IS NOT NULL"
+                " DO UPDATE SET terms = EXCLUDED.terms, updated_at = now()",
+                (user_id, Jsonb(terms)),
+            )
+        else:
+            await conn.execute(
+                "INSERT INTO core.mortgage_terms (id, terms) VALUES (1, %s)"
+                " ON CONFLICT (id) DO UPDATE SET terms = EXCLUDED.terms, updated_at = now()",
+                (Jsonb(terms),),
+            )
     return pinned

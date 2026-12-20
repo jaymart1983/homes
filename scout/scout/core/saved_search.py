@@ -154,7 +154,11 @@ def open_house_sql(alias: str, low: str, high: str | None) -> str:
 
 
 def where_sql(
-    filters: ListingFilters, alias: str = "l", now: datetime | None = None
+    filters: ListingFilters,
+    alias: str = "l",
+    now: datetime | None = None,
+    *,
+    viewer_user_id: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Return a WHERE condition over core.listing with the given alias, and its bound values.
 
@@ -212,8 +216,12 @@ def where_sql(
             )
             params[f"f_{name}"] = value
     if not filters.include_dismissed:
+        author_clause = " AND fn.author_user_id = %(f_viewer_id)s" if viewer_user_id is not None else ""
+        if viewer_user_id is not None:
+            params["f_viewer_id"] = viewer_user_id
         mark = (
-            f"fn.entity_type = 'listing' AND fn.entity_id = {a}.id AND fn.dismissed AND fn.deleted_at IS NULL"
+            f"fn.entity_type = 'listing' AND fn.entity_id = {a}.id"
+            f" AND fn.dismissed AND fn.deleted_at IS NULL{author_clause}"
         )
         parts.append(f"NOT EXISTS (SELECT 1 FROM core.note fn WHERE {mark})")  # noqa: S608
     return " AND ".join(parts), params
@@ -243,12 +251,29 @@ _COLUMNS = """
 """
 
 
-def _row(row: dict[str, Any], user_id: int) -> dict[str, Any]:
-    return {**row, "mine": row["user_id"] == user_id}
+def _row(row: dict[str, Any], user_id: int, *, access: str | None = None) -> dict[str, Any]:
+    is_mine = row["user_id"] == user_id
+    out = {**row, "mine": is_mine}
+    if access is not None:
+        out["access"] = access
+    else:
+        out["access"] = "owner" if is_mine else "view"
+    return out
 
 
-async def list_searches(conn: psycopg.AsyncConnection, user_id: int) -> list[dict[str, Any]]:
-    """Return the listing saved searches of both persons. The field mine is true for the caller's searches."""
+async def list_searches(
+    conn: psycopg.AsyncConnection,
+    user_id: int,
+    *,
+    scope: str = "all",
+) -> list[dict[str, Any]]:
+    """Return listing saved searches visible to user_id (own + account_share + item_share)."""
+    from scout.core import sharing
+
+    norm_scope = sharing.normalize_scope(scope)
+    acct_shares = await sharing.account_shares_incoming(conn, user_id)
+    item_shares = await sharing.item_shares_incoming(conn, user_id, "saved_search")
+
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             f"""
@@ -259,11 +284,29 @@ async def list_searches(conn: psycopg.AsyncConnection, user_id: int) -> list[dic
             (user_id,),
         )
         rows = await cur.fetchall()
-    return [_row(r, user_id) for r in rows]
+
+    visible: list[dict[str, Any]] = []
+    for row in rows:
+        access = sharing.resolve_access(
+            user_id=user_id,
+            owner_user_id=int(row["user_id"]),
+            item_id=int(row["id"]),
+            acct_shares=acct_shares,
+            item_shares=item_shares,
+        )
+        if access is None:
+            continue
+        is_mine = access == "owner"
+        if not sharing.matches_scope(norm_scope, is_mine=is_mine):
+            continue
+        visible.append(_row(row, user_id, access=access))
+    return visible
 
 
 async def get_search(conn: psycopg.AsyncConnection, user_id: int, search_id: int) -> dict[str, Any]:
-    """Return one listing saved search of either person."""
+    """Return one listing saved search if caller owns it or has sharing access."""
+    from scout.core import sharing
+
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             f"""
@@ -275,7 +318,16 @@ async def get_search(conn: psycopg.AsyncConnection, user_id: int, search_id: int
         row = await cur.fetchone()
     if row is None:
         raise SavedSearchNotFound("The saved search does not exist.")
-    return _row(row, user_id)
+    access = await sharing.check_item_access(
+        conn,
+        user_id=user_id,
+        item_type="saved_search",
+        item_id=search_id,
+        owner_user_id=int(row["user_id"]),
+    )
+    if access is None:
+        raise SavedSearchNotFound("The saved search does not exist.")
+    return _row(row, user_id, access=access)
 
 
 async def create_search(
@@ -308,22 +360,41 @@ async def create_search(
 async def update_search(
     conn: psycopg.AsyncConnection, user_id: int, search_id: int, data: SavedSearchIn
 ) -> dict[str, Any]:
-    """Replace the name, the filters and the notify value of one of the person's own saved searches."""
+    """Replace the name, filters, and notify value of a saved search (owner or edit collaborator)."""
+    from scout.core import sharing
+
+    cur_owner = await conn.execute(
+        "SELECT user_id FROM core.saved_search WHERE id = %s AND entity_type = 'listing'",
+        (search_id,),
+    )
+    owner_row = await cur_owner.fetchone()
+    if owner_row is None:
+        raise SavedSearchNotFound("The saved search does not exist or belongs to another person.")
+    access = await sharing.check_item_access(
+        conn,
+        user_id=user_id,
+        item_type="saved_search",
+        item_id=search_id,
+        owner_user_id=int(owner_row[0]),
+        need_edit=True,
+    )
+    if access is None:
+        raise SavedSearchNotFound("The saved search does not exist or belongs to another person.")
     try:
         async with conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 """
                 UPDATE core.saved_search SET name = %s, filters = %s, notify = %s, updated_at = now()
-                 WHERE id = %s AND user_id = %s AND entity_type = 'listing'
+                 WHERE id = %s AND entity_type = 'listing'
                 RETURNING id
                 """,
-                (data.name, Jsonb(data.filters.model_dump(mode="json")), data.notify, search_id, user_id),
+                (data.name, Jsonb(data.filters.model_dump(mode="json")), data.notify, search_id),
             )
             done = await cur.fetchone()
     except psycopg.errors.UniqueViolation:
-        raise SavedSearchError("You have a saved search with this name. Use a different name.") from None
+        raise SavedSearchError("A saved search with this name already exists for this owner.") from None
     if done is None:
-        raise SavedSearchNotFound("The saved search does not exist or belongs to the other person.")
+        raise SavedSearchNotFound("The saved search does not exist or belongs to another person.")
     return await get_search(conn, user_id, search_id)
 
 
@@ -362,9 +433,11 @@ async def new_matches(
     filters: ListingFilters,
     since: datetime,
     limit: int = MAX_MATCHES,
+    *,
+    viewer_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return the listings that match the filters and are new since the given time, newest first."""
-    where, params = where_sql(filters)
+    where, params = where_sql(filters, viewer_user_id=viewer_user_id)
     params.update({"since": since, "limit": max(1, min(limit, MAX_MATCHES))})
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(

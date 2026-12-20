@@ -35,6 +35,9 @@ export interface SavedArea {
 	note?: string | null;
 	listing_count: number;
 	created_by: number | null;
+	owner_name?: string | null;
+	access?: 'owner' | 'edit' | 'view';
+	mine?: boolean;
 	/** Owner, 2026-11-18: what the area added to the data pulls. Old servers send none. */
 	coverage?: AreaCoverage;
 }

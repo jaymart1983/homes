@@ -106,9 +106,19 @@ export function pillRatings(rows: RatingRow[], meId: number | null): Map<number,
 	return out;
 }
 
-/** The ids of the listings that a person rated down. The map hides them, like "not for us" before. */
-export function downByPerson(rows: RatingRow[]): Set<number> {
-	return new Set(rows.filter((m) => actorOf(m) === 'user' && isRating(m.rating) && m.rating < 0).map((m) => m.entity_id));
+/** The ids of the listings that a person rated down. When meId is passed, only that user's own down-ratings hide listings. */
+export function downByPerson(rows: RatingRow[], meId?: number | null): Set<number> {
+	return new Set(
+		rows
+			.filter(
+				(m) =>
+					actorOf(m) === 'user' &&
+					isRating(m.rating) &&
+					m.rating < 0 &&
+					(meId === undefined || meId === null || m.user_id === meId)
+			)
+			.map((m) => m.entity_id)
+	);
 }
 
 /** The ids of the listings that only AiR or AiF rated up. */

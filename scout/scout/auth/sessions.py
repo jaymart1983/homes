@@ -48,6 +48,8 @@ class SessionInfo:
     mfa_passed: bool
     totp_enrolled: bool
     csrf_token_hash: bytes | None
+    email: str | None = None
+    avatar_url: str = ""
     # True when this lookup moved expires_at to now() + FULL_SESSION_LIFETIME.
     extended: bool = False
 
@@ -99,7 +101,7 @@ async def lookup_session(conn: AsyncConnection, key: bytes, token: str) -> Sessi
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             """
-            SELECT s.id, s.user_id, u.username, u.display_name, u.role,
+            SELECT s.id, s.user_id, u.username, u.email, u.display_name, u.avatar_url, u.role,
                    s.mfa_passed_at IS NOT NULL AS mfa_passed,
                    u.totp_enrolled_at IS NOT NULL AS totp_enrolled,
                    s.csrf_token_hash,

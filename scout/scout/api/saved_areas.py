@@ -21,13 +21,14 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from scout.api.db import Pools
 from scout.api.output_filter import scrub
 from scout.auth.deps import check_change, get_pools, require_user
 from scout.auth.sessions import SessionInfo
+from scout.core import files, sharing
 from scout.core import saved_areas as sa
 
 PoolsDep = Annotated[Pools, Depends(get_pools)]
@@ -82,11 +83,53 @@ def _geometry(p: Polygon | None) -> dict[str, Any] | None:
     return None if p is None else p.model_dump()
 
 
+async def _require_area_access(
+    conn: Any,
+    area_id: int,
+    session: SessionInfo,
+    *,
+    need_edit: bool = False,
+    owner_only: bool = False,
+) -> tuple[dict[str, Any], sharing.AccessLevel]:
+    area = await sa.get_area(conn, area_id)
+    if area is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The saved area does not exist.")
+    owner_id = area.get("created_by")
+    if owner_id is None:
+        if (need_edit or owner_only) and session.role != "admin":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an admin can modify shared seed areas.")
+        return area, "owner" if session.role == "admin" else "view"
+    access = await sharing.check_item_access(
+        conn,
+        user_id=session.user_id,
+        item_type="saved_area",
+        item_id=area_id,
+        owner_user_id=int(owner_id),
+        need_edit=False,
+    )
+    if access is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The saved area does not exist.")
+    if owner_only and access != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner can delete this saved area.")
+    if need_edit and access == "view":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You have view-only access to this saved area.")
+    return area, access
+
+
 @router.get("/saved-areas")
-async def list_saved_areas(pools: PoolsDep) -> dict[str, Any]:
-    """Return each saved area in dropdown order."""
+async def list_saved_areas(
+    session: SessionDep,
+    pools: PoolsDep,
+    scope: Annotated[sharing.Scope, Query()] = "all",
+) -> dict[str, Any]:
+    """Return saved areas visible to the caller in dropdown order."""
     async with pools.app.connection() as conn:
-        return scrub({"areas": await sa.list_areas(conn)})
+        areas = await sa.list_areas(conn, user_id=session.user_id, scope=scope)
+        names = {u["id"]: u["display_name"] for u in await files.active_users(conn)}
+    for area in areas:
+        owner_id = area.get("created_by")
+        area["owner_name"] = names.get(int(owner_id)) if owner_id is not None else None
+    return scrub({"areas": areas})
 
 
 @router.post("/saved-areas", status_code=status.HTTP_201_CREATED)
@@ -103,26 +146,35 @@ async def create_saved_area(body: AreaIn, session: SessionDep, pools: PoolsDep) 
             )
         except sa.SavedAreaError as exc:
             raise _fail(exc) from None
+    area["access"] = "owner"
+    area["mine"] = True
+    area["owner_name"] = session.display_name
     return scrub(area)
 
 
 @router.patch("/saved-areas/{area_id}")
-async def update_saved_area(area_id: AreaId, body: AreaPatch, pools: PoolsDep) -> dict[str, Any]:
+async def update_saved_area(
+    area_id: AreaId, body: AreaPatch, session: SessionDep, pools: PoolsDep
+) -> dict[str, Any]:
     """Rename an area or change its shape."""
     async with pools.app.connection() as conn:
+        _, access = await _require_area_access(conn, area_id, session, need_edit=True)
         try:
             area = await sa.update_area(
                 conn, area_id, name=body.name, bounds=body.bounds, geometry=_geometry(body.geometry)
             )
         except sa.SavedAreaError as exc:
             raise _fail(exc) from None
+    area["access"] = access
+    area["mine"] = access == "owner"
     return scrub(area)
 
 
 @router.delete("/saved-areas/{area_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_saved_area(area_id: AreaId, pools: PoolsDep) -> Response:
-    """Delete an area (soft delete)."""
+async def delete_saved_area(area_id: AreaId, session: SessionDep, pools: PoolsDep) -> Response:
+    """Delete an area (soft delete, owner only)."""
     async with pools.app.connection() as conn:
+        await _require_area_access(conn, area_id, session, owner_only=True)
         try:
             await sa.delete_area(conn, area_id)
         except sa.SavedAreaError as exc:
@@ -131,11 +183,10 @@ async def delete_saved_area(area_id: AreaId, pools: PoolsDep) -> Response:
 
 
 @router.get("/saved-areas/{area_id}/listing-ids")
-async def saved_area_listing_ids(area_id: AreaId, pools: PoolsDep) -> dict[str, Any]:
+async def saved_area_listing_ids(area_id: AreaId, session: SessionDep, pools: PoolsDep) -> dict[str, Any]:
     """Return the ids of the visible listings inside the area."""
     async with pools.app.connection() as conn:
-        if await sa.get_area(conn, area_id) is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "The saved area does not exist.")
+        await _require_area_access(conn, area_id, session)
         return {"ids": await sa.listing_ids(conn, area_id)}
 
 

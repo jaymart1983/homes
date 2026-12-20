@@ -452,8 +452,14 @@ async def list_marks(
     *,
     entity_type: str,
     entity_ids: list[int] | None = None,
+    viewer_user_id: int | None = None,
+    scope: str = "all",
 ) -> list[dict[str, Any]]:
-    """Return the marks of both persons on records of one type. A row with no mark set is not returned."""
+    """Return visible marks on records of one type. A row with no mark set is not returned.
+
+    When viewer_user_id is set, rows are filtered to the caller's own marks, AI marks (actor air/aif),
+    and marks from owners who granted core.account_share or core.item_share('listing_mark', entity_id).
+    """
     if entity_type not in ENTITY_TYPES:
         raise MarkRefused(f"The record type {entity_type!r} cannot get a mark.")
     where = (
@@ -469,7 +475,41 @@ async def list_marks(
             _SELECT + where + " ORDER BY n.entity_id, n.author_user_id NULLS LAST, n.actor", params
         )
         rows = await cur.fetchall()
-    return [_public(r) for r in rows]
+    if viewer_user_id is None:
+        return [_public(r) for r in rows]
+
+    from scout.core import sharing
+
+    norm_scope = sharing.normalize_scope(scope)
+    acct_shares = await sharing.account_shares_incoming(conn, viewer_user_id)
+    mark_shares: dict[tuple[int, int], sharing.Permission] = {}
+    if entity_type == "listing":
+        single_id = entity_ids[0] if entity_ids and len(entity_ids) == 1 else None
+        mark_shares = await sharing.listing_mark_shares_incoming(conn, viewer_user_id, single_id)
+
+    visible: list[dict[str, Any]] = []
+    for raw in rows:
+        author = raw.get("user_id")
+        if author is None:
+            # AI rating/favorite row (AiR / AiF)
+            if norm_scope == "mine":
+                continue
+            item = _public(raw)
+            item["mine"] = False
+            visible.append(item)
+            continue
+        author_id = int(author)
+        is_mine = author_id == viewer_user_id
+        if not is_mine:
+            eid = int(raw["entity_id"])
+            if author_id not in acct_shares and (eid, author_id) not in mark_shares:
+                continue
+        if not sharing.matches_scope(norm_scope, is_mine=is_mine):
+            continue
+        item = _public(raw)
+        item["mine"] = is_mine
+        visible.append(item)
+    return visible
 
 
 def valid_rating(rating: object) -> bool:

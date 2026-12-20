@@ -24,8 +24,16 @@ from tests.app.conftest import ORIGIN, make_env
 
 PACKAGE_DIR = Path(__file__).resolve().parents[2] / "scout"
 
-# The only routes that answer with no session. The login route checks the Origin header and the rate limit.
-PUBLIC_ROUTES = {("GET", "/healthz"), ("POST", "/api/auth/login")}
+# The only routes that answer with no session. The login routes check the Origin header and/or OIDC state.
+PUBLIC_ROUTES = {
+    ("GET", "/healthz"),
+    ("POST", "/api/auth/login"),
+    ("GET", "/api/auth/config"),
+    ("GET", "/auth/google/start"),
+    ("GET", "/auth/google/callback"),
+    ("POST", "/api/auth/device-code/redeem"),
+    ("POST", "/api/auth/dev-login"),
+}
 # MCP-00: the OAuth routes answer with no session. The approval asks for the password and TOTP.
 # /token checks the client and the code or the refresh token. /register is closed (403).
 # /mcp is not an APIRoute. It needs a Bearer token (tests/app/test_mcp00_unit.py).

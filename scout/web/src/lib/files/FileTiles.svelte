@@ -6,6 +6,8 @@
 	import InfoTip from '../admin/InfoTip.svelte';
 	import Menu from '../admin/Menu.svelte';
 	import { errorText } from '../api';
+	import ScopeToggle from '../sharing/ScopeToggle.svelte';
+	import type { ShareScope } from '../sharing/api';
 	import { createFile, deleteFile, FILE_KINDS, KIND_LABEL, listFiles, MAX_TITLE, patchFile, type FileKind, type FileTile } from './api';
 	import { filesStore } from './files.svelte';
 
@@ -16,6 +18,7 @@
 	let { activeId, onopen }: Props = $props();
 
 	let tiles = $state<FileTile[]>([]);
+	let scope = $state<ShareScope>('all');
 	let loading = $state(false);
 	let error = $state('');
 	let creating = $state(false);
@@ -23,10 +26,10 @@
 	let newKind = $state<FileKind>('house');
 	let busy = $state(false);
 
-	async function load(): Promise<void> {
+	async function load(currentScope: ShareScope = scope): Promise<void> {
 		loading = true;
 		try {
-			tiles = (await listFiles()).files;
+			tiles = (await listFiles('', currentScope)).files;
 			error = '';
 		} catch (err) {
 			error = errorText(err);
@@ -35,10 +38,10 @@
 		}
 	}
 
-	// Load on start and on each filesStore.refresh().
+	// Load on start, scope change, and each filesStore.refresh().
 	$effect(() => {
 		void filesStore.version;
-		void load();
+		void load(scope);
 	});
 
 
@@ -92,6 +95,9 @@
 		<span class="grow"></span>
 		<button type="button" class="primary" data-testid="files-new" onclick={() => (creating = !creating)}>New</button>
 	</header>
+	<div class="scope-bar">
+		<ScopeToggle value={scope} onchange={(next) => (scope = next)} label="Filter Files" />
+	</div>
 	{#if creating}
 		<form class="new" onsubmit={create}>
 			<input aria-label="Title" placeholder="Title" maxlength={MAX_TITLE} bind:value={newTitle} data-testid="files-new-title" />
@@ -112,6 +118,7 @@
 					</span>
 					<span class="meta">
 						<span class="kind">{KIND_LABEL[t.kind] ?? t.kind}</span>
+						{#if t.mine === false && t.owner_name}<span class="kind">{t.owner_name}</span>{/if}
 						{#if t.review?.state === 'open'}<span class="flag" data-testid="review-flag">Review</span>{/if}
 						{#if t.status === 'archived'}<span class="kind">Archived</span>{/if}
 					</span>
@@ -135,6 +142,9 @@
 </aside>
 
 <style>
+	.scope-bar {
+		padding: 0 12px 8px;
+	}
 	.tiles-col {
 		display: flex;
 		flex-direction: column;
