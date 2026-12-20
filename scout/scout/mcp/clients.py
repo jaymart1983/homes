@@ -68,7 +68,7 @@ KIND_LABELS = {
     "claude": "Claude",
     "gemini": "Gemini",
     "mcp_other": "Other MCP client",
-    "agent": "Scout agent",
+    "agent": "Homes agent",
 }
 
 

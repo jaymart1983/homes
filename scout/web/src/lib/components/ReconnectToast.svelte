@@ -18,7 +18,7 @@
 			<span class="spin" aria-hidden="true"></span>
 			<span>{RECONNECT_TEXT}</span>
 		{:else}
-			<span>Couldn't reach Scout</span>
+			<span>Couldn't reach Homes</span>
 			<button type="button" onclick={() => location.reload()}>Retry</button>
 		{/if}
 	</div>

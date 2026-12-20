@@ -25,7 +25,7 @@ test('the manifest and the icons meet the install rules', async ({ page, request
 	expect(res.status()).toBe(200);
 	expect(res.headers()['content-type']).toContain('application/manifest+json');
 	const m = await res.json();
-	expect(m).toMatchObject({ name: 'Scout Guide', short_name: 'Scout', start_url: '/', scope: '/', display: 'standalone' });
+	expect(m).toMatchObject({ name: 'Homes', short_name: 'Homes', start_url: '/', scope: '/', display: 'standalone' });
 	const sizes: Record<string, string> = {};
 	for (const icon of m.icons) {
 		const r = await request.get(icon.src);

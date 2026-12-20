@@ -77,7 +77,7 @@ async def send(
         raise NotifyError(f"The notification channels {sorted(unknown)} are not known.")
     if not dedupe_key or len(dedupe_key) > 200:
         raise NotifyError("The dedupe key must have 1 to 200 characters.")
-    title = scrub_text(" ".join(title.split()))[:MAX_TITLE] or "Scout Guide"
+    title = scrub_text(" ".join(title.split()))[:MAX_TITLE] or "Homes"
     body = scrub_text(body.strip())[:MAX_BODY]
     link = safe_link(link)
     email, notify_email, notify_push = await contact(conn, user_id)

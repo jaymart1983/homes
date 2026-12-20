@@ -50,7 +50,7 @@
 	});
 </script>
 
-<svelte:head><title>{place?.name ?? 'Place'} · Scout Guide</title></svelte:head>
+<svelte:head><title>{place?.name ?? 'Place'} · Homes</title></svelte:head>
 
 <main class="page">
 	{#if error}

@@ -33,7 +33,7 @@ from scout.mcp.tools.base import (
 HOW_TO_USE = (
     "These are amenity clusters from Scout data: groups of open restaurants, coffee shops, wine bars and "
     "breweries within 1 block, with homes nearby. Label them as Scout data. Give the map_url of each cluster "
-    "that you name. A distance is a straight line. The user changes a rule in the Scout app, not through you."
+    "that you name. A distance is a straight line. The user changes a rule in the Homes app, not through you."
 )
 
 GET_CLUSTERS_DESCRIPTION = (
@@ -45,7 +45,7 @@ GET_CLUSTERS_DESCRIPTION = (
     "for each category, homes nearby, homes for each acre, length in meters, center point, map_url and, with "
     "include_places, the places with their open status. 50 or fewer for each page, with next_cursor. "
     "Give rule_id for a saved rule, or preset, or no rule for the preset 'your_rule'. A preset has the "
-    "values that the user stored for it in the Scout app. Each other value "
+    "values that the user stored for it in the Homes app. Each other value "
     "replaces that value of the rule for this call only. "
     "Optional location argument: lat and lon with radius_m (default 2000, 50000 or less) gives only the "
     "clusters inside the circle, nearest first. area gives only the clusters that touch that area."
@@ -213,7 +213,7 @@ async def get_clusters(
     return await run_tool("get_clusters", args, body)
 
 
-TOOLS = (("get_clusters", "Scout amenity clusters", GET_CLUSTERS_DESCRIPTION, get_clusters),)
+TOOLS = (("get_clusters", "Homes amenity clusters", GET_CLUSTERS_DESCRIPTION, get_clusters),)
 
 
 def register(server: Any) -> None:

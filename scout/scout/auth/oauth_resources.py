@@ -61,7 +61,7 @@ class ProtectedResource:
 
 COUPLE_MCP = ProtectedResource(
     path=cfg.MCP_PATH,
-    name="Scout Guide",
+    name="Homes",
     roles=frozenset({"admin", "member"}),
     scopes=cfg.ALL_SCOPES,
     challenge_scopes=cfg.CHALLENGE_SCOPES,
@@ -71,7 +71,7 @@ COUPLE_MCP = ProtectedResource(
 
 AGENT_MCP = ProtectedResource(
     path=cfg.MCP_PATH + "/agent",
-    name="Scout Agent",
+    name="Homes Agent",
     roles=frozenset({"agent"}),
     scopes=(cfg.SCOPE_READ, cfg.SCOPE_WRITE),
     challenge_scopes=(cfg.SCOPE_READ, cfg.SCOPE_WRITE),
@@ -148,7 +148,7 @@ def bearer_decision(
     - scopes: the scopes of the token when resource_match is True.
     """
     if not has_token:
-        return BearerDecision(401, None, "Sign in to Scout first.")
+        return BearerDecision(401, None, "Sign in to Homes first.")
     if role is None:
         return BearerDecision(401, "invalid_token", "The access token is not valid or expired.")
     if role not in resource.roles:

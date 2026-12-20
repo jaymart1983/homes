@@ -29,7 +29,7 @@ from scout.mcp.tools.base import (
 )
 
 HOW_TO_USE = (
-    "These are the marks that the two persons set in Scout. Label them as Scout data. Give the scout_url of "
+    "These are the marks set in Homes. Label them as Homes data. Give the scout_url of "
     "each record that you name. Tell the user which person set each mark."
 )
 

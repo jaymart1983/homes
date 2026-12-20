@@ -61,13 +61,13 @@ def backoff(attempts: int) -> timedelta:
 
 def email_text(payload: Mapping[str, Any], origin: str) -> tuple[str, str]:
     """Return the subject and the plain text of one notification email."""
-    subject = str(payload.get("subject") or "Scout Guide")
+    subject = str(payload.get("subject") or "Homes")
     body = str(payload.get("body") or "").strip()
     link = str(payload.get("link") or "/")
     if not link.startswith("/") or link.startswith("//"):
         link = "/"
     url = links.clean_origin(origin) + link
-    text = f"{body}\n\nOpen in Scout: {url}\n" if body else f"Open in Scout: {url}\n"
+    text = f"{body}\n\nOpen in Homes: {url}\n" if body else f"Open in Homes: {url}\n"
     return subject, text
 
 
@@ -216,7 +216,7 @@ async def _send_one(
             email=to,
             display_name=payload.get("display_name"),
             invited_by=payload.get("invited_by"),
-            app_name=str(payload.get("app_name") or os.environ.get("SCOUT_APP_NAME") or "Scout Guide"),
+            app_name=str(payload.get("app_name") or os.environ.get("SCOUT_APP_NAME") or "Homes"),
         )
     else:
         to = await _address(conn, row["user_id"])

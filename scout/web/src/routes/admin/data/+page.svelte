@@ -102,7 +102,7 @@
 	}
 </script>
 
-<svelte:head><title>Data · Scout Guide</title></svelte:head>
+<svelte:head><title>Data · Homes</title></svelte:head>
 
 <main class="page wide">
 	<h1>Data</h1>

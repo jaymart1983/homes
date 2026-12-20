@@ -177,7 +177,7 @@
 	const dti = $derived(ratio(p.monthly_debts ?? 0, income));
 </script>
 
-<svelte:head><title>Mortgage · Scout Guide</title></svelte:head>
+<svelte:head><title>Mortgage · Homes</title></svelte:head>
 
 <main class="page" data-testid="mortgage-page">
 	{#if !loaded}

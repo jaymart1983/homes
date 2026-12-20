@@ -68,7 +68,7 @@
 	}
 </script>
 
-<svelte:head><title>AI agents · Scout Guide</title></svelte:head>
+<svelte:head><title>AI agents · Homes</title></svelte:head>
 
 <main class="page">
 	<p><a href={resolve('/settings')}>Settings</a></p>

@@ -15,7 +15,7 @@
 		updated_at: string | null;
 	}
 
-	const KEY_TIP = 'The worker uses this key for the Claude API. Scout stores it encrypted. With no key here, the worker uses the key file.';
+	const KEY_TIP = 'The worker uses this key for the AI API. Homes stores it encrypted. With no key here, the worker uses the key file.';
 
 	let key = $state<KeyState | null>(null);
 	let error = $state('');

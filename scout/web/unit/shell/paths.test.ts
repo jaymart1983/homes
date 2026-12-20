@@ -28,7 +28,7 @@ describe('frameTitle', () => {
 	});
 
 	it('does not match a path that only starts with the same letters', () => {
-		assert.equal(frameTitle('/feeds'), 'Scout Guide');
-		assert.equal(frameTitle('/places'), 'Scout Guide');
+		assert.equal(frameTitle('/feeds'), 'Homes');
+		assert.equal(frameTitle('/places'), 'Homes');
 	});
 });

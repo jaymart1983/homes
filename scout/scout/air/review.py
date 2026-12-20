@@ -67,7 +67,7 @@ BATCH_SCHEMA: dict[str, Any] = {
 }
 
 BATCH_SYSTEM = (
-    "You review home listings for Scout Guide, a private home-search app for one couple. You get the task, "
+    "You review home listings for Homes, a private home-search app. You get the task, "
     "the stats of all listings in the scope and the facts of one batch of listings. Pick only the listings "
     "worth a look: good_value (good price for its size, age and lot against the scope medians), standout "
     "(rare features, size or location facts) or caution (odd price, high HOA, very old, tiny lot, long time "

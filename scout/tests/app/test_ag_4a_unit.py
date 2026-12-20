@@ -196,7 +196,7 @@ def test_agent_well_known_document(client: TestClient) -> None:
     assert doc["resource"] == f"{ORIGIN}/mcp/agent"
     assert doc["authorization_servers"] == [ORIGIN]
     assert doc["scopes_supported"] == ["scout:read", "scout:write"]
-    assert doc["resource_name"] == "Scout Agent"
+    assert doc["resource_name"] == "Homes Agent"
     assert r.headers["access-control-allow-origin"] == "*"
     pre = client.options("/.well-known/oauth-protected-resource/mcp/agent")
     assert pre.status_code == 204

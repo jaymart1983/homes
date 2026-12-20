@@ -238,7 +238,7 @@
 	});
 </script>
 
-<svelte:head><title>Quotes · Scout Guide</title></svelte:head>
+<svelte:head><title>Quotes · Homes</title></svelte:head>
 
 <main class="page">
 	<h1>Insurance quotes <span class="info" title={HELP} aria-label={HELP} role="img">ⓘ</span></h1>

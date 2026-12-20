@@ -22,7 +22,7 @@ export function frameTitle(pathname: string): string {
 	for (const [prefix, name] of TITLES) {
 		if (pathname === prefix || pathname.startsWith(prefix + '/')) return name;
 	}
-	return 'Scout Guide';
+	return 'Homes';
 }
 
 /** True for a page with no page frame: the File page /file/<id> (round 4). It fills the whole window. */

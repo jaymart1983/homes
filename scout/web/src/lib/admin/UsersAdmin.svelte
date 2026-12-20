@@ -145,7 +145,7 @@
 <section class="card" aria-labelledby="users-admin-h">
 	<h2 id="users-admin-h">
 		Allowed users
-		<InfoTip text="Only Google accounts listed here (or in SCOUT_ALLOWED_EMAILS) can sign in. Adding an email queues an HTML welcome email with your Scout login link." />
+		<InfoTip text="Only Google accounts listed here (or in SCOUT_ALLOWED_EMAILS) can sign in. Adding an email queues an HTML welcome email with your Homes login link." />
 	</h2>
 
 	<form class="invite-form" onsubmit={invite}>

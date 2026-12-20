@@ -173,7 +173,7 @@ async def add_subscription(body: SubscriptionIn, request: Request, response: Res
         if not endpoint_allowed(body.endpoint, await _provider(conn)):
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
-                "Scout cannot send to this push service. Use Safari on the iPhone or Chrome on Android.",
+                "Homes cannot send to this push service. Use Safari on the iPhone or Chrome on Android.",
             )
         if body.renew:
             row = await _renew(conn, body, user.user_id)
@@ -254,7 +254,7 @@ async def delete_subscription(
 async def push_test(request: Request, user: User) -> dict:
     """Queue one test push to each enabled device of the caller. One test each minute at most."""
     payload = push_core.make_payload(
-        "Scout Guide test", "Push messages work on this device.", "/settings", "scout-test"
+        "Homes test", "Push messages work on this device.", "/settings", "homes-test"
     )
     minute = datetime.now(UTC).strftime("%Y%m%d%H%M")
     async with get_pools(request).app.connection() as conn, conn.transaction():

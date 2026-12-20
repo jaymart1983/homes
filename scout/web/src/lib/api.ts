@@ -17,9 +17,9 @@ const IDEMPOTENT = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT']);
 const RESTART_STATUS = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530]);
 
 /** The short text of a call that did not reach the app. */
-export const RESTART_TEXT = "Couldn't reach Scout, try again.";
+export const RESTART_TEXT = "Couldn't reach Homes, try again.";
 /** The text of the toast while calls try again. */
-export const RECONNECT_TEXT = 'Scout is updating, reconnecting…';
+export const RECONNECT_TEXT = 'Homes is updating, reconnecting…';
 
 export class ApiError extends Error {
 	status: number;

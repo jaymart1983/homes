@@ -77,12 +77,12 @@
 	}
 </script>
 
-<svelte:head><title>Recent changes · Scout Guide</title></svelte:head>
+<svelte:head><title>Recent changes · Homes</title></svelte:head>
 
 <main class="page">
 	<h1>Recent changes</h1>
 	<p class="muted">
-		Each line is one change set: an explorer edit, an accepted review item or a change from Scout AI. Undo restores the
+		Each line is one change set: an explorer edit, an accepted review item or a change from Homes AI. Undo restores the
 		old values and hides added rows.
 	</p>
 

@@ -71,12 +71,12 @@ IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
 
 
 # Optional PWA display names from the environment (manifest and iPhone home screen title).
-# Empty values keep the defaults of the build ("Scout Guide" and "Scout").
+# Empty values keep the defaults of the build ("Homes").
 APP_NAME_ENV = "SCOUT_APP_NAME"
 APP_SHORT_NAME_ENV = "SCOUT_APP_SHORT_NAME"
-_BUILD_NAME = '"name": "Scout Guide"'
-_BUILD_SHORT_NAME = '"short_name": "Scout"'
-_BUILD_IOS_TITLE = '<meta name="apple-mobile-web-app-title" content="Scout" />'
+_BUILD_NAME = '"name": "Homes"'
+_BUILD_SHORT_NAME = '"short_name": "Homes"'
+_BUILD_IOS_TITLE = '<meta name="apple-mobile-web-app-title" content="Homes" />'
 _BUILD_IMG_PROXY_META = '<meta name="scout-img-proxy" content="" />'
 
 
@@ -204,7 +204,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.pools = None
 
     app = FastAPI(
-        title="Scout Guide",
+        title="Homes",
         version=__version__,
         docs_url=None,
         redoc_url=None,

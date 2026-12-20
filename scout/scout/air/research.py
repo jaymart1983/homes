@@ -99,7 +99,7 @@ PHOTO_SCHEMA: dict[str, Any] = {
 PHOTO_FORMAT = {"type": "json_schema", "schema": PHOTO_SCHEMA}
 
 SYNTHESIS_SYSTEM = (
-    "You write the result File of a photo review for Scout Guide, a private home-search app. You get the "
+    "You write the result File of a photo review for Homes, a private home-search app. You get the "
     "task and one JSON verdict for each listing. Write Markdown: a 2 to 4 sentence summary, then a ranked "
     "table (best match first) with the columns Listing, Price, Verdict, Photos, Note. In the Listing column "
     "use the chip [[listing:ID]] and the address. Photos gives the photo indexes. Then a short 'Caveats' "

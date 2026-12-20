@@ -179,7 +179,7 @@ def test_agent_grant_never_gets_mail_scope(client: TestClient, superuser, db_set
     page = client.get("/authorize", params=params)
     assert page.status_code == 200
     assert 'name="grant_mail"' not in page.text
-    assert "Scout Agent" in page.text
+    assert "Homes Agent" in page.text
 
 
 def test_unknown_resource_is_refused(client: TestClient) -> None:

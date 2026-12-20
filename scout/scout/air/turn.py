@@ -68,7 +68,7 @@ LAST_ROUND_TEXT = (
 )
 
 SUMMARY_SYSTEM = (
-    "You write a summary of the older part of a chat between the users of the Scout Guide home-search app "
+    "You write a summary of the older part of a chat between the users of the Homes app "
     "and AiR, their AI realtor. Keep each decision, each preference with the name of the person, each open "
     "question, each research run and each named home, place or area with its record chip like "
     "[[listing:12]]. "

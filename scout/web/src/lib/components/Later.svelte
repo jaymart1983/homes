@@ -3,7 +3,7 @@
 	let { title, text }: { title: string; text: string } = $props();
 </script>
 
-<svelte:head><title>{title} · Scout Guide</title></svelte:head>
+<svelte:head><title>{title} · Homes</title></svelte:head>
 
 <main class="page">
 	<h1>{title}</h1>

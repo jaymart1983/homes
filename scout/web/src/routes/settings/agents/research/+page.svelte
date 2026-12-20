@@ -104,7 +104,7 @@
 	}
 </script>
 
-<svelte:head><title>Area research · Scout Guide</title></svelte:head>
+<svelte:head><title>Area research · Homes</title></svelte:head>
 
 <main class="page">
 	<p><a href={resolve('/settings/agents')}>AI agents</a></p>

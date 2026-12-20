@@ -10,7 +10,7 @@ export interface PushNote {
 	badge?: number;
 }
 
-const FALLBACK: PushNote = { title: 'Scout Guide', body: 'Open Scout to see the news.', url: '/', tag: 'scout' };
+const FALLBACK: PushNote = { title: 'Homes', body: 'Open Homes to see the news.', url: '/', tag: 'homes' };
 
 /** Return the path when it is an app path. Return "/" for each other value (a full URL, "//host", text). */
 export function appPath(value: unknown): string {

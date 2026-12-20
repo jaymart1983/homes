@@ -241,7 +241,7 @@ async def validate_auth_request(conn, public_origin: str, params: dict[str, str]
     """Check an authorization request. Raise PageError or RedirectError."""
     client = await get_client(conn, params.get("client_id", ""))
     if client is None or client.disabled:
-        raise PageError("Scout does not know this app (client ID), or the admin disabled it.")
+        raise PageError("Homes does not know this app (client ID), or the admin disabled it.")
     redirect_uri = params.get("redirect_uri", "")
     if not redirect_uri:
         if len(client.redirect_uris) != 1:
@@ -261,7 +261,7 @@ async def validate_auth_request(conn, public_origin: str, params: dict[str, str]
         return RedirectError(redirect_uri, state, error, text)
 
     if params.get("response_type") != "code":
-        raise fail("unsupported_response_type", "Scout supports only response_type=code.")
+        raise fail("unsupported_response_type", "Homes supports only response_type=code.")
     challenge = params.get("code_challenge", "")
     if params.get("code_challenge_method") != "S256" or not _CHALLENGE_RE.fullmatch(challenge):
         raise fail("invalid_request", "PKCE with code_challenge_method=S256 is necessary.")
@@ -272,7 +272,7 @@ async def validate_auth_request(conn, public_origin: str, params: dict[str, str]
     resource = cfg.normalize_resource(params.get("resource") or cfg.resource_url(public_origin))
     target = res.for_url(public_origin, resource)
     if target is None:
-        raise fail("invalid_target", "The resource is not a Scout MCP endpoint.")
+        raise fail("invalid_target", "The resource is not a Homes MCP endpoint.")
     # Scout drops each scope that a token for this resource cannot hold.
     requested = res.granted_scopes(target, requested) or target.challenge_scopes
     kept = {name: params[name] for name in _AUTH_PARAMS if params.get(name)}
@@ -516,7 +516,7 @@ async def authorize_decision(request: Request) -> Response:
             login = await _check_login(conn, request, settings, form, req.target.roles)
         if login.blocked or not login.ok or login.user_id is None:
             if session_mode:
-                message = "Your Scout session expired or the page token did not match. Reload and try again."
+                message = "Your Homes session expired or the page token did not match. Reload and try again."
             else:
                 message = (
                     "Too many failed attempts. Wait 15 minutes and try again."
@@ -550,7 +550,7 @@ async def authorize_decision(request: Request) -> Response:
             )
             result = _html(
                 oauth_page.error_page(
-                    "This app is new and waits for the approval of the Scout admin. Ask the admin to "
+                    "This app is new and waits for the approval of the Homes admin. Ask the admin to "
                     "approve it. Then connect the app again."
                 ),
                 403,
@@ -725,7 +725,7 @@ async def token(request: Request) -> JSONResponse:
                     )
                 else:
                     raise OAuthError(
-                        "unsupported_grant_type", "Scout supports authorization_code and refresh_token."
+                        "unsupported_grant_type", "Homes supports authorization_code and refresh_token."
                     )
                 payload = {
                     "access_token": tokens.access_token,
@@ -751,11 +751,11 @@ async def token(request: Request) -> JSONResponse:
 
 _REGISTER_CLOSED = {
     "error": "access_denied",
-    "error_description": "Client registration is closed. Ask the Scout admin to open it in Settings.",
+    "error_description": "Client registration is closed. Ask the Homes admin to open it in Settings.",
 }
 _REGISTER_PENDING = {
     "error": "access_denied",
-    "error_description": "One app waits for the approval of the Scout admin. Scout accepts no second "
+    "error_description": "One app waits for the approval of the Homes admin. Homes accepts no second "
     "registration until the admin approves or denies it.",
 }
 

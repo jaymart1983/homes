@@ -35,7 +35,7 @@
 	onMount(load);
 </script>
 
-<svelte:head><title>Jobs · Scout Guide</title></svelte:head>
+<svelte:head><title>Jobs · Homes</title></svelte:head>
 
 <main class="page">
 	<div class="title">

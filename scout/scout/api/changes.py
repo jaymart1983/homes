@@ -34,9 +34,9 @@ _CLIENT_LABEL = {
     "claude": "Claude",
     "gemini": "Gemini",
     "mcp_other": "AI app",
-    "scout_chat": "Scout chat",
-    "scout_parser": "Scout AI",
-    "claude-task": "Scout agent",
+    "scout_chat": "Homes chat",
+    "scout_parser": "Homes AI",
+    "claude-task": "Homes agent",
 }
 
 

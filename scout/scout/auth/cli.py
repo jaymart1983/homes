@@ -54,8 +54,8 @@ def _enroll_agent_totp(conn: psycopg.Connection, settings, user_id: int, usernam
         " WHERE id = %s",
         (enc, user_id),
     )
-    print("Add this TOTP key to an authenticator app now. Scout does not show it again:")
-    print(totp.provisioning_uri(secret, username, issuer="Scout Agent"))
+    print("Add this TOTP key to an authenticator app now. Homes does not show it again:")
+    print(totp.provisioning_uri(secret, username, issuer="Homes Agent"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -110,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
             _enroll_agent_totp(conn, settings, user_id, username)
             conn.execute(REVOKE_USER_TOKENS_SQL, (user_id,))
             conn.execute(DELETE_USER_UNUSED_CODES_SQL, (user_id,))
-            print(f"Done. Each OAuth grant of {username} ended. Connect Scout Agent in claude.ai again.")
+            print(f"Done. Each OAuth grant of {username} ended. Reconnect Homes Agent in your AI client.")
             return 0
         if args.cmd == "set-password":
             pw_hash = passwords.hash_password(_ask_password())

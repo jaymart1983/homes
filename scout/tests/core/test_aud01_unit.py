@@ -167,7 +167,7 @@ def test_actor_labels() -> None:
     names = {1: "Jason", 2: "Ann"}
     assert actor_label("user:1", names) == "Jason"
     assert actor_label("ai:2:gemini", names) == "Gemini for Ann"
-    assert actor_label("ai:2:scout_parser", names) == "Scout AI for Ann"
+    assert actor_label("ai:2:scout_parser", names) == "Homes AI for Ann"
     assert actor_label("user:9", names) == "user 9"
     assert actor_label("connector:realtyapi-redfin", names) == "Connector realtyapi-redfin"
     assert actor_label(None, names) is None

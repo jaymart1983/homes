@@ -29,7 +29,7 @@
 	}
 </script>
 
-<svelte:head><title>Profile · Scout Guide</title></svelte:head>
+<svelte:head><title>Profile · Homes</title></svelte:head>
 
 <main class="page">
 	<h1 class="sr">Profile</h1>

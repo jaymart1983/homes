@@ -43,7 +43,7 @@
 	const CLAUDE_TIP = "Claude uses PKCE and needs no secret. To use a secret, add a client and type its ID and secret in Claude's advanced settings.";
 	const MCP_TIP =
 		'Type this address in the AI app, with no slash at the end. Claude: Settings, Connectors, Add custom connector. Gemini: type the client ID and the secret of an OAuth client in Advanced features.';
-	const ADD_TIP = 'Scout shows the client ID and the secret one time. The first connection of the app sets its redirect URI.';
+	const ADD_TIP = 'Homes shows the client ID and the secret one time. The first connection of the app sets its redirect URI.';
 
 	let clients = $state<ClientRow[]>([]);
 	let loaded = $state(false);
@@ -177,7 +177,7 @@
 	<div class="header">
 		<h2 id="clients-h">
 			OAuth Clients
-			<InfoTip text="A client ID and a secret let one AI app connect to Scout. Revoke access, disable or delete a client to stop the app." />
+			<InfoTip text="A client ID and a secret let one AI app connect to Homes. Revoke access, disable or delete a client to stop the app." />
 		</h2>
 		<button class="primary" onclick={openAdd}>Add</button>
 	</div>

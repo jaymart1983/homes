@@ -1,6 +1,6 @@
-# Scout Guide
+# Homes
 
-Self-hosted real-estate and neighborhood scouting **PWA** (Progressive Web App) built with FastAPI, PostgreSQL/PostGIS, and SvelteKit.
+Self-hosted real-estate and neighborhood **PWA** (Progressive Web App) built with FastAPI, PostgreSQL/PostGIS, and SvelteKit.
 
 Runs as a single 3-container Docker Compose stack (`db`, `app`, `worker`) with an embedded Cloudflare Tunnel (`cloudflared`) and zero published host ports.
 
@@ -9,23 +9,24 @@ Runs as a single 3-container Docker Compose stack (`db`, `app`, `worker`) with a
 ## Features
 
 - **Map-first PWA** — SvelteKit static single-page app with MapLibre GL JS (OpenFreeMap tiles with local PMTiles fallback), installable to iOS/Android home screens with Web Push alerts and an offline-capable service worker.
+- **Google Sign-In & Per-User Sharing** — Federated Google OIDC login against an admin-managed allowlist with HTML welcome emails; each user's data is private by default and shareable individually or whole-account (`view` / `edit`).
 - **Listings & Reconciliation** — Redfin primary feed plus Zillow `By_Owner_and_Other` sweep (FSBO, new construction, foreclosures, auctions) through RealtyAPI with monthly/daily credit budgets and money guards.
 - **Photos (Zero Home-IP Portal Traffic)** — Portal photo URLs are signed and proxied through a configurable Cloudflare Worker (`scout-img-proxy`, configured via `SCOUT_IMG_PROXY_ORIGIN`) with optional private R2 caching. All listing portal hostnames are sinkholed (`0.0.0.0` / `::`) inside app and worker containers.
 - **Local Context & Layers** — Parcel polygons/points, hazard flags, Overture & OSM places, amenity clusters, mortgage calculator & rate quotes, insurance estimates, campgrounds, local events, and news feeds.
-- **AI Researcher (AiR) & MCP** — Built-in AI research assistant with strict monthly spend caps, shared property Files, and an authenticated `/mcp` endpoint for MCP-compatible AI clients.
-- **Drive with Me** — Mobile-friendly GPS driving mode showing nearby listings while scouting neighborhoods.
+- **AI Researcher (AiR) & MCP** — Built-in AI research assistant with strict monthly spend caps, property Files, and an authenticated `/mcp` endpoint for MCP-compatible AI clients.
+- **Drive with Me** — Mobile-friendly GPS driving mode showing nearby listings while exploring neighborhoods.
 
 ---
 
 ## Deploy Your Own (Human or AI-Assisted)
 
-Scout is designed to be easy to fork and deploy for **any US metro area and any domain** — either manually or by pointing any AI coding agent at this repository.
+Homes is designed to be easy to fork and deploy for **any US metro area and any domain** — either manually or by pointing any AI coding agent at this repository. (Internal Python package paths `scout/`, Postgres roles, and `SCOUT_*` env var names retain the original `scout` prefix for compatibility.)
 
 1. Read **[`docs/SETUP.md`](docs/SETUP.md)** for the full step-by-step setup guide (Docker host directories, secret generation, 5-role Postgres bootstrap, Cloudflare Tunnel, `scout-img-proxy` Worker, and regional data customization).
 2. Read **[`AGENTS.md`](AGENTS.md)** for architecture rules, security invariants, and CI commands.
 
 **Using an AI coding agent?** Fork the repo, open a fresh thread in your AI coding tool, and ask:
-> *"Read `AGENTS.md` and `docs/SETUP.md`. Help me customize Scout Guide for **[Your City, State]** at **`https://scout.<mydomain.com>`** with photo proxy **`https://img.<mydomain.com>`** and walk me through deploying it."*
+> *"Read `AGENTS.md` and `docs/SETUP.md`. Help me customize Homes for **[Your City, State]** at **`https://homes.<mydomain.com>`** with photo proxy **`https://homes-img.<mydomain.com>`** and walk me through deploying it."*
 
 ---
 

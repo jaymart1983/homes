@@ -42,7 +42,7 @@
 	let address = $derived(listing ? addressLine(listing) : '');
 	let current = $derived(photos && photos.length ? photos[index] : null);
 	let cover = $derived(photos && photos.length ? proxyImage(photos[0].medium) : null);
-	let title = $derived(`Photos${address ? ` · ${address}` : ''} · Scout Guide`);
+	let title = $derived(`Photos${address ? ` · ${address}` : ''} · Homes`);
 
 	$effect(() => {
 		if (id === null) return;

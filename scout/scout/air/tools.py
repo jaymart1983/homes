@@ -626,7 +626,7 @@ async def get_listing(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) ->
         (listing_id,),
     )
     if not rows:
-        raise ToolRefused("not_found", f"Scout has no visible listing {listing_id}.")
+        raise ToolRefused("not_found", f"Homes has no visible listing {listing_id}.")
     row = rows[0]
     ctx.ref("listing", listing_id, ", ".join(p for p in (row["address_line"], row["city"]) if p))
     row["url"] = links.listing_url(listing_id, ctx.origin or None)
@@ -657,7 +657,7 @@ async def estimate_payment(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any
         overrides["term_years"] = int(a["term_years"])
     result = await _payment(conn, listing_id, overrides)
     if result is None:
-        raise ToolRefused("not_found", f"Scout has no visible listing {listing_id} with a price.")
+        raise ToolRefused("not_found", f"Homes has no visible listing {listing_id} with a price.")
     ctx.ref("listing", listing_id, f"listing {listing_id}")
     return result
 
@@ -1044,7 +1044,7 @@ async def get_file_tool(ctx: ToolCtx, conn: AsyncConnection, a: dict[str, Any]) 
     file_id = int(a.get("file_id") or 0) or (ctx.file_id or 0)
     found = await _files().get_file(conn, file_id) if file_id else None
     if not found:
-        raise ToolRefused("not_found", f"Scout has no File {file_id}.")
+        raise ToolRefused("not_found", f"Homes has no File {file_id}.")
     ctx.ref("file", file_id, found.get("title"))
     keep = (
         "id",
@@ -1997,7 +1997,7 @@ TOOLS: tuple[AirTool, ...] = (
     ),
     AirTool(
         "sql_query",
-        "Run one read-only SELECT on the Scout database (5 seconds, 200 rows). Call describe_data first.",
+        "Run one read-only SELECT on the Homes database (5 seconds, 200 rows). Call describe_data first.",
         _obj({"sql": _text("One SELECT statement.")}),
         sql_query,
     ),
@@ -2221,7 +2221,7 @@ async def run_tool(ctx: ToolCtx, name: str, raw: Any) -> ToolOutcome:
     except Exception:  # noqa: BLE001 - one failed tool must not end the turn.
         log.exception("The AiR tool %s failed.", name)
         await _audit(ctx, name, "error", "internal", started, 0, 0)
-        return ToolOutcome(_error("internal", "The Scout tool failed. Answer without it."), True)
+        return ToolOutcome(_error("internal", "The Homes tool failed. Answer without it."), True)
     if isinstance(result, list):
         blocks = [
             b if b.get("type") != "text" else {"type": "text", "text": _scrub(b["text"])} for b in result

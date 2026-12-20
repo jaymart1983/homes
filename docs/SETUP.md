@@ -1,6 +1,6 @@
-# Self-Hosting & Customizing Scout Guide
+# Self-Hosting & Customizing Homes
 
-This guide walks you — or an AI coding agent working on your behalf — through deploying your own private instance of **Scout Guide** on any Linux/Docker host (Unraid, Proxmox VM, VPS, Raspberry Pi 5 / x86 mini-PC) with your own domain and your own target city/metro area.
+This guide walks you — or an AI coding agent working on your behalf — through deploying your own private instance of **Homes** on any Linux/Docker host (Unraid, Proxmox VM, VPS, Raspberry Pi 5 / x86 mini-PC) with your own domain and your own target city/metro area.
 
 ---
 
@@ -8,7 +8,7 @@ This guide walks you — or an AI coding agent working on your behalf — throug
 
 If you are using an AI coding agent in a fresh thread, paste a prompt like this:
 
-> Read `AGENTS.md` and `docs/SETUP.md`. Help me fork and deploy my own Scout Guide instance for **[Your City / Metro, State]** at **`https://scout.<mydomain.com>`** with photo proxy **`https://img.<mydomain.com>`** running on **[my Linux / Unraid / Docker host]**. Walk me through each step, customize the regional data files and default map center for my area, and verify all CI checks pass before I deploy.
+> Read `AGENTS.md` and `docs/SETUP.md`. Help me fork and deploy my own Homes instance for **[Your City / Metro, State]** at **`https://homes.<mydomain.com>`** with photo proxy **`https://homes-img.<mydomain.com>`** running on **[my Linux / Unraid / Docker host]**. Walk me through each step, customize the regional data files and default map center for my area, and verify all CI checks pass before I deploy.
 
 An AI agent should follow the security invariants in `AGENTS.md` at all times (never commit secrets, never touch listing portals from the app or home IP, never add browser binaries to Docker images, and follow the 5-role migration rules).
 
@@ -112,7 +112,7 @@ chmod 400 "$BASE/secrets/"*
   - `TUNNEL_TOKEN=<Cloudflare Tunnel token>` (see Section 3)
   - `SCOUT_GOOGLE_CLIENT_ID=<Google OAuth 2.0 Web client ID>` and `SCOUT_GOOGLE_CLIENT_SECRET=<client secret>` (see Section 5)
   - `SCOUT_ADMIN_EMAILS=user@example.com` (bootstrap admin email for first Google sign-in; optional comma-separated `SCOUT_ALLOWED_EMAILS` for additional bootstrap users)
-  - `SCOUT_APP_NAME=Scout Guide` and `SCOUT_APP_SHORT_NAME=Scout` (optional PWA display name)
+  - `SCOUT_APP_NAME=Homes` and `SCOUT_APP_SHORT_NAME=Homes` (optional PWA display name)
 - **`worker.env`**: set `SCOUT_DB_WORKER_PASSWORD`, `SCOUT_IMG_PROXY_KEY`, `SCOUT_IMG_PROXY_ORIGIN`, `SCOUT_VAPID_SUBJECT=https://scout.example.com` (and VAPID keys once generated in Section 6).
 
 ---

@@ -58,7 +58,7 @@ def verify_code(secret: bytes, code: str, now: float | None = None) -> bool:
     return matched_step(secret, code, now) is not None
 
 
-def provisioning_uri(secret: bytes, username: str, issuer: str = "Scout Guide") -> str:
+def provisioning_uri(secret: bytes, username: str, issuer: str = "Homes") -> str:
     """Return the otpauth URI for a QR code."""
     label = quote(f"{issuer}:{username}")
     return (

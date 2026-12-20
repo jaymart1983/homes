@@ -153,9 +153,9 @@ def test_welcome_email_escapes_html_and_builds_cf_email_payload() -> None:
         email="friend@example.org",
         display_name='<script>alert("x")</script>',
         invited_by="Alex & Sam",
-        app_name="Scout Guide",
+        app_name="Homes",
     )
-    assert "Scout Guide" in subject
+    assert "Homes" in subject
     assert "https://app.example.org/" in text
     assert "https://app.example.org/" in html_body
     assert "<script>" not in html_body

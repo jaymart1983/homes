@@ -63,7 +63,7 @@
 	});
 </script>
 
-<svelte:head><title>{title} · Scout Files</title></svelte:head>
+<svelte:head><title>{title} · Files · Homes</title></svelte:head>
 
 {#snippet side()}
 	<div class="side">

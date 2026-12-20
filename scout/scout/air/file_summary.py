@@ -41,7 +41,7 @@ MAX_LISTINGS = 60
 MAX_SUMMARY_CHARS = 1_600
 
 SYSTEM = (
-    "You write the executive summary of one File of the Scout Guide home-search app. A File collects the "
+    "You write the executive summary of one File of the Homes app. A File collects the "
     "notes and the research of a couple about houses, neighborhoods or places. "
     "Write 2 to 5 short sentences, then at most 5 bullet lines. Cover the listings of the File, what the "
     "research found so far, the best picks with their record chip like [[listing:12]], and the open "

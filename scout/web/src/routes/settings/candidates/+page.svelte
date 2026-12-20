@@ -328,7 +328,7 @@
 	let full = $derived(detail !== null && detail.live_count >= detail.max_active);
 </script>
 
-<svelte:head><title>Candidate search · Scout Guide</title></svelte:head>
+<svelte:head><title>Candidate search · Homes</title></svelte:head>
 
 <main class="page">
 	<p><a href={resolve('/settings')}>Settings</a></p>

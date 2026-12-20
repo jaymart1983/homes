@@ -113,7 +113,7 @@ MAX_PAYLOAD_BYTES = 3000
 REQUEST_TIMEOUT_S = 15.0
 MAX_TITLE = 120
 MAX_BODY = 300
-GENERIC_BODY = "Open Scout to see the new listing."
+GENERIC_BODY = "Open Homes to see the new listing."
 
 
 class PushConfigError(ValueError):

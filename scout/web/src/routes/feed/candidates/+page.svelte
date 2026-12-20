@@ -7,7 +7,7 @@
 	import CandidateInbox from '../../../lib/candidates/CandidateInbox.svelte';
 </script>
 
-<svelte:head><title>Candidates · Scout Guide</title></svelte:head>
+<svelte:head><title>Candidates · Homes</title></svelte:head>
 
 <main class="page">
 	<h1>Feed</h1>

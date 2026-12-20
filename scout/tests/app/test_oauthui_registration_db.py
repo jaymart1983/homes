@@ -178,10 +178,10 @@ def test_registration_makes_a_pending_client_that_cannot_authenticate(
     page = client.get("/authorize", params=params)
     assert page.status_code == 200
     assert (
-        "Inspector" in page.text and APP_URI in page.text and "Only a Scout admin can approve it" in page.text
+        "Inspector" in page.text and APP_URI in page.text and "Only a Homes admin can approve it" in page.text
     )
     r = approve(client, params, member, PASSWORD, code_now(member_secret))
-    assert r.status_code == 403 and "waits for the approval of the Scout admin" in r.text
+    assert r.status_code == 403 and "waits for the approval of the Homes admin" in r.text
     assert "code=" not in r.text
     assert len(admin.get(URL).json()["pending"]) == 1
     # A token request of the pending client is refused.
@@ -257,7 +257,7 @@ def test_admin_approval_on_the_consent_page_also_approves_the_client(
     assert mcp_call(client, r.json()["access_token"], "tools/list").status_code == 200
     # The page of an active client has no "new app" note.
     page = client.get("/authorize", params=auth_params(body["client_id"], APP_URI, new_verifier()))
-    assert page.status_code == 200 and "Only a Scout admin can approve it" not in page.text
+    assert page.status_code == 200 and "Only a Homes admin can approve it" not in page.text
 
 
 def test_register_is_limited_by_address(admin: TestClient, db_settings: Settings) -> None:

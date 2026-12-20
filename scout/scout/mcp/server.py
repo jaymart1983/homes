@@ -53,7 +53,7 @@ def build_server() -> MCPServer:
     """Make the MCP server with the read tools. /mcp has no write tool and no prompt (AIR-PLAN D1)."""
     server: MCPServer = ScoutMcpServer(
         name="scout",
-        title="Scout Guide",
+        title="Homes",
         instructions=INSTRUCTIONS,
         version=__version__,
         website_url=links.DEFAULT_ORIGIN,
@@ -261,7 +261,7 @@ class McpEndpoint:
             response = JSONResponse(
                 {
                     "error": decision.error or "unauthorized",
-                    "error_description": decision.description or "Sign in to Scout first.",
+                    "error_description": decision.description or "Sign in to Homes first.",
                 },
                 status_code=decision.status if not decision.allowed else 401,
                 headers={

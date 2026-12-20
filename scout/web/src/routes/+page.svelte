@@ -831,7 +831,7 @@
 	}
 </script>
 
-<svelte:head><title>Map · Scout Guide</title></svelte:head>
+<svelte:head><title>Map · Homes</title></svelte:head>
 
 <svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
 

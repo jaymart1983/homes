@@ -100,7 +100,7 @@ export async function enablePush(): Promise<PushDevice> {
 	const config = await api<PushConfig>('/api/push/config');
 	if (!config.public_key) throw new Error('The server has no push key. The owner sets SCOUT_VAPID_PUBLIC_KEY.');
 	const result = await Notification.requestPermission();
-	if (result !== 'granted') throw new Error('Notifications are blocked. Allow them in the phone settings for Scout.');
+	if (result !== 'granted') throw new Error('Notifications are blocked. Allow them in the phone settings for Homes.');
 	const reg = await navigator.serviceWorker.ready;
 	const key = keyBytes(config.public_key);
 	let sub = await reg.pushManager.getSubscription();

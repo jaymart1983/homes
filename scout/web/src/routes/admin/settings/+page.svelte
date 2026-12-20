@@ -57,7 +57,7 @@
 	}
 </script>
 
-<svelte:head><title>Settings · Admin · Scout Guide</title></svelte:head>
+<svelte:head><title>Settings · Admin · Homes</title></svelte:head>
 
 <main class="page">
 	<h1 class="sr">Settings</h1>

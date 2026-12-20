@@ -1,8 +1,8 @@
 {
 	"id": "/",
-	"name": "Scout Guide",
-	"short_name": "Scout",
-	"description": "Home search map for two people.",
+	"name": "Homes",
+	"short_name": "Homes",
+	"description": "Self-hosted home search and neighborhood map.",
 	"start_url": "/",
 	"scope": "/",
 	"display": "standalone",

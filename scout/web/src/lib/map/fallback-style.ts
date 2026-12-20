@@ -14,7 +14,7 @@ export function pmtilesUrl(origin: string): string {
 export function fallbackStyle(origin: string, flavor: 'light' | 'dark'): StyleSpecification {
 	return {
 		version: 8,
-		name: `Scout fallback (${flavor})`,
+		name: `Homes fallback (${flavor})`,
 		glyphs: `${FONT_PROTOCOL}://{fontstack}/{range}`,
 		sprite: `${origin}${SPRITE_PATH}/${flavor}`,
 		sources: {
@@ -32,7 +32,7 @@ export function fallbackStyle(origin: string, flavor: 'light' | 'dark'): StyleSp
 export function emptyStyle(flavor: 'light' | 'dark'): StyleSpecification {
 	return {
 		version: 8,
-		name: 'Scout no basemap',
+		name: 'Homes no basemap',
 		glyphs: `${FONT_PROTOCOL}://{fontstack}/{range}`,
 		sources: {},
 		layers: [

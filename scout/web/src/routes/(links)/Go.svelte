@@ -19,7 +19,7 @@
 	});
 </script>
 
-<svelte:head><title>Link · Scout Guide</title></svelte:head>
+<svelte:head><title>Link · Homes</title></svelte:head>
 
 <main class="page">
 	{#if target === null}

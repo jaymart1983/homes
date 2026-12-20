@@ -60,7 +60,7 @@
 		{:else if found.status === 'removed'}
 			<p class="removed" data-testid="evidence-removed">photo removed</p>
 		{:else if found.status === 'unavailable'}
-			<p class="muted" data-testid="evidence-unavailable">{data.note || 'Scout has no photo URL for this photo.'}</p>
+			<p class="muted" data-testid="evidence-unavailable">{data.note || 'Homes has no photo URL for this photo.'}</p>
 		{:else}
 			<div class="frame">
 				<img src={proxyImage(found.photo.medium)} alt={`Evidence photo for ${chip.label}`} loading="lazy" referrerpolicy="no-referrer" data-testid="evidence-photo" data-seq={found.photo.seq} data-photo-key={current.photo_key} />

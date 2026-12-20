@@ -13,10 +13,10 @@ def render_welcome_email(
     email: str,
     display_name: str | None = None,
     invited_by: str | None = None,
-    app_name: str = "Scout Guide",
+    app_name: str = "Homes",
 ) -> tuple[str, str, str]:
     """Return (subject, plain_text, html_body) for a newly invited user's welcome email."""
-    clean_app = " ".join((app_name or "Scout Guide").split()) or "Scout Guide"
+    clean_app = " ".join((app_name or "Homes").split()) or "Homes"
     login_url = links.clean_origin(origin) + "/"
     name = " ".join((display_name or "").split())
     inviter = " ".join((invited_by or "").split())

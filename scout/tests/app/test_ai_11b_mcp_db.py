@@ -143,7 +143,7 @@ def test_tool_list_has_get_clusters_and_no_rule_write_tool(client: TestClient, m
     tools = {t["name"]: t for t in r.json()["result"]["tools"]}
     assert "save_cluster_rule" not in tools
     t = tools["get_clusters"]
-    assert t["title"] == "Scout amenity clusters"
+    assert t["title"] == "Homes amenity clusters"
     assert t["annotations"]["readOnlyHint"] is True and t["annotations"]["openWorldHint"] is False
     assert t["description"].startswith("Use when:") and len(t["description"]) < 1500
     props = t["inputSchema"]["properties"]

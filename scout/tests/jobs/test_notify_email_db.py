@@ -169,7 +169,7 @@ def test_one_email_goes_to_the_send_endpoint(mail: dict[str, Any], caplog: pytes
         "to": ADDRESS,
         "from": SENDER,
         "subject": "Review: Boise house",
-        "text": f"Anna asks you to review this File.\n\nOpen in Scout: {ORIGIN}/?file=12\n",
+        "text": f"Anna asks you to review this File.\n\nOpen in Homes: {ORIGIN}/?file=12\n",
     }
     assert [(r["state"], r["attempts"]) for r in rows(mail["dsn"])] == [("sent", 1), ("sent", 1)]
     assert (

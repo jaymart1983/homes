@@ -131,7 +131,7 @@ const ORIGIN_LABELS: Record<string, string> = {
 	ui: 'App',
 	explorer: 'Explorer',
 	mcp: 'AI app',
-	parser: 'Scout AI',
+	parser: 'Homes AI',
 	agent: 'Agent',
 	migration: 'Migration'
 };

@@ -25,7 +25,7 @@
 	});
 </script>
 
-<svelte:head><title>Feed · Scout Guide</title></svelte:head>
+<svelte:head><title>Feed · Homes</title></svelte:head>
 
 <main class="page">
 	<h1>Feed</h1>

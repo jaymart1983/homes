@@ -253,7 +253,7 @@ def check_feed_url(value: str) -> str:
     if host.replace(".", "").isdigit():
         raise ValueError("The feed URL must have a host name, not an IP address.")
     if is_egress_denied_host(host):
-        raise ValueError(f"The host {host} is on the portal deny list. Scout never reads it.")
+        raise ValueError(f"The host {host} is on the portal deny list. Homes never reads it.")
     if host == "news.google.com":
         raise ValueError("Google News has its own provider switch. Do not add it as a publisher feed.")
     return url

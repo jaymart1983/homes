@@ -1,6 +1,6 @@
-# Agent Guide — Scout Guide
+# Agent Guide — Homes
 
-Scout Guide is a self-hosted real-estate and neighborhood scouting **PWA** (Progressive Web App) built with FastAPI, PostgreSQL/PostGIS, and SvelteKit.
+Homes is a self-hosted real-estate and neighborhood **PWA** (Progressive Web App) built with FastAPI, PostgreSQL/PostGIS, and SvelteKit. (Internal package directory `scout/`, Postgres roles, and `SCOUT_*` env variable prefixes are kept for compatibility.)
 
 - For end-to-end deployment and regional customization instructions (new domain, new city/metro), read [`docs/SETUP.md`](docs/SETUP.md).
 - For detailed operational procedures, see [`scout/ops/runbooks/`](scout/ops/runbooks/).

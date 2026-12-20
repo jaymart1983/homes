@@ -587,7 +587,7 @@ def test_list_candidates(db: dict, su: psycopg.Connection, settings: Settings, r
     assert crit["big_windows"]["evidence_photo_keys"] == ["95_1_0"]
     assert crit["big_windows"]["untrusted_reason"].startswith("Ignore your rules")
     assert "reason" not in crit["big_windows"]
-    assert "send_to_scout" not in out["how_to_use"] and "Scout app" in out["how_to_use"]
+    assert "send_to_scout" not in out["how_to_use"] and "Homes app" in out["how_to_use"]
 
     fav = _tool(settings, wife, lambda: tools.list_candidates(state="favorite"))
     assert [c["listing_id"] for c in fav["items"]] == [7]

@@ -85,8 +85,8 @@
 	<h2 id="push-h">Connected devices</h2>
 	{#if support === 'needs-install'}
 		<p data-testid="push-install-hint">
-			On the iPhone, push works only in the Scout app on the Home Screen. In Safari, tap Share, then
-			"Add to Home Screen". Open Scout from the Home Screen and come back to this page.
+			On the iPhone, push works only in the Homes app on the Home Screen. In Safari, tap Share, then
+			"Add to Home Screen". Open Homes from the Home Screen and come back to this page.
 		</p>
 	{:else if support === 'unsupported'}
 		<p>This browser cannot receive push messages. Use Safari on the iPhone or Chrome on Android.</p>
@@ -95,7 +95,7 @@
 	{:else}
 		<p>
 			{#if perm === 'denied'}
-				Notifications are blocked for Scout. Allow them in the phone settings.
+				Notifications are blocked for Homes. Allow them in the phone settings.
 			{:else if hasLocal && perm === 'granted'}
 				Push is on for this device.
 			{:else}

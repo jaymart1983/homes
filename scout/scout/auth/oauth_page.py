@@ -21,12 +21,12 @@ KIND_LABELS = {
     "claude": "Claude (Anthropic)",
     "gemini": "Gemini (Google)",
     "mcp_other": "Other MCP client",
-    "agent": "Scout agent",
+    "agent": "Homes agent",
 }
 
 SCOPE_TEXT = {
-    cfg.SCOPE_READ: "Read Scout data: listings, areas, places, notes and reports.",
-    cfg.SCOPE_WRITE: "Use the write tools of this Scout endpoint.",
+    cfg.SCOPE_READ: "Read Homes data: listings, areas, places, notes and reports.",
+    cfg.SCOPE_WRITE: "Use the write tools of this Homes endpoint.",
 }
 
 _STYLE = """
@@ -77,11 +77,11 @@ def _page(title: str, body: str, refresh_url: str | None = None) -> str:
 def error_page(message: str) -> str:
     """Return a page for an error that Scout must not send to the redirect URI."""
     body = (
-        "<h1>Scout cannot connect this app</h1>"
+        "<h1>Homes cannot connect this app</h1>"
         f'<div class="card"><p class="err">{escape(message)}</p>'
         '<p class="muted">Close this page. Start the connection again in the app.</p></div>'
     )
-    return _page("Scout: connection error", body)
+    return _page("Homes: connection error", body)
 
 
 def return_page(client_name: str, url: str, approved: bool) -> str:
@@ -89,10 +89,10 @@ def return_page(client_name: str, url: str, approved: bool) -> str:
     what = "You approved the connection." if approved else "You denied the connection."
     body = (
         f"<h1>{escape(what)}</h1>"
-        f'<div class="card"><p>Scout sends you back to {escape(client_name)} now.</p>'
+        f'<div class="card"><p>Homes sends you back to {escape(client_name)} now.</p>'
         f'<p><a class="button" href="{escape(url, quote=True)}">Return to {escape(client_name)}</a></p></div>'
     )
-    return _page("Scout: return to the app", body, refresh_url=url)
+    return _page("Homes: return to the app", body, refresh_url=url)
 
 
 def consent_page(
@@ -107,7 +107,7 @@ def consent_page(
     error: str | None = None,
     pending: bool = False,
     offered: tuple[str, ...] = cfg.ALL_SCOPES,
-    resource_name: str = "Scout Guide",
+    resource_name: str = "Homes",
     signed_in_as: str | None = None,
     csrf_token: str | None = None,
 ) -> str:
@@ -126,12 +126,12 @@ def consent_page(
     note = ""
     if new_redirect:
         note = (
-            '<p class="muted"><strong>New redirect URI.</strong> Scout adds it to this app at approval.</p>'
+            '<p class="muted"><strong>New redirect URI.</strong> Homes adds it to this app at approval.</p>'
         )
     if pending:
         note += (
             '<p class="muted"><strong>New app.</strong> This app registered itself. It waits for an '
-            "approval. Only a Scout admin can approve it. The approval of an admin also approves the app.</p>"
+            "approval. Only a Homes admin can approve it. The approval of an admin also approves the app.</p>"
         )
     try:
         host = urlsplit(redirect_uri).hostname or redirect_uri
@@ -149,7 +149,7 @@ def consent_page(
         cred_block = f'<p class="muted">Signed in as <strong>{escape(signed_in_as)}</strong>.</p>'
     else:
         cred_block = f"""
-  <label for="username">Scout user name</label>
+  <label for="username">Homes user name</label>
   <input type="text" id="username" name="username" value="{escape(username, quote=True)}"
     autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64">
   <label for="password">Password</label>
@@ -157,11 +157,11 @@ def consent_page(
   <label for="totp">TOTP code</label>
   <input type="text" id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="10">"""
     body = f"""
-<h1>Connect an AI app to Scout</h1>
+<h1>Connect an AI app to Homes</h1>
 <div class="card">
   <div><strong>App:</strong> {escape(client_name)}</div>
   <div class="muted">Kind: {escape(KIND_LABELS.get(client_kind, client_kind))}</div>
-  <div><strong>Scout endpoint:</strong> {escape(resource_name)}</div>
+  <div><strong>Homes endpoint:</strong> {escape(resource_name)}</div>
   <div style="margin-top:10px">Sends the code to: <strong>{escape(host)}</strong></div>
   <div style="margin-top:6px"><strong>Redirect URI (full):</strong>
     <span class="uri">{escape(redirect_uri)}</span></div>
@@ -183,4 +183,4 @@ If you did not start it, select Deny.</div>
   </div>
 </form>
 """
-    return _page("Scout: connect an AI app", body)
+    return _page("Homes: connect an AI app", body)

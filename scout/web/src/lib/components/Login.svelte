@@ -121,7 +121,7 @@
 
 <main class="login">
 	<div class="card">
-		<h1>Scout Guide</h1>
+		<h1>Homes</h1>
 
 		{#if session.authConfig.google_enabled}
 			<p class="muted intro">Sign in with your invited Google account.</p>

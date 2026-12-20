@@ -60,7 +60,7 @@
 	});
 </script>
 
-<svelte:head><title>{event?.title ?? 'Event'} · Scout Guide</title></svelte:head>
+<svelte:head><title>{event?.title ?? 'Event'} · Homes</title></svelte:head>
 
 <main class="page">
 	{#if error}

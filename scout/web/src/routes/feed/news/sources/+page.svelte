@@ -146,7 +146,7 @@
 	onMount(load);
 </script>
 
-<svelte:head><title>News sources · Scout Guide</title></svelte:head>
+<svelte:head><title>News sources · Homes</title></svelte:head>
 
 <main class="page">
 	<p><a href={resolve('/feed/news')}>← News</a></p>

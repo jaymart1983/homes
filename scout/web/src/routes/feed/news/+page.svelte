@@ -91,7 +91,7 @@
 	});
 </script>
 
-<svelte:head><title>News · Scout Guide</title></svelte:head>
+<svelte:head><title>News · Homes</title></svelte:head>
 
 <main class="page">
 	<div class="head">

@@ -80,7 +80,7 @@
 	}
 </script>
 
-<svelte:head><title>Review list · Scout Guide</title></svelte:head>
+<svelte:head><title>Review list · Homes</title></svelte:head>
 
 <main class="page">
 	<h1>Review list</h1>
@@ -124,7 +124,7 @@
 						<button disabled={busyId !== null} onclick={() => decide(item, 'reject')}>Reject</button>
 					</div>
 					{#if !item.has_handler}
-						<p class="muted small">Scout cannot apply this item yet. You can reject it.</p>
+						<p class="muted small">Homes cannot apply this item yet. You can reject it.</p>
 					{/if}
 				{:else}
 					<p class="muted small">

@@ -33,7 +33,7 @@ MAP_PLACE_CATEGORY = "campground"
 async def require_person(session: Annotated[SessionInfo, Depends(require_user)]) -> SessionInfo:
     """Return the session of a person. Raise 403 for another role."""
     if session.role not in PERSON_ROLES:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the two persons can open Scout links.")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only allowed users can open Homes links.")
     return session
 
 
