@@ -1,8 +1,0 @@
-# Run files. The work folder holds photos and listing data. Never commit it.
-work/
-*.part
-# Python and tool caches.
-__pycache__/
-.venv/
-.pytest_cache/
-.ruff_cache/

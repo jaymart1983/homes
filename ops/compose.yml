@@ -1,0 +1,136 @@
+# Homes production Compose stack aligned with homelab-ops/platform standards.
+# - Zero published host ports; dedicated cloudflared sidecar routes https://homes.<domain> -> http://app:8080.
+# - Host .env uses <HOMES>_<SERVICE>_<TYPE> and maps into generic mwap container env vars.
+# - Invariant E-4: all listing portal hostnames sinkholed to 0.0.0.0 and :: in app & migrate.
+
+x-portal-sinkhole: &portal-sinkhole
+  - "redfin.com:0.0.0.0"
+  - "redfin.com:::"
+  - "www.redfin.com:0.0.0.0"
+  - "www.redfin.com:::"
+  - "ssl.cdn-redfin.com:0.0.0.0"
+  - "ssl.cdn-redfin.com:::"
+  - "zillow.com:0.0.0.0"
+  - "zillow.com:::"
+  - "www.zillow.com:0.0.0.0"
+  - "www.zillow.com:::"
+  - "photos.zillowstatic.com:0.0.0.0"
+  - "photos.zillowstatic.com:::"
+  - "zillowstatic.com:0.0.0.0"
+  - "zillowstatic.com:::"
+  - "realtor.com:0.0.0.0"
+  - "realtor.com:::"
+  - "www.realtor.com:0.0.0.0"
+  - "www.realtor.com:::"
+  - "ap.rdcpix.com:0.0.0.0"
+  - "ap.rdcpix.com:::"
+  - "rdcpix.com:0.0.0.0"
+  - "rdcpix.com:::"
+  - "homes.com:0.0.0.0"
+  - "homes.com:::"
+  - "www.homes.com:0.0.0.0"
+  - "www.homes.com:::"
+  - "trulia.com:0.0.0.0"
+  - "trulia.com:::"
+  - "www.trulia.com:0.0.0.0"
+  - "www.trulia.com:::"
+  - "cdn-redfin.com:0.0.0.0"
+  - "cdn-redfin.com:::"
+
+networks:
+  data:
+    internal: true
+  edge:
+
+services:
+  db:
+    image: postgis/postgis:16-3.6@sha256:d07ce3f06f657b6516c7511412232e97174d7e9dcf4c9fe520109b682b44a201
+    restart: unless-stopped
+    networks:
+      - data
+    environment:
+      POSTGRES_DB: ${HOMES_DB_NAME:-scoutguide}
+      POSTGRES_USER: ${HOMES_DB_OWNER_USER:-scout_owner}
+      POSTGRES_PASSWORD: ${HOMES_DB_PASSWORD:?}
+    volumes:
+      - ${HOMES_PGDATA:-/mnt/cache/appdata/homes/pgdata}:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${HOMES_DB_OWNER_USER:-scout_owner} -d ${HOMES_DB_NAME:-scoutguide}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  migrate:
+    image: ghcr.io/amacneil/dbmate:2.37.0@sha256:0101fcc9999596f4a6930e5627296cd91f3bfa225e3e8c1699fc00881e439cc6
+    profiles: ["tools"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - data
+    extra_hosts: *portal-sinkhole
+    environment:
+      DATABASE_URL: postgres://${HOMES_DB_OWNER_USER:-scout_owner}:${HOMES_DB_PASSWORD:?}@db:5432/${HOMES_DB_NAME:-scoutguide}?sslmode=disable
+      DBMATE_MIGRATIONS_DIR: /migrations
+      DBMATE_NO_DUMP_SCHEMA: "true"
+    volumes:
+      - ../db/migrations:/migrations:ro
+    command: ["up"]
+
+  app:
+    image: ${HOMES_APP_IMAGE:-ghcr.io/jaymart1983/homes:main}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - data
+      - edge
+    extra_hosts: *portal-sinkhole
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      APP_SLUG: homes
+      APP_NAME: "Homes"
+      APP_LISTEN_ADDR: ":8080"
+      APP_PUBLIC_ORIGIN: ${HOMES_APP_URL:?}
+      APP_SESSION_KEY: ${HOMES_SESSION_SECRET:?}
+      GOOGLE_CLIENT_ID: ${HOMELAB_GOOGLE_CLIENT_ID:?}
+      GOOGLE_CLIENT_SECRET: ${HOMELAB_GOOGLE_CLIENT_SECRET:?}
+      AUTH_ALLOWED_EMAILS: ${HOMES_AUTH_ALLOWED_EMAILS:?}
+      AUTH_ADMIN_EMAILS: ${HOMES_AUTH_ADMIN_EMAILS:?}
+      AUTH_SESSION_DAYS: ${HOMES_AUTH_SESSION_DAYS:-60}
+      MCP_GATEWAY_ISSUER: ${HOMES_MCP_GATEWAY_ISSUER:-}
+      AUTH_SSO_TRUSTED_ISSUERS: ${HOMES_AUTH_SSO_TRUSTED_ISSUERS:-}
+      AUTH_SSO_ALLOWED_TARGETS: ${HOMES_AUTH_SSO_ALLOWED_TARGETS:-}
+      AUTH_SSO_APPS: ${HOMES_AUTH_SSO_APPS:-}
+      AUTH_SSO_ISSUER_ENABLED: ${HOMES_AUTH_SSO_ISSUER_ENABLED:-}
+      TURNSTILE_SITE_KEY: ${HOMES_TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${HOMES_TURNSTILE_SECRET_KEY:-}
+      AUTH_START_RATE_LIMIT: ${HOMES_AUTH_START_RATE_LIMIT:-20}
+      DATABASE_URL: postgres://${HOMES_DB_APP_USER:-scout_app}:${HOMES_DB_APP_PASSWORD:?}@db:5432/${HOMES_DB_NAME:-scoutguide}?sslmode=disable
+      DATABASE_READONLY_URL: postgres://${HOMES_DB_READONLY_USER:-scout_readonly}:${HOMES_DB_READONLY_PASSWORD:?}@db:5432/${HOMES_DB_NAME:-scoutguide}?sslmode=disable
+      IMG_PROXY_ORIGIN: ${HOMES_IMG_PROXY_ORIGIN:-}
+      IMG_PROXY_KEY: ${HOMES_IMG_PROXY_KEY:-}
+      GEMINI_API_KEY: ${HOMES_GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${HOMES_GEMINI_MODEL:-gemini-2.5-flash}
+      VAPID_PUBLIC_KEY: ${HOMES_VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${HOMES_VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${HOMES_VAPID_SUBJECT:-}
+      CF_ACCOUNT_ID: ${HOMES_CF_ACCOUNT_ID:-}
+      MAIL_FROM: ${HOMES_MAIL_FROM:-}
+      CF_EMAIL_TOKEN_FILE: /run/secrets/cf_email_token
+    volumes:
+      - ${HOMES_SECRETS_DIR:-/mnt/user/appdata/homes/secrets}:/run/secrets:ro
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
+    restart: unless-stopped
+    depends_on:
+      - app
+    networks:
+      - edge
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${HOMES_CLOUDFLARE_TUNNEL_TOKEN:?}

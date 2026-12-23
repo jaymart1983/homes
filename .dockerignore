@@ -1,0 +1,16 @@
+# Root Docker build ignore list for the Go/mwap multi-stage Dockerfile
+.git
+.github
+.gitignore
+.env
+*.env
+!ops/env/*.env.example
+
+**/node_modules
+**/.svelte-kit
+web/build/*
+!web/build/index.html
+**/dist
+*.log
+*.tmp
+CREDENTIALS.local.txt

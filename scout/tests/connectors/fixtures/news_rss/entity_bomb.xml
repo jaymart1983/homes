@@ -1,9 +1,0 @@
-<?xml version="1.0"?>
-<!DOCTYPE rss [
-  <!ENTITY a "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">
-  <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
-  <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">
-]>
-<rss version="2.0"><channel><title>Bad feed</title>
-<item><title>Boise &c;</title><link>https://bad.example/1</link></item>
-</channel></rss>
