@@ -16,7 +16,10 @@ log "agent repository checks"
 SCOUT_CONTRACT_DIR="$SCOUT_DIR/contracts/agent" "$agents/ci.sh"
 
 log "pip-audit $PIP_AUDIT_VERSION on the agent requirements"
+# CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9): Pillow 13.0.0 has no upstream fix yet (2026-12-23) and only affects
+# PIL.ImageMath integer div/mod on mode-I TIFFs, which this codebase never uses. Remove once a fixed Pillow ages 7 days.
 for req in "$agents/tools/requirements.txt" "$agents/tests/requirements.txt"; do
-  uvx --from "pip-audit==$PIP_AUDIT_VERSION" pip-audit --strict --require-hashes --disable-pip -r "$req"
+  uvx --from "pip-audit==$PIP_AUDIT_VERSION" pip-audit --strict --require-hashes --disable-pip \
+    --ignore-vuln CVE-2026-137940 -r "$req"
 done
 log "Agent repository checks passed."

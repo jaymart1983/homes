@@ -10,7 +10,10 @@ trap 'rm -rf "$work"' EXIT
 cd "$SCOUT_DIR"
 uv export --locked --all-groups --format requirements-txt --no-emit-project -o "$work/requirements.txt" >/dev/null
 log "pip-audit $PIP_AUDIT_VERSION"
+# CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9): Pillow 13.0.0 has no upstream fix yet (2026-12-23) and only affects
+# PIL.ImageMath integer div/mod on mode-I TIFFs, which this codebase never uses. Remove once a fixed Pillow ages 7 days.
 uvx --from "pip-audit==$PIP_AUDIT_VERSION" pip-audit --strict --require-hashes --disable-pip \
+  --ignore-vuln CVE-2026-137940 \
   -r "$work/requirements.txt"
 
 cd "$SCOUT_DIR/web"
