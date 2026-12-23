@@ -1,9 +1,0 @@
-county,district_code,district_name,rate
-# Synthetic test rows in the format of scout/scout/records/tax_rates.py. These are not real Utah rates.
-Utah,010,LEHI CITY,0.010120
-Utah,010 - LEHI CITY (ALPINE SD),LEHI CITY,0.010120
-Utah,011,LEHI CITY (SPECIAL AREA),0.010450
-49049,130,LEHI CITY WEST,0.009980
-Davis,001,FARMINGTON CITY,0.011000
-Utah,099,AREA WITH NO RATE,
-Salt Lake,01V,SALT LAKE CITY,0.009611

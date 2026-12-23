@@ -1,8 +1,0 @@
-# Test override for scout/ops/ci/ops.sh. Do not use it on the server.
-# It puts the database in a named volume, so the test needs no host folder with PostgreSQL permissions.
-services:
-  db:
-    volumes:
-      - pgdata-test:/var/lib/postgresql/data
-volumes:
-  pgdata-test: {}
