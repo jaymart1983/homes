@@ -326,6 +326,18 @@ jobs:
         with:
           fetch-depth: 0
       - run: scout/ops/ci/gitleaks.sh
+      - name: Private blocked-terms privacy scan
+        if: env.HAS_OPS_TOKEN == 'true'
+        env:
+          HAS_OPS_TOKEN: ${{ secrets.HOMELAB_OPS_READ_TOKEN != '' }}
+          HOMELAB_OPS_READ_TOKEN: ${{ secrets.HOMELAB_OPS_READ_TOKEN }}
+        run: |
+          TMP_OPS="$(mktemp -d)"
+          trap 'rm -rf "$TMP_OPS"' EXIT
+          git clone --depth 1 --quiet \
+            "https://x-access-token:${HOMELAB_OPS_READ_TOKEN}@github.com/jaymart1983/homelab-ops.git" \
+            "$TMP_OPS"
+          python3 "$TMP_OPS/bin/privacy-scan" --working-tree .
 
   audit:
     name: Dependency audit
