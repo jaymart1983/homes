@@ -245,11 +245,25 @@ func TestSSOHandoffTurnstileCSPAndBrandingAssets(t *testing.T) {
 		t.Fatalf("/api/auth/config = %d %q", rec.Code, rec.Body.String())
 	}
 
-	// 3. Turnstile blocks /auth/google/start without token (403) while /.well-known/* stays open (200).
+	// 3. Turnstile redirects GET /auth/google/start & unauthenticated /authorize back to /?next=...
+	// while POST /auth/google/start without token fails closed (403) and /.well-known/* stays open (200).
 	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://homes.example.com/auth/google/start", nil))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://homes.example.com/auth/google/start?next=/feed", nil))
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?next=%2Ffeed" {
+		t.Fatalf("GET /auth/google/start without Turnstile token = %d loc=%q (want 302 /?next=%%2Ffeed)", rec.Code, rec.Header().Get("Location"))
+	}
+	postStart := httptest.NewRequest(http.MethodPost, "https://homes.example.com/auth/google/start", strings.NewReader("next=/feed"))
+	postStart.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postStart.Header.Set("Origin", "https://homes.example.com")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, postStart)
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("/auth/google/start without Turnstile token = %d (want 403)", rec.Code)
+		t.Fatalf("POST /auth/google/start without Turnstile token = %d (want 403)", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://homes.example.com/authorize?client_id=test&redirect_uri=https://client.example.com/cb&response_type=code&code_challenge=abc&code_challenge_method=S256", nil))
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/?next=%2Fauthorize") {
+		t.Fatalf("unauthenticated /authorize with Turnstile = %d loc=%q (want 302 /?next=%%2Fauthorize...)", rec.Code, rec.Header().Get("Location"))
 	}
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://homes.example.com/.well-known/oauth-protected-resource/mcp", nil))

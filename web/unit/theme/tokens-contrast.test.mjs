@@ -48,6 +48,11 @@ test('avoids global * reset and avoids oklch neutral color-mix', () => {
   assert.doesNotMatch(css, /color-mix\(\s*in\s+oklch/i, 'must use color-mix(in oklab, ...)');
 });
 
+test('enforces box-sizing: border-box on <a> and .mwap-btn', () => {
+  assert.match(css, /\bform,\s*dialog,\s*a,\s*input\b[^}]*box-sizing:\s*border-box;/s);
+  assert.match(css, /\.mwap-btn\s*\{[^}]*box-sizing:\s*border-box;/s);
+});
+
 test('all text and accent tokens satisfy WCAG 2.1 AA contrast (>= 4.5:1) in light and dark', () => {
   const t = parseLightDarkTokens(css);
   for (const mode of ['light', 'dark']) {
