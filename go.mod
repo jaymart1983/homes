@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/jaymart1983/homelab-ops/platform v0.8.0
+	github.com/jaymart1983/homelab-ops/platform v0.8.2
 )
 
 require (
@@ -16,4 +16,3 @@ require (
 	golang.org/x/text v0.45.0 // indirect
 )
 
-replace github.com/jaymart1983/homelab-ops/platform => ../homelab-ops/platform

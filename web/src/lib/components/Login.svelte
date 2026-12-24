@@ -41,6 +41,10 @@
 		if (typeof window === 'undefined') return '/';
 		const url = new URL(window.location.href);
 		url.searchParams.delete('auth_error');
+		if (url.pathname === '/' || url.pathname === '/login') {
+			const inner = url.searchParams.get('next')?.trim() ?? '';
+			if (inner.startsWith('/') && !inner.startsWith('//')) return inner;
+		}
 		return `${url.pathname}${url.search}` || '/';
 	});
 
