@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -45,9 +46,10 @@ type BusClient struct {
 }
 
 // NewBusClient constructs a Homelab Bus client for an app.
+// If baseURL is empty, HOMELAB_BUS_URL from the environment is used.
 func NewBusClient(baseURL, token, appSlug string) *BusClient {
 	if strings.TrimSpace(baseURL) == "" {
-		baseURL = "https://bus.themartins.biz"
+		baseURL = strings.TrimSpace(os.Getenv("HOMELAB_BUS_URL"))
 	}
 	return &BusClient{
 		BaseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
@@ -60,6 +62,9 @@ func NewBusClient(baseURL, token, appSlug string) *BusClient {
 // SubmitWork posts a work item to Homelab HQ (/api/bus/work-items) with automatic
 // fallback to legacy /api/send if talking to the v1 Cloudflare Worker relay.
 func (c *BusClient) SubmitWork(ctx context.Context, req BusWorkRequest) (BusWorkReceipt, error) {
+	if c.BaseURL == "" {
+		return BusWorkReceipt{}, errors.New("bus base URL is not configured")
+	}
 	if c.Token == "" {
 		return BusWorkReceipt{}, errors.New("bus token is not configured")
 	}

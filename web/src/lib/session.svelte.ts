@@ -1,12 +1,6 @@
 // Session state of the web app. The server holds the session. This store only mirrors it.
 import { api, ApiError, onUnauthorized } from './api';
 
-export interface SSOApp {
-	slug: string;
-	name: string;
-	origin: string;
-}
-
 export interface User {
 	id: number;
 	username: string;
@@ -15,8 +9,6 @@ export interface User {
 	avatar_url?: string;
 	role: 'admin' | 'member';
 	totp_enrolled: boolean;
-	sso_enabled?: boolean;
-	sso_apps?: SSOApp[];
 }
 
 export interface AuthConfig {
@@ -43,14 +35,6 @@ class Session {
 	phase = $state<Phase>('loading');
 	user = $state<User | null>(null);
 	authConfig = $state<AuthConfig>(DEFAULT_AUTH_CONFIG);
-
-	get ssoEnabled(): boolean {
-		return Boolean(this.user?.sso_enabled);
-	}
-
-	get ssoApps(): SSOApp[] {
-		return this.user?.sso_apps ?? [];
-	}
 
 	async loadAuthConfig(): Promise<void> {
 		try {

@@ -189,22 +189,6 @@
 				{/each}
 			</nav>
 
-			{#if session.ssoApps.length > 0}
-				<section class="apps" aria-label="Apps" data-testid="app-switcher">
-					<div class="notes-head">
-						<span class="label">Apps</span>
-					</div>
-					<nav class="pages" aria-label="Switch app">
-						{#each session.ssoApps as app (app.slug)}
-							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-							<a href={session.ssoEnabled ? `/auth/sso/launch?app=${encodeURIComponent(app.slug)}` : app.origin} rel="noopener noreferrer" onclick={() => (open = false)}>
-								<span>{app.name}</span>
-							</a>
-						{/each}
-					</nav>
-				</section>
-			{/if}
-
 			<div class="theme" role="radiogroup" aria-label="Theme">
 				{#each THEMES as t (t.id)}
 					<button type="button" role="radio" aria-checked={theme.pref === t.id} class:on={theme.pref === t.id} onclick={() => theme.set(t.id)}>{t.label}</button>
@@ -331,10 +315,6 @@
 		height: 24px;
 		border-radius: 6px;
 		flex: none;
-	}
-	.apps {
-		border-top: 1px solid var(--border);
-		padding-top: 4px;
 	}
 	.pages {
 		display: flex;
