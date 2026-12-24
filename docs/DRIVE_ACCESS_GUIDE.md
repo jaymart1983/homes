@@ -72,7 +72,7 @@ Store strictly in `/mnt/user/appdata/homes/env/homes.env` on Unraid (never commi
 | `HOMES_AUTH_ALLOWED_EMAILS` / `HOMES_AUTH_ADMIN_EMAILS` | Lowercase allowlisted household emails (seeded from the shared host allowlist env file) |
 | `HOMES_MCP_GATEWAY_ISSUER` | Optional trusted MCP Gateway issuer origin (e.g. `https://mcp.<your-domain>`) |
 | `HOMES_AUTH_SSO_TRUSTED_ISSUERS` | Optional comma-separated trusted Ed25519 SSO handoff issuer origins (e.g. `https://www.<your-domain>,https://hub.<your-domain>`) |
-| `HOMES_AUTH_SSO_ALLOWED_TARGETS` / `HOMES_AUTH_SSO_APPS` | Optional federated App Switcher destinations (`slug=origin\|Name,...`) |
+| `HOMES_AUTH_SSO_ALLOWED_TARGETS` / `HOMES_AUTH_SSO_APPS` | Optional outbound Ed25519 SSO launch destinations (`slug=origin\|Name,...`) |
 | `HOMES_TURNSTILE_SITE_KEY` / `HOMES_TURNSTILE_SECRET_KEY` | Optional Cloudflare Turnstile CAPTCHA keys for human sign-in routes (`/auth/google/start`, login page; never `/mcp` or `/.well-known/*`) |
 | `HOMES_DB_PASSWORD` / `HOMES_DB_APP_PASSWORD` / `HOMES_DB_READONLY_PASSWORD` | PostgreSQL 5-role credentials (`owner`, `app`, `readonly` — zero `auth` access on `readonly`) |
 | `HOMES_IMG_PROXY_ORIGIN` / `HOMES_IMG_PROXY_KEY` | `https://homes-img.<your-domain>` + shared 32-byte base64 HMAC signing key |
