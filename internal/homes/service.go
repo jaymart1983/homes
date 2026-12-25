@@ -110,15 +110,17 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 			ssoApps = []config.SSOAppConfig{}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"id":            legacyID,
-			"username":      u.Email,
-			"email":         u.Email,
-			"display_name":  u.DisplayName,
-			"avatar_url":    u.AvatarURL,
-			"role":          role,
-			"totp_enrolled": false,
-			"sso_enabled":   s.authSvc != nil && s.authSvc.SSOSigner() != nil,
-			"sso_apps":      ssoApps,
+			"id":             legacyID,
+			"username":       u.Email,
+			"email":          u.Email,
+			"display_name":   u.DisplayName,
+			"avatar_url":     u.EffectiveAvatarURL(),
+			"role":           role,
+			"profile":        u.Profile,
+			"profile_fields": s.cfg.ProfileFields,
+			"totp_enrolled":  false,
+			"sso_enabled":    s.authSvc != nil && s.authSvc.SSOSigner() != nil,
+			"sso_apps":       ssoApps,
 		})
 	})))
 	mux.HandleFunc("POST /api/auth/logout", s.authSvc.HandleLogout)
