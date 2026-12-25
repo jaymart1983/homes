@@ -413,4 +413,21 @@ func TestProfileAvatarDefaultRoleAndServiceWorkerHeaders(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/me/avatar = %d %q", rec.Code, rec.Body.String())
 	}
+
+	// 4. Mobile PWA duplicate/expired OAuth callback recovery (platform/v0.9.2):
+	//    - Unauthenticated expired state -> 303 /?auth_error=state_expired (no dead-end 400).
+	//    - Authenticated duplicate callback -> 303 / straight back into the app.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://homes.example.com/auth/google/callback?state=expired&code=abc", nil))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?auth_error=state_expired" {
+		t.Fatalf("unauthenticated expired callback = %d loc=%q (want 303 /?auth_error=state_expired)", rec.Code, rec.Header().Get("Location"))
+	}
+
+	dupReq := httptest.NewRequest(http.MethodGet, "https://homes.example.com/auth/google/callback?state=expired&code=abc", nil)
+	dupReq.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, dupReq)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("authenticated duplicate callback = %d loc=%q (want 303 /)", rec.Code, rec.Header().Get("Location"))
+	}
 }
