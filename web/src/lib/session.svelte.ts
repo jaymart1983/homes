@@ -1,6 +1,20 @@
 // Session state of the web app. The server holds the session. This store only mirrors it.
 import { api, ApiError, onUnauthorized } from './api';
 
+export interface UserProfile {
+	phone?: string;
+	address?: string;
+	about_me?: string;
+	timezone?: string;
+}
+
+export interface ProfileFields {
+	phone: boolean;
+	address: boolean;
+	about_me: boolean;
+	timezone: boolean;
+}
+
 export interface User {
 	id: number;
 	username: string;
@@ -8,6 +22,8 @@ export interface User {
 	display_name: string | null;
 	avatar_url?: string;
 	role: 'admin' | 'member';
+	profile?: UserProfile;
+	profile_fields?: ProfileFields;
 	totp_enrolled: boolean;
 }
 
@@ -60,6 +76,11 @@ class Session {
 	signedIn(user: User): void {
 		this.user = user;
 		this.phase = 'ready';
+	}
+
+	patchUser(patch: Partial<User>): void {
+		if (!this.user) return;
+		this.user = { ...this.user, ...patch };
 	}
 
 	signedOut(): void {

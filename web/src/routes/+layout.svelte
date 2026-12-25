@@ -14,6 +14,7 @@
 	import ReconnectToast from '../lib/components/ReconnectToast.svelte';
 	import { installTooltips } from '../lib/components/tooltip';
 	import AppPrompts from '../lib/pwa/AppPrompts.svelte';
+	import PwaInstallBanner from '../../vendor/mwap-ui/src/lib/components/PwaInstallBanner.svelte';
 	import PageFrame from '../lib/shell/PageFrame.svelte';
 	import ProfileMenu from '../lib/shell/ProfileMenu.svelte';
 	import { pageFrame } from '../lib/shell/frame.svelte';
@@ -29,6 +30,9 @@
 	onMount(() => {
 		theme.init();
 		session.load();
+		if ('serviceWorker' in navigator) {
+			navigator.serviceWorker.register('/sw.js').catch(() => {});
+		}
 		// One tooltip for each control that shows only a symbol (owner, 2026-11-18).
 		return installTooltips();
 	});
@@ -55,9 +59,13 @@
 {:else if onMap}
 	<div class="content map">{@render children()}</div>
 	<ProfileMenu />
+	<div class="pwa-overlay">
+		<PwaInstallBanner appName="Homes" logoSrc="/icon-192.png" />
+	</div>
 	<AppPrompts />
 {:else}
 	<PageFrame title={pageFrame.title ?? frameTitle(page.url.pathname)} onok={pageFrame.onok}>
+		<PwaInstallBanner appName="Homes" logoSrc="/icon-192.png" />
 		{@render children()}
 	</PageFrame>
 {/if}
@@ -75,5 +83,17 @@
 		position: fixed;
 		inset: 0;
 		overflow: clip;
+	}
+	.pwa-overlay {
+		position: fixed;
+		z-index: 25;
+		left: calc(56px + var(--safe-left));
+		right: calc(8px + var(--safe-right));
+		top: calc(4px + var(--safe-top));
+		pointer-events: none;
+	}
+	.pwa-overlay :global(.pwa-banner) {
+		pointer-events: auto;
+		margin: 0;
 	}
 </style>

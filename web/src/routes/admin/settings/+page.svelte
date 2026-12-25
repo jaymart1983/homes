@@ -18,6 +18,8 @@
 	import { getBasemapPref, setBasemapPref, type BasemapPref } from '../../../lib/prefs';
 	import { session } from '../../../lib/session.svelte';
 	import AccountSharing from '../../../lib/sharing/AccountSharing.svelte';
+	import type { SessionUser } from '../../../../vendor/mwap-ui/src/lib/api';
+	import ProfileSettingsPanel from '../../../../vendor/mwap-ui/src/lib/components/ProfileSettingsPanel.svelte';
 
 	interface SessionRow {
 		id: number;
@@ -55,12 +57,49 @@
 		basemap = v;
 		setBasemapPref(v);
 	}
+
+	const panelUser = $derived<SessionUser | null>(
+		session.user
+			? {
+					id: String(session.user.id),
+					email: session.user.email ?? session.user.username,
+					display_name: session.user.display_name ?? '',
+					avatar_url: session.user.avatar_url ?? '',
+					role: session.user.role,
+					profile: session.user.profile
+				}
+			: null
+	);
+
+	function handleProfileUpdated(updated: SessionUser) {
+		session.patchUser({
+			display_name: updated.display_name,
+			avatar_url: updated.avatar_url,
+			profile: updated.profile
+		});
+	}
+
+	async function handleLogout() {
+		try {
+			await api('/api/auth/logout', { method: 'POST' });
+		} finally {
+			session.signedOut();
+		}
+	}
 </script>
 
 <svelte:head><title>Settings · Admin · Homes</title></svelte:head>
 
 <main class="page">
 	<h1 class="sr">Settings</h1>
+
+	<ProfileSettingsPanel
+		user={panelUser}
+		enabledFields={session.user?.profile_fields}
+		onUpdated={handleProfileUpdated}
+		onLogout={handleLogout}
+		onLogoutAll={() => session.signedOut()}
+	/>
 
 	<AccountSharing />
 

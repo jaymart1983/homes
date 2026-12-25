@@ -292,3 +292,125 @@ func TestSSOHandoffTurnstileCSPAndBrandingAssets(t *testing.T) {
 		t.Fatalf("replayed /auth/sso/handoff = %d (want 401)", recReplay.Code)
 	}
 }
+
+func TestProfileAvatarDefaultRoleAndServiceWorkerHeaders(t *testing.T) {
+	cfg, err := config.Load(func(k string) (string, bool) {
+		m := map[string]string{
+			"APP_SLUG":             "homes",
+			"APP_NAME":             "Homes",
+			"APP_PUBLIC_ORIGIN":    "https://homes.example.com",
+			"APP_SESSION_KEY":      "0123456789abcdef0123456789abcdef",
+			"GOOGLE_CLIENT_ID":     "cid",
+			"GOOGLE_CLIENT_SECRET": "csec",
+			"AUTH_ALLOWED_EMAILS":  "alice@example.com,bob@example.com",
+			"AUTH_DEFAULT_ROLE":    "member",
+			"AUTH_PROFILE_FIELDS":  "about_me,phone,address",
+		}
+		v, ok := m[k]
+		return v, ok
+	})
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if cfg.EffectiveDefaultUserRole() != "member" || !cfg.ProfileFields.AboutMe || !cfg.ProfileFields.Phone || !cfg.ProfileFields.Address || cfg.ProfileFields.Timezone {
+		t.Fatalf("unexpected v0.9.1 config: role=%q fields=%+v", cfg.EffectiveDefaultUserRole(), cfg.ProfileFields)
+	}
+
+	authStore := auth.NewMemoryStore()
+	authSvc := auth.NewService(cfg, authStore, nil)
+	mux := http.NewServeMux()
+	authSvc.RegisterRoutes(mux)
+
+	svc := NewService(Options{Config: cfg, AuthSvc: authSvc})
+	svc.RegisterRoutes(mux)
+
+	memFS := fstest.MapFS{
+		"index.html": {Data: []byte(`<!doctype html><head><meta name="scout-img-proxy" content="" /></head>`)},
+		"sw.js":      {Data: []byte(`// sw`)},
+	}
+	base := server.NewHandler(server.Options{
+		Config: cfg,
+		Mux:    mux,
+		WebFS:  NewPatchedWebFS(memFS, "https://homes-img.example.com", cfg.AppName),
+	})
+	handler := StrictCSPMiddleware(cfg, "https://homes-img.example.com", OutputGuardMiddleware(base))
+
+	// 1. /sw.js returns 200 with Cache-Control: no-cache and Service-Worker-Allowed: /
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://homes.example.com/sw.js", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-cache" || rec.Header().Get("Service-Worker-Allowed") != "/" {
+		t.Fatalf("/sw.js = %d cc=%q swa=%q", rec.Code, rec.Header().Get("Cache-Control"), rec.Header().Get("Service-Worker-Allowed"))
+	}
+
+	// 2. First user bootstraps as admin; second user gets AUTH_DEFAULT_ROLE=member.
+	u1, err := authSvc.ResolveFederatedUser(context.Background(), "sub-1", "alice@example.com", "Alice")
+	if err != nil || u1.Role != "admin" {
+		t.Fatalf("first user bootstrap = %+v err=%v (want admin)", u1, err)
+	}
+	u2, err := authSvc.ResolveFederatedUser(context.Background(), "sub-2", "bob@example.com", "Bob")
+	if err != nil || u2.Role != "member" {
+		t.Fatalf("second user default role = %+v err=%v (want member)", u2, err)
+	}
+
+	// 3. Create session for u1 and exercise PATCH /api/me/profile + POST/GET/DELETE /api/me/avatar.
+	rawSess := "sess_test_v091_token_1234567890"
+	if err := authStore.CreateSession(context.Background(), &auth.Session{
+		ID:        "sess-1",
+		UserID:    u1.ID,
+		TokenHash: security.HashToken(cfg.SessionKey, rawSess),
+		ExpiresAt: time.Now().UTC().Add(time.Hour),
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	cookie := &http.Cookie{Name: cfg.SessionCookieName(), Value: rawSess}
+
+	patchReq := httptest.NewRequest(http.MethodPatch, "https://homes.example.com/api/me/profile", strings.NewReader(`{"display_name":"Alice M","about_me":"Home hunter","phone":"555-0100"}`))
+	patchReq.AddCookie(cookie)
+	patchReq.Header.Set("Origin", "https://homes.example.com")
+	patchReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, patchReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Alice M"`) || !strings.Contains(rec.Body.String(), `"Home hunter"`) {
+		t.Fatalf("PATCH /api/me/profile = %d %q", rec.Code, rec.Body.String())
+	}
+
+	// Minimal valid 1x1 PNG bytes for magic-byte avatar upload check.
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+		0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+		0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+	upReq := httptest.NewRequest(http.MethodPost, "https://homes.example.com/api/me/avatar", bytes.NewReader(pngBytes))
+	upReq.AddCookie(cookie)
+	upReq.Header.Set("Origin", "https://homes.example.com")
+	upReq.Header.Set("Content-Type", "image/png")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, upReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/api/users/"+u1.ID+"/avatar") {
+		t.Fatalf("POST /api/me/avatar = %d %q", rec.Code, rec.Body.String())
+	}
+
+	getAvReq := httptest.NewRequest(http.MethodGet, "https://homes.example.com/api/users/"+u1.ID+"/avatar", nil)
+	getAvReq.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, getAvReq)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("GET /api/users/{id}/avatar = %d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	delAvReq := httptest.NewRequest(http.MethodDelete, "https://homes.example.com/api/me/avatar", nil)
+	delAvReq.AddCookie(cookie)
+	delAvReq.Header.Set("Origin", "https://homes.example.com")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, delAvReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/me/avatar = %d %q", rec.Code, rec.Body.String())
+	}
+}

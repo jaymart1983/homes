@@ -7,7 +7,8 @@ export default defineConfig({
 	plugins: [
 		sveltekit({
 			preprocess: vitePreprocess(),
-			// FastAPI serves the static build at the site root. The fallback page makes a single-page app.
+			serviceWorker: { register: false },
+			// Go server serves the static build at the site root. The fallback page makes a single-page app.
 			adapter: adapter({ pages: 'build', assets: 'build', fallback: 'index.html', strict: true })
 		})
 	]

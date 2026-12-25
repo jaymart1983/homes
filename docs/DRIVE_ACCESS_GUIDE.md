@@ -70,6 +70,8 @@ Store strictly in `/mnt/user/appdata/homes/env/homes.env` on Unraid (never commi
 | `HOMELAB_GOOGLE_CLIENT_ID` / `HOMELAB_GOOGLE_CLIENT_SECRET` | Shared Homelab Google OAuth 2.0 Web Client credentials |
 | `HOMES_CLOUDFLARE_TUNNEL_TOKEN` | Dedicated Cloudflare Tunnel runtime token |
 | `HOMES_AUTH_ALLOWED_EMAILS` / `HOMES_AUTH_ADMIN_EMAILS` | Lowercase allowlisted household emails (seeded from the shared host allowlist env file) |
+| `HOMES_AUTH_DEFAULT_ROLE` | Default role for new non-admin users (`member`; first user bootstraps as `admin`) |
+| `HOMES_AUTH_PROFILE_FIELDS` | Optional comma-separated user profile fields (`about_me,phone,address,timezone`) |
 | `HOMES_MCP_GATEWAY_ISSUER` | Optional trusted MCP Gateway issuer origin (e.g. `https://mcp.<your-domain>`) |
 | `HOMES_AUTH_SSO_TRUSTED_ISSUERS` | Optional comma-separated trusted Ed25519 SSO handoff issuer origins (e.g. `https://www.<your-domain>,https://hub.<your-domain>`) |
 | `HOMES_AUTH_SSO_ALLOWED_TARGETS` / `HOMES_AUTH_SSO_APPS` | Optional outbound Ed25519 SSO launch destinations (`slug=origin\|Name,...`) |
