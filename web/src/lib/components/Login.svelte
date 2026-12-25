@@ -101,11 +101,25 @@
 		return () => script.removeEventListener('load', onReady);
 	});
 
+	const AUTH_ERROR_MESSAGES: Record<string, string> = {
+		state_expired: 'Your sign-in session expired or was already completed. Please sign in again.',
+		nonce_failed: 'Sign-in verification could not be confirmed. Please try signing in again.',
+		cancelled: 'Google sign-in was cancelled. You can try again below.',
+		denied: 'Access denied: this Google account is not allowlisted for this app.',
+		verify_failed: 'Google authentication could not be verified. Please try signing in again.'
+	};
+
+	function mapAllowlistedAuthError(code: string): string {
+		const norm = code.trim().toLowerCase();
+		return Object.prototype.hasOwnProperty.call(AUTH_ERROR_MESSAGES, norm) ? AUTH_ERROR_MESSAGES[norm] : '';
+	}
+
 	onMount(() => {
 		const url = new URL(window.location.href);
 		const authErr = url.searchParams.get('auth_error');
 		if (authErr) {
-			error = authErr;
+			const mapped = mapAllowlistedAuthError(authErr);
+			if (mapped) error = mapped;
 			url.searchParams.delete('auth_error');
 			const clean = `${url.pathname}${url.search}${url.hash}`;
 			window.history.replaceState(null, '', clean || '/');
