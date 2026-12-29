@@ -23,6 +23,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -mod=vendor -trimpath -ldflags="-s -w" -o 
 
 # Stage 3: Minimal distroless non-root runtime (~25-40 MB RAM, zero browsers, zero shell)
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+ARG APP_COMMIT=""
+ENV APP_COMMIT=${APP_COMMIT}
 COPY --from=builder /out/homes /homes
 EXPOSE 8080
 USER nonroot:nonroot
