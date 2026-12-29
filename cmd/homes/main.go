@@ -119,6 +119,16 @@ func main() {
 
 	// Wire mwap Core + Opt-in modules (sse, ai-threads, notify, jobs).
 	authSvc := auth.NewService(cfg, authStore, nil)
+	if emailSender != nil {
+		authSvc.SetEmailSender(func(ctx context.Context, to, subject, body string) error {
+			_, sendErr := emailSender.Send(ctx, egress.EmailMessage{
+				To:      to,
+				Subject: subject,
+				Text:    body,
+			})
+			return sendErr
+		})
+	}
 	mcpSrv := mcp.NewServer(cfg, mcpStore, authSvc, authStore)
 	broker := sse.NewBroker()
 	notifySvc := notify.NewService(broker, cfg.VAPIDPublicKey)

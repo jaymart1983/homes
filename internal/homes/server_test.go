@@ -318,6 +318,12 @@ func TestProfileAvatarDefaultRoleAndServiceWorkerHeaders(t *testing.T) {
 
 	authStore := auth.NewMemoryStore()
 	authSvc := auth.NewService(cfg, authStore, nil)
+	var lastInviteTo, lastInviteBody string
+	authSvc.SetEmailSender(func(_ context.Context, to, _, body string) error {
+		lastInviteTo = to
+		lastInviteBody = body
+		return nil
+	})
 	mux := http.NewServeMux()
 	authSvc.RegisterRoutes(mux)
 
@@ -431,13 +437,56 @@ func TestProfileAvatarDefaultRoleAndServiceWorkerHeaders(t *testing.T) {
 		t.Fatalf("authenticated duplicate callback = %d loc=%q (want 303 /)", rec.Code, rec.Header().Get("Location"))
 	}
 
-	// 5. Build version metadata on /auth/config & /api/auth/config (platform/v0.10.4).
-	t.Setenv("APP_COMMIT", "4265403deadbeef")
+	// 5. Build version metadata on /auth/config & /api/auth/config (platform/v0.11.0).
+	t.Setenv("APP_COMMIT", "aecf501deadbeef")
 	for _, ep := range []string{"/auth/config", "/api/auth/config"} {
 		rec = httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://homes.example.com"+ep, nil))
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"app_commit":"4265403"`) || !strings.Contains(rec.Body.String(), `"platform_version":"v0.10.4"`) {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"app_commit":"aecf501"`) || !strings.Contains(rec.Body.String(), `"platform_version":"v0.11.0"`) {
 			t.Fatalf("%s version metadata = %d %q", ep, rec.Code, rec.Body.String())
 		}
+	}
+
+	// 6. Platform v0.11.0 Passkeys, TOTP QR, Security Overview & Admin Invite endpoints.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://homes.example.com/auth/config", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"passkey_enabled":true`) || !strings.Contains(rec.Body.String(), `"totp_enabled":true`) || !strings.Contains(rec.Body.String(), `"public_signup_enabled":false`) {
+		t.Fatalf("/auth/config v0.11.0 flags = %d %q", rec.Code, rec.Body.String())
+	}
+
+	secReq := httptest.NewRequest(http.MethodGet, "https://homes.example.com/api/me/security", nil)
+	secReq.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, secReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"passkey_available":true`) || !strings.Contains(rec.Body.String(), `"totp_available":true`) {
+		t.Fatalf("GET /api/me/security = %d %q", rec.Code, rec.Body.String())
+	}
+
+	totpReq := httptest.NewRequest(http.MethodPost, "https://homes.example.com/api/me/totp/begin", nil)
+	totpReq.AddCookie(cookie)
+	totpReq.Header.Set("Origin", "https://homes.example.com")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, totpReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"otpauth_uri"`) || !strings.Contains(rec.Body.String(), `"qr_svg"`) {
+		t.Fatalf("POST /api/me/totp/begin = %d %q", rec.Code, rec.Body.String())
+	}
+
+	pkReq := httptest.NewRequest(http.MethodPost, "https://homes.example.com/api/me/passkeys/begin", nil)
+	pkReq.AddCookie(cookie)
+	pkReq.Header.Set("Origin", "https://homes.example.com")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, pkReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"challenge_id"`) {
+		t.Fatalf("POST /api/me/passkeys/begin = %d %q", rec.Code, rec.Body.String())
+	}
+
+	invReq := httptest.NewRequest(http.MethodPost, "https://homes.example.com/api/auth/invite", strings.NewReader(`{"email":"bob@example.com"}`))
+	invReq.AddCookie(cookie)
+	invReq.Header.Set("Origin", "https://homes.example.com")
+	invReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, invReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) || !strings.Contains(rec.Body.String(), `"expires_in_hours":72`) || lastInviteTo != "bob@example.com" || !strings.Contains(lastInviteBody, "auth_action=invite") {
+		t.Fatalf("POST /api/auth/invite = %d %q (to=%q)", rec.Code, rec.Body.String(), lastInviteTo)
 	}
 }
