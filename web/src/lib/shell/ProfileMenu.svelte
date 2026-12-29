@@ -9,10 +9,12 @@
 	import { api } from '../api';
 	import { notify } from '../notify/notify.svelte';
 	import { session } from '../session.svelte';
+	import { PLATFORM_VERSION, type AuthConfigResponse } from '../../../vendor/mwap-ui/src/lib/api';
 
 	let open = $state(false);
 	let loggingOut = $state(false);
 	let imgFailed = $state(false);
+	let fetchedVersion = $state('');
 	let root = $state<HTMLElement | null>(null);
 	let trigger = $state<HTMLButtonElement | null>(null);
 
@@ -20,6 +22,7 @@
 	const badge = $derived(unread > 99 ? '99+' : String(unread));
 	const displayName = $derived((session.user?.display_name || session.user?.email || session.user?.username || 'Account').trim());
 	const email = $derived((session.user?.email || session.user?.username || '').trim());
+	const displayVersion = $derived(fetchedVersion || PLATFORM_VERSION);
 
 	const initials = $derived.by(() => {
 		const parts = displayName.split(/\s+/).filter(Boolean);
@@ -34,6 +37,14 @@
 
 	onMount(() => {
 		void notify.load();
+		void api<AuthConfigResponse>('/auth/config', { quiet401: true })
+			.then((cfg) => {
+				const label = (cfg.version || cfg.platform_version || '').trim();
+				if (label) fetchedVersion = label;
+			})
+			.catch(() => {
+				// Fall back to PLATFORM_VERSION cleanly if /auth/config is unavailable.
+			});
 	});
 
 	function toggle() {
@@ -130,6 +141,12 @@
 			<button type="button" class="menu-item logout" role="menuitem" disabled={loggingOut} onclick={logout}>
 				<span>{loggingOut ? 'Logging out…' : 'Logout'}</span>
 			</button>
+
+			<div class="menu-divider" role="separator"></div>
+
+			<div class="menu-version" data-version-footer aria-label={`Version ${displayVersion}`}>
+				{displayVersion}
+			</div>
 		</div>
 	{/if}
 </div>
@@ -260,5 +277,16 @@
 	.logout {
 		color: var(--danger);
 		font-weight: 600;
+	}
+	.menu-version {
+		padding: 4px 10px 2px;
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		color: var(--text-2);
+		text-align: center;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		user-select: text;
 	}
 </style>

@@ -85,6 +85,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 
 	// Auth compatibility endpoints for the SvelteKit PWA (bridging mwap pkg/auth sessions).
 	mux.HandleFunc("GET /api/auth/config", func(w http.ResponseWriter, _ *http.Request) {
+		bi := config.BuildInfo()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"google_enabled":     s.cfg.GoogleClientID != "" && s.cfg.GoogleClientSecret != "",
 			"password_enabled":   false,
@@ -92,6 +93,10 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 			"turnstile_enabled":  s.cfg.TurnstileEnabled(),
 			"turnstile_site_key": s.cfg.TurnstileSiteKey,
 			"sso_enabled":        s.authSvc != nil && s.authSvc.SSOSigner() != nil,
+			"version":            bi.Version,
+			"app_commit":         bi.AppCommit,
+			"app_version":        bi.AppVersion,
+			"platform_version":   bi.PlatformVersion,
 		})
 	})
 	mux.Handle("GET /api/auth/me", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,18 +114,23 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 		if ssoApps == nil {
 			ssoApps = []config.SSOAppConfig{}
 		}
+		bi := config.BuildInfo()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"id":             legacyID,
-			"username":       u.Email,
-			"email":          u.Email,
-			"display_name":   u.DisplayName,
-			"avatar_url":     u.EffectiveAvatarURL(),
-			"role":           role,
-			"profile":        u.Profile,
-			"profile_fields": s.cfg.ProfileFields,
-			"totp_enrolled":  false,
-			"sso_enabled":    s.authSvc != nil && s.authSvc.SSOSigner() != nil,
-			"sso_apps":       ssoApps,
+			"id":               legacyID,
+			"username":         u.Email,
+			"email":            u.Email,
+			"display_name":     u.DisplayName,
+			"avatar_url":       u.EffectiveAvatarURL(),
+			"role":             role,
+			"profile":          u.Profile,
+			"profile_fields":   s.cfg.ProfileFields,
+			"totp_enrolled":    false,
+			"sso_enabled":      s.authSvc != nil && s.authSvc.SSOSigner() != nil,
+			"sso_apps":         ssoApps,
+			"version":          bi.Version,
+			"app_commit":       bi.AppCommit,
+			"app_version":      bi.AppVersion,
+			"platform_version": bi.PlatformVersion,
 		})
 	})))
 	mux.HandleFunc("POST /api/auth/logout", s.authSvc.HandleLogout)

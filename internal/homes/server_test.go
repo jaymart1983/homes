@@ -430,4 +430,14 @@ func TestProfileAvatarDefaultRoleAndServiceWorkerHeaders(t *testing.T) {
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
 		t.Fatalf("authenticated duplicate callback = %d loc=%q (want 303 /)", rec.Code, rec.Header().Get("Location"))
 	}
+
+	// 5. Build version metadata on /auth/config & /api/auth/config (platform/v0.10.4).
+	t.Setenv("APP_COMMIT", "4265403deadbeef")
+	for _, ep := range []string{"/auth/config", "/api/auth/config"} {
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://homes.example.com"+ep, nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"app_commit":"4265403"`) || !strings.Contains(rec.Body.String(), `"platform_version":"v0.10.4"`) {
+			t.Fatalf("%s version metadata = %d %q", ep, rec.Code, rec.Body.String())
+		}
+	}
 }
