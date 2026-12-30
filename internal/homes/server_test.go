@@ -222,7 +222,17 @@ func TestSSOHandoffTurnstileCSPAndBrandingAssets(t *testing.T) {
 	})
 	handler := StrictCSPMiddleware(cfg, "https://homes-img.example.com", OutputGuardMiddleware(base))
 
-	// 1. Required branding assets return HTTP 200 unauthenticated and carry strict E-7 + Turnstile CSP.
+	// 1. Root SPA returns Referrer-Policy: same-origin (so Chromium sends Origin on same-origin POST /auth/google/start),
+	// and required branding assets return HTTP 200 unauthenticated with strict E-7 + Turnstile CSP.
+	rootRec := httptest.NewRecorder()
+	handler.ServeHTTP(rootRec, httptest.NewRequest(http.MethodGet, "https://homes.example.com/", nil))
+	if rootRec.Code != http.StatusOK {
+		t.Fatalf("GET / = %d", rootRec.Code)
+	}
+	if rp := rootRec.Header().Get("Referrer-Policy"); rp != "same-origin" {
+		t.Fatalf("GET / Referrer-Policy = %q, want same-origin", rp)
+	}
+
 	for _, asset := range []string{"/logo.svg", "/favicon.svg", "/favicon.ico", "/mcp-icon.png"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://homes.example.com"+asset, nil))
