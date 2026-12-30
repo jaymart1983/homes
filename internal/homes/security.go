@@ -91,7 +91,7 @@ func (w *cspResponseWriter) applyHeaders() {
 	h.Set("Content-Security-Policy", w.csp)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
-	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Referrer-Policy", "same-origin")
 	if w.isHTTPS {
 		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 	}

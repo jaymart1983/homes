@@ -87,6 +87,9 @@ func TestE7StrictCSPAndE8OutputGuard(t *testing.T) {
 	if !strings.Contains(csp, "form-action 'self'") {
 		t.Errorf("expected form-action 'self' on non-/authorize route: %q", csp)
 	}
+	if rp := rec.Header().Get("Referrer-Policy"); rp != "same-origin" {
+		t.Errorf("Referrer-Policy = %q, want %q (no-referrer causes Chromium to send Origin: null on same-origin POST forms)", rp, "same-origin")
+	}
 
 	var body map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
