@@ -1,6 +1,7 @@
 # Homes production Compose stack aligned with homelab-ops/platform standards.
-# - Zero published host ports; dedicated cloudflared sidecar routes https://homes.<domain> -> http://app:8080.
-# - Host .env uses <HOMES>_<SERVICE>_<TYPE> and maps into generic mwap container env vars.
+# - Default mode uses shared homelab-core (homelab-postgres on homelab-db, homelab-cloudflared on homelab-ingress via alias homes-app).
+# - Standalone mode (`docker compose --profile standalone up -d` with HOMES_DB_HOST=db) runs local PostGIS + dedicated cloudflared sidecar.
+# - Zero published host ports; host .env uses <HOMES>_<SERVICE>_<TYPE> mapped into generic mwap container env vars.
 # - Invariant E-4: all listing portal hostnames sinkholed to 0.0.0.0 and :: in app & migrate.
 
 name: homes
@@ -43,10 +44,15 @@ networks:
   data:
     internal: true
   edge:
+  homelab-db:
+    external: true
+  homelab-ingress:
+    external: true
 
 services:
   db:
     image: postgis/postgis:16-3.6@sha256:d07ce3f06f657b6516c7511412232e97174d7e9dcf4c9fe520109b682b44a201
+    profiles: ["standalone"]
     restart: unless-stopped
     labels:
       net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/postgres.png"
@@ -55,7 +61,7 @@ services:
     environment:
       POSTGRES_DB: ${HOMES_DB_NAME:-scoutguide}
       POSTGRES_USER: ${HOMES_DB_OWNER_USER:-scout_owner}
-      POSTGRES_PASSWORD: ${HOMES_DB_PASSWORD:?}
+      POSTGRES_PASSWORD: ${HOMES_DB_PASSWORD:-}
     volumes:
       - ${HOMES_PGDATA:-/mnt/cache/appdata/homes/pgdata}:/var/lib/postgresql/data
     healthcheck:
@@ -67,14 +73,12 @@ services:
   migrate:
     image: ghcr.io/amacneil/dbmate:2.37.0@sha256:0101fcc9999596f4a6930e5627296cd91f3bfa225e3e8c1699fc00881e439cc6
     profiles: ["tools"]
-    depends_on:
-      db:
-        condition: service_healthy
     networks:
       - data
+      - homelab-db
     extra_hosts: *portal-sinkhole
     environment:
-      DATABASE_URL: postgres://${HOMES_DB_OWNER_USER:-scout_owner}:${HOMES_DB_PASSWORD:?}@db:5432/${HOMES_DB_NAME:-scoutguide}?sslmode=disable
+      DATABASE_URL: postgres://${HOMES_DB_OWNER_USER:-scout_owner}:${HOMES_DB_PASSWORD:-}@${HOMES_DB_HOST:-homelab-postgres}:5432/${HOMES_DB_NAME:-scoutguide}?sslmode=disable
       DBMATE_MIGRATIONS_DIR: /migrations
       DBMATE_NO_DUMP_SCHEMA: "true"
     volumes:
@@ -87,12 +91,13 @@ services:
     labels:
       net.unraid.docker.icon: "${HOMES_APP_URL}/icon-192.png"
       net.unraid.docker.webui: "${HOMES_APP_URL}"
-    depends_on:
-      db:
-        condition: service_healthy
     networks:
-      - data
-      - edge
+      data:
+      edge:
+      homelab-db:
+      homelab-ingress:
+        aliases:
+          - homes-app
     extra_hosts: *portal-sinkhole
     read_only: true
     tmpfs:
@@ -124,8 +129,8 @@ services:
       TURNSTILE_SITE_KEY: ${HOMES_TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${HOMES_TURNSTILE_SECRET_KEY:-}
       AUTH_START_RATE_LIMIT: ${HOMES_AUTH_START_RATE_LIMIT:-20}
-      DATABASE_URL: postgres://${HOMES_DB_APP_USER:-scout_app}:${HOMES_DB_APP_PASSWORD:?}@db:5432/${HOMES_DB_NAME:-scoutguide}?sslmode=disable
-      DATABASE_READONLY_URL: postgres://${HOMES_DB_READONLY_USER:-scout_readonly}:${HOMES_DB_READONLY_PASSWORD:?}@db:5432/${HOMES_DB_NAME:-scoutguide}?sslmode=disable
+      DATABASE_URL: postgres://${HOMES_DB_APP_USER:-scout_app}:${HOMES_DB_APP_PASSWORD:?}@${HOMES_DB_HOST:-homelab-postgres}:5432/${HOMES_DB_NAME:-scoutguide}?sslmode=disable
+      DATABASE_READONLY_URL: postgres://${HOMES_DB_READONLY_USER:-scout_readonly}:${HOMES_DB_READONLY_PASSWORD:?}@${HOMES_DB_HOST:-homelab-postgres}:5432/${HOMES_DB_NAME:-scoutguide}?sslmode=disable
       IMG_PROXY_ORIGIN: ${HOMES_IMG_PROXY_ORIGIN:-}
       IMG_PROXY_KEY: ${HOMES_IMG_PROXY_KEY:-}
       GEMINI_API_KEY: ${HOMES_GEMINI_API_KEY:-}
@@ -141,6 +146,7 @@ services:
 
   cloudflared:
     image: cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
+    profiles: ["standalone"]
     restart: unless-stopped
     labels:
       net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/cloudflare.png"
@@ -150,4 +156,4 @@ services:
       - edge
     command: tunnel --no-autoupdate run
     environment:
-      TUNNEL_TOKEN: ${HOMES_CLOUDFLARE_TUNNEL_TOKEN:?}
+      TUNNEL_TOKEN: ${HOMES_CLOUDFLARE_TUNNEL_TOKEN:-}
