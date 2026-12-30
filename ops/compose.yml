@@ -3,6 +3,8 @@
 # - Host .env uses <HOMES>_<SERVICE>_<TYPE> and maps into generic mwap container env vars.
 # - Invariant E-4: all listing portal hostnames sinkholed to 0.0.0.0 and :: in app & migrate.
 
+name: homes
+
 x-portal-sinkhole: &portal-sinkhole
   - "redfin.com:0.0.0.0"
   - "redfin.com:::"
@@ -46,6 +48,8 @@ services:
   db:
     image: postgis/postgis:16-3.6@sha256:d07ce3f06f657b6516c7511412232e97174d7e9dcf4c9fe520109b682b44a201
     restart: unless-stopped
+    labels:
+      net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/postgres.png"
     networks:
       - data
     environment:
@@ -80,6 +84,9 @@ services:
   app:
     image: ${HOMES_APP_IMAGE:-ghcr.io/jaymart1983/homes:main}
     restart: unless-stopped
+    labels:
+      net.unraid.docker.icon: "${HOMES_APP_URL}/icon-192.png"
+      net.unraid.docker.webui: "${HOMES_APP_URL}"
     depends_on:
       db:
         condition: service_healthy
@@ -135,6 +142,8 @@ services:
   cloudflared:
     image: cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
     restart: unless-stopped
+    labels:
+      net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/cloudflare.png"
     depends_on:
       - app
     networks:
