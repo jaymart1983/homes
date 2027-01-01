@@ -39,6 +39,7 @@
 	import Mascot from './Mascot.svelte';
 	import { aiMapFilter, mapFilterOf } from './mapFilter.svelte';
 	import type { AirRef, AirState, Msg, Run, Spend, Thread } from './types';
+	import AiChatComposer, { type AiComposerModel } from '../../../vendor/mwap-ui/src/lib/components/AiChatComposer.svelte';
 
 	interface Props {
 		fileId?: number;
@@ -71,9 +72,12 @@
 	let lastEventAt = $state(Date.now());
 	let now = $state(Date.now());
 	let list: HTMLDivElement | undefined = $state();
-	let input: HTMLTextAreaElement | undefined = $state();
 	let close: (() => void) | null = null;
 	let clock: ReturnType<typeof setInterval> | null = null;
+
+	const composerModels = $derived<AiComposerModel[]>([
+		{ id: 'gemini', label: 'Gemini', tier: persona }
+	]);
 
 	let paused = $derived(capHit || (spend?.paused ?? false));
 	/** Active runs show in one line at the top. Finished runs are one compact line in the history. */
@@ -204,12 +208,6 @@
 		if (clock) clearInterval(clock);
 	});
 
-	function grow(): void {
-		if (!input) return;
-		input.style.height = 'auto';
-		input.style.height = `${Math.min(input.scrollHeight, compact ? 96 : 160)}px`;
-	}
-
 	async function post(body: string): Promise<boolean> {
 		if (!thread) return false;
 		sending = true;
@@ -240,13 +238,12 @@
 		}
 	}
 
-	async function send(): Promise<void> {
-		const body = text.trim();
-		if (!body || working) return;
-		if (await post(body)) {
-			text = '';
-			await tick();
-			grow();
+	async function handleSend({ text: body }: { text: string; attachments: File[]; model: string }): Promise<void> {
+		const trimmed = body.trim();
+		if (!trimmed || working) return;
+		const ok = await post(trimmed);
+		if (!ok && !text) {
+			text = trimmed;
 		}
 	}
 
@@ -259,18 +256,6 @@
 			error = errorText(err);
 		} finally {
 			stopping = false;
-		}
-	}
-
-	function onButton(): void {
-		if (working) void stop();
-		else void send();
-	}
-
-	function onKey(e: KeyboardEvent): void {
-		if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-			e.preventDefault();
-			void send();
 		}
 	}
 
@@ -290,9 +275,6 @@
 			drop(r.hidden);
 			if (r.text && !text.trim()) {
 				text = r.text;
-				await tick();
-				grow();
-				input?.focus();
 			}
 			error = '';
 		} catch (err) {
@@ -472,37 +454,17 @@ ${r.error}` : r.task}>
 	{/if}
 
 	<div class="composer">
-		<div class="box" class:busy={working}>
-			<textarea
-				data-testid="air-input"
-				bind:this={input}
-				bind:value={text}
-				oninput={grow}
-				onkeydown={onKey}
-				maxlength={MAX_TEXT}
-				rows="1"
-				placeholder={`Ask ${persona}`}
-				aria-label={`Message to ${persona}`}
-			></textarea>
-			<button
-				class="send"
-				class:busy={working}
-				data-testid="air-send"
-				data-mode={working ? 'stop' : 'send'}
-				onclick={onButton}
-				disabled={!thread || stopping || (!working && !text.trim())}
-				aria-label={working ? 'Stop' : 'Send'}
-				title={working ? 'Stop' : 'Send'}
-			>
-				{#if working}
-					<svg viewBox="0 0 20 20" width="12" height="12" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" /></svg>
-				{:else}
-					<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"
-						><path d="M10 16V4M5 9l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg
-					>
-				{/if}
-			</button>
-		</div>
+		<AiChatComposer
+			bind:value={text}
+			placeholder={`Ask ${persona}`}
+			ariaLabel={`Message to ${persona}`}
+			disabled={!thread || stopping}
+			loading={working}
+			models={composerModels}
+			allowAttachments={false}
+			onSend={handleSend}
+			onStop={() => void stop()}
+		/>
 	</div>
 </section>
 
@@ -742,84 +704,6 @@ ${r.error}` : r.task}>
 	}
 	.composer {
 		padding: 8px 10px calc(10px + var(--safe-bottom, 0px));
-	}
-	.box {
-		display: flex;
-		align-items: flex-end;
-		gap: 6px;
-		padding: 5px 5px 5px 14px;
-		border: 1px solid var(--border);
-		border-radius: 22px;
-		background: var(--surface);
-		transition:
-			border-color 0.15s,
-			box-shadow 0.15s;
-	}
-	.box:focus-within {
-		border-color: var(--accent);
-		box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-	}
-	textarea {
-		flex: 1;
-		min-width: 0;
-		resize: none;
-		border: none;
-		outline: none;
-		background: transparent;
-		color: var(--text);
-		font: inherit;
-		line-height: 1.4;
-		padding: 7px 0;
-		min-height: 0;
-		max-height: 160px;
-		box-shadow: none;
-	}
-	.send {
-		position: relative;
-		flex: none;
-		width: 34px;
-		height: 34px;
-		min-height: 34px;
-		padding: 0;
-		border-radius: 50%;
-		display: grid;
-		place-items: center;
-		border: none;
-		background: var(--accent);
-		color: var(--accent-text);
-		cursor: pointer;
-		transition:
-			background 0.15s,
-			opacity 0.15s;
-	}
-	.send:disabled {
-		background: var(--surface-2);
-		color: var(--text-2);
-		cursor: default;
-	}
-	/* Working: the circle border spins. A click stops the turn. */
-	.send.busy {
-		background: var(--surface);
-		color: var(--accent);
-	}
-	.send.busy::before {
-		content: '';
-		position: absolute;
-		inset: 0;
-		border-radius: 50%;
-		border: 2px solid color-mix(in srgb, var(--accent) 20%, transparent);
-		border-top-color: var(--accent);
-		animation: spin 0.9s linear infinite;
-	}
-	@keyframes spin {
-		to {
-			transform: rotate(360deg);
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.send.busy::before {
-			animation-duration: 3s;
-		}
 	}
 	.ghost {
 		background: transparent;
