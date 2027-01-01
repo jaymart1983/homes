@@ -3,20 +3,21 @@
 package aithread
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jaymart1983/homelab-ops/platform/pkg/ai"
 	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/config"
 	"github.com/jaymart1983/homelab-ops/platform/pkg/sse"
 )
 
@@ -96,6 +97,8 @@ type TokenUsage struct {
 
 // TurnRequest is passed to a Provider for generating the assistant's reply.
 type TurnRequest struct {
+	AppSlug         string
+	UserID          string
 	Thread          *Thread
 	History         []*Message
 	SystemPrompt    string
@@ -137,6 +140,7 @@ type Service struct {
 	provider     Provider
 	broker       *sse.Broker
 	systemPrompt string
+	appSlug      string
 
 	mu        sync.RWMutex
 	threads   map[string]*Thread
@@ -154,11 +158,19 @@ func NewService(provider Provider, broker *sse.Broker, systemPrompt string) *Ser
 		provider:     provider,
 		broker:       broker,
 		systemPrompt: systemPrompt,
+		appSlug:      strings.ToLower(strings.TrimSpace(os.Getenv("APP_SLUG"))),
 		threads:      make(map[string]*Thread),
 		messages:     make(map[string][]*Message),
 		approvals:    make(map[string]*Approval),
 		executors:    make(map[string]ActionExecutor),
 	}
+}
+
+// SetAppSlug sets the application slug propagated to multi-user AI providers via X-MWAP-App.
+func (s *Service) SetAppSlug(slug string) {
+	s.mu.Lock()
+	s.appSlug = strings.ToLower(strings.TrimSpace(slug))
+	s.mu.Unlock()
 }
 
 // RegisterActionExecutor registers a domain handler invoked only after explicit user approval.
@@ -251,6 +263,7 @@ func (s *Service) PostUserMessage(ctx context.Context, user *auth.User, threadID
 	history := make([]*Message, len(s.messages[threadID]))
 	copy(history, s.messages[threadID])
 	thCopy := *th
+	appSlug := s.appSlug
 	s.mu.Unlock()
 
 	if s.broker != nil {
@@ -258,6 +271,8 @@ func (s *Service) PostUserMessage(ctx context.Context, user *auth.User, threadID
 	}
 
 	res, err := s.provider.StreamTurn(ctx, TurnRequest{
+		AppSlug:      appSlug,
+		UserID:       user.ID,
 		Thread:       &thCopy,
 		History:      history,
 		SystemPrompt: s.systemPrompt,
@@ -505,32 +520,60 @@ func (e *EchoProvider) StreamTurn(_ context.Context, req TurnRequest, onEvent fu
 	return TurnResult{Content: reply}, nil
 }
 
-// GeminiProvider calls the Gemini REST generateContent endpoint using a per-app API key.
+// GeminiProvider routes AI thread turns through pkg/ai (supporting AI_PROVIDER=agy
+// with multi-user isolation headers X-MWAP-App / X-MWAP-User-ID / X-MWAP-Thread-ID
+// and automatic fallback to GEMINI_API_KEY).
 type GeminiProvider struct {
 	APIKey     string
 	Model      string
 	BaseURL    string
+	AppSlug    string
+	AIConfig   *ai.Config
 	HTTPClient *http.Client
 }
 
 func NewGeminiProvider(apiKey, model string) *GeminiProvider {
 	if model == "" {
-		model = "gemini-2.5-flash"
+		model = ai.DefaultGeminiModel
 	}
 	return &GeminiProvider{
-		APIKey:     apiKey,
-		Model:      model,
-		BaseURL:    "https://generativelanguage.googleapis.com/v1beta",
-		HTTPClient: &http.Client{Timeout: 45 * time.Second},
+		APIKey:     strings.TrimSpace(apiKey),
+		Model:      strings.TrimSpace(model),
+		BaseURL:    ai.DefaultGeminiBaseURL,
+		AppSlug:    strings.ToLower(strings.TrimSpace(os.Getenv("APP_SLUG"))),
+		HTTPClient: &http.Client{Timeout: 120 * time.Second},
 	}
 }
 
-func (g *GeminiProvider) Name() string { return "gemini:" + g.Model }
+// NewDefaultProvider returns a pkg/ai-backed GeminiProvider whenever either AI_PROVIDER=agy
+// (AI_BRIDGE_URL + AI_BRIDGE_TOKEN) or GEMINI_API_KEY is configured, falling back to EchoProvider.
+func NewDefaultProvider(cfg *config.Config) Provider {
+	aiCfg := ai.FromPlatformConfig(cfg)
+	if !aiCfg.IsConfigured() {
+		return &EchoProvider{}
+	}
+	p := NewGeminiProvider(aiCfg.GeminiAPIKey, aiCfg.GeminiModel)
+	p.AppSlug = aiCfg.AppSlug
+	p.AIConfig = &aiCfg
+	return p
+}
+
+func (g *GeminiProvider) Name() string {
+	if g.AIConfig != nil && g.AIConfig.ShouldUseAgy() {
+		return "agy:" + g.Model
+	}
+	return "gemini:" + g.Model
+}
 
 func (g *GeminiProvider) StreamTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (TurnResult, error) {
-	if g.APIKey == "" {
-		return TurnResult{}, errors.New("GEMINI_API_KEY is not configured")
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = g.Model
 	}
+	if model == "" {
+		model = ai.DefaultGeminiModel
+	}
+
 	contents := make([]map[string]any, 0, len(req.History))
 	for _, m := range req.History {
 		role := "user"
@@ -548,46 +591,58 @@ func (g *GeminiProvider) StreamTurn(ctx context.Context, req TurnRequest, onEven
 			"parts": []map[string]any{{"text": req.SystemPrompt}},
 		}
 	}
-	body, _ := json.Marshal(payload)
-	endpoint := fmt.Sprintf("%s/models/%s:generateContent", strings.TrimRight(g.BaseURL, "/"), g.Model)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return TurnResult{}, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-goog-api-key", g.APIKey)
 
-	resp, err := g.HTTPClient.Do(httpReq)
-	if err != nil {
-		return TurnResult{}, err
+	appSlug := strings.TrimSpace(req.AppSlug)
+	if appSlug == "" {
+		appSlug = g.AppSlug
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return TurnResult{}, fmt.Errorf("gemini returned HTTP %d", resp.StatusCode)
-	}
-	var parsed struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					Text string `json:"text"`
-				} `json:"parts"`
-			} `json:"content"`
-		} `json:"candidates"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return TurnResult{}, err
-	}
-	var out strings.Builder
-	if len(parsed.Candidates) > 0 {
-		for _, p := range parsed.Candidates[0].Content.Parts {
-			out.WriteString(p.Text)
+	userID := strings.TrimSpace(req.UserID)
+	threadID := ""
+	if req.Thread != nil {
+		threadID = strings.TrimSpace(req.Thread.ID)
+		if userID == "" {
+			userID = strings.TrimSpace(req.Thread.OwnerUserID)
 		}
 	}
-	text := out.String()
+
+	var aiCfg ai.Config
+	if g.AIConfig != nil {
+		aiCfg = *g.AIConfig
+	}
+	if g.BaseURL != "" && g.BaseURL != ai.DefaultGeminiBaseURL && aiCfg.GeminiBaseURL == "" {
+		aiCfg.GeminiBaseURL = g.BaseURL
+	}
+
+	raw, err := ai.DoGeminiGenerateContent(ctx, ai.GeminiCallOptions{
+		Config:       aiCfg,
+		AppSlug:      appSlug,
+		UserID:       userID,
+		ThreadID:     threadID,
+		GeminiAPIKey: g.APIKey,
+		HTTPClient:   g.HTTPClient,
+	}, model, body)
+	if err != nil {
+		return TurnResult{}, err
+	}
+
+	text, err := ai.ExtractGeminiText(raw.Body)
+	if err != nil {
+		return TurnResult{}, err
+	}
 	if onEvent != nil && text != "" {
 		onEvent(StreamEvent{Delta: text})
 	}
-	return TurnResult{Content: text, Metadata: map[string]any{"provider": g.Name()}}, nil
+	providerLabel := raw.Provider
+	if providerLabel == "" {
+		providerLabel = g.Name()
+	} else {
+		providerLabel = providerLabel + ":" + model
+	}
+	return TurnResult{Content: text, Model: model, Metadata: map[string]any{"provider": providerLabel}}, nil
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

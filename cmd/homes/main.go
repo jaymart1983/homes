@@ -135,11 +135,9 @@ func main() {
 	notifySvc := notify.NewService(broker, cfg.VAPIDPublicKey)
 	sched := jobs.NewScheduler(logger)
 
-	var aiProvider aithread.Provider = &aithread.EchoProvider{}
-	if cfg.GeminiAPIKey != "" {
-		aiProvider = aithread.NewGeminiProvider(cfg.GeminiAPIKey, cfg.GeminiModel)
-	}
+	aiProvider := aithread.NewDefaultProvider(cfg)
 	aiSvc := aithread.NewService(aiProvider, broker, "You are the AI home-search assistant for Homes. Never request or link listing portal image CDN URLs.")
+	aiSvc.SetAppSlug(cfg.AppSlug)
 
 	mux := http.NewServeMux()
 	authSvc.RegisterRoutes(mux)
