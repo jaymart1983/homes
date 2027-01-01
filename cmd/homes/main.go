@@ -119,6 +119,7 @@ func main() {
 
 	// Wire mwap Core + Opt-in modules (sse, ai-threads, notify, jobs).
 	authSvc := auth.NewService(cfg, authStore, nil)
+	defer authSvc.Stop()
 	if emailSender != nil {
 		authSvc.SetEmailSender(func(ctx context.Context, to, subject, body string) error {
 			_, sendErr := emailSender.Send(ctx, egress.EmailMessage{
