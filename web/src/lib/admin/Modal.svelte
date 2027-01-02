@@ -31,11 +31,13 @@
 		width: min(420px, calc(100vw - 32px));
 		max-height: calc(100vh - 32px);
 		padding: 0;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
+		border: var(--card-border, 1px solid var(--border-subtle));
+		border-radius: var(--r-lg, var(--radius));
+		background: var(--surface-bg, var(--surface));
 		color: var(--text);
-		box-shadow: var(--shadow);
+		box-shadow: var(--shadow-float, var(--shadow));
+		backdrop-filter: blur(var(--surface-blur, 0px));
+		-webkit-backdrop-filter: blur(var(--surface-blur, 0px));
 	}
 	dialog::backdrop {
 		background: rgba(0, 0, 0, 0.45);

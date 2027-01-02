@@ -1,4 +1,4 @@
-<!-- Profile, Account, Notifications & Appearance (platform/v0.9.1 ProfileSettingsPanel + AvatarCropModal + 28 Preset Icons). -->
+<!-- Profile, Account, Notifications & Appearance (platform/v0.15.0 ProfileSettingsPanel + AppearanceSettingsPanel). -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -6,10 +6,9 @@
 	import { date } from '../../lib/format';
 	import { notify } from '../../lib/notify/notify.svelte';
 	import { appPath } from '../../lib/push/payload';
-	import type { ThemePref } from '../../lib/prefs';
 	import { session } from '../../lib/session.svelte';
-	import { theme } from '../../lib/theme.svelte';
 	import type { SessionUser } from '../../../vendor/mwap-ui/src/lib/api';
+	import AppearanceSettingsPanel from '../../../vendor/mwap-ui/src/lib/components/AppearanceSettingsPanel.svelte';
 	import ProfileSettingsPanel from '../../../vendor/mwap-ui/src/lib/components/ProfileSettingsPanel.svelte';
 
 	interface Note {
@@ -21,12 +20,6 @@
 		created_at: string;
 		read_at: string | null;
 	}
-
-	const THEMES: { id: ThemePref; label: string }[] = [
-		{ id: 'light', label: 'Light' },
-		{ id: 'dark', label: 'Dark' },
-		{ id: 'system', label: 'System' }
-	];
 
 	let notes = $state<Note[]>([]);
 	let listUnread = $state(0);
@@ -135,14 +128,9 @@
 		{/if}
 	</section>
 
-	<section class="card" aria-labelledby="theme-h">
-		<h2 id="theme-h">Appearance</h2>
-		<div class="theme" role="radiogroup" aria-label="Theme">
-			{#each THEMES as t (t.id)}
-				<button type="button" role="radio" aria-checked={theme.pref === t.id} class:on={theme.pref === t.id} onclick={() => theme.set(t.id)}>{t.label}</button>
-			{/each}
-		</div>
-	</section>
+	<div id="appearance">
+		<AppearanceSettingsPanel />
+	</div>
 </main>
 
 <style>
@@ -197,25 +185,6 @@
 	.note-when {
 		font-size: 0.85rem;
 		color: var(--text-2);
-	}
-	.theme {
-		display: grid;
-		grid-template-columns: repeat(3, 1fr);
-		gap: 4px;
-		padding: 4px;
-		border-radius: var(--radius);
-		background: var(--surface-2);
-	}
-	.theme button {
-		min-width: 0;
-		border: 0;
-		background: transparent;
-	}
-	.theme button.on {
-		background: var(--surface);
-		color: var(--accent);
-		font-weight: 600;
-		box-shadow: var(--shadow);
 	}
 	.sr {
 		position: absolute;

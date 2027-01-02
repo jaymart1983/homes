@@ -53,7 +53,9 @@
 		inset: 0;
 		display: flex;
 		flex-direction: column;
-		background: var(--bg);
+		background-color: color-mix(in oklab, var(--accent) var(--canvas-mix, 0%), var(--bg));
+		background-image: var(--bg-image, none);
+		background-attachment: fixed;
 	}
 	.bar {
 		flex: none;
@@ -62,8 +64,68 @@
 		align-items: center;
 		gap: 8px;
 		padding: calc(6px + var(--safe-top)) calc(8px + var(--safe-right)) 6px calc(8px + var(--safe-left));
-		background: var(--surface);
-		border-bottom: 1px solid var(--border);
+		background: var(--surface-bg, var(--surface));
+		border-bottom: var(--card-border, 1px solid var(--border-subtle));
+		backdrop-filter: blur(var(--surface-blur, 0px));
+		-webkit-backdrop-filter: blur(var(--surface-blur, 0px));
+		transition:
+			margin var(--dur-base, 180ms) var(--ease-out, ease-out),
+			border-radius var(--dur-base, 180ms) var(--ease-out, ease-out),
+			box-shadow var(--dur-base, 180ms) var(--ease-out, ease-out);
+	}
+	/* Movable navigation chrome layouts (platform/v0.15.0 data-chrome) */
+	:global(html[data-chrome='floating-pill']) .bar {
+		width: min(760px, calc(100% - 24px - var(--safe-left) - var(--safe-right)));
+		margin: calc(10px + var(--safe-top)) auto 4px;
+		padding: 6px 12px;
+		border: var(--card-border, 1px solid var(--border-subtle));
+		border-radius: var(--r-pill, 999px);
+		box-shadow: var(--shadow-float, var(--shadow));
+	}
+	:global(html[data-chrome='minimal']) .bar {
+		padding: calc(3px + var(--safe-top)) calc(12px + var(--safe-right)) 3px calc(12px + var(--safe-left));
+		background: color-mix(in oklab, var(--surface-bg, var(--surface)) 78%, transparent);
+		border-bottom: 1px solid color-mix(in oklab, var(--border-subtle) 45%, transparent);
+		box-shadow: none;
+	}
+	:global(html[data-chrome='minimal']) .bar button {
+		min-height: 34px;
+		padding: 0 12px;
+		font-size: var(--text-sm, 0.875rem);
+	}
+	:global(html[data-chrome='minimal']) .title {
+		font-size: var(--text-base, 1rem);
+	}
+	@media (min-width: 821px) {
+		:global(html[data-chrome='left-rail']) .frame {
+			flex-direction: row;
+		}
+		:global(html[data-chrome='left-rail']) .bar {
+			width: 220px;
+			display: flex;
+			flex-direction: column;
+			align-items: stretch;
+			justify-content: flex-start;
+			gap: 10px;
+			padding: calc(16px + var(--safe-top)) 14px calc(16px + var(--safe-bottom));
+			border-bottom: 0;
+			border-right: var(--card-border, 1px solid var(--border-subtle));
+		}
+		:global(html[data-chrome='left-rail']) .title {
+			order: -1;
+			text-align: left;
+			padding-bottom: 10px;
+			border-bottom: 1px solid var(--border-subtle);
+		}
+		:global(html[data-chrome='left-rail']) .ok {
+			order: 1;
+		}
+		:global(html[data-chrome='left-rail']) .cancel {
+			order: 2;
+		}
+		:global(html[data-chrome='left-rail']) .body {
+			--safe-top: env(safe-area-inset-top, 0px);
+		}
 	}
 	.title {
 		font-size: 1.05rem;

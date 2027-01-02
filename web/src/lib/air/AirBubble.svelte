@@ -113,9 +113,11 @@
 		display: flex;
 		border-radius: 16px;
 		overflow: hidden;
-		box-shadow: 0 8px 30px rgba(0, 0, 0, 0.22);
-		border: 1px solid var(--border);
-		background: var(--surface);
+		box-shadow: var(--shadow-float, 0 8px 30px rgba(0, 0, 0, 0.22));
+		border: var(--card-border, 1px solid var(--border-subtle));
+		background: var(--surface-bg, var(--surface));
+		backdrop-filter: blur(var(--surface-blur, 0px));
+		-webkit-backdrop-filter: blur(var(--surface-blur, 0px));
 		transform-origin: 30px calc(100% + 40px);
 		transform: scale(0.2);
 		opacity: 0;

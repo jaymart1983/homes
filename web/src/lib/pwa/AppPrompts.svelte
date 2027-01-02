@@ -106,10 +106,12 @@
 		gap: 6px;
 		max-width: 100%;
 		padding: 4px 4px 4px 12px;
-		border: 1px solid var(--border);
+		border: var(--card-border, 1px solid var(--border-subtle));
 		border-radius: 20px;
-		background: var(--surface);
-		box-shadow: var(--shadow);
+		background: var(--surface-bg, var(--surface));
+		box-shadow: var(--shadow-float, var(--shadow));
+		backdrop-filter: blur(var(--surface-blur, 0px));
+		-webkit-backdrop-filter: blur(var(--surface-blur, 0px));
 		font-size: 0.85rem;
 		pointer-events: auto;
 	}

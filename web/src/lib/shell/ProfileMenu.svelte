@@ -214,16 +214,18 @@
 		display: grid;
 		gap: 4px;
 		padding: 8px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		box-shadow: var(--shadow);
+		border: var(--card-border, 1px solid var(--border-subtle));
+		border-radius: var(--r-lg, var(--radius));
+		background: var(--surface-bg, var(--surface));
+		box-shadow: var(--shadow-float, var(--shadow));
+		backdrop-filter: blur(var(--surface-blur, 0px));
+		-webkit-backdrop-filter: blur(var(--surface-blur, 0px));
 	}
 	.who {
 		display: grid;
 		gap: 2px;
 		padding: 6px 8px 8px;
-		border-bottom: 1px solid var(--border);
+		border-bottom: 1px solid var(--border-subtle, var(--border));
 		min-width: 0;
 	}
 	.identity-name {
@@ -272,7 +274,7 @@
 	.menu-divider {
 		height: 1px;
 		margin: 4px 0;
-		background: var(--border);
+		background: var(--border-subtle, var(--border));
 	}
 	.logout {
 		color: var(--danger);
