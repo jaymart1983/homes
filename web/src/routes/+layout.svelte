@@ -28,13 +28,17 @@
 	const bare = $derived(isBarePath(page.url.pathname));
 
 	onMount(() => {
-		theme.init();
+		const stopTheme = theme.init();
 		session.load();
 		if ('serviceWorker' in navigator) {
 			navigator.serviceWorker.register('/sw.js').catch(() => {});
 		}
 		// One tooltip for each control that shows only a symbol (owner, 2026-11-18).
-		return installTooltips();
+		const stopTooltips = installTooltips();
+		return () => {
+			stopTheme();
+			stopTooltips();
+		};
 	});
 
 	// Each page sets its own frame title and OK action. A move to an other path clears them.

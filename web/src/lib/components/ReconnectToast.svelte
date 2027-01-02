@@ -37,9 +37,11 @@
 		max-width: calc(100vw - 32px);
 		padding: 6px 12px;
 		border-radius: 999px;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		box-shadow: var(--shadow);
+		background: var(--surface-bg, var(--surface));
+		border: var(--card-border, 1px solid var(--border-subtle));
+		box-shadow: var(--shadow-float, var(--shadow));
+		backdrop-filter: blur(var(--surface-blur, 0px));
+		-webkit-backdrop-filter: blur(var(--surface-blur, 0px));
 		font-size: 0.85rem;
 		white-space: nowrap;
 	}

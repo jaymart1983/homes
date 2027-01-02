@@ -54,10 +54,12 @@
 	.card {
 		position: fixed;
 		z-index: 700;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		box-shadow: var(--shadow);
+		background: var(--surface-bg, var(--surface));
+		border: var(--card-border, 1px solid var(--border-subtle));
+		border-radius: var(--r-lg, var(--radius));
+		box-shadow: var(--shadow-float, var(--shadow));
+		backdrop-filter: blur(var(--surface-blur, 0px));
+		-webkit-backdrop-filter: blur(var(--surface-blur, 0px));
 		padding: 6px;
 		display: flex;
 		flex-direction: column;

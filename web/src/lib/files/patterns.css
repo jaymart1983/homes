@@ -10,7 +10,8 @@
 	--fline: hsl(var(--h) 55% 42%);
 	background-color: var(--fbase);
 }
-:root[data-theme='dark'] .fpat {
+:root[data-theme='dark'] .fpat,
+:root[data-theme='obsidian-flow'] .fpat {
 	--fbase: hsl(var(--h) 42% 36%);
 	--fink: hsl(var(--h) 80% 82% / 0.22);
 	--fsoft: hsl(var(--h) 30% 20%);

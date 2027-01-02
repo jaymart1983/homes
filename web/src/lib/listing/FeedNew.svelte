@@ -227,9 +227,12 @@
 		margin: 16px 0 8px;
 	}
 	.count {
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
+		background: var(--surface-bg, var(--surface));
+		border: var(--card-border, 1px solid var(--border-subtle));
+		border-radius: var(--r-lg, var(--radius));
+		box-shadow: var(--shadow-card, var(--shadow));
+		backdrop-filter: blur(var(--surface-blur, 0px));
+		-webkit-backdrop-filter: blur(var(--surface-blur, 0px));
 		padding: 12px 8px;
 		display: flex;
 		flex-direction: column;

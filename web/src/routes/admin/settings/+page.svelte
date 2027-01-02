@@ -19,6 +19,7 @@
 	import { session } from '../../../lib/session.svelte';
 	import AccountSharing from '../../../lib/sharing/AccountSharing.svelte';
 	import type { SessionUser } from '../../../../vendor/mwap-ui/src/lib/api';
+	import AppearanceSettingsPanel from '../../../../vendor/mwap-ui/src/lib/components/AppearanceSettingsPanel.svelte';
 	import ProfileSettingsPanel from '../../../../vendor/mwap-ui/src/lib/components/ProfileSettingsPanel.svelte';
 
 	interface SessionRow {
@@ -101,6 +102,10 @@
 		onLogoutAll={() => session.signedOut()}
 	/>
 
+	<div id="appearance" class="appearance-wrap">
+		<AppearanceSettingsPanel />
+	</div>
+
 	<AccountSharing />
 
 	{#if session.user?.role === 'admin'}
@@ -155,6 +160,9 @@
 </main>
 
 <style>
+	.appearance-wrap {
+		margin: 16px 0;
+	}
 	.sessions {
 		list-style: none;
 		padding: 0;

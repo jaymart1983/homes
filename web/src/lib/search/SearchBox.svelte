@@ -94,10 +94,12 @@
 		margin: 0;
 		padding: 4px;
 		list-style: none;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		box-shadow: var(--shadow);
+		background: var(--surface-bg, var(--surface));
+		border: var(--card-border, 1px solid var(--border-subtle));
+		border-radius: var(--r-lg, var(--radius));
+		box-shadow: var(--shadow-float, var(--shadow));
+		backdrop-filter: blur(var(--surface-blur, 0px));
+		-webkit-backdrop-filter: blur(var(--surface-blur, 0px));
 		max-height: 60vh;
 		overflow-y: auto;
 	}
